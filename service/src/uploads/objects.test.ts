@@ -63,6 +63,8 @@ test('S3 operations use the authenticated prefix, expected bucket owner, immutab
   const doc = { pages: ['test'], complete: true, warnings: [] };
   await objects.cache(file, doc);
   assert.deepEqual(await objects.cached(file), doc);
+  assert.deepEqual(await objects.searchCached(owner, [file], 'TEST'), [id]);
+  assert.deepEqual(await objects.searchCached(owner, [file], '%'), []);
   await objects.remove(owner, id);
   assert.equal(stored.size, 0);
   assert.deepEqual([...keys], [`/uploads/${owner}/${id}`, `/uploads/${owner}/${id}.text.json`]);

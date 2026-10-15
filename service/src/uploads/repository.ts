@@ -1,5 +1,6 @@
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql, desc, lt } from 'drizzle-orm';
 import { ulid } from 'ulid';
+import { rpc, uploadOrigin } from './transport.js';
 import { db, type Database } from '../db/client.js';
 import { userFileTable, type UserFile } from './schema.js';
 import { attachmentIds, assertFileId, FileError, MAX_MESSAGE_BYTES, MAX_USER_BYTES, type FileIntent } from './contracts.js';
@@ -9,6 +10,35 @@ export const attachment = (file: UserFile) => ({ file_id: file.id, name: file.na
 
 export class FileRepository {
   constructor(private readonly database: Database = db) {}
+  async search(owner: string, input: { query: string; cursor?: string; limit: number }) {
+    const ownedReady = and(eq(userFileTable.createdByUserId, owner), isNull(userFileTable.deletedAt),
+      eq(userFileTable.state, 'ready'));
+    const columns = {file_id: userFileTable.id, name: userFileTable.name,
+      mime_type: userFileTable.mimeType, size_bytes: userFileTable.sizeBytes};
+    // Bound one search page to 16 cache reads. The next cursor resumes after
+    // the last examined row, including pages with no matches.
+    const scanLimit = input.query ? 16 : input.limit;
+    const rows = await this.database.select({...columns, sha256: userFileTable.sha256}).from(userFileTable)
+      .where(and(ownedReady, input.cursor ? lt(userFileTable.id, input.cursor) : undefined))
+      .orderBy(desc(userFileTable.id)).limit(scanLimit + 1);
+    const page = rows.slice(0, scanLimit);
+    const query = input.query.toLowerCase();
+    const matches = new Set(page.filter(row => row.name.toLowerCase().includes(query)).map(row => row.file_id));
+    const candidates = page.flatMap(row => row.sha256 && !matches.has(row.file_id)
+      ? [{id: row.file_id, sha256: row.sha256}] : []);
+    if (candidates.length) {
+      const {ids} = await rpc<{ids: string[]}>(uploadOrigin(), '/internal/search', {owner, files: candidates, query: input.query});
+      ids.forEach(id => matches.add(id));
+    }
+    const found = page.filter(row => matches.has(row.file_id));
+    const selected = found.slice(0, input.limit);
+    const next = found.length > input.limit ? selected.at(-1) : rows.length > scanLimit ? page.at(-1) : null;
+    // Recheck revocations after search crosses the AWS service boundary.
+    const files = selected.length ? await this.database.select(columns).from(userFileTable)
+      .where(and(ownedReady, inArray(userFileTable.id, selected.map(row => row.file_id))))
+      .orderBy(desc(userFileTable.id)) : [];
+    return {files, next_cursor: next?.file_id ?? null};
+  }
   async reserve(owner: string, intent: FileIntent) {
     return this.database.transaction(async tx => {
       // Serialize reservations per owner, including parallel requests/instances.

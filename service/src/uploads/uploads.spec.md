@@ -1,4 +1,4 @@
-# User file uploads
+# User file uploads and reusable library
 
 The authenticated viewer owns each immutable file independently of a Bud or
 thread. Bud resolves the viewer with requireViewer, stamps user_file.created_by_user_id
@@ -9,10 +9,8 @@ Message metadata references checked file IDs and display fields.
 
 - `contracts.ts` validates IDs, filenames, MIME types, sizes and attachment counts.
   `schema.ts` references the canonical Drizzle table.
-  Upload schemas use the separately pinned `zod-uploads` dependency.
-  Main-service Zod 3 objects delegate attachment checks through `safeParse`
-  rather than composing a Zod 4 schema into a Zod 3 object. ID/count/uniqueness
-  validation remains shared; the main service requires no global Zod upgrade.
+  Upload validation uses patched `zod-uploads`; main-service Zod 3 objects
+  delegate attachment checks through safeParse rather than composing versions.
 - `repository.ts` enforces per-owner quotas and pending/uploading/ready transitions.
   Deleted rows revoke access immediately. Cleanup fences expired writers before
   deleting objects and retains tombstones beyond the maximum transfer time.
@@ -29,8 +27,8 @@ Message metadata references checked file IDs and display fields.
   service drops outstanding tickets. The current deployment uses one Bud authority.
 - `transport.ts` verifies service credentials, validates destinations and contracts,
   defines descriptor serialization, and bounds internal HTTP requests.
-- `gateway.ts` and `start.ts` run the separate upload HTTP service using the
-  patched `fastify-uploads` dependency independently of the main API. PUT /transfer
+- `gateway.ts` and `start.ts` run the separate upload HTTP service using
+  patched `fastify-uploads`, independently of the main API. PUT /transfer
   receives exact-size octet streams and GET /transfer returns the original. Both
   accept bearer tickets. Browser requests must come from an allowed origin.
   Health and internal extraction/deletion routes are separate. At most eight
@@ -46,7 +44,7 @@ Message metadata references checked file IDs and display fields.
   Unsupported formats and scans remain attachable. Agent reads can retry parsing.
 - `documents.ts`, `agent.ts` and `page-references.ts` retrieve bounded text
   excerpts or the two most recent requested pages for authorized model calls.
-  PR 158 requires current-thread attachments. Extracted text in prior messages
+  The agent can search and read files across the same owner’s chats. Extracted text in prior messages
   remains in chat history when the source is deleted.
 - `browser-files.ts` issues single-use transfer grants to the existing daemon
   helper. Its AWS endpoint and ticket stay outside model arguments. The helper
@@ -61,3 +59,5 @@ Message metadata references checked file IDs and display fields.
 Bud enforces 25 MiB per file, ten files and 100 MiB per message, and 1000 files
 or 1 GiB per user. Pending uploads expire after one hour. S3 configuration,
 upgrade order and testing are in [the AWS runbook](../../../deploy/aws/aws.spec.md).
+
+GET /api/uploads lists ready files for the authenticated owner. A literal, case-insensitive search matches names or cached pages. Bud sends bounded batches of owned file IDs and hashes to the AWS service. Only matching IDs return. A cursor advances through the library in descending ID order. Agents and the library dialog use the same search.

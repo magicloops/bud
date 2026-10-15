@@ -937,9 +937,10 @@ web/mobile adoption are required; daemon protocol is unchanged. Single-instance
 wake/replay remains a deployment constraint, not a permanent architecture promise.
 See [mobile API handoff](plan/backend-mobile-performance/mobile-api-handoff.md).
 
-## Chat uploads
+## Chat uploads and reusable files
 
 Bud owns file metadata and authorizes attachment IDs against the signed-in user.
+The reusable library searches owned filenames and S3 extraction caches.
 The browser uploads directly to the AWS file service. Originals and extracted
 document caches live in private S3 under the authenticated owner's prefix.
 Bud receives bounded excerpts or requested page images for authorized agent calls.
