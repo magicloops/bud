@@ -500,3 +500,8 @@ aggregation/quantile checks. `access-log.ts` observes finite HTTP completions
 independent of log severity, exporting INFO intervals every 60s and on close.
 Counts, duration buckets and measured response bytes exclude identities/content.
 SSE first-frame timing remains separate. See the client-state-performance runbook.
+
+## Chat uploads
+
+`server.ts` registers [uploads](./uploads/uploads.spec.md): owner
+REST routes, transfer authority and cleanup. A separate AWS service handles file bytes. Separate from daemon file viewing.

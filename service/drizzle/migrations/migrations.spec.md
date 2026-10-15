@@ -686,3 +686,7 @@ distance. Candidates for a visit away from saved places. Existing names get null
 until they're named again.
 
 Applied locally as exact SQL.
+
+### `0073_user_files.sql`
+
+Creates `user_file` with its owner foreign key, listing index and size and state checks. Ready rows require a non-null SHA-256. Apply before enabling uploads.

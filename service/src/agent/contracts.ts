@@ -17,6 +17,7 @@ import {
 
 export type AgentToolCallDirective =
   | { type: "tool_call"; tool: GoogleToolName; args: Record<string, unknown>; callId: string }
+  | { type: "tool_call"; tool: "files_read"; args: Record<string, unknown>; callId: string }
   | { type: "tool_call"; tool: BrowserToolName; args: Record<string, unknown>; callId: string }
   | { type: "tool_call"; tool: WebTool; args: Record<string, unknown>; callId: string }
   | { type: "tool_call"; tool: AutomationToolName; args: Record<string, unknown>; callId: string }
@@ -311,7 +312,12 @@ export type ExecutedGoogleTool = {
 export function isGoogleToolDirective(directive: AgentToolCallDirective): directive is GoogleToolCallDirective {
   return directive.tool === "google_search_tools" || directive.tool === "google_call";
 }
+export type ExecutedFileTool = {
+  directive: Extract<AgentToolCallDirective, { tool: "files_read" }>; args: Record<string, unknown>; summary: string; outputTruncationReason: null;
+  result: { kind: "file"; ok: boolean; error?: string; retryable?: boolean }; payload: Record<string, unknown>;
+};
 export type ExecutedAgentTool =
+  | ExecutedFileTool
   | ExecutedGoogleTool
   | ExecutedSourceRequestTool
   | ExecutedBrowserTool
@@ -360,6 +366,7 @@ export function toolNameForConversation(
   | WebTool
   | "data_request_api_key"
   | "data_source_request"
+  | "files_read"
   | AutomationToolName
   | typeof ASK_USER_QUESTIONS_TOOL {
   switch (tool) {
@@ -371,6 +378,7 @@ export function toolNameForConversation(
     case "automations_request_activation":
     case "automations_request_existing_contacts":
     case "automations_pause":
+    case "files_read":
     case "data_request_api_key":
     case "data_source_request":
     case "browser_exec":
@@ -465,6 +473,7 @@ export function buildToolArgs(
     case "automations_request_activation":
     case "automations_request_existing_contacts":
     case "automations_pause":
+    case "files_read":
     case "data_request_api_key":
     case "data_source_request":
     case "browser_exec":
