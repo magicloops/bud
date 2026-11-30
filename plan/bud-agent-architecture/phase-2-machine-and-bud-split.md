@@ -1,0 +1,175 @@
+# Phase 2: Machine and Bud split
+
+**Parent plan**: [implementation-spec.md](./implementation-spec.md)
+**Status**: Planned
+
+## Objective
+
+Today's `bud` (a claimed daemon) becomes two things: a `machine`, and a `bud`
+that is a portable agent with one or more threads. A Bud uses machines through
+grants and can exist with none. This delivers the first-run flow: message a
+first Bud with no machine, then add one.
+
+## Context
+
+- Decisions: D1, D2, D3, D7, D12, D13, D14 in
+  [the detailed design](../../design/bud-as-agent-machines-and-terminals.md).
+- Blockers: B10 to B22a there. §4.2 there lists which tables keep `bud_id`
+  (agent meaning) and which are renamed to `machine_id`.
+
+## Design summary
+
+- `machine` takes the device columns and **keeps the existing id values**
+  (daemon identity files hold them). `bud` keeps name and colour, gains the
+  agent columns, and gets **new ids**.
+- Migration: one Bud per existing device, with a default grant to that
+  machine. Threads stay under the Bud made from their device. URL shape is
+  unchanged.
+- `bud_machine (bud_id, machine_id, created_by_user_id, is_default, …)` holds
+  grants. Machines are account-level; a machine can have no grants.
+- The agent environment lists each granted machine. Tools that need a machine
+  use the default unless told otherwise.
+
+## Tasks
+
+### Slice 2a: split the table (mechanical, no behaviour change)
+
+After this slice every Bud has exactly one machine, as today.
+
+1. Migration, hand-reviewed SQL:
+   1. Create `machine` from the device columns of `bud`, same ids.
+   2. Rename machine-meaning `bud_id` columns to `machine_id` and repoint
+      their foreign keys (list in the design, §4.2).
+   3. Create `bud_machine`; insert one default grant per existing Bud.
+   4. Issue new Bud ids; rewrite `bud_id` in `thread` and every table that
+      carries it as thread identity. Drop and recreate the composite foreign
+      keys around the rewrite.
+   5. Drop the device columns from `bud`.
+   6. Make `created_by_user_id` `NOT NULL` on `bud`, `machine` and `thread`;
+      add unique `(id, created_by_user_id)` on `bud` and `machine`.
+   7. Recreate the triggers and functions that reference these names
+      (migrations 0040, 0042, 0043, 0046, 0049, 0050, 0069).
+2. Dry-run queries for production, before and after: row counts per table;
+   every thread has a Bud and that Bud has one default grant; no orphaned
+   `machine_id`; rows with a null owner (must be zero before step 6).
+3. Service code: wherever `thread.budId` was used to reach a daemon, resolve
+   the Bud's default machine. Rename types, repository functions, the gateway
+   session map and router calls (`sendFrameToBud` becomes machine-addressed).
+4. One helper for "this thread may use this machine" (owner match plus grant).
+   Use it at every point a machine is touched.
+5. REST and SSE: machine routes move from `/api/buds/:budId/…` (sessions,
+   proxy sessions, proxied sites, file sessions, browser) to
+   `/api/machines/:machineId/…`. `GET /api/buds` returns agent Buds;
+   `GET /api/machines` returns the inventory. `terminal.bud_offline` /
+   `bud_online` become machine events.
+6. Error codes `BUD_DISCONNECTED` and `BUD_BUSY` are renamed for machines
+   (AGENTS.md §7).
+7. Local model ids embed a machine id whose value is unchanged. Rename the id
+   prefix and rewrite stored ids in `thread.model_id` and automation JSON in
+   the same migration.
+8. Web: types, hooks and the settings modal follow the rename. The rail still
+   shows Buds; device facts come from the Bud's default machine.
+
+### Slice 2b: grants, and a Bud with no machine
+
+1. Bud CRUD: create (name, colour, default model, optional machine), rename,
+   delete. Deleting a Bud deletes its threads; deleting a machine never does.
+2. Grant routes: add a machine to a Bud, remove it, set the default. Removing
+   a grant closes that Bud's terminals on the machine.
+3. Machine re-claim by another user revokes grants and closes terminals
+   (extend the `browser_claim_retirement` pattern).
+4. Thread creation takes a Bud and no machine. Sign-up or first message
+   creates a barebones Bud with no grants.
+5. Bud-level default model and reasoning effort; new threads inherit; the
+   per-thread override stays. The model catalog is requested by Bud; local
+   models appear when their machine is granted.
+6. Agent environment (D7): snapshot lists granted machines with status;
+   terminal tools are offered when any granted machine is online; a call
+   against an offline machine fails for that call only; with no machine, a
+   truthful note replaces the offline note.
+7. Runtime context block naming machines (name, OS, online) and open
+   terminals, placed per the append-only prompt design.
+8. `terminal_open {machine?}`; terminal results name the machine.
+9. Browser and web-view tools use the default machine. `thread_web_view` is
+   keyed by thread and site.
+10. Automations: definition JSON targets a Bud; "new thread" mode means a new
+    thread on that Bud; admission is capped per Bud. Migrate stored JSON.
+11. Machine presence moves to the owner-scoped feed; remove it from the
+    terminal stream.
+12. Web: Bud create and settings (name, colour, model, machines); machine
+    inventory page with the install-claim flow wired to a working "add
+    machine" control; empty state for a Bud with no machine; the claim page
+    lands on the machine, with an option to add it to a Bud.
+
+### Slice 2c: daemon and wire
+
+1. Wire field `bud_id` becomes `machine_id` in `hello`, the proto schema and
+   fixtures. The daemon reads an identity file that still says `bud_id` and
+   rewrites it on next save. Service deploys first and accepts both until
+   daemons have upgraded; then the acceptance of the old field is removed.
+2. File viewer (D14): widen the daemon's file-read root check beyond the
+   single workspace root. Requests still resolve through the owned thread and
+   a granted machine.
+3. Browser module: `thread_id` and `owner_user_id` semantics are unchanged;
+   confirm the one-workspace-per-thread rule holds when several Buds share a
+   machine.
+
+## Spec files to update
+
+- [ ] `service/src/db/db.spec.md`, `service/drizzle/migrations/migrations.spec.md`
+- [ ] `service/src/auth/auth.spec.md`, `service/src/routes/routes.spec.md`,
+      `service/src/routes/threads/threads.spec.md`
+- [ ] `service/src/agent/agent.spec.md`, `service/src/llm/llm.spec.md`
+- [ ] `service/src/runtime/runtime.spec.md`, `service/src/runtime/terminal/terminal.spec.md`
+- [ ] `service/src/ws/ws.spec.md`, `service/src/transport/transport.spec.md`,
+      `service/src/proto/proto.spec.md`
+- [ ] `service/src/browser/browser.spec.md`, `service/src/proxy/proxy.spec.md`,
+      `service/src/files/files.spec.md`, `service/src/personal-data/personal-data.spec.md`,
+      `service/src/notifications/notifications.spec.md`
+- [ ] `bud/bud.spec.md`, `bud/src/src.spec.md`, `bud/src/files/files.spec.md`,
+      `proto/bud/v1/v1.spec.md`
+- [ ] `web/src/src.spec.md`, `web/src/routes/routes.spec.md`,
+      `web/src/routes/$budId/budId.spec.md`, `web/src/contexts/contexts.spec.md`,
+      `web/src/components/components.spec.md`, `web/src/components/workbench/workbench.spec.md`,
+      `web/src/lib/lib.spec.md`
+- [ ] `docs/proto.md`, `bud.spec.md` (overview, domain model), `AGENTS.md` §0, §4, §7
+- [ ] Mobile contract docs; `plan/init-auth/validation-checklist.md`
+
+## Impacted contracts
+
+- [x] WSS protocol (`machine_id`; machine events)
+- [x] SSE events (owner feed carries machine presence; thread rows)
+- [x] DB schema (`pnpm db:push` plus checked-in, hand-reviewed migrations)
+- [x] Agent tools (`terminal_open {machine}`; environment)
+- [x] Web UI
+
+## Test plan
+
+- Migration: run against a copy of local data; the dry-run queries match;
+  migrated data shows the same Buds and threads as before.
+- Unit: grant helper; default-machine resolution; environment snapshot with
+  zero, one and two machines.
+- Integration: first-run flow end to end; a Bud with terminals on two
+  machines, one offline; deleting a machine leaves Buds and threads; re-claim
+  drops grants; removing a grant closes terminals.
+- Auth: second-user 404 on Bud, machine and grant routes; a Bud cannot be
+  granted another user's machine (database constraint and route).
+- Daemon: old identity file is read and rewritten; `cargo test` fixtures use
+  `machine_id`.
+
+## Rollout
+
+1. 2a: merge service and web together. Adam runs the dry-run queries, then the
+   migration, from a Render shell. Daemons need no change.
+2. 2b: service and web together.
+3. 2c: service accepting both wire fields, then a daemon release, then remove
+   the old field.
+
+## Acceptance
+
+- [ ] `bud_id` means the agent everywhere; no column or field uses it for a
+      machine.
+- [ ] A new account can message a Bud with no machine and get an answer.
+- [ ] A machine can be added, granted to a Bud, and used in the same thread.
+- [ ] Deleting a machine deletes no conversation.
+- [ ] One ownership helper guards every machine touch.

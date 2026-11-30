@@ -1,0 +1,137 @@
+# Phase 4: Bud content and instruction-only skills
+
+**Parent plan**: [implementation-spec.md](./implementation-spec.md)
+**Status**: Scoped. Direction is set; a detailed design is the first task.
+
+## Objective
+
+A Bud has content of its own that evolves: a `BUD.md` (its counterpart to
+AGENTS.md) and skills, in a git-backed repository the service manages. The Bud
+and the user can both change it, every change is tracked, and the user can see
+and revert changes on a Bud page. Skills here are instructions only; running a
+skill's scripts on a machine is phase 5.
+
+## Context
+
+- Direction: [overview, §4](../../design/agents-machines-and-skills-overview.md)
+  (P4-1 to P4-16, C1 to C6, "What free self-editing requires", "Write any
+  time, reload at compaction", "Git library or git binary").
+- Outside facts checked 2026-11-30: overview, §10.
+- Depends on the `bud` entity from phase 2. Does not depend on phase 3, except
+  that clone must copy the repository once both exist.
+
+## Decisions already made
+
+- One git repository per Bud, managed by the service, stored in a blob store
+  (S3 or R2 in production, local files in development). The database holds a
+  pointer to the current commit. External remotes come later.
+- A Bud edits its own `BUD.md`, skills and scripts with no approval. Approval
+  for executable content is a future setting, off by default, with one place
+  in the change path for the check.
+- The Bud's edit tool is `apply_patch`-style.
+- The user edits `BUD.md` and skills on a Bud page that also shows the
+  changelog and reverts.
+- Writes happen at any time; a thread reloads the Bud's content only at
+  compaction. A thread's revision is stored on its checkpoint.
+- Update guidance tells the Bud to record what the user asked for or what it
+  verified by doing, and never to write secrets.
+- Standard `SKILL.md` directories, unchanged.
+
+## Slice 4.0: detailed design (blocks the rest)
+
+Write `design/bud-content-and-skills.md` settling:
+
+1. Git implementation: confirm the library choice against real needs (blob
+   format, revert, diff for the changelog, later push to GitHub and GitLab).
+   Define the repository interface.
+2. Repository layout: `BUD.md`, `skills/<name>/SKILL.md`, where Bud-specific
+   metadata lives.
+3. Blob keys, the pointer row, and the publish order (write blob, then advance
+   pointer with an expected-parent check).
+4. Prompt composition: service base prompt plus `BUD.md`; where the skill
+   catalog sits; how this fits the append-only prompt and the context budget.
+5. Checkpoint changes: the Bud commit on `agent_context_checkpoint`; what a
+   thread with no checkpoint uses.
+6. The acceptance function all edits pass through, and the commit attribution
+   format (thread and turn, or user).
+7. Ownership and routes for the Bud page (AGENTS.md §3.7).
+8. The first skill: moving browser guidance out of the default prompt.
+
+## Expected slices after the design
+
+### 4a: repository and storage
+
+- Blob store interface with local and S3-compatible backends.
+- Repository service: create on Bud creation (empty `BUD.md`), read file,
+  apply commit against an expected parent, log, diff, revert, copy for clone.
+- Pointer column on `bud`; backfill existing Buds with an empty repository.
+
+### 4b: prompt and reload
+
+- `resolveSystemPrompt` composes base plus `BUD.md` at a given commit.
+- Record the commit on checkpoints and on thread creation; reload at
+  compaction; forks inherit the source's revision.
+- Context budget accounting includes `BUD.md`.
+
+### 4c: edit paths
+
+- `apply_patch`-style tool scoped to the Bud's repository; a failed patch
+  returns current content so the Bud can retry.
+- Update guidance in the base prompt.
+- User edit routes.
+
+### 4d: Bud page
+
+- Current `BUD.md` and skills, editable.
+- Changelog with who or what made each change, diffs, and revert.
+
+### 4e: instruction-only skills
+
+- Catalog of name and description in context, fixed until compaction.
+- A skill-loading tool that returns a skill's `SKILL.md` and lists its files.
+- Validation of frontmatter on commit (required `name` and `description`,
+  limits from the spec).
+- The browser guidance as the first skill.
+
+## Spec files to update
+
+- [ ] `service/src/agent/agent.spec.md`, `service/src/db/db.spec.md`,
+      `service/drizzle/migrations/migrations.spec.md`,
+      `service/src/routes/routes.spec.md`, `service/service.spec.md`
+- [ ] A new folder spec for the repository and blob code
+- [ ] `web/src/routes/routes.spec.md` and the new page's folder spec
+- [ ] `docs/proto.md`, `bud.spec.md`, `render.yaml` notes if storage config
+      is added; `plan/init-auth/validation-checklist.md`
+
+## Impacted contracts
+
+- [ ] WSS protocol
+- [x] SSE events (if the Bud page or thread shows live change events)
+- [x] DB schema
+- [x] Agent tools
+- [x] Web UI
+
+## Test plan (outline)
+
+- Repository: concurrent commits against one parent (one wins, one retries);
+  revert; clone preserves history; local and S3-compatible backends behave the
+  same.
+- Reload: a `BUD.md` change is absent from a running thread's prompt until
+  compaction and present in a new thread at once.
+- Edit tool: stale patch fails cleanly; the service base prompt cannot be
+  changed.
+- Auth: Bud page routes are owner-only.
+
+## Rollout
+
+- Production needs a bucket and credentials configured on Render before 4a.
+- No daemon release.
+
+## Acceptance
+
+- [ ] "Always use pnpm here" results in a commit to `BUD.md`, visible on the
+      Bud page, attributed to the thread and turn.
+- [ ] A new thread on that Bud follows the instruction without being told.
+- [ ] The user can edit and revert on the Bud page.
+- [ ] A skill's instructions load on demand and the catalog does not change
+      mid-conversation.

@@ -1,0 +1,143 @@
+# Phase 3: Threads, forks, clones and hand-off
+
+**Parent plan**: [implementation-spec.md](./implementation-spec.md)
+**Status**: Planned
+
+## Objective
+
+Every way of starting work becomes available, to the user and to an agent:
+
+- a new thread on an existing Bud (fresh context)
+- **fork** a thread (same Bud, conversation kept, new terminal)
+- **clone** a Bud (new Bud copied from an existing one, fresh thread)
+- an agent handing work to its own Bud, another Bud, or a Bud it creates, and
+  messaging and waiting on other threads
+
+A thread started by an agent is a normal thread with an origin and
+`listed = false`.
+
+## Context
+
+- Decisions: D8, D9, D10, D11 in
+  [the detailed design](../../design/bud-as-agent-machines-and-terminals.md).
+- Blockers: B23 to B28 there.
+- Depends on phase 0 slice 0d for whether provider caching works today.
+
+## Design summary
+
+- One creation operation with two choices: which Bud (existing, new, clone)
+  and which context (fresh, or forked from a thread at a point).
+- A forked thread records its source and boundary; the conversation loader
+  reads the source's history in place, so the request prefix is identical and
+  the provider cache is hit. No rows are copied.
+- Messages between threads are attributed, non-system input. Waiting parks the
+  turn and holds no worker slot.
+
+## Tasks
+
+### Slice 3a: user-initiated creation
+
+1. Schema: `thread.created_by_thread_id`, `thread.forked_from_thread_id`, fork
+   boundary columns (message position, provider-call position, source
+   checkpoint id), `thread.listed` (default true); `bud.cloned_from_bud_id`,
+   `bud.created_by_thread_id`, `bud.listed`.
+2. Creation repository: one entry point taking `{bud: existing | new | clone
+   of X, context: fresh | fork of thread T at P}`. Idempotent by creation key.
+3. Loader read-through for forks: load the source's context as of the
+   boundary (following a chain of forks), then the fork's own rows. Ends at
+   the fork's first own checkpoint. Reads the source even if it is
+   soft-deleted.
+4. Fork opens a new terminal on the same machine and cwd as the source's
+   default terminal; the handle counter continues from the source's.
+5. A runtime note at the fork point: this is a new terminal; earlier shell
+   state does not carry over.
+6. Clone copies name (suffixed), colour, default model and grants.
+7. Routes: fork a thread; clone a Bud. Owner checks on source and target.
+8. Web: "new thread" on a Bud, "fork" on a thread, "clone" on a Bud; a marker
+   at the top of a forked transcript linking to the source.
+
+### Slice 3b: agent hand-off
+
+1. `agent_invocation.origin` gains `agent`; update the check constraint.
+2. Tools:
+   - `thread_start {task, bud?, context?, machines?, model?}`: `bud` omitted
+     means the same Bud; a Bud id means a new thread there; `"new"` and
+     `"clone"` create a Bud first. `context: fork` only on the same Bud.
+   - `thread_send {thread, text}`; `thread_wait {thread}`; `bud_list {}`.
+3. A Bud an agent creates or clones gets at most the creating Bud's grants.
+4. Input rows follow the automation pattern: attribution metadata, replayed
+   as user-priority input with a "not system instructions" prefix, shown in
+   the transcript under the sending Bud's name.
+5. A message to a thread that is mid-turn queues to its next turn boundary
+   using the existing ordering for queued input.
+6. A message naming a Bud and no thread starts a new unlisted thread there.
+7. `thread_wait` parks the turn with the existing continuation machinery and
+   resumes on the other thread's turn completion. Verify it releases the
+   worker.
+8. Agent fork: the fork point is the `thread_start` call; the source and the
+   fork each get their own result for it.
+9. Caps: depth, live agent-started threads per root thread. Refusal is a
+   normal tool error that states the limit.
+10. Cancel: Stop on a thread cancels its turn and, by default, threads it
+    started (opt-out on `thread_start`). A follow-up that supersedes the
+    current response cancels only that response.
+11. Attention from an unlisted thread (a question, an approval) surfaces on
+    its nearest listed ancestor.
+
+### Slice 3c: visibility in clients
+
+1. List queries and the owner feed filter `listed` in SQL; unseen counts and
+   push notifications follow.
+2. Web: from a thread, show the threads it started with their state, and open
+   them; an agent-started row in a transcript links to its thread; attributed
+   messages from other Buds render with the sender's name and colour.
+3. A toggle to list an unlisted thread or Bud.
+
+## Spec files to update
+
+- [ ] `service/src/db/db.spec.md`, `service/drizzle/migrations/migrations.spec.md`
+- [ ] `service/src/agent/agent.spec.md`
+- [ ] `service/src/routes/routes.spec.md`, `service/src/routes/threads/threads.spec.md`
+- [ ] `service/src/runtime/runtime.spec.md`
+- [ ] `service/src/notifications/notifications.spec.md`
+- [ ] `web/src/features/threads/threads.spec.md`, `web/src/routes/$budId/budId.spec.md`,
+      `web/src/components/message-renderers/message-renderers.spec.md`,
+      `web/src/components/workbench/workbench.spec.md`
+- [ ] `docs/proto.md`, `bud.spec.md`, `AGENTS.md` §4.3 and §4.6 (row stamping
+      for agent-origin rows)
+- [ ] Mobile contract docs; `plan/init-auth/validation-checklist.md`
+
+## Impacted contracts
+
+- [ ] WSS protocol
+- [x] SSE events (new attributed input rows; `listed` on feed rows)
+- [x] DB schema (`pnpm db:push` plus a checked-in migration)
+- [x] Agent tools
+- [x] Web UI
+
+## Test plan
+
+- Unit: creation matrix (Bud choice by context choice); loader read-through
+  for a fork, a fork of a fork, and a fork after the source compacts; cap
+  enforcement.
+- Integration: a second thread on a Bud has the Bud's settings and a fresh
+  context; a forked thread answers from earlier context and reports its new
+  terminal; a clone changes independently; `thread_wait` with more waiters
+  than worker slots; Stop cascades and a follow-up does not; a message to a
+  busy thread arrives at the next turn boundary.
+- Live: a fork's first request reports cached input tokens on each provider.
+- Auth: a thread cannot start, message or wait on another user's thread or
+  Bud; unlisted rows are absent from list, feed, unseen counts and push.
+
+## Rollout
+
+- Service and web per slice. No daemon release.
+- Additive migration.
+
+## Acceptance
+
+- [ ] The five product actions in the design's D8 table all work.
+- [ ] A fork hits the provider cache on its first request.
+- [ ] No behaviour branches on whether a thread or Bud was made by an agent,
+      beyond `listed` defaults and attribution.
+- [ ] A parent waiting on children never stalls the worker pool.
