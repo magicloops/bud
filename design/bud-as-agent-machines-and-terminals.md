@@ -231,8 +231,11 @@ has no reason to reach the machine a project Bud works on.
 - New tools: `terminal_open {machine?, cwd?, label?}`, `terminal_close {terminal}`,
   `terminal_list {}`.
 - Every terminal tool result includes the handle and machine name. Message
-  `path_context` gains the session id, so file links resolve against the right
-  machine and cwd (fixes B6 and the ambiguity in file open).
+  `path_context` records the originating session, machine and cwd. A file link
+  opens against that machine and cwd, after rechecking the grant, and reports
+  "unavailable" if the machine is no longer accessible. It never falls back to
+  another machine, where the same path could hold a different file (fixes B6
+  and the ambiguity in file open).
 - Handles, not `sess_<ULID>` ids, face the model: they are short, and a stale
   handle in a forked history fails clearly instead of hitting another terminal
   (see D9).
@@ -331,9 +334,12 @@ per-thread cache key today; OpenAI caching is automatic on the prefix.
 - The forked thread's visible transcript starts with a marker linking to the
   source at the fork point. Showing the inherited messages read-only is
   possible later with the same read-through.
-- The forked thread opens a fresh terminal on the same machine and in the same
-  cwd as the source's default terminal. Its handle counter continues from the
-  source's, so handles in the inherited history never match a live terminal.
+- Creating the forked thread never depends on a terminal. If the source has a
+  default terminal, the fork records that machine and cwd and opens its own
+  fresh terminal there on first use. If the Bud has no machine or the source
+  has no terminal, the fork simply has none yet. Its handle counter continues
+  from the source's, so handles in the inherited history never match a live
+  terminal.
 - Validate with a live request per provider that the fork's first call reports
   cached input tokens.
 

@@ -44,14 +44,24 @@ After this slice every Bud has exactly one machine, as today.
    4. Issue new Bud ids; rewrite `bud_id` in `thread` and every table that
       carries it as thread identity. Drop and recreate the composite foreign
       keys around the rewrite.
-   5. Drop the device columns from `bud`.
-   6. Make `created_by_user_id` `NOT NULL` on `bud`, `machine` and `thread`;
+   5. Rewrite the target `bud_id` inside stored automation definitions (and
+      their revisions) to the new Bud ids, in this same migration. The
+      resolver looks the target up by `definition.bud_id` and fails with
+      `automation_target_not_found` if it is missing
+      (`service/src/personal-data/automations.ts:45,135`,
+      `automation-model.ts:43`), so leaving this for a later slice would break
+      every existing automation in between. `target.thread_id` and
+      `origin_thread_id` are thread ids and do not change.
+   6. Drop the device columns from `bud`.
+   7. Make `created_by_user_id` `NOT NULL` on `bud`, `machine` and `thread`;
       add unique `(id, created_by_user_id)` on `bud` and `machine`.
-   7. Recreate the triggers and functions that reference these names
+   8. Recreate the triggers and functions that reference these names
       (migrations 0040, 0042, 0043, 0046, 0049, 0050, 0069).
-2. Dry-run queries for production, before and after: row counts per table;
-   every thread has a Bud and that Bud has one default grant; no orphaned
-   `machine_id`; rows with a null owner (must be zero before step 6).
+2. Post-migration checks, as a query set kept with the slice: no row with a
+   null owner; every thread has a Bud; every Bud has exactly one default
+   grant; no orphaned `machine_id`; every automation definition's target
+   resolves to a Bud; row counts per table unchanged. Run them on the local
+   copy during development and on production after the deploy.
 3. Service code: wherever `thread.budId` was used to reach a daemon, resolve
    the Bud's default machine. Rename types, repository functions, the gateway
    session map and router calls (`sendFrameToBud` becomes machine-addressed).
@@ -92,8 +102,9 @@ After this slice every Bud has exactly one machine, as today.
 8. `terminal_open {machine?}`; terminal results name the machine.
 9. Browser and web-view tools use the default machine. `thread_web_view` is
    keyed by thread and site.
-10. Automations: definition JSON targets a Bud; "new thread" mode means a new
-    thread on that Bud; admission is capped per Bud. Migrate stored JSON.
+10. Automations: "new thread" mode means a new thread on the target Bud;
+    admission is capped per Bud. Stored target ids were already rewritten in
+    slice 2a.
 11. Machine presence moves to the owner-scoped feed; remove it from the
     terminal stream.
 12. Web: Bud create and settings (name, colour, model, machines); machine
@@ -110,7 +121,18 @@ After this slice every Bud has exactly one machine, as today.
 2. File viewer (D14): widen the daemon's file-read root check beyond the
    single workspace root. Requests still resolve through the owned thread and
    a granted machine.
-3. Browser module: `thread_id` and `owner_user_id` semantics are unchanged;
+3. File open from history, now that a Bud can have several machines:
+   - `path_context` records `machine_id` (renamed from phase 1's stamp).
+   - At open time, recheck that the Bud still has a grant to that machine. If
+     the grant is gone or the machine is offline, return an explicit
+     "unavailable" result. Never fall back to another machine: two machines
+     can both have a file at the same path, and the wrong one would open
+     without any error.
+   - Legacy provenance rule: a message stamped before phase 1, with a cwd and
+     no machine, resolves to the machine its Bud was migrated from (the
+     default grant created in slice 2a). Record that machine on the Bud at
+     migration so the rule does not depend on the default staying put.
+4. Browser module: `thread_id` and `owner_user_id` semantics are unchanged;
    confirm the one-workspace-per-thread rule holds when several Buds share a
    machine.
 
@@ -145,8 +167,14 @@ After this slice every Bud has exactly one machine, as today.
 
 ## Test plan
 
-- Migration: run against a copy of local data; the dry-run queries match;
-  migrated data shows the same Buds and threads as before.
+- Migration: run against a copy of real data; the post-migration checks
+  pass; migrated data shows the same Buds and threads as before.
+- Automations: an existing scheduled automation, created before the
+  migration, fires and admits its turn on the post-2a schema. This is a gate
+  for shipping 2a, not 2b.
+- File history: produce a file link on machine A, close A's terminal, make
+  machine B the default (with a file at the same path), open the link: it
+  opens A's file. Remove A's grant: the link reports unavailable.
 - Unit: grant helper; default-machine resolution; environment snapshot with
   zero, one and two machines.
 - Integration: first-run flow end to end; a Bud with terminals on two
@@ -159,8 +187,10 @@ After this slice every Bud has exactly one machine, as today.
 
 ## Rollout
 
-1. 2a: merge service and web together. Adam runs the dry-run queries, then the
-   migration, from a Render shell. Daemons need no change.
+1. 2a: merge service and web together. Merging runs the migration (Render's
+   pre-deploy command is `pnpm db:migrate`). Run the post-migration checks
+   afterwards. No cutover window is planned; a short broken period during the
+   deploy is acceptable. Daemons need no change in this slice.
 2. 2b: service and web together.
 3. 2c: service accepting both wire fields, then a daemon release, then remove
    the old field.

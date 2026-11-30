@@ -47,10 +47,18 @@ A thread started by an agent is a normal thread with an origin and
    boundary (following a chain of forks), then the fork's own rows. Ends at
    the fork's first own checkpoint. Reads the source even if it is
    soft-deleted.
-4. Fork opens a new terminal on the same machine and cwd as the source's
-   default terminal; the handle counter continues from the source's.
-5. A runtime note at the fork point: this is a new terminal; earlier shell
-   state does not carry over.
+4. Creating a thread never depends on provisioning a terminal. A fork must
+   succeed when the Bud has no machine, when the source has no terminal, and
+   when the machine is offline.
+   - If the source has a default terminal, the fork records that machine and
+     cwd as the starting point for its own first terminal. The terminal is
+     opened on first use, as terminals are today, not during creation.
+   - If there is none, the fork records nothing and behaves like any thread
+     with no terminal yet.
+   - The handle counter continues from the source's either way.
+5. A runtime note at the fork point: any terminal here is new; earlier shell
+   state does not carry over. If the source had no terminal, say nothing about
+   terminals.
 6. Clone copies name (suffixed), colour, default model and grants.
 7. Routes: fork a thread; clone a Bud. Owner checks on source and target.
 8. Web: "new thread" on a Bud, "fork" on a thread, "clone" on a Bud; a marker
@@ -122,7 +130,9 @@ A thread started by an agent is a normal thread with an origin and
   enforcement.
 - Integration: a second thread on a Bud has the Bud's settings and a fresh
   context; a forked thread answers from earlier context and reports its new
-  terminal; a clone changes independently; `thread_wait` with more waiters
+  terminal; a user forks their first conversation before installing a daemon;
+  a fork succeeds while the source's machine is offline and opens its terminal
+  once the machine returns; a clone changes independently; `thread_wait` with more waiters
   than worker slots; Stop cascades and a follow-up does not; a message to a
   busy thread arrives at the next turn boundary.
 - Live: a fork's first request reports cached input tokens on each provider.

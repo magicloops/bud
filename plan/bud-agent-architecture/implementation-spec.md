@@ -66,9 +66,12 @@ Each phase file lists slices. A slice is one reviewable change that leaves
   `pnpm db:generate`, review the SQL, update `db.spec.md` and
   `migrations.spec.md`. Triggers and functions live only in hand-written
   migrations and must be recreated by hand when names change.
-- **Production migration.** There is no staging. Production Postgres is not
-  reachable locally, so production data steps are run by Adam from a Render
-  shell. Each phase with a data migration includes a dry-run query set.
+- **Production migration.** Merging to `main` runs the migration, because
+  `render.yaml` sets `preDeployCommand: pnpm db:migrate`. Only the team uses
+  the service, so no cutover procedure, abort path or maintenance window is
+  planned: a brief broken period during a deploy is acceptable. The priority
+  is that the migrated data and the new version are correct, so each data
+  migration is tested against a copy of real data and checked after it runs.
 - **Deploy order.** The service deploys from `main` on merge; the daemon is
   upgraded separately. Each phase states its order (AGENTS.md §4.7).
 - **Specs.** Update the spec file of every folder touched, in the same change.
@@ -88,7 +91,7 @@ cd bud && cargo fmt --check && cargo clippy && cargo test
 
 | Risk | Where | Mitigation |
 |---|---|---|
-| Phase 2 migration touches about 25 tables and hand-written triggers | 2a | Mechanical slice with no behaviour change; SQL reviewed by hand; dry-run counts before and after |
+| Phase 2 migration touches about 25 tables and hand-written triggers | 2a | Mechanical slice with no behaviour change; SQL reviewed by hand; tested on a copy of real data; data checked after it runs |
 | Client contract breaks twice (terminal routes, then Bud and machine) | 1, 2 | Service and web ship together per slice; mobile docs updated |
 | A conversation can reach more through multi-machine Buds and hand-off | 2, 3 | Per-Bud grants; attributed non-system input; depth and count caps |
 | Unreviewed self-edits persist injected text | 4 | Attribution on every commit, changelog and one-step revert on the Bud page, update guidance |

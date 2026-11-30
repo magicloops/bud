@@ -56,8 +56,17 @@ device.
 7. Thread rows: replace `session_id`, `session_state`, `has_terminal_session`
    with `terminals: [{session_id, handle, label, state, is_default}]` in the
    list, the detail response and the owner feed.
-8. File open: resolve cwd from the `path_context` session, falling back to the
-   default terminal.
+8. File open resolves against where the message was produced, not against the
+   thread's current default terminal.
+   - Stamp `path_context` with the originating session id, the machine (the
+     device `bud_id` in this phase), and the host cwd. Today it carries the
+     host cwd only (`service/src/files/file-edge.ts:816-827`).
+   - Open uses the recorded machine and cwd. It does not need the originating
+     terminal to still be open.
+   - Older messages that have a cwd but no session or machine use the thread's
+     machine, which is unambiguous until phase 2. Messages with no usable
+     `path_context` keep today's behaviour. Write this rule down as the
+     "legacy provenance" rule; phase 2 extends it.
 
 ### Slice 1b: agent tools
 
@@ -112,7 +121,9 @@ device.
   resolution and errors.
 - Integration: two terminals in one thread with independent cwd, byte offsets
   and command lifecycle; cancel interrupts only terminals with pending work;
-  closing the default promotes another or leaves none.
+  closing the default promotes another or leaves none; a file link from a
+  message produced in `t2` (in another directory) still opens the right file
+  after `t2` is closed.
 - Auth: a second user gets 404 on every per-terminal route and on the stream
   before any listener attaches.
 - Manual: agent opens a dev server in `t2` and keeps working in `t1`.

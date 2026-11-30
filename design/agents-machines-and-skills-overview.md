@@ -233,8 +233,8 @@ scripts. The copy on the machine is read-only. All edits go through the
 service, by the Bud's tools or by the user in the product.
 
 This replaces the earlier idea of delivering immutable packages per revision:
-the mirror is one copy per Bud per machine that tracks the Bud's current
-commit. It also sets aside two-way sync, which would let the agent or the user
+the mirror tracks the Bud's current commit on each machine, and keeps an
+earlier commit's tree only while something is still using it. It also sets aside two-way sync, which would let the agent or the user
 edit the Bud on a machine. That remains possible later and is listed under
 "Deferred".
 
@@ -271,8 +271,8 @@ edit the Bud on a machine. That remains possible later and is listed under
 | P5-1 | **Service to machine** | On each accepted commit, the service tells each online granted machine to sync. The daemon pulls over HTTPS with a service-supplied digest and ticket, which reuses `download_verified` and keeps bodies off the control connection. An offline machine catches up when it reconnects |
 | P5-2 | **Form of the mirror** | A plain file tree with a manifest of hashes. No git on the machine. The daemon replaces changed files and removes deleted ones to match the manifest |
 | P5-3 | **Read-only** | The daemon writes the tree without write permission for the user, so an attempted edit fails visibly and is not silently overwritten at the next sync. The model is told to change the Bud through its tools. A script that needs scratch space uses the workspace or a temp directory |
-| P5-4 | **Location** | A fixed directory per Bud under the daemon's base dir, outside the user's workspace. Terminals get its path in an environment variable so scripts are callable without the model guessing paths. The service never hands out a path from another machine |
-| P5-5 | **What a thread sees** | `BUD.md` and the skill catalog stay fixed until compaction (phase 4). Skill instructions and scripts are read at the Bud's current commit when used, so a script written a minute ago is callable at once |
+| P5-4 | **Location** | A directory per Bud under the daemon's base dir, outside the user's workspace, holding one read-only tree per commit and a pointer to the current one. Terminals get the Bud directory's path in an environment variable. The service never hands out a path from another machine |
+| P5-5 | **What a thread sees** | `BUD.md` and the skill catalog stay fixed until compaction (phase 4). Loading a skill selects the Bud's current commit and returns a root inside that commit's tree, which is kept while the invocation can use it. A script written a minute ago is callable after a fresh load, and a script cannot change underneath instructions that were loaded earlier (revised 2026-11-30 after plan review) |
 | P5-6 | **State model** | Per (Bud, machine): the commit last synced, and pending, syncing, ready or failed, reported by the daemon while connected and stored by the service |
 | P5-7 | **Environments** | Declared host prerequisites, checked before use, first. Managed language environments only when a real skill needs them |
 | P5-8 | **Grant removed** | Removing a machine from a Bud deletes that Bud's mirror from the machine, on reconnect if it is offline. The mirror holds the Bud's prompt and notes |

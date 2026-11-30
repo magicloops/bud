@@ -22,11 +22,18 @@ the service.
 - One-way mirror, plain file tree with a manifest of hashes, no git on the
   machine.
 - Read-only on the machine, so an attempted edit fails visibly.
-- A fixed directory per Bud under the daemon's base dir, outside the
-  workspace; terminals get its path in an environment variable.
-- Scripts and skill instructions are read at the Bud's current commit when
-  used. `BUD.md` and the catalog in a thread's prompt still wait for
-  compaction.
+- A directory per Bud under the daemon's base dir, outside the workspace,
+  holding one read-only tree per commit and a pointer to the current one.
+- **A loaded skill is bound to a commit.** Loading a skill returns the skill's
+  root inside a specific commit's tree on the selected machine, and that tree
+  is kept while the invocation can still use it. Without this, a thread could
+  read instructions from commit A, another thread could publish B, and the
+  first thread would run B's script through the path it was given for A. An
+  atomic swap of a single directory does not prevent that.
+- Loading a skill always selects the Bud's current commit. So after an edit, a
+  fresh load in the same turn gets the new script; the same-turn edit-and-run
+  workflow is unchanged.
+- `BUD.md` and the catalog in a thread's prompt still wait for compaction.
 - Removing a grant deletes that Bud's mirror from the machine.
 - A Bud's mirror being readable by other Buds' terminals on the same machine
   is accepted.
@@ -45,36 +52,44 @@ Write `design/bud-repository-mirror.md` settling:
    (Bud, machine).
 4. Write-then-run timing: whether the edit tool waits for online granted
    machines, or reports which are behind.
-5. Directory layout, permissions, and the environment variable name. Note
-   that session env values are visible on the holder's argv, which is
+5. Directory layout: per-commit trees, the current pointer, permissions, and
+   the environment variable (which names the Bud's directory, not a commit).
+   Note that session env values are visible on the holder's argv, which is
    acceptable for a path and not for secrets.
-6. Offline machines: catch-up on reconnect; removal of a mirror for a grant
+6. Retention of per-commit trees: what counts as "an invocation can still use
+   it" (a turn in progress, a parked turn, a long-running process started from
+   the tree), how the service tells the daemon a commit is released, and how
+   unreferenced trees are collected. Files unchanged between commits should be
+   shared, not copied.
+7. Offline machines: catch-up on reconnect; removal of a mirror for a grant
    revoked while offline.
-7. Host prerequisites: how a skill declares them and how the daemon checks
+8. Host prerequisites: how a skill declares them and how the daemon checks
    them, using the format's free-text `compatibility` field plus Bud metadata.
-8. Whether the browser add-on should move onto the same download and
+9. Whether the browser add-on should move onto the same download and
    readiness machinery.
 
 ## Expected slices after the design
 
 ### 5a: daemon mirror
 
-- Sync frames, manifest apply (add, replace, delete), atomic swap, read-only
-  permissions, per-Bud lock.
+- Sync frames, manifest apply into a new per-commit tree, pointer advance,
+  read-only permissions, per-Bud lock, collection of released trees.
 - Status reporting while connected.
 - Removal on grant revoke.
 
 ### 5b: service sync
 
 - On each accepted commit, notify online granted machines; on reconnect and on
-  new grant, sync to current.
+  new grant, sync to current. Track which commits are held by live
+  invocations and release them.
 - Ticketed download endpoint for repository content.
 - Mirror state per (Bud, machine), shown on the Bud page and to the model in
   the machine context block.
 
 ### 5c: skills with scripts
 
-- Skill loading returns the skill's root on the terminal's machine.
+- Skill loading returns the commit-specific skill root on the terminal's
+  machine and records which commit the invocation holds.
 - Sessions get the Bud directory in their environment.
 - Prerequisite check before first use; a clear tool error when unmet.
 - A first skill with a script, end to end on two machines.
@@ -102,7 +117,11 @@ Write `design/bud-repository-mirror.md` settling:
   attempt on the mirror fails; removal on revoke.
 - Integration: commit, then a script runs from the mirror on two machines;
   one machine offline catches up on reconnect; a script written in one tool
-  call is runnable in the next.
+  call is runnable in the next after a fresh skill load.
+- Regression: thread 1 loads a skill at commit A; thread 2 edits that skill's
+  helper, publishing B; thread 1 runs the helper through the root it was
+  given and gets A's behaviour; thread 1 loads the skill again and gets B.
+  A's tree is collected once nothing holds it.
 - Auth: the download ticket is bound to the machine, Bud and commit.
 
 ## Rollout
