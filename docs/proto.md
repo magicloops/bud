@@ -736,8 +736,12 @@ File resolve result (Bud → Service on control):
 `file_resolve` is metadata-only. The service uses it before creating a
 thread-scoped file session for absolute POSIX user-clicked paths. Bud
 canonicalizes the requested path, rejects symlinks, directories, non-regular
-files, and paths outside the `workspace` policy root, then returns the
-workspace-relative target that the service may persist. Rejected file resolves
+files, and anything inside the daemon's own state directory, then returns the
+root and root-relative target that the service may persist. A file inside the
+daemon's workspace comes back with `root_key: "workspace"` and a
+workspace-relative path; any other file comes back with `root_key: "fs"` and a
+path relative to `/`. Daemons released before this (v0.1.29 and earlier)
+reject paths outside the workspace with `POLICY_DENIED`. Rejected file resolves
 use `accepted: false` and the same typed `error` object shape as file opens.
 The service requires normal `file_read` data-plane availability before sending
 the preflight so a successful open can immediately proceed to `HEAD` / `GET`.
@@ -810,9 +814,11 @@ File open result (Bud → Service on control):
 }
 ```
 
-`resolution_hint` is optional and service-created; browsers do not submit cwd hints. When present with `kind: "host_cwd"`, Bud attempts the relative path against that message-time cwd first, but only if the cwd canonicalizes inside the workspace root. Hinted requests do not fall back to click-time terminal cwd; invalid or out-of-workspace hints fall back directly to the workspace root candidate.
+`resolution_hint` is optional and service-created; browsers do not submit cwd hints. When present with `kind: "host_cwd"`, Bud attempts the relative path against that message-time cwd first, wherever that directory is. Hinted requests do not fall back to click-time terminal cwd; an invalid hint, or one where the file is missing, falls back directly to the workspace root candidate.
 
-For contextless opens, when `terminal_session_id` is present, the daemon may query that tmux pane's current directory once and try the `pane_current_path + relative_path` candidate before falling back to the daemon workspace root. Both candidates remain constrained by canonical workspace-root policy. `resolved_against` is optional metadata and currently one of `message_cwd`, `terminal_cwd`, or `workspace`; `resolved_relative_path` is the canonical workspace-relative path actually served.
+For contextless opens, when `terminal_session_id` is present, the daemon may query that tmux pane's current directory once and try the `pane_current_path + relative_path` candidate before falling back to the daemon workspace root. Neither candidate is confined to the workspace root. `resolved_against` is optional metadata and currently one of `message_cwd`, `terminal_cwd`, `workspace`, or `absolute_path`; `resolved_relative_path` is the canonical path actually served, workspace-relative when the file is inside the workspace and relative to `/` otherwise.
+
+**File roots.** `root_key` is `workspace` (the daemon's default working directory) or `fs` (the whole filesystem; `relative_path` is relative to `/`, and no cwd candidates are tried). The file viewer can open any regular file the daemon's user can read, with one exception enforced on every request under either root: the daemon's own state (its base directory, terminal state directory, identity file and installation id file), which holds the device secret and other threads' terminal output. Those are rejected with `POLICY_DENIED`, including when reached through a working directory or a symlinked parent directory. Symlinks as the final path component are still rejected. Authorization is unchanged and is the service's: the request resolves through the owned thread and a machine granted to its Bud.
 
 Rejected file opens and resolves use the same frame-family shape with
 `accepted: false` and a typed `error` object. Common file error codes include
@@ -1292,9 +1298,9 @@ Thread file-viewer open:
 - the service derives the machine from the owned thread (where the link's message was produced, else the Bud's default machine) and ignores any client-supplied identity
 - accepts workspace-relative path strings and daemon-preflighted absolute POSIX path strings when the Bud advertises `files.resolve.absolute_posix`
 - `path` may include `:line`, `:line:column`, or `#Lline` / `#Lline-Lend` metadata
-- created sessions use `root_key: "workspace"`, permissions `["stat", "read", "range"]`, the default short TTL, and `max_bytes: 1048576`
+- created sessions use `root_key: "workspace"`, or `"fs"` for an absolute path the daemon resolved outside its workspace, permissions `["stat", "read", "range"]`, the default short TTL, and `max_bytes: 1048576`
 - source metadata is display/audit metadata only; opening a file remains user-initiated and does not grant the agent file-read authority
-- absolute POSIX opens call daemon `file_resolve` before session creation; accepted results are stored as normal workspace-relative file sessions with `display_metadata.requested_path_kind = "absolute_posix"` and `display_metadata.resolved_against = "absolute_path"`
+- absolute POSIX opens call daemon `file_resolve` before session creation; accepted results are stored as file sessions under the root the daemon returned (`workspace` or `fs`) with `display_metadata.requested_path_kind = "absolute_posix"` and `display_metadata.resolved_against = "absolute_path"`
 - when `source.message_id` belongs to the same authorized thread and that message has server-stamped `metadata.path_context`, the service copies that context into the file session and sends a daemon `resolution_hint`
 - context-bearing reads prefer message-time cwd, then workspace root; they do not fall back to click-time terminal cwd
 - contextless or pre-rollout reads include the active thread terminal session id when one exists, allowing the daemon to resolve relative links against the tmux pane cwd first and workspace root second

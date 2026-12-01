@@ -34,7 +34,12 @@ export const DEFAULT_FILE_SESSION_MAX_BYTES = Math.min(
 );
 export const VIEWER_FILE_SESSION_MAX_BYTES = 1024 * 1024;
 export const DEFAULT_FILE_ROOT_KEY = "workspace";
-export const FILE_SESSION_ROOT_KEYS = ["workspace"] as const;
+/**
+ * `workspace` is the daemon's default working directory. `fs` is the whole
+ * filesystem, with paths relative to `/`, for files outside the workspace.
+ * The daemon refuses its own state directory under either.
+ */
+export const FILE_SESSION_ROOT_KEYS = ["workspace", "fs"] as const;
 export const FILE_SESSION_PERMISSIONS = ["stat", "read", "range"] as const;
 
 const fileRootKeySet = new Set<string>(FILE_SESSION_ROOT_KEYS);
@@ -115,12 +120,16 @@ export type ParsedViewerFilePath =
       column?: number;
     };
 
+export function isFileRootKey(rootKey: unknown): rootKey is (typeof FILE_SESSION_ROOT_KEYS)[number] {
+  return typeof rootKey === "string" && fileRootKeySet.has(rootKey);
+}
+
 export function normalizeFileRootKey(rootKey: string): string {
   const normalized = rootKey.trim();
   if (!fileRootKeySet.has(normalized)) {
     throw new FileSessionValidationError(
       "unsupported_file_root",
-      "Only the workspace file root is allowed in this phase",
+      "Unsupported file root",
     );
   }
   return normalized;

@@ -340,7 +340,12 @@ test("thread file-open route creates a viewer-scoped file session", async (t) =>
   assert.equal(payload.viewer.column, 7);
 });
 
-test("thread file-open route resolves absolute POSIX paths through the daemon", async (t) => {
+// A file inside the daemon's workspace comes back under the `workspace` root;
+// one outside it comes back under `fs`, with a path relative to `/`.
+for (const resolved of [
+  { rootKey: "workspace", relativePath: "docs/proto.md" },
+  { rootKey: "fs", relativePath: "Users/adam/bud/docs/proto.md" },
+]) test(`thread file-open route resolves absolute POSIX paths through the daemon (${resolved.rootKey} root)`, async (t) => {
   t.after(() => {
     dataPlaneSessions.clear();
     mock.restoreAll();
@@ -366,10 +371,10 @@ test("thread file-open route resolves absolute POSIX paths through the daemon", 
         ext: {},
         operation_id: frame.operation_id,
         accepted: true,
-        root_key: "workspace",
+        root_key: resolved.rootKey,
         requested_path_kind: "absolute_posix",
         resolved_against: "absolute_path",
-        resolved_relative_path: "docs/proto.md",
+        resolved_relative_path: resolved.relativePath,
         content_identity: { size: 4096, modified_ms: 1777132800000 },
         size: 4096,
       });
@@ -439,7 +444,8 @@ test("thread file-open route resolves absolute POSIX paths through the daemon", 
   const capturedSession = insertedSession as Record<string, unknown> | null;
   assert.ok(capturedSession);
   assert.equal(capturedSession.machineId, "machine-1");
-  assert.equal(capturedSession.relativePath, "docs/proto.md");
+  assert.equal(capturedSession.rootKey, resolved.rootKey);
+  assert.equal(capturedSession.relativePath, resolved.relativePath);
   assert.deepEqual(capturedSession.contentIdentity, { size: 4096, modified_ms: 1777132800000 });
   assert.equal((capturedSession.displayMetadata as Record<string, unknown>).requested_path_kind, "absolute_posix");
   assert.equal((capturedSession.displayMetadata as Record<string, unknown>).resolved_against, "absolute_path");
@@ -453,7 +459,7 @@ test("thread file-open route resolves absolute POSIX paths through the daemon", 
     viewer: { display_name: string; suggested_kind: string; line: number };
   };
   assert.equal(payload.file_session.path.raw_path, "/Users/adam/bud/docs/proto.md:12");
-  assert.equal(payload.file_session.path.relative_path, "docs/proto.md");
+  assert.equal(payload.file_session.path.relative_path, resolved.relativePath);
   assert.deepEqual(payload.file_session.content_identity, { size: 4096, modified_ms: 1777132800000 });
   assert.equal(payload.file_session.display_metadata.resolved_against, "absolute_path");
   assert.equal(payload.viewer.display_name, "proto.md");
@@ -508,6 +514,56 @@ test("thread file-open route maps daemon absolute path denial to 403", async (t)
 
   assert.equal(response.statusCode, 403);
   assert.equal((response.payload as { code: string }).code, "POLICY_DENIED");
+});
+
+test("thread file-open route rejects a resolve result under an unknown root", async (t) => {
+  t.after(() => {
+    dataPlaneSessions.clear();
+    mock.restoreAll();
+  });
+  mock.method(auth.api, "getSession", async () => SESSION as never);
+  mock.method(db.query.threadTable, "findFirst", async () => THREAD as never);
+  mock.method(db.query.machineTable, "findFirst", async () => MACHINE_WITH_FILE_RESOLVE as never);
+  // No message recorded where the link was produced: the Bud's default machine is used.
+  mockFileOpenReads({ machines: [{ machineId: "machine-1", isDefault: true }] });
+  mock.method(db, "transaction", async () => {
+    throw new Error("transaction should not run for an invalid resolve result");
+  });
+  registerActiveDataPlaneSessionTracker(makeDataPlaneTracker(["file_read"]));
+  mock.method(daemonTransportRouter, "sendFrameToMachine", (_machineId: string, frame: Record<string, unknown>) => {
+    queueMicrotask(() => {
+      handleFileResolveResult({
+        proto: "0.1",
+        type: "file_resolve_result",
+        id: "msg_file_resolve_result",
+        ts: Date.now(),
+        ext: {},
+        operation_id: frame.operation_id,
+        accepted: true,
+        root_key: "home",
+        requested_path_kind: "absolute_posix",
+        resolved_against: "absolute_path",
+        resolved_relative_path: "secrets.txt",
+        content_identity: { size: 1, modified_ms: 1 },
+        size: 1,
+      });
+    });
+    return true;
+  });
+
+  const server = createServer();
+  await registerThreadFileRoutes(server);
+
+  const handler = server.handlers.get("POST /api/threads/:threadId/files/open");
+  assert.ok(handler);
+
+  const response = await invokeRoute(handler, {
+    params: { threadId: THREAD.threadId },
+    body: { path: "/Users/adam/secrets.txt" },
+  });
+
+  assert.equal(response.statusCode, 502);
+  assert.equal((response.payload as { error: string }).error, "invalid_file_resolve_result");
 });
 
 test("thread file-open route rejects unsupported path forms", async (t) => {

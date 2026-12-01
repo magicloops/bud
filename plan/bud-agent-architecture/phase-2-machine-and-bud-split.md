@@ -464,7 +464,7 @@ Deviations from the task list:
   today. The machines note uses that same slot and is omitted for a Bud with
   one online machine. Open terminals are not listed in it; `terminal_list`
   and the compaction block already carry them.
-- **File viewer widening (2c task 2) is not done.** See "Open items" below.
+- **File viewer widening (2c task 2)** was built last. See "Open items" below.
 
 Verified with the real daemon (`service/src/scripts/smoke-*.ts`, which now
 take `SMOKE_BUD_BINARY` to run another daemon build):
@@ -480,14 +480,27 @@ take `SMOKE_BUD_BINARY` to run another daemon build):
 
 ## Open items
 
-- **File viewer widening (2c task 2, design decision D14) is not built.** The
-  change removes the daemon's check that a file is under its single workspace
-  root, so the viewer can open any file its owner could (a second `fs` root,
-  with the daemon's own state directory, which holds the device secret, kept
-  out). The edit was stopped by the session's safety check on loosening an
-  access restriction, and was not retried another way. It needs Adam's
-  explicit go-ahead. Nothing else depends on it: file history routing shipped
-  in 2a and works with the workspace root.
+- **File viewer widening (2c task 2, design decision D14) is built**, after
+  Adam's explicit go-ahead (the session's safety check had stopped the first
+  attempt).
+  - Daemon: the workspace-root check is gone. A second root, `fs`, addresses
+    files outside the workspace with a path relative to `/`. `file_resolve`
+    returns the root a file belongs to. Working directories outside the
+    workspace are now used for relative links.
+  - One restriction replaces the old one and applies under both roots: the
+    daemon's base directory, terminal state directory, identity file and
+    installation id file are refused. This is tighter than before for the
+    common setup where the default cwd is the home directory, which used to
+    make `~/.bud/identity.json` readable through the viewer.
+  - Found by the real-daemon smoke, not the unit tests: the identity file does
+    not exist at startup, so canonicalizing the denied list once at startup
+    missed it (`/tmp` against `/private/tmp`). Denied roots are canonicalized
+    at check time.
+  - Service: `file_session.root_key` accepts `fs`; the thread file-open route
+    stores the root the daemon returned. Web: an `fs` file shows its absolute
+    path.
+  - Needs the new daemon. A v0.1.29 daemon still refuses paths outside the
+    workspace with `POLICY_DENIED`, which the service reports as before.
 - **Machine re-claim by another user (2b task 4)** needed no code: the claim
   flow refuses an installation another user owns, and the grant foreign key
   refuses an owner change while grants exist.

@@ -313,10 +313,10 @@ Daemon-side localhost HTTP and WebSocket proxy adapter.
 
 Daemon-side Phase 4.4 workspace file adapter.
 
-- validates `file_open` and `file_resolve` requests against local workspace/root/path policy
+- validates `file_open` and `file_resolve` requests against local root/path policy: roots `workspace` and `fs`, any regular file the daemon's user can read, never the daemon's own state directories
 - uses the thread terminal pane cwd as the first relative-path candidate when service provides terminal context
-- uses a server-provided message-time cwd resolution hint before terminal cwd, and skips terminal cwd entirely for hinted requests whose cwd is invalid or outside the workspace
-- rejects symlinks, non-regular files, root escapes, and over-limit reads
+- uses a server-provided message-time cwd resolution hint before terminal cwd, wherever that cwd is, and skips terminal cwd entirely for hinted requests
+- rejects symlinks, non-regular files, files inside the daemon's state directories, and over-limit reads
 - supports stat, full read, and single byte-range read modes
 - computes and checks file content identity
 - returns `file_open_result` and `file_resolve_result` accept/reject metadata on control, including accepted-open/resolve resolution metadata

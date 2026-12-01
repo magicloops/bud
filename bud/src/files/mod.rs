@@ -20,6 +20,9 @@ use crate::util::{new_message_id, now_millis};
 
 const FILE_READ_STREAM_TYPE: &str = "file_read";
 const WORKSPACE_ROOT_KEY: &str = "workspace";
+/// The whole filesystem, for files outside the workspace root. Paths under this
+/// root are relative to `/`.
+const FS_ROOT_KEY: &str = "fs";
 const DEFAULT_INITIAL_CREDIT_BYTES: u64 = 1024 * 1024;
 const DEFAULT_MAX_CHUNK_BYTES: usize = 16 * 1024;
 const DEFAULT_MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -32,6 +35,9 @@ const RESOLVED_AGAINST_ABSOLUTE_PATH: &str = "absolute_path";
 #[derive(Clone)]
 pub struct FileManager {
     workspace_root: Arc<PathBuf>,
+    /// Directories no file request may read from, whatever the root: the
+    /// daemon's own state (device secret, other threads' terminal output).
+    denied_roots: Arc<Vec<PathBuf>>,
     streams: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<FileStreamEvent>>>>,
 }
 
@@ -66,6 +72,7 @@ struct FileResolveResponse {
 
 struct ResolvedFile {
     path: PathBuf,
+    root_key: &'static str,
     resolved_against: &'static str,
     resolved_relative_path: String,
 }
@@ -83,10 +90,11 @@ struct FileOpenRejection {
 }
 
 impl FileManager {
-    pub fn new(workspace_root: PathBuf) -> Self {
+    pub fn new(workspace_root: PathBuf, denied_roots: Vec<PathBuf>) -> Self {
         let workspace_root = std::fs::canonicalize(&workspace_root).unwrap_or(workspace_root);
         Self {
             workspace_root: Arc::new(workspace_root),
+            denied_roots: Arc::new(denied_roots),
             streams: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -337,6 +345,15 @@ impl FileManager {
             .as_ref()
             .is_some_and(|hint| hint.kind == "host_cwd");
 
+        if frame.root_key == FS_ROOT_KEY {
+            return self
+                .resolve_candidate(FileCandidate {
+                    path: Path::new("/").join(&relative),
+                    resolved_against: RESOLVED_AGAINST_ABSOLUTE_PATH,
+                })
+                .await;
+        }
+
         let mut candidates = Vec::with_capacity(2);
         if has_message_cwd_hint {
             if let Some(candidate) = self.message_cwd_candidate(frame, &relative).await {
@@ -374,14 +391,6 @@ impl FileManager {
     ) -> std::result::Result<FileResolveResponse, FileOpenRejection> {
         let candidate_path = validate_absolute_posix_path(&frame.requested_path)
             .map_err(|err| FileOpenRejection::new("UNSAFE_PATH", err.to_string(), false))?;
-        if !candidate_path.starts_with(self.workspace_root.as_path()) {
-            return Err(FileOpenRejection::new(
-                "POLICY_DENIED",
-                "path is outside the Bud file-viewer scope",
-                false,
-            ));
-        }
-
         let resolved = self
             .resolve_candidate(FileCandidate {
                 path: candidate_path,
@@ -392,7 +401,7 @@ impl FileManager {
             .await
             .map_err(|err| FileOpenRejection::new("LOCAL_READ_FAILED", err.to_string(), true))?;
         Ok(FileResolveResponse {
-            root_key: WORKSPACE_ROOT_KEY,
+            root_key: resolved.root_key,
             requested_path_kind: "absolute_posix",
             content_identity: content_identity(&metadata),
             resolved_against: resolved.resolved_against,
@@ -427,9 +436,6 @@ impl FileManager {
             return None;
         }
         let canonical_cwd = tokio::fs::canonicalize(cwd_path).await.ok()?;
-        if !canonical_cwd.starts_with(self.workspace_root.as_path()) {
-            return None;
-        }
         Some(FileCandidate {
             path: canonical_cwd.join(relative),
             resolved_against,
@@ -468,30 +474,42 @@ impl FileManager {
         let canonical = tokio::fs::canonicalize(&candidate.path)
             .await
             .map_err(|err| FileOpenRejection::new("LOCAL_READ_FAILED", err.to_string(), true))?;
-        if !canonical.starts_with(self.workspace_root.as_path()) {
+        if self.is_denied(&canonical) {
             return Err(FileOpenRejection::new(
-                "UNSAFE_PATH",
-                "file path escapes the workspace root",
+                "POLICY_DENIED",
+                "file is inside the daemon's own state directory",
                 false,
             ));
         }
-        let resolved_relative_path = self.workspace_relative_path(&canonical)?;
+        let (root_key, resolved_relative_path) = self.root_relative_path(&canonical)?;
         Ok(ResolvedFile {
             path: canonical,
+            root_key,
             resolved_against: candidate.resolved_against,
             resolved_relative_path,
         })
     }
 
-    fn workspace_relative_path(
+    /// Whether a canonical path is inside a denied directory. Each denied root
+    /// is canonicalized now, not at startup: the identity file does not exist
+    /// before enrollment, and a canonical file path never matches the
+    /// uncanonical spelling of its directory (`/tmp` against `/private/tmp`).
+    fn is_denied(&self, canonical: &Path) -> bool {
+        self.denied_roots.iter().any(|root| {
+            canonical.starts_with(root) || canonical.starts_with(canonicalize_existing_prefix(root))
+        })
+    }
+
+    /// The root a file belongs to and its path under that root: the workspace
+    /// when the file is inside it, otherwise the filesystem root.
+    fn root_relative_path(
         &self,
         path: &Path,
-    ) -> std::result::Result<String, FileOpenRejection> {
-        let relative = path
-            .strip_prefix(self.workspace_root.as_path())
-            .map_err(|_| {
-                FileOpenRejection::new("UNSAFE_PATH", "file path escapes the workspace root", false)
-            })?;
+    ) -> std::result::Result<(&'static str, String), FileOpenRejection> {
+        let (root_key, relative) = match path.strip_prefix(self.workspace_root.as_path()) {
+            Ok(relative) => (WORKSPACE_ROOT_KEY, relative),
+            Err(_) => (FS_ROOT_KEY, path),
+        };
         let normalized = path_to_posix_string(relative);
         if normalized.is_empty() {
             return Err(FileOpenRejection::new(
@@ -500,7 +518,7 @@ impl FileManager {
                 false,
             ));
         }
-        Ok(normalized)
+        Ok((root_key, normalized))
     }
 
     async fn register_stream(
@@ -520,7 +538,7 @@ pub fn validate_file_open_frame(frame: &FileOpenFrame) -> Result<()> {
     if frame.stream_type != FILE_READ_STREAM_TYPE {
         bail!("unsupported file stream type: {}", frame.stream_type);
     }
-    if frame.root_key != WORKSPACE_ROOT_KEY {
+    if frame.root_key != WORKSPACE_ROOT_KEY && frame.root_key != FS_ROOT_KEY {
         bail!("unsupported file root: {}", frame.root_key);
     }
     validate_relative_path(&frame.relative_path)?;
@@ -560,6 +578,28 @@ pub fn validate_file_resolve_frame(frame: &FileResolveFrame) -> Result<()> {
     }
     validate_absolute_posix_path(&frame.requested_path)?;
     Ok(())
+}
+
+/// Canonicalizes the longest part of `path` that exists and appends the rest,
+/// so a path that does not exist yet still gets its real parent directory.
+fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut current = path;
+    loop {
+        if let Ok(canonical) = std::fs::canonicalize(current) {
+            return rest
+                .iter()
+                .rev()
+                .fold(canonical, |acc, part| acc.join(part));
+        }
+        match (current.parent(), current.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                current = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
 }
 
 fn validate_relative_path(input: &str) -> Result<PathBuf> {
@@ -1063,6 +1103,10 @@ mod tests {
         unsupported_root.root_key = "home".into();
         assert!(validate_file_open_frame(&unsupported_root).is_err());
 
+        let mut fs_root = frame();
+        fs_root.root_key = FS_ROOT_KEY.into();
+        assert!(validate_file_open_frame(&fs_root).is_ok());
+
         let mut bad_range = frame();
         bad_range.mode = "range".into();
         assert!(validate_file_open_frame(&bad_range).is_err());
@@ -1099,7 +1143,7 @@ mod tests {
         fs::create_dir_all(target.parent().unwrap()).unwrap();
         fs::write(&target, b"hello").unwrap();
 
-        let manager = FileManager::new(workspace.clone());
+        let manager = FileManager::new(workspace.clone(), Vec::new());
         let response = manager
             .resolve_absolute_file(&resolve_frame(target.to_string_lossy().into_owned()))
             .await
@@ -1121,17 +1165,129 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_absolute_posix_file_outside_workspace() {
+    async fn resolves_absolute_posix_file_outside_workspace_under_fs_root() {
         let workspace = temp_workspace("absolute-outside-root");
         let outside = temp_workspace("absolute-outside-target");
-        let target = outside.join("secret.txt");
-        fs::write(&target, b"secret").unwrap();
+        let target = outside.join("notes.txt");
+        fs::write(&target, b"notes").unwrap();
 
-        let manager = FileManager::new(workspace.clone());
-        let result = manager
+        let manager = FileManager::new(workspace.clone(), Vec::new());
+        let response = manager
             .resolve_absolute_file(&resolve_frame(target.to_string_lossy().into_owned()))
-            .await;
+            .await
+            .expect("resolve response");
 
+        assert_eq!(response.root_key, FS_ROOT_KEY);
+        let expected = target.to_string_lossy().trim_start_matches('/').to_string();
+        assert_eq!(response.resolved_relative_path, expected);
+
+        // The service opens what resolve returned: same root, same path.
+        let mut open = frame();
+        open.root_key = response.root_key.into();
+        open.relative_path = response.resolved_relative_path;
+        let read = manager
+            .read_file_response(&open, None)
+            .await
+            .expect("read response");
+        assert_eq!(read.body.as_slice(), b"notes");
+        assert_eq!(read.resolved_against, RESOLVED_AGAINST_ABSOLUTE_PATH);
+        let _ = fs::remove_dir_all(workspace);
+        let _ = fs::remove_dir_all(outside);
+    }
+
+    #[tokio::test]
+    async fn denies_daemon_state_under_every_root() {
+        // The state directory sits inside the workspace, as `~/.bud` does when
+        // the daemon's default cwd is the home directory.
+        let workspace = temp_workspace("denied-state");
+        let state = workspace.join(".bud");
+        let secret = state.join("identity.json");
+        let ring = state.join("term/s_1/output.ring");
+        fs::create_dir_all(ring.parent().unwrap()).unwrap();
+        fs::write(&secret, b"secret").unwrap();
+        fs::write(&ring, b"output").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&state, workspace.join("alias")).unwrap();
+
+        let manager = FileManager::new(workspace.clone(), vec![state.clone()]);
+        let denied = |result: std::result::Result<_, FileOpenRejection>| {
+            matches!(
+                result,
+                Err(FileOpenRejection {
+                    code: "POLICY_DENIED",
+                    ..
+                })
+            )
+        };
+
+        for target in [&secret, &ring] {
+            let resolved = manager
+                .resolve_absolute_file(&resolve_frame(target.to_string_lossy().into_owned()))
+                .await;
+            assert!(denied(resolved.map(|_| ())));
+
+            let mut by_fs = frame();
+            by_fs.root_key = FS_ROOT_KEY.into();
+            by_fs.relative_path = target.to_string_lossy().trim_start_matches('/').to_string();
+            assert!(denied(
+                manager.read_file_response(&by_fs, None).await.map(|_| ())
+            ));
+        }
+
+        let mut by_workspace = frame();
+        by_workspace.relative_path = ".bud/identity.json".into();
+        assert!(denied(
+            manager
+                .read_file_response(&by_workspace, None)
+                .await
+                .map(|_| ())
+        ));
+
+        // A working directory inside the state directory gives no way in.
+        let mut by_cwd = frame();
+        by_cwd.relative_path = "identity.json".into();
+        let cwd = state.to_string_lossy().into_owned();
+        assert!(denied(
+            manager
+                .read_file_response(&by_cwd, Some(&cwd))
+                .await
+                .map(|_| ())
+        ));
+
+        // Nor does a symlinked directory that leads into it.
+        #[cfg(unix)]
+        {
+            let mut by_alias = frame();
+            by_alias.relative_path = "alias/identity.json".into();
+            assert!(denied(
+                manager
+                    .read_file_response(&by_alias, None)
+                    .await
+                    .map(|_| ())
+            ));
+        }
+        let _ = fs::remove_dir_all(workspace);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn denies_state_named_by_an_uncanonical_path_and_created_later() {
+        // The daemon is told `/tmp/...` while files canonicalize to
+        // `/private/tmp/...`, and the identity file is written after startup.
+        let real = temp_workspace("denied-late-real");
+        let workspace = temp_workspace("denied-late-workspace");
+        let alias = workspace.join("alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let identity_by_alias = alias.join("identity.json");
+
+        let manager = FileManager::new(workspace.clone(), vec![identity_by_alias]);
+        fs::write(real.join("identity.json"), b"secret").unwrap();
+        fs::write(real.join("notes.txt"), b"notes").unwrap();
+
+        let identity = real.join("identity.json");
+        let result = manager
+            .resolve_absolute_file(&resolve_frame(identity.to_string_lossy().into_owned()))
+            .await;
         assert!(matches!(
             result,
             Err(FileOpenRejection {
@@ -1139,8 +1295,14 @@ mod tests {
                 ..
             })
         ));
+        // Only the identity file is denied, not its neighbours.
+        let notes = real.join("notes.txt");
+        assert!(manager
+            .resolve_absolute_file(&resolve_frame(notes.to_string_lossy().into_owned()))
+            .await
+            .is_ok());
         let _ = fs::remove_dir_all(workspace);
-        let _ = fs::remove_dir_all(outside);
+        let _ = fs::remove_dir_all(real);
     }
 
     #[tokio::test]
@@ -1154,7 +1316,7 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(&real_file, &symlink).unwrap();
 
-        let manager = FileManager::new(workspace.clone());
+        let manager = FileManager::new(workspace.clone(), Vec::new());
         let directory_result = manager
             .resolve_absolute_file(&resolve_frame(directory.to_string_lossy().into_owned()))
             .await;
@@ -1192,7 +1354,7 @@ mod tests {
         fs::write(&workspace_file, b"workspace").unwrap();
         fs::write(&cwd_file, b"cwd").unwrap();
 
-        let manager = FileManager::new(workspace.clone());
+        let manager = FileManager::new(workspace.clone(), Vec::new());
         let terminal_cwd = workspace.join("service").to_string_lossy().into_owned();
         let response = manager
             .read_file_response(&frame(), Some(&terminal_cwd))
@@ -1218,7 +1380,7 @@ mod tests {
         fs::write(&message_cwd_file, b"message").unwrap();
         fs::write(&terminal_cwd_file, b"terminal").unwrap();
 
-        let manager = FileManager::new(workspace.clone());
+        let manager = FileManager::new(workspace.clone(), Vec::new());
         let mut hinted_frame = frame();
         hinted_frame.resolution_hint = Some(FileOpenResolutionHint {
             kind: "host_cwd".into(),
@@ -1238,7 +1400,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn message_cwd_hint_skips_terminal_cwd_when_hint_is_outside_workspace() {
+    async fn message_cwd_hint_outside_workspace_is_used() {
         let workspace = temp_workspace("message-cwd-outside");
         let outside = temp_workspace("message-cwd-outside-root");
         let workspace_file = workspace.join("src/lib.rs");
@@ -1251,7 +1413,7 @@ mod tests {
         fs::write(&terminal_cwd_file, b"terminal").unwrap();
         fs::write(&outside_file, b"outside").unwrap();
 
-        let manager = FileManager::new(workspace.clone());
+        let manager = FileManager::new(workspace.clone(), Vec::new());
         let mut hinted_frame = frame();
         hinted_frame.resolution_hint = Some(FileOpenResolutionHint {
             kind: "host_cwd".into(),
@@ -1264,9 +1426,12 @@ mod tests {
             .await
             .expect("read response");
 
-        assert_eq!(response.resolved_against, RESOLVED_AGAINST_WORKSPACE);
-        assert_eq!(response.resolved_relative_path, "src/lib.rs");
-        assert_eq!(response.body.as_slice(), b"workspace");
+        assert_eq!(response.resolved_against, RESOLVED_AGAINST_MESSAGE_CWD);
+        assert_eq!(
+            response.resolved_relative_path,
+            outside_file.to_string_lossy().trim_start_matches('/')
+        );
+        assert_eq!(response.body.as_slice(), b"outside");
         let _ = fs::remove_dir_all(workspace);
         let _ = fs::remove_dir_all(outside);
     }
@@ -1278,7 +1443,7 @@ mod tests {
         fs::create_dir_all(workspace_file.parent().unwrap()).unwrap();
         fs::write(&workspace_file, b"workspace").unwrap();
 
-        let manager = FileManager::new(workspace.clone());
+        let manager = FileManager::new(workspace.clone(), Vec::new());
         let response = manager
             .read_file_response(&frame(), None)
             .await
@@ -1298,7 +1463,7 @@ mod tests {
         fs::create_dir_all(workspace_file.parent().unwrap()).unwrap();
         fs::write(&workspace_file, b"workspace").unwrap();
 
-        let manager = FileManager::new(workspace.clone());
+        let manager = FileManager::new(workspace.clone(), Vec::new());
         let terminal_cwd = workspace.join("service").to_string_lossy().into_owned();
         let response = manager
             .read_file_response(&frame(), Some(&terminal_cwd))
@@ -1312,7 +1477,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ignores_terminal_cwd_outside_workspace_root() {
+    async fn uses_terminal_cwd_outside_workspace_root() {
         let workspace = temp_workspace("cwd-outside-workspace");
         let outside = temp_workspace("cwd-outside");
         let workspace_file = workspace.join("src/lib.rs");
@@ -1322,16 +1487,19 @@ mod tests {
         fs::write(&workspace_file, b"workspace").unwrap();
         fs::write(&outside_file, b"outside").unwrap();
 
-        let manager = FileManager::new(workspace.clone());
+        let manager = FileManager::new(workspace.clone(), Vec::new());
         let terminal_cwd = outside.to_string_lossy().into_owned();
         let response = manager
             .read_file_response(&frame(), Some(&terminal_cwd))
             .await
             .expect("read response");
 
-        assert_eq!(response.resolved_against, RESOLVED_AGAINST_WORKSPACE);
-        assert_eq!(response.resolved_relative_path, "src/lib.rs");
-        assert_eq!(response.body.as_slice(), b"workspace");
+        assert_eq!(response.resolved_against, RESOLVED_AGAINST_TERMINAL_CWD);
+        assert_eq!(
+            response.resolved_relative_path,
+            outside_file.to_string_lossy().trim_start_matches('/')
+        );
+        assert_eq!(response.body.as_slice(), b"outside");
         let _ = fs::remove_dir_all(workspace);
         let _ = fs::remove_dir_all(outside);
     }
@@ -1380,7 +1548,7 @@ mod tests {
     #[tokio::test]
     async fn abort_transport_disconnect_resets_waiting_file_streams() {
         let workspace = temp_workspace("abort-file-stream");
-        let manager = FileManager::new(workspace.clone());
+        let manager = FileManager::new(workspace.clone(), Vec::new());
         let (event_tx, mut event_rx) = mpsc::unbounded_channel();
         manager
             .register_stream("st_abort_file".into(), event_tx)

@@ -14,6 +14,7 @@ import {
 import {
   DEFAULT_FILE_SESSION_TTL_SECONDS,
   DEFAULT_FILE_ROOT_KEY,
+  isFileRootKey,
   FILE_SESSION_PERMISSIONS,
   FileSessionValidationError,
   VIEWER_FILE_SESSION_MAX_BYTES,
@@ -164,7 +165,8 @@ export async function registerThreadFileRoutes(server: FastifyInstance): Promise
       viewer,
       machineId,
       body: {
-        root_key: DEFAULT_FILE_ROOT_KEY,
+        // An absolute path outside the workspace comes back under the `fs` root.
+        root_key: absoluteResolve?.result.root_key ?? DEFAULT_FILE_ROOT_KEY,
         relative_path: relativePath,
         permissions: [...FILE_SESSION_PERMISSIONS],
         max_bytes: VIEWER_FILE_SESSION_MAX_BYTES,
@@ -311,7 +313,7 @@ async function resolveAbsoluteViewerFilePath(args: {
   }
 
   if (
-    frame.root_key !== DEFAULT_FILE_ROOT_KEY ||
+    !isFileRootKey(frame.root_key) ||
     frame.requested_path_kind !== "absolute_posix" ||
     frame.resolved_against !== "absolute_path" ||
     !frame.resolved_relative_path ||

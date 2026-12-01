@@ -331,6 +331,7 @@ Local end-to-end smoke test for swappable-transport Phase 3 file streaming over 
 - Create a workspace-relative file and an auth-owned file session for that path
 - Drive the production file edge stream through a small Fastify harness at `/api/files/:fileSessionId`
 - Assert HEAD/stat, full GET/read, and single-range GET all stream through the daemon over the WebSocket data-plane carrier
+- Read a file outside the workspace through the `fs` root, and assert the daemon's identity file is refused with 403 through the same root (the daemon gets its own `BUD_BASE_DIR`, apart from the workspace)
 - Mutate the underlying file and assert the stale range request fails closed with `content_changed`
 - Assert the WebSocket data tracker, durable `bud_operation`/`bud_stream` rows, file session content identity/cleanup, and file audit event all reflect the completed streams
 - Assert no `h2_grpc` or `h2_data` transport session is active for the smoke Bud

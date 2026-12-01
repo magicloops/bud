@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   normalizeFileRelativePath,
+  isFileRootKey,
   normalizeFileRootKey,
   normalizeFileSessionPermissions,
   parseViewerFilePath,
@@ -13,16 +14,14 @@ import {
   type DataPlaneSessionTracker,
 } from "../transport/data-plane-router.js";
 
-test("file root validation only permits workspace root in Phase 4.3", () => {
-  assert.equal(normalizeFileRootKey("workspace"), "workspace");
-  assert.throws(
-    () => normalizeFileRootKey("home"),
-    /Only the workspace file root is allowed/,
-  );
-  assert.throws(
-    () => normalizeFileRootKey("/"),
-    /Only the workspace file root is allowed/,
-  );
+test("file root validation permits the workspace and fs roots only", () => {
+  assert.equal(normalizeFileRootKey(" workspace "), "workspace");
+  assert.equal(normalizeFileRootKey("fs"), "fs");
+  assert.throws(() => normalizeFileRootKey("home"), /Unsupported file root/);
+  assert.throws(() => normalizeFileRootKey("/"), /Unsupported file root/);
+  assert.equal(isFileRootKey("fs"), true);
+  assert.equal(isFileRootKey("home"), false);
+  assert.equal(isFileRootKey(undefined), false);
 });
 
 test("file path validation normalizes safe root-relative POSIX paths", () => {

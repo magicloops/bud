@@ -290,6 +290,7 @@ Pure file-viewer state helpers shared by the hook and tests.
 
 **Responsibilities**:
 - derive stable workspace file-viewer keys, including source-message identity when available
+- show the absolute path for a session under the `fs` root (a file outside the daemon's workspace), whose stored path is relative to `/`
 - derive pending keys for absolute POSIX opens before backend normalization
 - build pending/session/reused entries
 - map HTTP response codes to viewer statuses

@@ -12,7 +12,7 @@ This folder owns browser-created file sessions, daemon absolute-path preflight, 
 
 File session helpers and route-facing contracts.
 
-- validates the initial file root as `workspace` only
+- validates the file root as `workspace` or `fs` (`isFileRootKey`, `normalizeFileRootKey`); `fs` is the whole filesystem with paths relative to `/`, and the daemon refuses its own state directory under either root
 - validates paths as POSIX-style root-relative paths with no absolute, drive-prefix, backslash, NUL, or parent-directory traversal segments
 - parses product-viewer path strings from assistant output, including optional `:line`, `:line:column`, and `#Lline` metadata, classifying either relative paths or absolute POSIX paths for daemon preflight
 - normalizes file permissions, defaulting to `stat`, `read`, and `range`

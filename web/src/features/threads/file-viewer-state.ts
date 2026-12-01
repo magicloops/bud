@@ -152,7 +152,7 @@ export function reusedFileViewerEntry(
     ...existing,
     raw_path: candidate.raw_path,
     path_kind: candidate.path_kind,
-    display_path: existing.relative_path ?? displayPath,
+    display_path: existing.relative_path ? existing.display_path : displayPath,
     ...(candidate.path_kind === 'absolute_posix' ? { requested_path: candidate.requested_path } : {}),
     ...(candidate.line ? { line: candidate.line } : { line: undefined }),
     ...(candidate.column ? { column: candidate.column } : { column: undefined }),
@@ -181,7 +181,8 @@ export function sessionFileViewerEntry(
     path_kind: pendingEntry.path_kind,
     raw_path: session.path.raw_path ?? fallbackRawPath,
     relative_path: session.path.relative_path,
-    display_path: session.path.relative_path,
+    // Under the `fs` root the path is relative to `/`: show it as the absolute path it is.
+    display_path: session.root.key === 'fs' ? `/${session.path.relative_path}` : session.path.relative_path,
     file_session_id: session.file_session_id,
     file_url: session.file_url,
     expires_at: session.expires_at,

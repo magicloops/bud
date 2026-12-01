@@ -216,6 +216,14 @@ impl BudApp {
             debug_enabled,
         };
         let device_name = args.device_name();
+        // The file viewer may read anything its owner could, except the
+        // daemon's own state: the device secret and other threads' terminal output.
+        let file_denied_roots = vec![
+            resolved_paths.base_dir.clone(),
+            resolved_paths.terminal_base_dir.clone(),
+            identity_path.clone(),
+            installation_id_path.clone(),
+        ];
         let browser_manager = crate::browser::BrowserManager::configured_for(
             resolved_paths.base_dir,
             args.server.clone(),
@@ -234,7 +242,7 @@ impl BudApp {
             http_client: Client::new(),
             proxy_http_client,
             proxy_manager: ProxyManager::default(),
-            file_manager: FileManager::new(default_cwd),
+            file_manager: FileManager::new(default_cwd, file_denied_roots),
             local_llm_manager,
             browser_manager,
             debug_enabled,
@@ -1604,7 +1612,10 @@ impl BudApp {
         );
 
         if let Some(identity) = &self.identity {
-            frame.insert("machine_id".into(), Value::String(identity.machine_id.clone()));
+            frame.insert(
+                "machine_id".into(),
+                Value::String(identity.machine_id.clone()),
+            );
         } else if let Some(token) = &self.args.token {
             frame.insert("token".into(), Value::String(token.clone()));
         } else {
@@ -1908,7 +1919,10 @@ mod tests {
             })
             .await
             .unwrap();
-            assert_eq!(app.identity.as_ref().unwrap().machine_id, "bud-timeout-test");
+            assert_eq!(
+                app.identity.as_ref().unwrap().machine_id,
+                "bud-timeout-test"
+            );
             assert_eq!(tokio::fs::read(&app.identity_path).await.unwrap(), before);
         }
     }
@@ -2226,7 +2240,10 @@ mod tests {
                 })
                 .await
                 .unwrap();
-                assert_eq!(app.identity.as_ref().unwrap().machine_id, "bud-timeout-test");
+                assert_eq!(
+                    app.identity.as_ref().unwrap().machine_id,
+                    "bud-timeout-test"
+                );
             })
             .await;
     }

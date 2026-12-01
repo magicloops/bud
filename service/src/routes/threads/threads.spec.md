@@ -161,11 +161,11 @@ Thread-scoped file viewer route for `POST /api/threads/:threadId/files/open`.
 - accepts workspace-relative path candidates and absolute POSIX candidates
 - rejects home, parent traversal, Windows, URL, NUL, empty, backslash, and directory path forms at the service boundary
 - requires file-read transport availability and daemon `files.resolve.absolute_posix` capability before absolute POSIX preflight
-- sends daemon `file_resolve` for absolute POSIX inputs and creates sessions only from daemon-approved workspace-relative results
+- sends daemon `file_resolve` for absolute POSIX inputs and creates sessions only from daemon-approved results under a known root (`workspace`, or `fs` for files outside the daemon's workspace)
 - parses optional line/column metadata and carries it into display metadata and viewer hints
 - loads the clicked source message by authorized thread/user and copies trusted `metadata.path_context` into file-session display metadata
 - omits message-time path context for absolute POSIX opens because the absolute candidate resolves through daemon policy rather than cwd context
-- creates a viewer-owned `file_session` with `root_key: "workspace"`, `stat/read/range` permissions, the default short TTL, and a 1 MiB preview byte cap
+- creates a viewer-owned `file_session` under the resolved root (`workspace` unless the daemon returned `fs`), with `stat/read/range` permissions, the default short TTL, and a 1 MiB preview byte cap
 - persists daemon preflight content identity on absolute POSIX sessions
 - stores click source metadata such as assistant `message_id` / `client_id` when supplied by the UI
 

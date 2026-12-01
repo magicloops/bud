@@ -64,6 +64,16 @@ page, and instruction-only skills.
 Scoped, pending a detailed design: the one-way, read-only mirror of a Bud's
 repository on its machines, sync and readiness, and skills with scripts.
 
+### `manual-test-checklist.md`
+
+What has to be checked by hand, by phase, with what has been ticked off and
+when. Updated in the same change as any behaviour only a person can confirm.
+
+### `phase-2a-post-migration-checks.sql`
+
+Read-only checks to run after migrations 0072 to 0074. Every check row should
+report 0.
+
 ## Dependencies
 
 - Phases 0 to 3 are strictly ordered.

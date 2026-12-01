@@ -10,6 +10,7 @@ import {
 import {
   EMPTY_FILE_VIEWER_STATE,
   createPendingFileEntry,
+  sessionFileViewerEntry,
   fileViewerKey,
   statusForFileResponseCode,
   type FileViewerState,
@@ -434,6 +435,22 @@ test('loadFileViewerSessionContent detects binary content and maps response stat
   assert.equal(statusForFileResponseCode(413), 'too_large')
   assert.equal(statusForFileResponseCode(424), 'offline')
   assert.equal(statusForFileResponseCode(503), 'offline')
+})
+
+test('a file outside the workspace shows its absolute path', () => {
+  const candidate: OpenFileCandidate = {
+    path_kind: 'absolute_posix',
+    raw_path: '/etc/hosts',
+    requested_path: '/etc/hosts',
+    display_path: '/etc/hosts',
+    source: { kind: 'markdown_preview' },
+  }
+  const response = createOpenResponse({ rawPath: '/etc/hosts', relativePath: 'etc/hosts' })
+  const pending = createPendingFileEntry(candidate)
+
+  assert.equal(sessionFileViewerEntry(pending, response, '/etc/hosts').display_path, 'etc/hosts')
+  response.file_session.root.key = 'fs'
+  assert.equal(sessionFileViewerEntry(pending, response, '/etc/hosts').display_path, '/etc/hosts')
 })
 
 function createStateHarness() {

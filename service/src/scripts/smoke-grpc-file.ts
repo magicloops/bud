@@ -81,6 +81,8 @@ function spawnBud(options: {
     cwd: repoRoot,
     env: {
       ...process.env,
+      // Its own state directory, apart from the workspace: the file viewer refuses the state directory.
+      BUD_BASE_DIR: path.join(path.dirname(options.identityFile), "base"),
       BUD_DEBUG: "true",
       BUD_DEFAULT_CWD: options.workspaceDir,
       BUD_DEVICE_NAME: options.deviceName,

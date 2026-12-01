@@ -81,6 +81,8 @@ function spawnBud(options: {
     cwd: repoRoot,
     env: {
       ...process.env,
+      // Its own state directory, apart from the workspace: the file viewer refuses the state directory.
+      BUD_BASE_DIR: path.join(path.dirname(options.identityFile), "base"),
       BUD_DEBUG: "true",
       BUD_DEFAULT_CWD: options.workspaceDir,
       BUD_DEVICE_NAME: options.deviceName,
@@ -414,6 +416,39 @@ try {
     `bytes ${rangeStart}-${rangeEnd}/${Buffer.byteLength(fileBody)}`,
     "Range response content-range did not match",
   );
+
+  // Outside the workspace: readable under the `fs` root, except the daemon's own state.
+  const outsidePath = path.join(tmpDir, "outside", "notes.txt");
+  const outsideBody = `outside the workspace ${smokeId}\n`;
+  await mkdir(path.dirname(outsidePath), { recursive: true });
+  await writeFile(outsidePath, outsideBody, "utf-8");
+  const openUnderFsRoot = async (absolutePath: string) => {
+    const created = await createFileSession({
+      body: {
+        display_metadata: { smoke: true, transport: "websocket" },
+        max_bytes: 1024 * 1024,
+        permissions: ["stat", "read", "range"],
+        relative_path: absolutePath.replace(/^\/+/, ""),
+        root_key: "fs",
+        ttl_seconds: 900,
+      },
+      machineId: machineId!,
+      viewer,
+    });
+    return app.inject({ method: "GET", url: `/api/files/${created.session.fileSessionId}` });
+  };
+  const outsideResponse = await openUnderFsRoot(outsidePath);
+  assert(
+    outsideResponse.statusCode === 200,
+    `Expected a file outside the workspace to read with 200, got ${outsideResponse.statusCode}: ${outsideResponse.body}`,
+  );
+  assert.equal(outsideResponse.body, outsideBody, "Outside-workspace file body did not match");
+  const identityResponse = await openUnderFsRoot(identityFile);
+  assert(
+    identityResponse.statusCode === 403,
+    `Expected the daemon identity file to be refused with 403, got ${identityResponse.statusCode}: ${identityResponse.body}`,
+  );
+  assert(!identityResponse.body.includes("secret"), "Refusal leaked identity file content");
 
   const sessionWithIdentity = await waitFor(
     async () => {
