@@ -36,13 +36,27 @@ device.
 ### Slice 1a: schema, runtime and API
 
 1. Schema: drop `terminal_session_thread_active_unique_idx`; add `handle`,
-   `is_default`, `label`; add `thread.terminal_handle_seq`; unique
+   `is_default`, `label`, `open_request_key` (unique per thread where not
+   null); add `thread.terminal_handle_seq`; unique
    `(thread_id, handle)`; partial unique on `(thread_id) WHERE is_default AND
    closed_at IS NULL`. Backfill: every open session becomes `t1`, default.
 2. `SessionStore`: replace `getSessionForThread` with
    `getDefaultSessionForThread`, `getSessionByHandle`, `listSessionsForThread`.
    `ensureSessionRecordForThread` becomes "open a terminal" and no longer
    treats a unique violation as "someone else won".
+   - One `openTerminal` operation, used by `POST /terminals`, by
+     `terminal_open` and by the implicit open on first use. In a single
+     transaction that locks the thread row: count live terminals and enforce
+     the cap, take the next handle from the thread's counter, insert the
+     session, and mark it default if the thread has no live default. No
+     entry point does any of these steps itself.
+   - An explicit open carries a request key (client-supplied for REST; the
+     invocation id plus call id for the tool), stored on the session row and
+     unique per thread. A retry after a lost response returns the same
+     session instead of opening another. The implicit first-use open needs no
+     key: under the lock it returns the existing default if there is one.
+   - The cap (start with 8) lives here. Over the cap is a 409 for REST and a
+     normal tool error for the agent, both naming the limit.
 3. Fix every caller that looked a session up by thread alone (list in B2):
    agent cancel, lease-loss interrupt, wait supersession, cwd stamping, thread
    delete, file open. Cancel and interrupt act on terminals with pending work.
@@ -80,8 +94,9 @@ device.
    thread" with the new model, and say when a second terminal is worth opening
    (a long-running process, a second directory).
 5. Compaction: the "current terminal context" block lists every open terminal.
-6. A cap on open terminals per thread (start with 8), enforced in
-   `terminal_open`.
+6. `terminal_open` calls the shared `openTerminal` operation from slice 1a,
+   which owns the cap, the handle and the default. The tool adds nothing of
+   its own.
 
 ### Slice 1c: web
 
@@ -119,6 +134,11 @@ device.
 
 - Unit: handle allocation never reuses; default terminal rules; tool executor
   resolution and errors.
+- Concurrency: with seven terminals live, a REST open and a tool open race
+  for the last slot: exactly one succeeds, the other gets the cap error, and
+  handles are distinct. With none live, two parallel opens produce exactly
+  one default. A REST open retried with the same request key, and a tool call
+  replayed after a lost result, each return the original session.
 - Integration: two terminals in one thread with independent cwd, byte offsets
   and command lifecycle; cancel interrupts only terminals with pending work;
   closing the default promotes another or leaves none; a file link from a

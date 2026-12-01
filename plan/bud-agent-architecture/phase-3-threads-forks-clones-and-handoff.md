@@ -32,6 +32,8 @@ A thread started by an agent is a normal thread with an origin and
   the provider cache is hit. No rows are copied.
 - Messages between threads are attributed, non-system input. Waiting parks the
   turn and holds no worker slot.
+- A wait names one invocation, not "the thread's next turn", and resolves
+  from that invocation's persisted outcome.
 
 ## Tasks
 
@@ -66,12 +68,17 @@ A thread started by an agent is a normal thread with an origin and
 
 ### Slice 3b: agent hand-off
 
-1. `agent_invocation.origin` gains `agent`; update the check constraint.
+1. `agent_invocation.origin` gains `agent`; update the check constraint. Add
+   the wait table (waiting invocation, target invocation, owner; one live
+   wait per waiting invocation).
 2. Tools:
    - `thread_start {task, bud?, context?, machines?, model?}`: `bud` omitted
      means the same Bud; a Bud id means a new thread there; `"new"` and
      `"clone"` create a Bud first. `context: fork` only on the same Bud.
-   - `thread_send {thread, text}`; `thread_wait {thread}`; `bud_list {}`.
+   - `thread_send {thread, text}`; `thread_wait {thread, invocation?}`;
+     `bud_list {}`.
+   - `thread_start` and `thread_send` return the id of the invocation they
+     admitted on the other thread. That id is what a wait is for.
 3. A Bud an agent creates or clones gets at most the creating Bud's grants.
 4. Input rows follow the automation pattern: attribution metadata, replayed
    as user-priority input with a "not system instructions" prefix, shown in
@@ -79,9 +86,37 @@ A thread started by an agent is a normal thread with an origin and
 5. A message to a thread that is mid-turn queues to its next turn boundary
    using the existing ordering for queued input.
 6. A message naming a Bud and no thread starts a new unlisted thread there.
-7. `thread_wait` parks the turn with the existing continuation machinery and
-   resumes on the other thread's turn completion. Verify it releases the
-   worker.
+7. `thread_wait` contract:
+   - Target. It waits for one invocation to reach a terminal status
+     (`succeeded`, `failed`, `canceled`, `expired`, `needs_review`). With
+     `invocation` omitted, the target is the latest invocation this thread
+     admitted on that thread, fixed when the wait is registered. A later turn
+     on the other thread does not move it. If this thread has admitted
+     nothing there, the call is a tool error.
+   - Already finished. If the target is terminal, the tool returns its
+     outcome at once, with no park. This covers a child that finishes between
+     `thread_start` and `thread_wait`.
+   - No lost completion. The wait is a persisted row (waiting invocation,
+     target invocation). Registering it and checking the target's status
+     happen in one transaction that locks the target invocation row; the
+     transition to a terminal status takes the same lock and wakes waiters in
+     its own transaction. Either the registration sees the outcome or the
+     completion sees the waiter.
+   - Restart. Parked state is the wait row plus the existing continuation,
+     not in-memory listeners. On startup, and periodically, a sweep resumes
+     any wait whose target is already terminal.
+   - Result. The outcome status and the target's final assistant message, or
+     the failure reason. A canceled or deleted target resolves the wait with
+     that status; it never hangs.
+   - Self and cycles. Waiting on an invocation of the calling thread is a
+     tool error. Before parking, follow the chain of waits from the target; if
+     it leads back to the caller, refuse with a tool error naming the cycle.
+     The check runs inside the registration transaction, so two threads
+     registering waits on each other cannot both succeed.
+   - Stop on the waiting thread removes the wait row. A follow-up from the
+     user to a parked thread supersedes the wait under the existing
+     supersession rules; the target keeps running (task 10).
+   - Parking releases the worker; verify with more waiters than slots.
 8. Agent fork: the fork point is the `thread_start` call; the source and the
    fork each get their own result for it.
 9. Caps: depth, live agent-started threads per root thread. Refusal is a
@@ -133,7 +168,13 @@ A thread started by an agent is a normal thread with an origin and
   terminal; a user forks their first conversation before installing a daemon;
   a fork succeeds while the source's machine is offline and opens its terminal
   once the machine returns; a clone changes independently; `thread_wait` with more waiters
-  than worker slots; Stop cascades and a follow-up does not; a message to a
+  than worker slots; a child that has finished before its parent calls
+  `thread_wait` returns at once (the smallest regression test); a completion
+  racing the registration is never lost; the service restarts while a parent
+  is parked, then the child finishes, and the parent resumes; the child
+  finishes during the restart; the child starts a second turn after the
+  awaited one and the wait still resolves on the first; a self-wait and a
+  two-thread cycle are refused; Stop cascades and a follow-up does not; a message to a
   busy thread arrives at the next turn boundary.
 - Live: a fork's first request reports cached input tokens on each provider.
 - Auth: a thread cannot start, message or wait on another user's thread or

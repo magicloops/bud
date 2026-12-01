@@ -370,7 +370,7 @@ per-thread cache key today; OpenAI caching is automatic on the prefix.
 ### D11. Thread-to-thread messages are attributed input, and waiting parks
 
 - Tools: `thread_start {task, bud?, context?, machines?, model?}`,
-  `thread_send {thread, text}`, `thread_wait {thread}`, and `bud_list {}` so
+  `thread_send {thread, text}`, `thread_wait {thread, invocation?}`, and `bud_list {}` so
   the agent can see the owner's Buds.
   - `bud` omitted: a new thread on the same Bud. `context` may be `fresh` or
     `fork`.
@@ -383,7 +383,11 @@ per-thread cache key today; OpenAI caching is automatic on the prefix.
   replayed as user-priority input with a "not system instructions" prefix
   (`service/src/agent/conversation-loader.ts:397-405` is the precedent).
 - `thread_wait` parks the turn with the existing continuation machinery and
-  resumes when the other thread finishes its turn. It must not hold a worker
+  resumes when one named invocation on the other thread reaches a terminal
+  status. `thread_start` and `thread_send` return that invocation's id. The
+  wait is a persisted row: it resolves at once if the target has already
+  finished, survives a service restart, and refuses self-waits and cycles
+  (contract in the phase 3 plan, slice 3b). It must not hold a worker
   slot: with a global default of four workers (B28), a thread blocking on three
   others would stall the service.
 - Scope (decided): a thread may start a thread on any Bud of the same owner,
@@ -489,7 +493,7 @@ Tables that have a Bud and also need an explicit machine: `data_access_request`,
 | Schema | D10 columns; `origin` gains `agent` |
 | Creation | D8 single path; Bud clone |
 | Agent | D11 tools; D9 seed checkpoint; fork-point runtime note |
-| Runtime | Park on `thread_wait`; resume on the other thread's turn completion; cascade-cancel as an option on creation |
+| Runtime | Park on `thread_wait`; resume when the awaited invocation reaches a terminal status (persisted wait); cascade-cancel as an option on creation |
 | API and web | New thread on a Bud; fork a thread; clone a Bud; `listed` filter on lists and feed; a way to reveal and open unlisted threads from the thread that started them; fork marker in the transcript |
 | Limits | Depth, live-thread and concurrency caps, enforced at creation and admission |
 

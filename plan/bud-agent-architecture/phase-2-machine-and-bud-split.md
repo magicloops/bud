@@ -52,15 +52,33 @@ After this slice every Bud has exactly one machine, as today.
       `automation-model.ts:43`), so leaving this for a later slice would break
       every existing automation in between. `target.thread_id` and
       `origin_thread_id` are thread ids and do not change.
-   6. Drop the device columns from `bud`.
-   7. Make `created_by_user_id` `NOT NULL` on `bud`, `machine` and `thread`;
+   6. Rewrite the same ids in pending automation reviews, which hold their
+      own copy of the definition:
+      - `automation_proposal.definition`. Reconciliation marks a proposal
+        stale when the copy differs from the rule's draft
+        (`automation-proposals.ts:80`), so rewriting the draft and not the
+        copy would invalidate every pending approval.
+      - `automation_bootstrap_proposal`: mark pending rows `stale` instead
+        of rewriting them. The row stores `fingerprint`, a SHA-256 of the
+        canonical JSON of `frozen` (`automation-bootstrap-proposals.ts:24,183`),
+        which SQL cannot recompute, so a rewritten row would fail its own
+        check. A stale proposal is re-proposed by the agent. Decided rows
+        are history and are left as they are.
+      - The `bud_id` columns on both tables are thread identity and are
+        covered by step 4.
+   7. Add `bud.origin_machine_id`, set to the machine each Bud was made from.
+      Historical file links need it from slice 2b on (see 2b task 13).
+   8. Drop the device columns from `bud`.
+   9. Make `created_by_user_id` `NOT NULL` on `bud`, `machine` and `thread`;
       add unique `(id, created_by_user_id)` on `bud` and `machine`.
-   8. Recreate the triggers and functions that reference these names
+   10. Recreate the triggers and functions that reference these names
       (migrations 0040, 0042, 0043, 0046, 0049, 0050, 0069).
 2. Post-migration checks, as a query set kept with the slice: no row with a
    null owner; every thread has a Bud; every Bud has exactly one default
    grant; no orphaned `machine_id`; every automation definition's target
-   resolves to a Bud; row counts per table unchanged. Run them on the local
+   resolves to a Bud; every pending proposal's definition
+   copy equals its rule's draft; no bootstrap proposal is left pending; every Bud has an origin
+   machine; row counts per table unchanged. Run them on the local
    copy during development and on production after the deploy.
 3. Service code: wherever `thread.budId` was used to reach a daemon, resolve
    the Bud's default machine. Rename types, repository functions, the gateway
@@ -84,55 +102,87 @@ After this slice every Bud has exactly one machine, as today.
 
 1. Bud CRUD: create (name, colour, default model, optional machine), rename,
    delete. Deleting a Bud deletes its threads; deleting a machine never does.
-2. Grant routes: add a machine to a Bud, remove it, set the default. Removing
-   a grant closes that Bud's terminals on the machine.
-3. Machine re-claim by another user revokes grants and closes terminals
-   (extend the `browser_claim_retirement` pattern).
-4. Thread creation takes a Bud and no machine. Sign-up or first message
+2. Grant routes: add a machine to a Bud, remove it, set the default.
+3. Revocation. Removing a grant ends everything that Bud's threads hold on
+   that machine, not only terminals. Owning the machine is not enough: the
+   user still owns it after one Bud loses its grant, and today's file-session
+   lookup checks only the session id and the viewer
+   (`service/src/files/file-session.ts:383-398`).
+   - Terminals: closed.
+   - File sessions created through one of the Bud's threads: marked revoked
+     with a `grant_removed` reason; an attached stream is ended with an
+     explicit error, not left to drain.
+   - Proxy sessions, proxied sites and web views opened by the Bud's threads
+     on that machine: closed the same way.
+   - Browser sessions and viewer visits for the Bud's threads on that
+     machine: ended.
+   - Every thread-derived session lookup (file, proxy, browser) rechecks the
+     grant through the slice 2a helper on each request, so a session missed
+     by the sweep still fails. Sessions that belong to the machine itself
+     (opened from the machine inventory, no thread) are unaffected.
+   - Other Buds' sessions on the same machine are untouched.
+   - Re-adding the grant does not revive revoked sessions.
+4. Machine re-claim by another user revokes grants, with the same effects as
+   task 3 (extend the `browser_claim_retirement` pattern).
+5. Thread creation takes a Bud and no machine. Sign-up or first message
    creates a barebones Bud with no grants.
-5. Bud-level default model and reasoning effort; new threads inherit; the
+6. Bud-level default model and reasoning effort; new threads inherit; the
    per-thread override stays. The model catalog is requested by Bud; local
    models appear when their machine is granted.
-6. Agent environment (D7): snapshot lists granted machines with status;
+7. Agent environment (D7): snapshot lists granted machines with status;
    terminal tools are offered when any granted machine is online; a call
    against an offline machine fails for that call only; with no machine, a
    truthful note replaces the offline note.
-7. Runtime context block naming machines (name, OS, online) and open
+8. Runtime context block naming machines (name, OS, online) and open
    terminals, placed per the append-only prompt design.
-8. `terminal_open {machine?}`; terminal results name the machine.
-9. Browser and web-view tools use the default machine. `thread_web_view` is
+9. `terminal_open {machine?}`; terminal results name the machine.
+10. Browser and web-view tools use the default machine. `thread_web_view` is
    keyed by thread and site.
-10. Automations: "new thread" mode means a new thread on the target Bud;
+11. Automations: "new thread" mode means a new thread on the target Bud;
     admission is capped per Bud. Stored target ids were already rewritten in
     slice 2a.
-11. Machine presence moves to the owner-scoped feed; remove it from the
+12. Machine presence moves to the owner-scoped feed; remove it from the
     terminal stream.
-12. Web: Bud create and settings (name, colour, model, machines); machine
+13. File open from history. This ships here, not in 2c, because this slice
+    is the first point where a Bud can have a second machine or a different
+    default. It needs no daemon change.
+    - `path_context` records `machine_id` (renamed from phase 1's stamp).
+    - At open time, recheck that the Bud still has a grant to that machine.
+      If the grant is gone or the machine is offline, return an explicit
+      "unavailable" result. Never fall back to another machine: two machines
+      can both have a file at the same path, and the wrong one would open
+      without any error.
+    - Legacy provenance rule: a message stamped before phase 1, with a cwd
+      and no machine, resolves to `bud.origin_machine_id` (set in slice 2a),
+      so the rule does not depend on the default staying put.
+14. Web: Bud create and settings (name, colour, model, machines); machine
     inventory page with the install-claim flow wired to a working "add
     machine" control; empty state for a Bud with no machine; the claim page
     lands on the machine, with an option to add it to a Bud.
 
 ### Slice 2c: daemon and wire
 
-1. Wire field `bud_id` becomes `machine_id` in `hello`, the proto schema and
-   fixtures. The daemon reads an identity file that still says `bud_id` and
-   rewrites it on next save. Service deploys first and accepts both until
-   daemons have upgraded; then the acceptance of the old field is removed.
+1. Wire field `bud_id` becomes `machine_id` everywhere the identity crosses
+   the wire, on both transports, not only in `hello`:
+   - `hello` and the enrollment/handshake responses that return the id
+     (`hello_ack` on WebSocket; the gRPC handshake response,
+     `service/src/grpc/control-gateway.ts:387`).
+   - `reconnect_report`, which the daemon sends on both transports
+     (`bud/src/app.rs:761,1064,1418`) and both gateways validate against the
+     connected identity (`service/src/ws/bud-connection.ts:630`,
+     `control-gateway.ts:533`). A mismatch is logged and the report is
+     dropped, so a missed rename fails quietly: the daemon connects and
+     terminal reconciliation never runs.
+   - The proto schema (`proto/bud/v1/bud.proto` has seven `bud_id` fields;
+     classify each as machine or agent) and fixtures.
+   The daemon reads an identity file that still says `bud_id` and rewrites it
+   on next save. Service deploys first and accepts and emits both until
+   daemons have upgraded; then the old field is removed.
 2. File viewer (D14): widen the daemon's file-read root check beyond the
    single workspace root. Requests still resolve through the owned thread and
-   a granted machine.
-3. File open from history, now that a Bud can have several machines:
-   - `path_context` records `machine_id` (renamed from phase 1's stamp).
-   - At open time, recheck that the Bud still has a grant to that machine. If
-     the grant is gone or the machine is offline, return an explicit
-     "unavailable" result. Never fall back to another machine: two machines
-     can both have a file at the same path, and the wrong one would open
-     without any error.
-   - Legacy provenance rule: a message stamped before phase 1, with a cwd and
-     no machine, resolves to the machine its Bud was migrated from (the
-     default grant created in slice 2a). Record that machine on the Bud at
-     migration so the rule does not depend on the default staying put.
-4. Browser module: `thread_id` and `owner_user_id` semantics are unchanged;
+   a granted machine. This is the only file-viewer work that needs the new
+   daemon; history routing shipped in 2b.
+3. Browser module: `thread_id` and `owner_user_id` semantics are unchanged;
    confirm the one-workspace-per-thread rule holds when several Buds share a
    machine.
 
@@ -172,9 +222,21 @@ After this slice every Bud has exactly one machine, as today.
 - Automations: an existing scheduled automation, created before the
   migration, fires and admits its turn on the post-2a schema. This is a gate
   for shipping 2a, not 2b.
-- File history: produce a file link on machine A, close A's terminal, make
-  machine B the default (with a file at the same path), open the link: it
-  opens A's file. Remove A's grant: the link reports unavailable.
+- Automation reviews: an automation proposal pending before the migration is
+  still pending after it and can be approved. A bootstrap proposal pending
+  before it is stale afterwards, and a new one for the same automation can be
+  proposed and approved. Also a gate for 2a.
+- File history, run against slice 2b with the pre-2c daemon: produce a file
+  link on machine A, close A's terminal, make machine B the default (with a
+  file at the same path), open the link: it opens A's file. Repeat with a
+  message stamped before phase 1. Remove A's grant: the link reports
+  unavailable.
+- Revocation: one user, Buds A and B, both granted machine M, each with an
+  open file session (one with an attached stream), a proxy session and a
+  browser session. Remove A's grant. A's existing file URL fails, A's stream
+  ends with an error, A's proxy and browser sessions are closed; all of B's
+  keep working. A second-user 404 test does not cover this, since the viewer
+  owns everything involved.
 - Unit: grant helper; default-machine resolution; environment snapshot with
   zero, one and two machines.
 - Integration: first-run flow end to end; a Bud with terminals on two
@@ -184,6 +246,12 @@ After this slice every Bud has exactly one machine, as today.
   granted another user's machine (database constraint and route).
 - Daemon: old identity file is read and rewritten; `cargo test` fixtures use
   `machine_id`.
+- Mixed versions, once per transport (WebSocket and gRPC): the previous
+  daemon connects to the transitional service, drops and reconnects, its
+  `reconnect_report` is accepted and reconciled, and a terminal that existed
+  before the drop resumes with correct byte offsets. Repeat all four steps
+  with the upgraded daemon. Both must pass before the old field is removed;
+  a `hello`-only fixture is not enough.
 
 ## Rollout
 
@@ -191,7 +259,8 @@ After this slice every Bud has exactly one machine, as today.
    pre-deploy command is `pnpm db:migrate`). Run the post-migration checks
    afterwards. No cutover window is planned; a short broken period during the
    deploy is acceptable. Daemons need no change in this slice.
-2. 2b: service and web together.
+2. 2b: service and web together. No daemon release; file-history routing and
+   revocation are service-side.
 3. 2c: service accepting both wire fields, then a daemon release, then remove
    the old field.
 
