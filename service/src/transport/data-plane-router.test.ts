@@ -4,8 +4,8 @@ import test from "node:test";
 import {
   dataPlaneSessions,
   checkDataPlaneRuntimeStreamCapacity,
-  countActiveDataPlaneRuntimeStreamsForBud,
-  getActiveDataPlaneSessionForBud,
+  countActiveDataPlaneRuntimeStreamsForMachine,
+  getActiveDataPlaneSessionForMachine,
   handleDataPlaneStreamFrame,
   registerActiveDataPlaneSessionTracker,
   registerDataPlaneRuntimeStream,
@@ -18,7 +18,7 @@ function makeTracker(
   sentFrames: Record<string, unknown>[] = [],
 ): DataPlaneSessionTracker {
   return {
-    budId: "b_test",
+    machineId: "b_test",
     deviceSessionId: "s_test",
     controlTransportSessionId: "ts_control",
     transportSessionId: "ts_data",
@@ -62,7 +62,7 @@ test("selectDataPlaneCarrier reports no active carrier", (t) => {
   dataPlaneSessions.clear();
 
   const result = selectDataPlaneCarrier({
-    budId: "b_test",
+    machineId: "b_test",
     streamType: "localhost_http_proxy",
   });
 
@@ -77,7 +77,7 @@ test("selectDataPlaneCarrier selects a WebSocket control+data carrier", (t) => {
   registerActiveDataPlaneSessionTracker(makeTracker());
 
   const result = selectDataPlaneCarrier({
-    budId: "b_test",
+    machineId: "b_test",
     streamType: "localhost_http_proxy",
   });
 
@@ -94,7 +94,7 @@ test("selectDataPlaneCarrier distinguishes unsupported stream families", (t) => 
   registerActiveDataPlaneSessionTracker(makeTracker({ streams: new Set(["file_read"]) }));
 
   const result = selectDataPlaneCarrier({
-    budId: "b_test",
+    machineId: "b_test",
     streamType: "localhost_http_proxy",
   });
 
@@ -116,7 +116,7 @@ test("selectDataPlaneCarrier prefers WebSocket when both current carriers are ac
   registerActiveDataPlaneSessionTracker(makeTracker({ transportSessionId: "ts_ws" }));
 
   const result = selectDataPlaneCarrier({
-    budId: "b_test",
+    machineId: "b_test",
     streamType: "localhost_http_proxy",
   });
 
@@ -138,7 +138,7 @@ test("selectDataPlaneCarrier can prefer H2 data under explicit policy", (t) => {
   registerActiveDataPlaneSessionTracker(makeTracker({ transportSessionId: "ts_ws" }));
 
   const result = selectDataPlaneCarrier({
-    budId: "b_test",
+    machineId: "b_test",
     streamType: "localhost_http_proxy",
     policy: "h2_preferred",
   });
@@ -162,7 +162,7 @@ test("selectDataPlaneCarrier can prefer QUIC under explicit policy", (t) => {
   );
 
   const result = selectDataPlaneCarrier({
-    budId: "b_test",
+    machineId: "b_test",
     streamType: "localhost_http_proxy",
     policy: "quic_preferred",
   });
@@ -194,7 +194,7 @@ test("selectDataPlaneCarrier falls back when a preferred QUIC carrier is unhealt
   );
 
   const result = selectDataPlaneCarrier({
-    budId: "b_test",
+    machineId: "b_test",
     streamType: "localhost_http_proxy",
     policy: "quic_preferred",
   });
@@ -219,7 +219,7 @@ test("selectDataPlaneCarrier falls back from unhealthy H2 to WebSocket", (t) => 
   );
 
   const result = selectDataPlaneCarrier({
-    budId: "b_test",
+    machineId: "b_test",
     streamType: "localhost_http_proxy",
     policy: "h2_preferred",
   });
@@ -240,7 +240,7 @@ test("selectDataPlaneCarrier reports degraded when every matching carrier is unh
   );
 
   const result = selectDataPlaneCarrier({
-    budId: "b_test",
+    machineId: "b_test",
     streamType: "localhost_http_proxy",
   });
 
@@ -251,7 +251,7 @@ test("selectDataPlaneCarrier reports degraded when every matching carrier is unh
   assert.match(result.selectionReason, /no healthier localhost_http_proxy carrier is available/);
 });
 
-test("getActiveDataPlaneSessionForBud refuses unhealthy carriers for new stream opens", (t) => {
+test("getActiveDataPlaneSessionForMachine refuses unhealthy carriers for new stream opens", (t) => {
   t.after(() => dataPlaneSessions.clear());
   dataPlaneSessions.clear();
   registerActiveDataPlaneSessionTracker(
@@ -261,8 +261,8 @@ test("getActiveDataPlaneSessionForBud refuses unhealthy carriers for new stream 
   );
 
   assert.equal(
-    getActiveDataPlaneSessionForBud({
-      budId: "b_test",
+    getActiveDataPlaneSessionForMachine({
+      machineId: "b_test",
       streamType: "localhost_http_proxy",
     }),
     null,
@@ -398,15 +398,15 @@ test("data-plane stream capacity counts active streams per Bud and stream family
   });
 
   assert.equal(
-    countActiveDataPlaneRuntimeStreamsForBud({
-      budId: "b_test",
+    countActiveDataPlaneRuntimeStreamsForMachine({
+      machineId: "b_test",
       streamType: "file_read",
     }),
     1,
   );
   assert.deepEqual(
     checkDataPlaneRuntimeStreamCapacity({
-      budId: "b_test",
+      machineId: "b_test",
       streamType: "file_read",
       maxConcurrentStreams: 1,
     }),
@@ -414,12 +414,12 @@ test("data-plane stream capacity counts active streams per Bud and stream family
       ok: false,
       activeStreams: 1,
       code: "DATA_PLANE_STREAM_LIMIT_EXCEEDED",
-      message: "Bud already has 1 active file_read stream(s)",
+      message: "Machine already has 1 active file_read stream(s)",
     },
   );
   assert.deepEqual(
     checkDataPlaneRuntimeStreamCapacity({
-      budId: "b_test",
+      machineId: "b_test",
       streamType: "localhost_http_proxy",
       maxConcurrentStreams: 2,
     }),

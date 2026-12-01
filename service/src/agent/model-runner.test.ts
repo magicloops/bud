@@ -9,7 +9,7 @@ import {
   type ModelCapabilities,
   type ModelConfig,
 } from "../llm/index.js";
-import { buildAgentEnvironmentSnapshot } from "./environment.js";
+import { buildAgentEnvironmentInstruction, buildAgentEnvironmentSnapshot } from "./environment.js";
 import { AgentModelResponseError, AgentModelRunner } from "./model-runner.js";
 import type {
   ModelContextDriftPromptCaptureArgs,
@@ -295,7 +295,7 @@ test("invokeModel advertises only public wait modes and no timeout_ms", async (t
   assert.deepEqual(sendTool.parameters.required, []);
   // Terminal management tools: open takes optional cwd/label, close requires a handle.
   const byName = (name: string) => capturedTools.find((tool) => tool.name === name)!;
-  assert.deepEqual(Object.keys(byName("terminal_open").parameters.properties as object).sort(), ["cwd", "label"]);
+  assert.deepEqual(Object.keys(byName("terminal_open").parameters.properties as object).sort(), ["cwd", "label", "machine"]);
   assert.deepEqual(byName("terminal_open").parameters.required, []);
   assert.deepEqual(byName("terminal_close").parameters.required, ["terminal"]);
   assert.deepEqual(Object.keys(byName("terminal_list").parameters.properties as object), []);
@@ -352,7 +352,7 @@ test("offline environment tool catalog removes Bud-specific tools only", async (
     false,
     false,
   );
-  const environment = buildAgentEnvironmentSnapshot({ budId: "bud-1", online: false });
+  const environment = buildAgentEnvironmentSnapshot({ budId: "bud-1", machines: [{ machineId: "machine", name: "Fixture", os: "test", online: false, isDefault: true }] });
 
   await runner.invokeModel(
     "thread_test",
@@ -367,6 +367,55 @@ test("offline environment tool catalog removes Bud-specific tools only", async (
   assert.deepEqual(capturedTools.map((tool) => tool.name), [
     "contacts_get", "contacts_search", "contacts_history", "location_context", "timeline_query", "location_recent", "location_visits", "places_list", "places_create", "places_nearby", "place_details", "health_workouts", "health_sleep", "ask_user_questions",
   ]);
+});
+
+test("environment snapshot follows the Bud's default machine across zero, one and two granted machines", () => {
+  const seen = new Date("2026-05-01T00:00:00.000Z");
+  const machine = (machineId: string, online: boolean, isDefault: boolean) =>
+    ({ machineId, name: machineId, os: "test", online, isDefault, lastSeenAt: seen });
+  const toolNames = (environment: ReturnType<typeof buildAgentEnvironmentSnapshot>) =>
+    resolveAgentToolsForEnvironment(environment, { webRetrieval: false }).map((tool) => tool.name);
+  const unavailable = { terminal: "unavailable", web_view: "unavailable", ask_user_questions: "available" };
+
+  // A Bud with no grant: nothing to run on, which is not the same as offline.
+  const none = buildAgentEnvironmentSnapshot({ budId: "bud-1", machines: [] });
+  assert.deepEqual(none, { mode: "no_machine", bud_id: "bud-1", machine_id: null, machine_status: "none",
+    reason: "no_machine", last_seen_at: null, machines: [], tools: unavailable });
+  assert.match(buildAgentEnvironmentInstruction(none) ?? "", /has no machine connected yet/);
+  assert.ok(!toolNames(none).includes("terminal_send"));
+  assert.ok(toolNames(none).includes("ask_user_questions"));
+
+  const online = buildAgentEnvironmentSnapshot({ budId: "bud-1", machines: [machine("m-1", true, true)] });
+  assert.deepEqual(online, { mode: "normal", bud_id: "bud-1", machine_id: "m-1", machine_status: "online",
+    reason: null, last_seen_at: seen.toISOString(),
+    machines: [{ machine_id: "m-1", name: "m-1", os: "test", status: "online", is_default: true, last_seen_at: seen.toISOString() }],
+    tools: { terminal: "available", web_view: "available", ask_user_questions: "available" } });
+  assert.equal(buildAgentEnvironmentInstruction(online), null);
+  assert.ok(toolNames(online).includes("terminal_send"));
+
+  const offline = buildAgentEnvironmentSnapshot({ budId: "bud-1", machines: [machine("m-1", false, true)] });
+  assert.deepEqual([offline.mode, offline.machine_id, offline.machine_status, offline.reason, offline.machines[0].status],
+    ["machine_offline", "m-1", "offline", "machine_disconnected", "offline"]);
+  assert.deepEqual(offline.tools, unavailable);
+  assert.match(buildAgentEnvironmentInstruction(offline) ?? "", /machine is currently offline/);
+  assert.ok(!toolNames(offline).includes("terminal_send"));
+
+  // Two machines: the mode is the default's, whatever the other one is doing.
+  const defaultDown = buildAgentEnvironmentSnapshot({ budId: "bud-1", machines: [machine("m-1", false, true), machine("m-2", true, false)] });
+  assert.deepEqual([defaultDown.mode, defaultDown.machine_id, defaultDown.machine_status], ["machine_offline", "m-1", "offline"]);
+  assert.deepEqual(defaultDown.machines.map((entry) => [entry.machine_id, entry.status, entry.is_default]),
+    [["m-1", "offline", true], ["m-2", "online", false]]);
+  // Terminal tools stay: they work on the machine that is online. Web views are on the default machine.
+  assert.deepEqual(defaultDown.tools, { terminal: "available", web_view: "unavailable", ask_user_questions: "available" });
+  assert.ok(toolNames(defaultDown).includes("terminal_open"));
+  assert.ok(!toolNames(defaultDown).includes("web_view_open"));
+  assert.match(buildAgentEnvironmentInstruction(defaultDown) ?? "", /default machine is currently offline.*m-1 \(test, offline, default\); m-2 \(test, online\).*terminal_open/);
+  const otherDown = buildAgentEnvironmentSnapshot({ budId: "bud-1", machines: [machine("m-1", false, false), machine("m-2", true, true)] });
+  assert.deepEqual([otherDown.mode, otherDown.machine_id, otherDown.machine_status, otherDown.reason], ["normal", "m-2", "online", null]);
+  assert.equal(otherDown.machines.length, 2);
+  // Several machines, default online: the model is told what they are. One machine: nothing is added.
+  assert.match(buildAgentEnvironmentInstruction(otherDown) ?? "", /can use several machines: m-1 \(test, offline\); m-2 \(test, online, default\)/);
+  assert.deepEqual(otherDown.tools, { terminal: "available", web_view: "available", ask_user_questions: "available" });
 });
 
 test("invokeModel carries provider diagnostics from message_done", async (t) => {

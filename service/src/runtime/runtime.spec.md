@@ -160,7 +160,7 @@ Thread-scoped terminal session composition root.
 |--------|-------------|
 | `openTerminal(input)` | The one way a terminal row is created (see `terminal/terminal.spec.md`). `mode: "default"` returns the thread's default terminal, opening it on first use; `mode: "explicit"` opens another, idempotent by `requestKey`. Enforces the 8-terminal cap |
 | `getSessionByHandle(threadId, handle)` / `listSessionsForThread(threadId)` / `getThreadSession(threadId, sessionId)` | Live terminal by handle (`t2`); every live terminal of a thread, oldest first; a session addressed by id that resolves only if it belongs to that thread (what thread-scoped routes use) |
-| `isBudOnline(budId)` / `getBudTransportStatus(budId)` | Expose current daemon transport availability for route/agent environment resolution |
+| `isMachineOnline(budId)` / `getMachineTransportStatus(budId)` | Expose current daemon transport availability for route/agent environment resolution |
 | `getDefaultSessionForThread(threadId)` | The thread's live default terminal: the one a tool call uses when it names none. No code looks a terminal up by thread id alone any more |
 | `getSession(sessionId)` | Get by ID |
 | `getPathContextForSession(sessionId)` | Return cached daemon cwd as `terminal_cwd_v1` metadata (`reported_by: "prompt_ready_osc7"`) when available |
@@ -180,7 +180,7 @@ Thread-scoped terminal session composition root.
 | `getLatestCommandForSession(sessionId)` | Most recent `terminal_command` row for a session (started_at order, command_id tie-break); lets still-running `terminal.run` reports carry the dispatched command_id |
 | `handleTerminalGrid(budId, sessionId, payload)` | Grid-sync (§6.8): ownership-checked live forward of `terminal_grid` frames to SSE `terminal.grid`, unbuffered, through the per-session ingest queue (generation order preserved); no storage |
 | `addGridViewer(sessionId)` / `removeGridViewer(sessionId)` / `hasGridViewers(sessionId)` | Grid viewer refcount: EVERY join re-arms `terminal_grid_watch enabled:true` (a newcomer to an already-watched session needs the fresh full frame — browser-E2E finding), 1→0 sends `enabled:false`; every `ready` status also re-arms while viewers exist (daemon watch state dies with its attachment) |
-| `emitBudOfflineForSessions` / `emitBudOnlineForSessions` | Presence events emit `buffer:false` — replayed stale presence transitions caused spurious reconnects (an infinite loop for live-only grid connections; browser-E2E finding) |
+| `emitMachineOfflineForSessions` / `emitMachineOnlineForSessions` | Presence events emit `buffer:false` — replayed stale presence transitions caused spurious reconnects (an infinite loop for live-only grid connections; browser-E2E finding) |
 | `handleTerminalStatus(budId, sessionId, payload)` | Bud reports session state (ownership-asserted) |
 | `handleTerminalOutput(budId, sessionId, payload)` | Idempotently store and broadcast offset-addressed output (ownership-asserted) |
 | `handleTerminalEvent(budId, sessionId, payload)` | Route proto 0.3 semantic events, persist command rows, forward `terminal.event` SSE verbatim (ownership-asserted) |
@@ -188,7 +188,7 @@ Thread-scoped terminal session composition root.
 | `handleSendResult(budId, sessionId, payload)` | Send result received; resolves `{ dispatched, outcome }` (ownership-asserted) |
 | `startIdleChecks()` / `stopIdleChecks()` | Periodic idle-state management; destructive cleanup runs only when explicitly configured |
 | `rejectPendingRequestsForThread(threadId, errorMessage)` | Reject in-flight terminal waits for the active thread session |
-| `rejectPendingRequestsForBud(budId, errorMessage)` | Reject in-flight terminal waits for all active sessions on an offline Bud |
+| `rejectPendingRequestsForMachine(budId, errorMessage)` | Reject in-flight terminal waits for all active sessions on an offline Bud |
 
 **Ownership Guard (review finding S-C1)**:
 Every inbound terminal frame handler takes the authenticated connection's `budId`, resolves the session, and asserts `session.budId === budId` before any write, SSE emit, or pending-request resolution. Mismatches and unknown sessions are logged and dropped. Gateways (`ws/bud-connection.ts`, `grpc/control-gateway.ts`, `grpc/data-gateway.ts`) only invoke these handlers for authenticated (`connected` / attached) connections.
@@ -239,9 +239,9 @@ Ctrl+C note:
 
 **Terminal SSE Payload Notes (§6.7.7)**:
 - `terminal.output` carries `data` and `byte_offset` only (no `seq`); its SSE `id` is the stringified end offset so `Last-Event-ID` is the byte-offset resume cursor
-- `terminal.event` forwards `terminal_event` frames verbatim (`session_id`, `event`, `data`, `ts`); it carries no SSE id, as do `terminal.status` / `terminal.bud_offline` / `terminal.bud_online`, so the browser cursor always remains an output byte offset
+- `terminal.event` forwards `terminal_event` frames verbatim (`session_id`, `event`, `data`, `ts`); it carries no SSE id, as do `terminal.status` / `terminal.machine_offline` / `terminal.machine_online`, so the browser cursor always remains an output byte offset
 - `terminal.ready` is retired along with `terminal_ready`
-- `terminal.bud_offline` and `terminal.bud_online` carry `bud_id` in snake_case
+- `terminal.machine_offline` and `terminal.machine_online` carry `bud_id` in snake_case
 - the thread history route accepts `since_offset` at the HTTP boundary and serves it through `readOutputRange(...)` with explicit `truncated` / `next_offset` continuation
 - `prompt_ready.cwd` updates `terminal_session.cwd`; message writers read the cached value later and do not query the daemon when stamping message metadata
 - terminal freshness compares cached output bytes and cwd through service-owned DB/runtime state before provider calls; this path never sends a daemon observe request
@@ -313,3 +313,24 @@ Thread open uses `getSnapshot(threadId, true)` to insert a fresh checkpoint befo
 canonical queries while preserving the same synchronous overlay. Ordinary state
 reads retain their existing cursor behavior. This prevents repaired transcript
 invalidations replaying forever. Runtime regression tests cover the boundary.
+
+## Machine and Bud split (agent architecture phase 2a)
+
+See [the phase 2 plan](/Users/adam/bud/plan/bud-agent-architecture/phase-2-machine-and-bud-split.md), "Implementation notes (slice 2a)".
+
+Everything in this folder that took a `budId` meant the device and now takes a `machineId`.
+`TerminalSession.machineId` is where a terminal runs. Presence events are
+`terminal.machine_offline` / `terminal.machine_online` with `machine_id`, and
+`TerminalPathContext` stamps `machine_id`. `DaemonStateStore` rows (`device_session`,
+`transport_session`, `bud_operation`, `bud_stream`, `audit_event`) are keyed by machine.
+
+## Durable terminal close (agent architecture phase 2b)
+
+`TerminalSessionManager.closeSession` marks the terminal closed (which records a pending
+close) and then sends `terminal_close`; delivery no longer decides anything.
+`resendPendingCloses(machineId)` runs when a machine connects (from
+`emitMachineOnlineForSessions`). `handleTerminalStatus` settles a pending close on `closed`
+with `info.close_confirmed`, records the error on `close_failed`, and answers an unconfirmed
+`closed` with a `terminal_close`; these are handled before the session lookup, because the
+terminal row may be gone. `afterSessionsClosed(sessions, reason)` finishes terminals whose
+rows a revocation transaction already closed.

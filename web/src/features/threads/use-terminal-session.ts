@@ -84,8 +84,13 @@ type QueueTerminalInput = (text: string, options?: { flushImmediately?: boolean 
 
 const TERMINAL_SNAPSHOT_LINES = 1000
 
+/** The `machine_id` of a terminal response, error body or presence event. */
+const machineIdOf = (value: unknown): string | null => {
+  const machineId = (value as { machine_id?: unknown } | null)?.machine_id
+  return typeof machineId === 'string' && machineId ? machineId : null
+}
+
 type UseTerminalSessionArgs = {
-  budId: string | null
   threadId: string | null
   /**
    * The terminal to render: a thread can hold several, and one hook instance
@@ -102,11 +107,11 @@ type UseTerminalSessionArgs = {
   threadPanelOpen: boolean
   onError: (message: string) => void
   shouldAbortForUnauthorized: (response?: Response | null) => boolean
-  updateBudStatus: (budId: string, status: 'online' | 'offline') => void
+  /** Presence of the machine a terminal runs on, as this hook learns it. */
+  updateMachineStatus: (machineId: string, status: 'online' | 'offline') => void
 }
 
 export function useTerminalSession({
-  budId,
   threadId,
   sessionId,
   onTerminalResolved,
@@ -115,7 +120,7 @@ export function useTerminalSession({
   threadPanelOpen,
   onError,
   shouldAbortForUnauthorized,
-  updateBudStatus,
+  updateMachineStatus,
 }: UseTerminalSessionArgs) {
   // The default terminal resolved by this hook while the caller named none.
   const [bootstrapped, setBootstrapped] = useState<{ threadId: string; sessionId: string } | null>(null)
@@ -994,8 +999,10 @@ export function useTerminalSession({
         return true
       }
       const revision = offlineRevision
-      await read(buildTerminalPath(threadId, activeSessionId, 'ensure'), 'POST')
+      const ensured = await read(buildTerminalPath(threadId, activeSessionId, 'ensure'), 'POST')
       if (!current()) return false
+      // The terminal's machine, which need not be the Bud's default one.
+      const machineId = machineIdOf(ensured)
       const plan = planTerminalConnect({
         snapshotRequired: snapshotRequiredRef.current,
         // Grid rendering has no byte cursor; an applied snapshot is sufficient.
@@ -1011,7 +1018,7 @@ export function useTerminalSession({
         return false
       }
       viewReady = true
-      if (budId) updateBudStatus(budId, 'online')
+      if (machineId) updateMachineStatus(machineId, 'online')
       // Replace the stream only when a snapshot changed its rendering baseline.
       if (plan.mode === 'snapshot') closeSource()
       if (!terminalEventSourceRef.current) attachStream()
@@ -1041,20 +1048,24 @@ export function useTerminalSession({
             onTerminalGoneRef.current?.(activeSessionId)
           }
           stop()
+          // The Bud has no machine to open a terminal on: unavailable, not reconnecting.
+          if (failure.code === 'no_machine') setTerminalState('no_machine')
           return
         }
         viewReady = false
         setConnectionState('reconnecting')
         retryDelay = offlineRecoveryDelay(++failures)
-        if (failure.code === 'bud_offline') {
+        if (failure.code === 'machine_offline') {
           snapshotRequiredRef.current = true
-          setTerminalState('bud_offline')
-          if (budId) updateBudStatus(budId, 'offline')
+          setTerminalState('machine_offline')
+          // `ensure` names the machine in its error body; the snapshot does not.
+          const machineId = machineIdOf((error as { body?: unknown } | null)?.body)
+          if (machineId) updateMachineStatus(machineId, 'offline')
         }
         // Only seed an empty bytes view. Never replace retained output with a
         // possibly older history response during a transient outage.
         if (terminalRenderer === 'bytes' && appliedOffsetRef.current === null &&
-            !terminalEventSourceRef.current && activeSessionId && (failure.code === 'bud_offline' || snapshotAttempted)) {
+            !terminalEventSourceRef.current && activeSessionId && (failure.code === 'machine_offline' || snapshotAttempted)) {
           try { await applyHistoryFallback(threadId, activeSessionId, abort.signal) } catch (historyError) {
             if (!current()) return
             const historyFailure = diagnostics.failure(historyError)
@@ -1238,46 +1249,46 @@ export function useTerminalSession({
         }
       }
 
-      const handleBudOffline = (event: MessageEvent) => {
+      const handleMachineOffline = (event: MessageEvent) => {
         if (!current() || terminalEventSourceRef.current !== source) return
         try {
           lastSseEventTimeRef.current = Date.now()
-          JSON.parse(event.data ?? '{}')
+          const machineId = machineIdOf(JSON.parse(event.data ?? '{}'))
           offlineRevision++
           viewReady = false
-          diagnostics.start('bud_offline')
-          schedule('bud_offline', offlineRecoveryDelay(failures + 1))
+          diagnostics.start('machine_offline')
+          schedule('machine_offline', offlineRecoveryDelay(failures + 1))
           // The daemon-side ring may restart while offline; re-snapshot on the
           // way back instead of trusting the applied offset.
           snapshotRequiredRef.current = true
           setConnectionState('reconnecting')
-          setTerminalState('bud_offline')
-          if (budId) {
-            updateBudStatus(budId, 'offline')
+          setTerminalState('machine_offline')
+          if (machineId) {
+            updateMachineStatus(machineId, 'offline')
           }
         } catch (err) {
-          console.error('Failed to parse terminal.bud_offline SSE', err)
+          console.error('Failed to parse terminal.machine_offline SSE', err)
         }
       }
 
-      const handleBudOnline = (event: MessageEvent) => {
+      const handleMachineOnline = (event: MessageEvent) => {
         if (!current() || terminalEventSourceRef.current !== source) return
         try {
           lastSseEventTimeRef.current = Date.now()
-          JSON.parse(event.data ?? '{}')
+          const machineId = machineIdOf(JSON.parse(event.data ?? '{}'))
 
-          if (budId) {
-            updateBudStatus(budId, 'online')
+          if (machineId) {
+            updateMachineStatus(machineId, 'online')
           }
 
           // Offline→online transition: full reconnect cycle with a fresh
           // snapshot (ensure → snapshot → stream from the new ring offset).
           snapshotRequiredRef.current = true
-          diagnostics.start('bud_online')
+          diagnostics.start('machine_online')
           setConnectionState('reconnecting')
-          schedule('bud_online')
+          schedule('machine_online')
         } catch (err) {
-          console.error('Failed to parse terminal.bud_online SSE', err)
+          console.error('Failed to parse terminal.machine_online SSE', err)
         }
       }
 
@@ -1291,8 +1302,8 @@ export function useTerminalSession({
         source.removeEventListener('terminal.grid', handleGridFrame)
         source.removeEventListener('terminal.status', handleStatus)
         source.removeEventListener('terminal.event', handleTerminalEvent)
-        source.removeEventListener('terminal.bud_offline', handleBudOffline)
-        source.removeEventListener('terminal.bud_online', handleBudOnline)
+        source.removeEventListener('terminal.machine_offline', handleMachineOffline)
+        source.removeEventListener('terminal.machine_online', handleMachineOnline)
         source.close()
         if (terminalEventSourceRef.current === source) {
           terminalEventSourceRef.current = null
@@ -1322,8 +1333,8 @@ export function useTerminalSession({
       source.addEventListener('terminal.grid', handleGridFrame)
       source.addEventListener('terminal.status', handleStatus)
       source.addEventListener('terminal.event', handleTerminalEvent)
-      source.addEventListener('terminal.bud_offline', handleBudOffline)
-      source.addEventListener('terminal.bud_online', handleBudOnline)
+      source.addEventListener('terminal.machine_offline', handleMachineOffline)
+      source.addEventListener('terminal.machine_online', handleMachineOnline)
       source.onerror = () => {
         if (!current() || terminalEventSourceRef.current !== source) return
         void terminalStream.checkUnauthorized().then((unauthorized: boolean) => {
@@ -1348,14 +1359,13 @@ export function useTerminalSession({
     applyGridFrameToState,
     applyHistoryFallback,
     applyTerminalSnapshot,
-    budId,
     fitTerminal,
     resetTerminal,
     setConnectionState,
     shouldAbortForUnauthorized,
     terminalRenderer,
     threadId,
-    updateBudStatus,
+    updateMachineStatus,
   ])
 
   useEffect(() => {

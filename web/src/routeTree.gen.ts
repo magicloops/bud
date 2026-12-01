@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as SettingsRouteImport } from './routes/settings'
+import { Route as MachinesRouteImport } from './routes/machines'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as DataRouteImport } from './routes/data'
 import { Route as AutomationsRouteImport } from './routes/automations'
@@ -29,6 +30,11 @@ import { Route as AuthMobileConsentRouteImport } from './routes/auth.mobile.cons
 const SettingsRoute = SettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const MachinesRoute = MachinesRouteImport.update({
+  id: '/machines',
+  path: '/machines',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LoginRoute = LoginRouteImport.update({
@@ -113,6 +119,7 @@ export interface FileRoutesByFullPath {
   '/automations': typeof AutomationsRoute
   '/data': typeof DataRoute
   '/login': typeof LoginRoute
+  '/machines': typeof MachinesRoute
   '/settings': typeof SettingsRoute
   '/$budId/$threadId': typeof BudIdThreadIdRoute
   '/$budId/new': typeof BudIdNewRoute
@@ -130,6 +137,7 @@ export interface FileRoutesByTo {
   '/automations': typeof AutomationsRoute
   '/data': typeof DataRoute
   '/login': typeof LoginRoute
+  '/machines': typeof MachinesRoute
   '/settings': typeof SettingsRoute
   '/$budId/$threadId': typeof BudIdThreadIdRoute
   '/$budId/new': typeof BudIdNewRoute
@@ -149,6 +157,7 @@ export interface FileRoutesById {
   '/automations': typeof AutomationsRoute
   '/data': typeof DataRoute
   '/login': typeof LoginRoute
+  '/machines': typeof MachinesRoute
   '/settings': typeof SettingsRoute
   '/$budId/$threadId': typeof BudIdThreadIdRoute
   '/$budId/new': typeof BudIdNewRoute
@@ -169,6 +178,7 @@ export interface FileRouteTypes {
     | '/automations'
     | '/data'
     | '/login'
+    | '/machines'
     | '/settings'
     | '/$budId/$threadId'
     | '/$budId/new'
@@ -186,6 +196,7 @@ export interface FileRouteTypes {
     | '/automations'
     | '/data'
     | '/login'
+    | '/machines'
     | '/settings'
     | '/$budId/$threadId'
     | '/$budId/new'
@@ -204,6 +215,7 @@ export interface FileRouteTypes {
     | '/automations'
     | '/data'
     | '/login'
+    | '/machines'
     | '/settings'
     | '/$budId/$threadId'
     | '/$budId/new'
@@ -223,6 +235,7 @@ export interface RootRouteChildren {
   AutomationsRoute: typeof AutomationsRoute
   DataRoute: typeof DataRoute
   LoginRoute: typeof LoginRoute
+  MachinesRoute: typeof MachinesRoute
   SettingsRoute: typeof SettingsRoute
   AuthMobileRoute: typeof AuthMobileRouteWithChildren
   BrowserSessionIdRoute: typeof BrowserSessionIdRoute
@@ -239,6 +252,13 @@ declare module '@tanstack/react-router' {
       path: '/settings'
       fullPath: '/settings'
       preLoaderRoute: typeof SettingsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/machines': {
+      id: '/machines'
+      path: '/machines'
+      fullPath: '/machines'
+      preLoaderRoute: typeof MachinesRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/login': {
@@ -381,6 +401,7 @@ const rootRouteChildren: RootRouteChildren = {
   AutomationsRoute: AutomationsRoute,
   DataRoute: DataRoute,
   LoginRoute: LoginRoute,
+  MachinesRoute: MachinesRoute,
   SettingsRoute: SettingsRoute,
   AuthMobileRoute: AuthMobileRouteWithChildren,
   BrowserSessionIdRoute: BrowserSessionIdRoute,

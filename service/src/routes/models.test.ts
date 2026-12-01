@@ -34,7 +34,7 @@ type ModelsPayload = {
     };
     source?: {
       kind: string;
-      bud_id?: string;
+      machine_id?: string;
     };
     request_mode?: string;
     compatibility?: string[];
@@ -322,7 +322,47 @@ test("GET /api/models excludes Bud-local ds4 when no Bud scope is provided", asy
   assert.equal(payload.models.some((model) => model.id === "ds4-deepseek-v4-flash"), false);
 });
 
-test("GET /api/models appends healthy Bud-local ds4 for an owned online Bud", async (t) => {
+/** The Bud the viewer owns, and the machines it has been granted (as `listGrantedMachines` reads them). */
+function mockBudWithMachines(machines: Array<{ machineId: string; status: string; isDefault: boolean; capabilities: unknown }>) {
+  mock.method(db.query.budTable, "findFirst", async () => ({ budId: "bud-1", name: "Bud", createdByUserId: "user-1" }) as never);
+  const select = mock.method(db, "select", () => {
+    const chain = {
+      from: () => chain, innerJoin: () => chain, where: () => chain,
+      orderBy: async () => machines.map(({ isDefault, ...machine }) => ({ machine, isDefault })),
+    };
+    return chain as never;
+  });
+  return select;
+}
+
+function ds4Capabilities(maxOutputTokens: number) {
+  return {
+    llm: {
+      local_api: true,
+      servers: [
+        {
+          id: "ds4",
+          provider: "ds4",
+          compatibility: ["openai_responses"],
+          request_mode: "ds4_openai_responses",
+          generation_path: "/v1/responses",
+          models: [
+            {
+              id: "deepseek-v4-flash",
+              display_name: "ds4 DeepSeek V4",
+              context_window_tokens: 100000,
+              max_output_tokens: maxOutputTokens,
+            },
+          ],
+          concurrency: 1,
+          healthy: true,
+        },
+      ],
+    },
+  };
+}
+
+test("GET /api/models appends healthy machine-local ds4 for an owned Bud whose default machine is online", async (t) => {
   t.after(() => {
     mock.restoreAll();
   });
@@ -334,34 +374,7 @@ test("GET /api/models appends healthy Bud-local ds4 for an owned online Bud", as
   registerTestProviders(t);
   providerRegistry.register(createProvider("ds4", ["deepseek-v4-flash"]));
   mock.method(auth.api, "getSession", async () => SESSION as never);
-  mock.method(db.query.budTable, "findFirst", async () => ({
-    budId: "bud-1",
-    status: "online",
-    capabilities: {
-      llm: {
-        local_api: true,
-        servers: [
-          {
-            id: "ds4",
-            provider: "ds4",
-            compatibility: ["openai_responses"],
-            request_mode: "ds4_openai_responses",
-            generation_path: "/v1/responses",
-            models: [
-              {
-                id: "deepseek-v4-flash",
-                display_name: "ds4 DeepSeek V4",
-                context_window_tokens: 100000,
-                max_output_tokens: 512000,
-              },
-            ],
-            concurrency: 1,
-            healthy: true,
-          },
-        ],
-      },
-    },
-  }) as never);
+  mockBudWithMachines([{ machineId: "machine-1", status: "online", isDefault: true, capabilities: ds4Capabilities(512000) }]);
 
   const server = createServer();
   await registerModelsRoutes(server);
@@ -385,7 +398,7 @@ test("GET /api/models appends healthy Bud-local ds4 for an owned online Bud", as
   assert.equal(ds4.reasoning.default_level, "none");
   assert.equal(ds4.request_mode, "ds4_openai_responses");
   assert.deepEqual(ds4.compatibility, ["openai_responses"]);
-  assert.deepEqual(ds4.source, { kind: "bud_local", bud_id: "bud-1" });
+  assert.deepEqual(ds4.source, { kind: "bud_local", machine_id: "machine-1" });
   assert.equal(ds4.capabilities.context_window_tokens, 100000);
   assert.equal(ds4.capabilities.usable_context_window_tokens, 100000);
   assert.equal(ds4.capabilities.reserved_output_tokens, 20000);
@@ -393,7 +406,7 @@ test("GET /api/models appends healthy Bud-local ds4 for an owned online Bud", as
   assert.equal(ds4.capabilities.max_output_tokens, 384000);
 });
 
-test("GET /api/models preserves lower Bud-local ds4 output caps", async (t) => {
+test("GET /api/models preserves lower machine-local ds4 output caps", async (t) => {
   t.after(() => {
     mock.restoreAll();
   });
@@ -405,34 +418,7 @@ test("GET /api/models preserves lower Bud-local ds4 output caps", async (t) => {
   registerTestProviders(t);
   providerRegistry.register(createProvider("ds4", ["deepseek-v4-flash"]));
   mock.method(auth.api, "getSession", async () => SESSION as never);
-  mock.method(db.query.budTable, "findFirst", async () => ({
-    budId: "bud-1",
-    status: "online",
-    capabilities: {
-      llm: {
-        local_api: true,
-        servers: [
-          {
-            id: "ds4",
-            provider: "ds4",
-            compatibility: ["openai_responses"],
-            request_mode: "ds4_openai_responses",
-            generation_path: "/v1/responses",
-            models: [
-              {
-                id: "deepseek-v4-flash",
-                display_name: "ds4 DeepSeek V4",
-                context_window_tokens: 100000,
-                max_output_tokens: 128000,
-              },
-            ],
-            concurrency: 1,
-            healthy: true,
-          },
-        ],
-      },
-    },
-  }) as never);
+  mockBudWithMachines([{ machineId: "machine-1", status: "online", isDefault: true, capabilities: ds4Capabilities(128000) }]);
 
   const server = createServer();
   await registerModelsRoutes(server);
@@ -456,6 +442,9 @@ test("GET /api/models returns 404 for non-owned Bud-scoped inventory", async (t)
   registerTestProviders(t);
   mock.method(auth.api, "getSession", async () => SESSION as never);
   mock.method(db.query.budTable, "findFirst", async () => null);
+  const select = mock.method(db, "select", () => {
+    throw new Error("must not read another user's machines");
+  });
 
   const server = createServer();
   await registerModelsRoutes(server);
@@ -467,4 +456,44 @@ test("GET /api/models returns 404 for non-owned Bud-scoped inventory", async (t)
 
   assert.equal(reply.statusCode, 404);
   assert.deepEqual(reply.sent ? reply.payload : result, { error: "bud_not_found" });
+  assert.equal(select.mock.callCount(), 0);
+});
+
+test("GET /api/models offers ds4 only from the Bud's default machine, and only while it is online", async (t) => {
+  t.after(() => {
+    mock.restoreAll();
+  });
+  const previousDirectBaseUrl = config.ds4DirectBaseUrl;
+  config.ds4DirectBaseUrl = null;
+  t.after(() => {
+    config.ds4DirectBaseUrl = previousDirectBaseUrl;
+  });
+  registerTestProviders(t);
+  providerRegistry.register(createProvider("ds4", ["deepseek-v4-flash"]));
+  mock.method(auth.api, "getSession", async () => SESSION as never);
+
+  const server = createServer();
+  await registerModelsRoutes(server);
+  const handler = server.routes.get("GET /api/models");
+  assert.ok(handler, "expected models route to register");
+  const hasDs4 = async () => {
+    const reply = new TestReply();
+    const result = await handler({ headers: {}, query: { bud_id: "bud-1" } }, reply);
+    assert.equal(reply.statusCode, 200);
+    const payload = (reply.sent ? reply.payload : result) as ModelsPayload;
+    return payload.models.some((model) => model.id === "ds4-deepseek-v4-flash");
+  };
+
+  // A Bud with no machine has no local models.
+  mockBudWithMachines([]);
+  assert.equal(await hasDs4(), false);
+  mock.restoreAll();
+  mock.method(auth.api, "getSession", async () => SESSION as never);
+
+  // The default machine is offline; ds4 on another granted machine is not offered in its place.
+  mockBudWithMachines([
+    { machineId: "machine-1", status: "offline", isDefault: true, capabilities: ds4Capabilities(128000) },
+    { machineId: "machine-2", status: "online", isDefault: false, capabilities: ds4Capabilities(128000) },
+  ]);
+  assert.equal(await hasDs4(), false);
 });

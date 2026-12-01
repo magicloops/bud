@@ -165,7 +165,7 @@ test("round-trips reconnect reports with typed protobuf fields", () => {
     id: "msg_reconnect_report",
     ts: 1777132800000,
     ext: {},
-    bud_id: "bud_test",
+    machine_id: "bud_test",
     device_session_id: "dev_test",
     operations: [
       {
@@ -205,7 +205,7 @@ test("round-trips core data-plane frames with typed protobuf fields", () => {
       id: "msg_data_attach",
       ts: 1777132800000,
       ext: {},
-      bud_id: "b_test",
+      machine_id: "b_test",
       device_session_id: "s_test",
       control_transport_session_id: "ts_control",
       streams: ["file_read", "localhost_http_proxy"],
@@ -218,7 +218,7 @@ test("round-trips core data-plane frames with typed protobuf fields", () => {
       id: "msg_data_attach_ack",
       ts: 1777132800000,
       ext: {},
-      bud_id: "b_test",
+      machine_id: "b_test",
       device_session_id: "s_test",
       transport_session_id: "ts_data",
       streams: ["file_read"],

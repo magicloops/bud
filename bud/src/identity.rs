@@ -8,7 +8,11 @@ use ulid::Ulid;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct DeviceIdentity {
-    pub bud_id: String,
+    /// The id the service knows this install by. Identity files written before
+    /// the service separated Buds from machines call it `bud_id`; they are
+    /// read as-is and rewritten with the new name on the next save.
+    #[serde(alias = "bud_id")]
+    pub machine_id: String,
     pub device_secret: String,
     pub server_url: String,
     pub name: String,
@@ -23,8 +27,18 @@ pub async fn load_identity(path: &Path) -> Result<Option<DeviceIdentity>> {
                 Err(_) => return Ok(None),
             };
 
-            if identity.bud_id.trim().is_empty() || identity.device_secret.trim().is_empty() {
+            if identity.machine_id.trim().is_empty() || identity.device_secret.trim().is_empty() {
                 return Ok(None);
+            }
+
+            // A file from before the rename is rewritten once, so the old key
+            // does not outlive the first start of an upgraded daemon. Failing
+            // to rewrite is not fatal: the identity itself was read.
+            let legacy_key = serde_json::from_slice::<serde_json::Value>(&bytes)
+                .ok()
+                .is_some_and(|value| value.get("bud_id").is_some());
+            if legacy_key {
+                let _ = persist_identity(path, &identity).await;
             }
 
             Ok(Some(identity))
@@ -128,7 +142,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("identity.json");
         let identity = DeviceIdentity {
-            bud_id: "bud-test".into(),
+            machine_id: "bud-test".into(),
             device_secret: "secret".into(),
             server_url: "wss://app.bud.dev/ws".into(),
             name: "test".into(),
@@ -143,5 +157,31 @@ mod tests {
             .await
             .is_err());
         assert_eq!(fs::read(&path).await.unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn identity_file_with_the_old_key_is_read_and_rewritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("identity.json");
+        fs::write(
+            &path,
+            r#"{"bud_id":"b_01OLD","device_secret":"secret","server_url":"wss://app.bud.dev/ws","name":"host","default_cwd":"/tmp"}"#,
+        )
+        .await
+        .unwrap();
+
+        let identity = load_identity(&path).await.unwrap().expect("identity");
+        assert_eq!(identity.machine_id, "b_01OLD");
+        assert_eq!(identity.device_secret, "secret");
+
+        let rewritten: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).await.unwrap()).unwrap();
+        assert_eq!(rewritten["machine_id"], "b_01OLD");
+        assert!(rewritten.get("bud_id").is_none());
+        // And it still loads, now through the new key.
+        assert_eq!(
+            load_identity(&path).await.unwrap().unwrap().machine_id,
+            "b_01OLD"
+        );
     }
 }

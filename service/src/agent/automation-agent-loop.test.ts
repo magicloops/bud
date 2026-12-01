@@ -6,7 +6,7 @@ import { AgentModelRunner } from "./model-runner.js";
 import { buildAgentEnvironmentSnapshot } from "./environment.js";
 import type { CanonicalTool } from "../llm/index.js";
 const logger = { info() {}, warn() {}, error() {} };
-const environment = buildAgentEnvironmentSnapshot({ budId: "bud", online: false });
+const environment = buildAgentEnvironmentSnapshot({ budId: "bud", machines: [{ machineId: "machine", name: "Fixture", os: "test", online: false, isDefault: true }] });
 const input = { automation_id: "rule", expected_version: 0 };
 const call = { id: "proposal-call", name: "automations_request_activation", input };
 

@@ -7,7 +7,7 @@ import { ThreadTerminalTabs } from './thread-terminal-tabs'
 import type { ThreadTerminal } from '@/features/threads/thread-terminals'
 
 const terminal = (handle: string, extra: Partial<ThreadTerminal> = {}): ThreadTerminal => ({
-  session_id: `sess_${handle}`, handle, label: null, state: 'ready', is_default: false, ...extra,
+  session_id: `sess_${handle}`, handle, label: null, state: 'ready', is_default: false, machine_id: 'machine', ...extra,
 })
 const t1 = terminal('t1', { is_default: true })
 const t2 = terminal('t2', { label: 'dev server' })

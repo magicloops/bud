@@ -132,6 +132,14 @@ export function useThreadTerminals({
         )
         return
       }
+      if (resp.status === 409 && body && 'error' in body && body.error === 'no_machine') {
+        setNotice('This Bud has no machine yet.')
+        return
+      }
+      if (resp.status === 409 && body && 'error' in body && body.error === 'machine_not_granted') {
+        setNotice('This Bud cannot use that machine.')
+        return
+      }
       if (!resp.ok || !body || !('session_id' in body) || typeof body.session_id !== 'string') {
         setNotice('Could not open a terminal.')
         return

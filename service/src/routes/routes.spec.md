@@ -15,7 +15,7 @@ All browser-facing Bud/thread/message/terminal routes now require an authenticat
 Bud bootstrap endpoints for QR/link device claims and daemon redemption of service-generated install claims.
 
 Claim approval resolves the daemon's requested display name against the
-owner's other Buds via `pickBudName` (`src/bud-name.ts`): collisions get
+owner's other Buds via `pickMachineName` (`src/machine-name.ts`): collisions get
 numeric suffixes (`host-2`, `host-3`, …), stable across re-claims.
 
 Claim approval also persists `bud.accent_color`: a first claim takes the next
@@ -59,43 +59,53 @@ Authenticated install-claim issuance and status routes for one-command Bud setup
 
 ### `buds.ts`
 
-Bud management and session listing.
+The agent Buds a viewer owns. A Bud is not a device: device facts are on the
+machines it has been granted (see `machines.ts`).
 
-`accent_color` on the wire is never NULL: rows claimed before colors were
+`accent_color` on the wire is never NULL: rows created before colors were
 persisted are resolved with `withFallbackAccentColors` (positionally by
 creation order, skipping persisted colors — the same rule the web mirrors),
 so the color never depends on list position. The list is ordered by
-`created_at` asc (`bud_id` tiebreak) — a stable order, so the bud rail never
-reshuffles and rail position matches the positional accent order. (It used to
-be `last_seen_at` desc, which moves with every heartbeat.)
+`created_at` asc (`bud_id` tiebreak), a stable order, so the bud rail never
+reshuffles and rail position matches the positional accent order.
 
 **Endpoints**:
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/buds` | List the signed-in user's buds, oldest first (`created_at`, `bud_id`) |
-| `PATCH` | `/api/buds/:bud_id` | Update an owned bud's presentation: `display_name` (trimmed, ≤120, `null`/empty resets to the daemon name) and/or `accent_color` (an in-range `oklch(L C H)` string — `isValidBudAccentColor`: L 0.55–0.85, C 0–0.35, H 0–<360 — which covers the palette and the web's hue picker); at least one field required, strict body; returns the serialized bud; `404` for non-owners |
-| `GET` | `/api/buds/:bud_id/sessions` | List active terminal sessions for an owned bud |
-| `DELETE` | `/api/buds/:bud_id/sessions/:session_id` | Close a specific session on an owned bud |
+| `GET` | `/api/buds` | List the signed-in user's Buds, oldest first. Each has `bud_id`, `name`, `accent_color`, `created_at`, `default_machine_id` (null when the Bud has no machine) and `machines` (granted machines, default first, each with `is_default`) |
+| `PATCH` | `/api/buds/:bud_id` | Update an owned Bud's presentation: `name` (trimmed, 1–120) and/or `accent_color` (an in-range `oklch(L C H)` string — `isValidBudAccentColor`: L 0.55–0.85, C 0–0.35, H 0–<360); at least one field |
 
 **Key Functions**:
-- `normalizeCapabilities(raw)` - Ensure capabilities is an object
-- `serializeBud(bud)` - Convert DB row to API response format
+- `serializeBud(bud, machines)` - Convert a Bud row and its granted machines to the API shape
+- `loadBudMachines(owner, budIds)` - Granted machines for the owner's Buds, owner-filtered in SQL on both the grant and the machine
 
 **Authorization**:
 - All Bud routes call `requireViewer(...)`
-- Bud-scoped routes resolve ownership through `getAuthorizedBud(...)`
-- Session inventory is filtered to `terminal_session.created_by_user_id = viewer.userId`
-- Closing a session marks that specific row closed; revisiting the thread later creates a new active session row
+- Bud-scoped routes resolve ownership through `getAuthorizedBud(...)`; another user's Bud is `404 bud_not_found`
 
-### `buds.test.ts`
+### `machines.ts`
 
-Registration and handler coverage for the Bud route family.
+The viewer's machine inventory and the terminals open on a machine. A machine
+belongs to the account; a Bud uses it through a grant.
 
-**Current Coverage**:
-- the Bud inventory, update, and Bud-session routes register (`PATCH /api/buds/:budId` included)
-- `GET /api/buds` orders by `created_at` asc / `bud_id` asc (asserted on the query) and resolves NULL accents positionally (oldest → pink) while keeping persisted colors
-- `PATCH /api/buds/:budId`: `401` unauthenticated and `404` for signed-in non-owners, both before any write; `400` for empty, unknown-field, non-oklch / out-of-range, over-long, or non-string bodies (validation runs before the ownership lookup); the owner path writes `displayName`/`accentColor` (never `name`), accepts custom in-range oklch colors, trims the name, treats empty/`null` as a reset, and returns the serialized row
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/machines` | List the signed-in user's machines, oldest first, each with `bud_ids` (the Buds granted it; may be empty) |
+| `GET` | `/api/machines/:machine_id/sessions` | List open terminals on an owned machine with `thread_id`, `bud_id`, `thread_title`; plus `machine_online` |
+| `DELETE` | `/api/machines/:machine_id/sessions/:session_id` | Close one terminal on an owned machine; returns `closed_on_machine` |
+
+**Key Functions**:
+- `serializeMachine(machine)` - API shape of a machine; never includes the device secret or public key
+
+**Authorization**:
+- `requireViewer(...)`, then `getAuthorizedMachine(...)`; another user's machine is `404 machine_not_found`
+- Session inventory is filtered to `terminal_session.created_by_user_id = viewer.userId`; a close also checks the session is on this machine and is the viewer's own
+
+### `buds.test.ts` / `machines.test.ts`
+
+Registration and handler coverage for the two route families, including the
+second-user `404` on every route before any read or write.
 
 ### `device-auth.test.ts`
 
@@ -148,7 +158,7 @@ Ownership-focused thread submodules:
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/threads` | List the signed-in user's threads (optionally filtered by owned `bud_id`) |
-| `POST` | `/api/threads` | Create a new owned thread on an owned bud |
+| `POST` | `/api/threads` | Create a new owned thread on an owned Bud |
 | `GET` | `/api/threads/:thread_id` | Get owned thread details |
 | `PATCH` | `/api/threads/:thread_id/model-preference` | Persist the owned thread's concrete model/reasoning selection |
 | `DELETE` | `/api/threads/:thread_id` | Soft delete an owned thread |
@@ -182,7 +192,7 @@ A thread can hold several terminals. Every per-terminal route names a session id
 | `DELETE` | `/api/threads/:thread_id/terminals/:session_id` | Close a terminal (its shell is terminated) |
 | `POST` | `/api/threads/:thread_id/terminals/:session_id/ensure` | Ensure the owned terminal is running on bud |
 | `GET` | `/api/threads/:thread_id/terminals/:session_id` | Get one terminal's info |
-| `GET` | `/api/threads/:thread_id/terminals/:session_id/snapshot` | Line-oriented snapshot for initial render: emulator `history` + `screen` observes → `{ session_id, mode, integration, alt_screen, history_text, screen_text, cols, rows, ring_next_offset }`; `lines` query (default 1000, cap 2000); `404 no_terminal_session` / `503 bud_offline` / `502 observe_failed` |
+| `GET` | `/api/threads/:thread_id/terminals/:session_id/snapshot` | Line-oriented snapshot for initial render: emulator `history` + `screen` observes → `{ session_id, mode, integration, alt_screen, history_text, screen_text, cols, rows, ring_next_offset }`; `lines` query (default 1000, cap 2000); `404 no_terminal_session` / `503 machine_offline` / `502 observe_failed` |
 | `GET` | `/api/threads/:thread_id/terminals/:session_id/stream` | SSE stream for an owned session; `Last-Event-ID` (or `last_event_id` query, or `from_offset` query which wins on first connects) is the stringified byte offset the client last applied — on resume, stored output replays from that offset before live attach (proto 0.3 §6.7.7), and new `terminal.event` frames are forwarded verbatim. `?grid=1` additionally registers the connection as a grid-sync viewer for its lifetime (§6.8: refcounted `terminal_grid_watch` arming; `terminal.grid` frames flow live-only) |
 | `POST` | `/api/threads/:thread_id/terminals/:session_id/input` | Send input as the signed-in human user |
 | `POST` | `/api/threads/:thread_id/terminals/:session_id/interrupt` | Send human Ctrl+C, reject older pending terminal waits as interrupted, and return dispatch metadata |
@@ -464,8 +474,8 @@ Phase 4.2 localhost proxy session and edge routes.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/api/buds/:budId/proxy-sessions` | Create a short-lived owned proxy session for a loopback `localhost`, `127.0.0.1`, or `::1` target |
-| `GET` | `/api/buds/:budId/proxy-sessions` | List owned proxy sessions for an owned Bud |
+| `POST` | `/api/machines/:machine_id/proxy-sessions` | Create a short-lived owned proxy session for a loopback `localhost`, `127.0.0.1`, or `::1` target |
+| `GET` | `/api/machines/:machine_id/proxy-sessions` | List owned proxy sessions for an owned machine |
 | `GET` | `/api/proxy-sessions/:proxySessionId` | Read one owned proxy session |
 | `DELETE` | `/api/proxy-sessions/:proxySessionId` | Revoke one owned proxy session |
 | `GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS` | `/api/proxy/:proxySessionId/*` | Authorize the owned proxy session; proxy allowed HTTP methods and bounded request bodies through the daemon over the selected WebSocket/HTTP2 data-plane carrier; fail closed for unsupported methods, missing transport, or service limits |
@@ -498,8 +508,8 @@ Durable product web-proxy routes and private endpoint-host gateway.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/api/buds/:budId/proxied-sites` | Create or reuse a long-lived owned proxied site for a Bud loopback target |
-| `GET` | `/api/buds/:budId/proxied-sites` | List owned proxied sites for an owned Bud |
+| `POST` | `/api/machines/:machine_id/proxied-sites` | Create or reuse a long-lived owned proxied site for a machine's loopback target |
+| `GET` | `/api/machines/:machine_id/proxied-sites` | List owned proxied sites for an owned machine |
 | `GET` | `/api/proxied-sites/:proxiedSiteId` | Read one owned proxied site |
 | `PATCH` | `/api/proxied-sites/:proxiedSiteId` | Rename, update default path, enable, or disable one owned proxied site |
 | `DELETE` | `/api/proxied-sites/:proxiedSiteId` | Disable one owned proxied site |
@@ -550,8 +560,8 @@ Phase 4.4 file session and daemon-backed file edge routes.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/api/buds/:budId/file-sessions` | Create a short-lived owned file session for a workspace-relative path |
-| `GET` | `/api/buds/:budId/file-sessions` | List owned file sessions for an owned Bud |
+| `POST` | `/api/machines/:machine_id/file-sessions` | Create a short-lived owned file session for a workspace-relative path |
+| `GET` | `/api/machines/:machine_id/file-sessions` | List owned file sessions for an owned machine |
 | `GET` | `/api/file-sessions/:fileSessionId` | Read one owned file session |
 | `DELETE` | `/api/file-sessions/:fileSessionId` | Revoke one owned file session |
 | `GET/HEAD` | `/api/files/:fileSessionId` | Authorize an owned file session and selected stat/read/range permission, then stream stat/read/range work through daemon `file_open` over the selected WebSocket/HTTP2 data-plane carrier |
@@ -628,8 +638,8 @@ zod failures to `400 browser_invalid_request`, and other broker errors to `409`.
 
 | Method | Path | Authorization |
 |--------|------|---------------|
-| `GET` | `/api/buds/:bud_id/browser` | Live viewer; `getAuthorizedBud(...)` else `404`; reads the owner's active browser resource |
-| `POST` | `/api/buds/:bud_id/browser/lifecycle` | Live viewer + Origin; `getAuthorizedBud(...)` else `404`; body `{revision, operation: stop\|reset, confirmed}`; `202` persists intent, does not mean completion |
+| `GET` | `/api/machines/:machine_id/browser` | Live viewer; `getAuthorizedMachine(...)` else `404`; reads the owner's active browser resource |
+| `POST` | `/api/machines/:machine_id/browser/lifecycle` | Live viewer + Origin; `getAuthorizedMachine(...)` else `404`; body `{revision, operation: stop\|reset, confirmed}`; `202` persists intent, does not mean completion |
 | `GET` | `/api/threads/:thread_id/browser-sessions` | Live viewer; `getAuthorizedThread(...)` else `404`; inventory filtered by owner in SQL, includes pending handoff |
 | `GET` | `/api/browser/sessions/:session_id` | Live viewer; owner-scoped SQL lookup (`control.repository.get(owner, id)`) else `404`; optional `viewer_id` query adds `owns_control` |
 | `POST` | `/api/browser/sessions/:session_id/control` | Live viewer + Origin; owner-scoped lookup inside the coordinator; `operation` is one of acquire, renew, release, return, close, recover (`recovery_ticket`), reopen, show_window, hide_window; controller identity is auth session + `viewer_id` |
@@ -757,3 +767,19 @@ Migration 0050 is required at startup. Thread state/open avoid reconstruction;
 GET `/api/threads/:threadId/context-budget` is the separate authorized meter read.
 Message pagination uses exact v2 cursors; web/mobile reset rejected old boundaries.
 See [thread spec](./threads/threads.spec.md) and the client-state-performance plan.
+
+## Buds, grants and machines (agent architecture phase 2b)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/api/buds` | Create a Bud; `machine_id` (the viewer's own) becomes its default machine. `404 machine_not_found` for another user's |
+| `DELETE` | `/api/buds/:bud_id` | Delete the Bud and its threads (soft), remove its grants, revoke what its threads held on machines |
+| `PUT` | `/api/buds/:bud_id/machines/:machine_id` | Grant a machine to a Bud or move the default. Both must be the viewer's own (`404 bud_not_found` / `machine_not_found`) |
+| `DELETE` | `/api/buds/:bud_id/machines/:machine_id` | Remove a grant and revoke (`404 grant_not_found`) |
+| `DELETE` | `/api/machines/:machine_id` | Remove a machine from the account; every Bud loses its grant |
+
+`PATCH /api/buds/:bud_id` also takes `default_model` / `default_reasoning_effort`, validated
+like a thread's model preference. Revocation is in `../machines/revocation.ts`; the routes
+finish it after commit. `device-auth.ts` no longer creates a Bud on claim: `approve` takes
+`{ bud_id? }` and an install claim `{ bud_id? }`, granted through `grantMachine`.
+`threads/list-stream.ts` sends `machine_presence` to a machine's owner.

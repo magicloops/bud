@@ -1,9 +1,10 @@
+import type { MachineId } from "../../db/schema.js";
 export type SessionState = "pending" | "creating" | "ready" | "active" | "idle" | "closed";
 
 export interface TerminalSession {
   sessionId: string;
   threadId: string | null;
-  budId: string;
+  machineId: MachineId;
   instanceId: string | null;
   /** `t1`, `t2`, …; null only on rows closed before handles existed. */
   handle: string | null;

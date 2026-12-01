@@ -32,7 +32,7 @@ export type WebViewOpenInput = {
 
 type ThreadWebViewAttachmentResponse = {
   thread_id: string
-  bud_id: string
+  machine_id: string
   proxied_site_id: string
   selected_path: string | null
   created_at: string
@@ -40,14 +40,15 @@ type ThreadWebViewAttachmentResponse = {
 }
 
 type UseWebViewArgs = {
-  budId: string | null
+  /** The Bud's default machine, whose local apps are proxied; null when it has none. */
+  machineId: string | null
   threadId: string | null
   onError: (message: string) => void
   shouldAbortForUnauthorized: (response?: Response | null) => boolean
 }
 
 export function useWebView({
-  budId,
+  machineId,
   threadId,
   onError,
   shouldAbortForUnauthorized,
@@ -111,7 +112,7 @@ export function useWebView({
   }, [])
 
   const refreshWebViews = useCallback(async () => {
-    if (!budId || !threadId) {
+    if (!machineId || !threadId) {
       sequenceRef.current += 1
       setSites([])
       setTransport(null)
@@ -136,7 +137,7 @@ export function useWebView({
     try {
       const [siteList, threadWebView] = await Promise.all([
         apiFetchJson<ApiProxiedSiteListResponse>(
-          `/api/buds/${budId}/proxied-sites`,
+          `/api/machines/${machineId}/proxied-sites`,
           { redirectOnUnauthorized: false },
         ),
         apiFetchJson<ApiThreadWebViewResponse>(
@@ -170,7 +171,7 @@ export function useWebView({
       }
       applyError(error, 'Failed to load web view')
     }
-  }, [applyError, budId, requestViewerGrant, threadId])
+  }, [applyError, machineId, requestViewerGrant, threadId])
 
   useEffect(() => {
     void refreshWebViews()
@@ -212,8 +213,8 @@ export function useWebView({
   }, [threadId])
 
   const openLocalApp = useCallback(async (input: WebViewOpenInput) => {
-    if (!budId || !threadId) {
-      const message = 'No thread selected'
+    if (!machineId || !threadId) {
+      const message = threadId ? 'This Bud has no machine yet.' : 'No thread selected'
       setStatus('error')
       setErrorMessage(message)
       onErrorRef.current(message)
@@ -228,7 +229,7 @@ export function useWebView({
       setStatus('creating')
       setErrorMessage(null)
       const site = await apiFetchJson<ApiProxiedSite>(
-        `/api/buds/${budId}/proxied-sites`,
+        `/api/machines/${machineId}/proxied-sites`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -259,7 +260,7 @@ export function useWebView({
       }
       applyError(error, 'Failed to open web view')
     }
-  }, [applyError, attachSite, budId, requestViewerGrant, threadId])
+  }, [applyError, attachSite, machineId, requestViewerGrant, threadId])
 
   const selectSite = useCallback(async (proxiedSiteId: string) => {
     const site = sites.find((candidate) => candidate.proxied_site_id === proxiedSiteId)

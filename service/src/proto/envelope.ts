@@ -48,7 +48,7 @@ export type BudEnvelope<TPayload extends Record<string, unknown> = Record<string
   operation_id?: string;
   stream_id?: string;
   trace_id?: string;
-  bud_id?: string;
+  machine_id?: string;
   device_session_id?: string;
   transport_session_id?: string;
   sent_at: string;

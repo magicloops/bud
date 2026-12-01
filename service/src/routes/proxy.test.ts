@@ -97,7 +97,7 @@ const SESSION = {
 
 const PROXY_SESSION_ROW = {
   proxySessionId: "ps_test",
-  budId: "bud-1",
+  machineId: "machine-1",
   threadId: null,
   operationId: null,
   activeStreamId: null,
@@ -128,10 +128,10 @@ test("proxy routes register the Phase 4.2 session and edge contract", async () =
       .sort(),
     [
       "DELETE /api/proxy-sessions/:proxySessionId",
-      "GET /api/buds/:budId/proxy-sessions",
+      "GET /api/machines/:machineId/proxy-sessions",
       "GET /api/proxy-sessions/:proxySessionId",
       "GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS /api/proxy/:proxySessionId/*",
-      "POST /api/buds/:budId/proxy-sessions",
+      "POST /api/machines/:machineId/proxy-sessions",
     ].sort(),
   );
 });
@@ -145,13 +145,13 @@ test("proxy routes reject unauthenticated create and edge requests", async (t) =
   const server = createServer();
   await registerProxyRoutes(server);
 
-  const createHandler = server.handlers.get("POST /api/buds/:budId/proxy-sessions");
+  const createHandler = server.handlers.get("POST /api/machines/:machineId/proxy-sessions");
   const edgeHandler = server.handlers.get("GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS /api/proxy/:proxySessionId/*");
   assert.ok(createHandler);
   assert.ok(edgeHandler);
 
   assert.deepEqual(
-    await invokeRoute(createHandler, { params: { budId: "bud-1" }, body: {} }),
+    await invokeRoute(createHandler, { params: { machineId: "machine-1" }, body: {} }),
     { statusCode: 401, payload: { error: "unauthorized" } },
   );
   assert.deepEqual(
@@ -170,7 +170,7 @@ test("proxy routes return 404 for signed-in non-owners before daemon work", asyn
     mock.restoreAll();
   });
   mock.method(auth.api, "getSession", async () => SESSION as never);
-  mock.method(db.query.budTable, "findFirst", async () => null);
+  mock.method(db.query.machineTable, "findFirst", async () => null);
   mock.method(db, "select", () => ({
     from() {
       return {
@@ -188,14 +188,14 @@ test("proxy routes return 404 for signed-in non-owners before daemon work", asyn
   const server = createServer();
   await registerProxyRoutes(server);
 
-  const createHandler = server.handlers.get("POST /api/buds/:budId/proxy-sessions");
+  const createHandler = server.handlers.get("POST /api/machines/:machineId/proxy-sessions");
   const edgeHandler = server.handlers.get("GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS /api/proxy/:proxySessionId/*");
   assert.ok(createHandler);
   assert.ok(edgeHandler);
 
   assert.deepEqual(
-    await invokeRoute(createHandler, { params: { budId: "bud-1" }, body: {} }),
-    { statusCode: 404, payload: { error: "bud_not_found" } },
+    await invokeRoute(createHandler, { params: { machineId: "machine-1" }, body: {} }),
+    { statusCode: 404, payload: { error: "machine_not_found" } },
   );
   assert.deepEqual(
     await invokeRoute(edgeHandler, {

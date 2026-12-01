@@ -253,7 +253,10 @@ Thread-scoped file viewer state and fetch flow for user-clicked transcript paths
 Thread-scoped proxied web-view state and hosted-auth bootstrap flow.
 
 **Responsibilities**:
-- load owned Bud proxied sites and the current thread's web-view attachment
+- load the proxied sites of the Bud's default machine (`machineId`, routes under
+  `/api/machines/:machineId/proxied-sites`) and the current thread's web-view
+  attachment; with no machine the hook stays idle and opening a local app
+  reports "This Bud has no machine yet."
 - create or reuse an owned proxied site by loopback host/port/path
 - attach an existing owned site to the current thread and detach without
   disabling the durable site
@@ -264,17 +267,17 @@ Thread-scoped proxied web-view state and hosted-auth bootstrap flow.
   Terminal/Web tab switches do not mint viewer grants
 - treat explicit Web view reload as an authoritative site/thread attachment and
   proxy-transport refresh before applying a new iframe grant, so stale offline
-  transport snapshots can recover after Bud reconnect
-- track the Bud's HTTP proxy transport separately from WebSocket/HMR transport
+  transport snapshots can recover after the machine reconnects
+- track the machine's HTTP proxy transport separately from WebSocket/HMR transport
   so the pane can explain static-preview vs HMR availability
 - keep parent error callbacks behind a ref so the mount-time
-  `proxied-sites`/`web-view` fetch effect is keyed to Bud/thread identity, not
+  `proxied-sites`/`web-view` fetch effect is keyed to machine/thread identity, not
   parent render identity
 - open a standalone top-level window with a fresh grant so third-party cookie
   restrictions have a product fallback
 - expose compact status/error state for `WebViewPane`
 - expose top-level WebSocket transport readiness alongside the active site so
-  product failure states can distinguish Bud offline, unsupported HMR, and
+  product failure states can distinguish machine offline, unsupported HMR, and
   degraded transport
 
 **Exports**:
@@ -309,6 +312,8 @@ Pure async file-viewer flow used by `use-file-viewer.ts`.
 - retry once with a fresh file session when `HEAD` or `GET` reports `content_changed`
 - enforce display caps before and after content fetch
 - map file-edge failures and binary/text states into `FileViewerEntry` updates
+- a `424 FILE_MACHINE_UNAVAILABLE` open (the machine the file is on is not
+  available to the Bud) becomes the `offline` state carrying the service's `message`
 - abort quietly only while a login redirect is pending (argless
   `shouldAbortForUnauthorized()`); a bare 401 on file bytes surfaces as an
   error instead of pinning the pane on "Reading metadata"
@@ -326,6 +331,7 @@ Node-runner coverage for the file-viewer open/fetch flow.
 - content-changed responses create one fresh session and retry the read path
 - metadata over-cap state without content fetch
 - binary detection and HTTP-status-to-viewer-state mapping
+- `FILE_MACHINE_UNAVAILABLE` shows the service message as the unavailable state
 
 ## Dependencies
 
@@ -455,11 +461,27 @@ slice 1c). Thread rows carry `terminals` (live, oldest first).
   card. `active` if any terminal is active, else the default terminal's state
 - `terminalDisplayName(...)` (`t2 · dev server`), `upsertThreadTerminal` /
   `removeThreadTerminal`, `terminalsFromToolPayload(payload)` (the live list in
-  a successful `terminal.open` / `terminal.close` / `terminal.list` result),
+  a successful `terminal.open` / `terminal.close` / `terminal.list` result;
+  each entry must carry `session_id` and `machine_id`, else the payload yields
+  no list and the thread row stays the source),
   `isTerminalToolName`, and `transcriptUsesSeveralTerminals(messages)` (true once
   loaded tool rows show two handles or an open/close)
 
+`ThreadTerminal` is `ApiThreadTerminal`: thread rows and tool-result terminal
+lists (`terminalListEntry` in `service/src/agent/terminal-tool-executor.ts`)
+both name each terminal's machine.
+
 Node-tested in `thread-terminals.test.ts`.
+
+### `agent-environment.ts`
+
+`applyTerminalMachinePresence(current, { budId, defaultMachineId, terminalMachineId, online })`:
+the terminal connection as live evidence for the agent environment. The
+environment follows the Bud's default machine, so it changes only when the
+terminal on screen runs on that machine (mode `normal` / `machine_offline`,
+`machine_status`, `reason`, that machine's entry in `machines`, machine tool
+availability). A terminal on another machine, and a `no_machine` environment,
+are left alone. Node-tested in `agent-environment.test.ts`.
 
 ### `use-thread-terminals.ts`
 
@@ -484,13 +506,14 @@ cross-thread state (the route remounts it per owner and thread).
   kept across a network failure or 5xx so the retry returns the terminal the
   first attempt may have opened, and discarded once the service answers. The
   new terminal is selected. `409 terminal_limit_reached` becomes a `notice`
-  naming the limit
+  naming the limit; `409 no_machine` ("This Bud has no machine yet.") and
+  `409 machine_not_granted` are notices too
 - `closeTerminal(sessionId)`: `DELETE /terminals/:sessionId` (404 counts as
   closed); failures become a `notice`
 
 `use-thread-terminals.test.tsx` mounts the hook: row-driven fallback, pending
 tool selection, tool-result list adoption, request-key reuse only on retry,
-the limit notice, and close success/failure.
+the limit notice, the no-machine notice, and close success/failure.
 
 ### `terminal-tag-context.ts`
 
@@ -596,7 +619,17 @@ then adopts that session, reports it through `onTerminalResolved`, and runs
 reconnect. When the caller goes from a session back to null (its list emptied)
 the adopted default is dropped and the next view resolves a new one. A
 definitive `404 no_terminal_session` (closed elsewhere) calls
-`onTerminalGone(sessionId)` and stops, so the owner can select another.
+`onTerminalGone(sessionId)` and stops, so the owner can select another. A
+`409 no_machine` on the bootstrap (the Bud has no machine) stops without
+retries and leaves `terminalState` `no_machine`, which the pane shows as
+unavailable.
+
+**Machine presence**: the hook takes no Bud id. It reports presence through
+`updateMachineStatus(machineId, status)` for the machine the terminal runs on:
+`ensure` names it (`machine_id` in the response and in the `503
+machine_offline` body), and `terminal.machine_offline` /
+`terminal.machine_online` carry `machine_id` in their payload. `terminalState`
+is `machine_offline` while that machine is disconnected.
 
 **Responsibilities**:
 - initialize and dispose the xterm instance plus `FitAddon`
@@ -606,7 +639,7 @@ definitive `404 no_terminal_session` (closed elsewhere) calls
   `terminal-input-queue.ts`), flush it in order on reconnect, and surface an
   `terminalInputQueued` state instead of silently discarding keystrokes
 - resolve the session (see the bootstrap above), then establish the view per the
-  `terminal-resume.ts` plan: on initial mount / `output_gap` / bud
+  `terminal-resume.ts` plan: on initial mount / `output_gap` / machine
   offline→online, fetch `GET /terminals/:sessionId/snapshot?lines=1000` (emulator
   scrollback + visible screen), `term.reset()`, render it, and open the SSE
   stream at `?from_offset=<ring_next_offset>`
@@ -624,7 +657,7 @@ definitive `404 no_terminal_session` (closed elsewhere) calls
 - recover the daemon-side PTY through `terminals/:sessionId/ensure` (idempotent, no
   history replay of its own)
 - reconnect transport on EventSource errors and the missed-heartbeat watchdog;
-  one visit-local scheduler also reconciles Bud availability and required snapshots
+  one visit-local scheduler also reconciles machine availability and required snapshots
   (the 5s status-staleness heuristic is gone)
 - reduce typed `terminal.event` payloads into session facts (`mode_changed`)
   and the command lifecycle chip (`command_started` / `command_finished` /
@@ -658,7 +691,7 @@ definitive `404 no_terminal_session` (closed elsewhere) calls
 
 **Route contract**:
 - the route still owns terminal-specific presentation such as the overlays, status bar, and terminal menu wiring
-- the hook owns xterm lifecycle, terminal transport, reconnect policy, and Bud online/offline recovery behavior
+- the hook owns xterm lifecycle, terminal transport, reconnect policy, and machine online/offline recovery behavior
 
 ## TODO
 
@@ -815,7 +848,7 @@ scrollback; byte reconnects keep the durable offset. Session records are acquire
 once per visit, rather than recreated on every transport retry.
 
 Offline probes back off 2/4/8/16/30 seconds, reset only after view preparation and
-an OPEN stream. Bud-online bypasses delay; a notification during a failed attempt
+an OPEN stream. Machine-online bypasses delay; a notification during a failed attempt
 retains one wake-up, while a successful attempt absorbs it. CONNECTING sources do
 not run connected-stream probes. The fallback resumes on open, including initial
 offline mounts and missed presence events. Transport retry retains the existing
@@ -870,7 +903,8 @@ transcript recovery remains until the Phase 3 writer/replay gates are complete.
 
 `thread-list-state.ts` / `.test.ts` own a capped sorted window, snapshot checkpoint,
 128 buffered patches, exact sequence checks and refill detection. `use-thread-list.ts`
-subscribes to the owner feed, serializes bounded snapshots, fences obsolete reads,
+subscribes to the owner feed (and hands its `machine_presence` events to the optional
+`onMachinePresence(machineId, status)` argument; they count as frames for the heartbeat check), serializes bounded snapshots, fences obsolete reads,
 recovers on reconnect/foreground/heartbeat loss, and exposes older/latest navigation.
 `client-recovery.test.tsx` additionally mounts this hook to exercise races and prove
 normal patches do not GET. `thread-message-state.ts` guards canonical rows from
@@ -924,3 +958,24 @@ waiting and review states until they change, `failed`/`expired` as a dismissible
 cautious wording when the facts are absent) and `readDismissedInvocationNotices` /
 `dismissInvocationNotice` (per-run dismissal in local storage, last 50).
 
+## Machine presence from the owner feed
+
+`/api/me/thread-list/stream` also sends `machine_presence`
+`{ machine_id, status: "online" | "offline" }` for the owner's machines.
+
+- `machine-presence.ts`: `parseMachinePresence(data)` returns the payload or
+  null for anything that is not a machine id with one of the two statuses
+  (node-tested in `machine-presence.test.ts`); `MachinePresenceHandler` type.
+- `use-thread-list.ts` delivers the events where the thread list is mounted
+  (the `/$budId` layout passes `updateMachineStatus`), so the rail's status
+  dots change with no terminal open.
+- `use-machine-presence.ts`: `useMachinePresence(onPresence, onReconnect?)`
+  opens the same feed for a screen with no thread list (`/machines`) and
+  listens only for presence. `onReconnect` fires on every `ready` after the
+  first: presence changed while the feed was down is not replayed, so the
+  caller reloads its rows.
+
+The feed sends changes only, never a snapshot. In the `/$budId` layout a
+change missed during a feed gap stays stale until the Buds are reloaded.
+<!-- SPEC:TODO --> Reload the Buds in the `/$budId` layout when the owner feed
+reconnects (as `/machines` does), or have the feed send a presence snapshot on `ready`.

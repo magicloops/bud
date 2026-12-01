@@ -18,7 +18,7 @@ pub struct DeviceAuthStartResponse {
 #[derive(Debug, Deserialize)]
 pub struct DeviceAuthPollResponse {
     pub status: String,
-    pub bud_id: Option<String>,
+    pub machine_id: Option<String>,
     pub device_secret: Option<String>,
     pub expires_at: Option<String>,
     pub error_code: Option<String>,

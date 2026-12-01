@@ -24,13 +24,13 @@ test('state routes deny anonymous/foreign and out-of-scope mobile viewers before
   t.mock.method(auth.api,'getSession',async()=>loggedIn?{user:{id:'alice'},session:{id:'auth'}} as never:null);
   t.mock.method(db,'select',()=>({from:()=>({where:()=>({limit:async()=>[{id:'auth'}]})})}) as never);
   t.mock.method(db.query.threadTable,'findFirst',async()=>null);
-  t.mock.method(db.query.budTable,'findFirst',async()=>null);
+  t.mock.method(db.query.machineTable,'findFirst',async()=>null);
   const get=t.mock.fn(async()=>{throw new BrowserError('browser_not_found');});
   const control=new BrowserControl({get} as never);
   await server.register(websocket);
   await registerBrowserRoutes(server,control,{} as never);
   const thread='00000000-0000-4000-8000-000000000001';
-  const paths=[`/api/threads/${thread}/browser-state`,'/api/browser/sessions/foreign/state','/api/buds/foreign/browser/state'];
+  const paths=[`/api/threads/${thread}/browser-state`,'/api/browser/sessions/foreign/state','/api/machines/foreign/browser/state'];
   const headers={origin:config.betterAuthTrustedOrigins[0],upgrade:'websocket',connection:'upgrade'};
   for(const url of paths)assert.equal((await server.inject({url,headers})).statusCode,401);
   loggedIn=true;
@@ -62,12 +62,12 @@ test('native thread feed verifies bearer scope, expiry and live ownership withou
   let publish: (()=>void) | undefined;
   let subscriptions=0;
   t.mock.method(BrowserStateEvents.prototype,'subscribe',(callback: (hint: BrowserStateHint)=>void)=>{
-    subscriptions++; publish=()=>callback({bud_id:'bud',thread_id:thread});
+    subscriptions++; publish=()=>callback({machine_id:'machine',thread_id:thread});
     let subscribed=true;
     return ()=>{if(subscribed) subscriptions--; subscribed=false;};
   });
   t.mock.method(auth.api,'getSession',async()=>null);
-  let userExists=true, threadExists=true, budExists=true;
+  let userExists=true, threadExists=true, granted=true;
   t.mock.method(db.query.authUserTable,'findFirst',async()=>userExists?{id:'alice'} as never:undefined);
   // Inspect bound owner values to ensure the real helpers pass the bearer principal.
   const {PgDialect}=await import('drizzle-orm/pg-core');
@@ -76,9 +76,12 @@ test('native thread feed verifies bearer scope, expiry and live ownership withou
     const params=dialect.sqlToQuery(options.where as never).params;
     return threadExists && params.includes('alice') ? {threadId:thread,budId:'bud'} as never:undefined;
   });
-  t.mock.method(db.query.budTable,'findFirst',async (options: {where: SQL})=>{
-    const params=dialect.sqlToQuery(options.where as never).params;
-    return budExists && params.includes('alice') ? {budId:'bud'} as never:undefined;
+  // The thread's scope is its Bud's default machine: first the thread's Bud,
+  // then that Bud's grants (machines/grants.ts).
+  t.mock.method(db,'select',(fields?: Record<string,unknown>)=>{
+    const rows=fields && 'machine' in fields ? (granted ? [{machine:{machineId:'machine'},isDefault:true}] : []) : [{budId:'bud'}];
+    const query={from:()=>query,innerJoin:()=>query,where:()=>query,orderBy:async()=>rows,limit:async()=>rows};
+    return query as never;
   });
   await server.register(websocket);
   await registerBrowserRoutes(server,new BrowserControl({} as never),{} as never);
@@ -90,7 +93,7 @@ test('native thread feed verifies bearer scope, expiry and live ownership withou
   }
   assert.equal((await server.inject({url,headers:headers(token('bob'))})).statusCode,404);
   assert.equal((await server.inject({url,headers:headers(token(),'https://evil.test')})).statusCode,403);
-  for(const path of ['/api/browser/sessions/session/state','/api/buds/bud/browser/state','/api/browser/sessions/session/media','/api/browser/sessions/session']) {
+  for(const path of ['/api/browser/sessions/session/state','/api/machines/machine/browser/state','/api/browser/sessions/session/media','/api/browser/sessions/session']) {
     assert.equal((await server.inject({url:path,headers:headers()})).statusCode,401);
   }
   assert.equal(subscriptions,0);
@@ -101,8 +104,8 @@ test('native thread feed verifies bearer scope, expiry and live ownership withou
   assert.equal(expiredVisit.json().error,'browser_visit_expired');
   const address=await server.listen({port:0,host:'127.0.0.1'});
   t.mock.timers.enable({apis:['Date']});
-  for(const revoke of [()=>{threadExists=false;},()=>{budExists=false;},()=>{userExists=false;},()=>{t.mock.timers.tick(120_000); }]) {
-    userExists=threadExists=budExists=true;
+  for(const revoke of [()=>{threadExists=false;},()=>{granted=false;},()=>{userExists=false;},()=>{t.mock.timers.tick(120_000); }]) {
+    userExists=threadExists=granted=true;
     const socket=new WebSocket(address.replace('http:','ws:')+url,{headers:{authorization:`Bearer ${token()}`}});
     const ready=once(socket,'message');
     t.after(()=>socket.terminate());

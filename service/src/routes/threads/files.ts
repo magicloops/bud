@@ -3,9 +3,10 @@ import { and, eq } from "drizzle-orm";
 import { ulid } from "ulid";
 import { z } from "zod";
 import { db } from "../../db/client.js";
-import { messageTable } from "../../db/schema.js";
+import { asMachineId, budTable, messageTable, type BudId, type MachineId } from "../../db/schema.js";
+import { getDefaultMachineForThread, threadMayUseMachine } from "../../machines/grants.js";
 import {
-  authorizedBudSupportsAbsoluteFileResolve,
+  authorizedMachineSupportsAbsoluteFileResolve,
   sendFileResolveRequest,
   type FileResolveError,
   type FileResolveResultFrame,
@@ -116,10 +117,24 @@ export async function registerThreadFileRoutes(server: FastifyInstance): Promise
       throw err;
     }
 
+    // Where the link's message was produced decides which machine the file is on.
+    const sourcePathContext = await loadSourceMessagePathContext({
+      threadId: thread.threadId,
+      viewerUserId: viewer.userId,
+      source: bodyResult.data.source,
+    });
+    const machineId = await resolveFileMachine(thread, sourcePathContext);
+    if (!machineId) {
+      return reply.status(424).send({
+        error: "FILE_MACHINE_UNAVAILABLE",
+        message: "The machine this file is on is not available to this Bud",
+      });
+    }
+
     const absoluteResolve =
       parsedPath.kind === "absolute_posix"
         ? await resolveAbsoluteViewerFilePath({
-            budId: thread.budId,
+            machineId,
             viewerUserId: viewer.userId,
             requestedPath: parsedPath.requestedPath,
           })
@@ -133,14 +148,7 @@ export async function registerThreadFileRoutes(server: FastifyInstance): Promise
       parsedPath.kind === "absolute_posix"
         ? absoluteResolve!.result.resolved_relative_path
         : parsedPath.relativePath;
-    const pathContext =
-      parsedPath.kind === "relative"
-        ? await loadSourceMessagePathContext({
-            threadId: thread.threadId,
-            viewerUserId: viewer.userId,
-            source: bodyResult.data.source,
-          })
-        : undefined;
+    const pathContext = parsedPath.kind === "relative" ? sourcePathContext : undefined;
     const displayMetadata = compactRecord({
       raw_path: parsedPath.rawPath,
       source: bodyResult.data.source,
@@ -154,7 +162,7 @@ export async function registerThreadFileRoutes(server: FastifyInstance): Promise
 
     const result = await createFileSession({
       viewer,
-      budId: thread.budId,
+      machineId,
       body: {
         root_key: DEFAULT_FILE_ROOT_KEY,
         relative_path: relativePath,
@@ -200,12 +208,40 @@ type AcceptedFileResolveResult = FileResolveResultFrame & {
   size: number;
 };
 
+/**
+ * The machine a file link opens on. It never falls back from a recorded
+ * machine to another one: two machines can hold different files at the same
+ * path, and the wrong one would open without any error.
+ *
+ * - The message recorded its machine: that machine, if the thread's Bud still
+ *   holds a grant to it.
+ * - Legacy provenance: the message recorded a working directory and no
+ *   machine (it predates many-terminals). Then it ran on the machine the Bud
+ *   was made from, `bud.origin_machine_id`, again only while granted.
+ * - No usable path context: the Bud's default machine.
+ */
+async function resolveFileMachine(
+  thread: { threadId: string; budId: BudId },
+  pathContext: Record<string, unknown> | undefined,
+): Promise<MachineId | null> {
+  if (!pathContext) {
+    return (await getDefaultMachineForThread(thread.threadId))?.machineId ?? null;
+  }
+  let recorded = typeof pathContext.machine_id === "string" && pathContext.machine_id ? asMachineId(pathContext.machine_id) : null;
+  if (!recorded) {
+    const [bud] = await db.select({ originMachineId: budTable.originMachineId }).from(budTable)
+      .where(eq(budTable.budId, thread.budId)).limit(1);
+    recorded = bud?.originMachineId ?? null;
+  }
+  return recorded && (await threadMayUseMachine(thread.threadId, recorded)) ? recorded : null;
+}
+
 async function resolveAbsoluteViewerFilePath(args: {
-  budId: string;
+  machineId: MachineId;
   viewerUserId: string;
   requestedPath: string;
 }): Promise<AbsoluteResolveOutcome> {
-  const transportStatus = resolveFileTransportStatus(args.budId);
+  const transportStatus = resolveFileTransportStatus(args.machineId);
   if (!transportStatus.available) {
     return {
       ok: false,
@@ -218,8 +254,8 @@ async function resolveAbsoluteViewerFilePath(args: {
     };
   }
 
-  const supportsResolve = await authorizedBudSupportsAbsoluteFileResolve({
-    budId: args.budId,
+  const supportsResolve = await authorizedMachineSupportsAbsoluteFileResolve({
+    machineId: args.machineId,
     viewerUserId: args.viewerUserId,
   });
   if (!supportsResolve) {
@@ -228,7 +264,7 @@ async function resolveAbsoluteViewerFilePath(args: {
       status: 424,
       body: {
         error: "FILE_RESOLVE_UNAVAILABLE",
-        message: "Bud does not support absolute file path resolution",
+        message: "The machine does not support absolute file path resolution",
         transport: serializeFileTransportStatus(transportStatus),
       },
     };
@@ -238,7 +274,7 @@ async function resolveAbsoluteViewerFilePath(args: {
   let frame: FileResolveResultFrame;
   try {
     frame = await sendFileResolveRequest({
-      budId: args.budId,
+      machineId: args.machineId,
       operationId,
       requestedPath: args.requestedPath,
       maxBytes: VIEWER_FILE_SESSION_MAX_BYTES,
@@ -259,7 +295,7 @@ async function resolveAbsoluteViewerFilePath(args: {
   if (!frame.accepted) {
     const error = frame.error ?? {
       code: "FILE_RESOLVE_REJECTED",
-      message: "Bud rejected the file path",
+      message: "The machine rejected the file path",
       retryable: false,
     };
     return {
@@ -287,7 +323,7 @@ async function resolveAbsoluteViewerFilePath(args: {
       status: 502,
       body: {
         error: "invalid_file_resolve_result",
-        message: "Bud returned an incomplete file resolve result",
+        message: "The machine returned an incomplete file resolve result",
       },
     };
   }

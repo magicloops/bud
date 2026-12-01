@@ -48,8 +48,11 @@ test("app permission parking and same-turn replay survive approval, expiry and c
     await pool.query(`create table "${isolated}"."${tablename}" (like public."${tablename}" including all)`);
   }
   await database.insert(schema.authUserTable).values({ id: owner, name: "Fixture", email: `${owner}@example.invalid`, emailVerified: false });
-  await database.insert(schema.budTable).values({ budId: bud, name: "Fixture", os: "test", arch: "test", createdByUserId: owner });
-  await database.insert(schema.proxiedSiteTable).values({ proxiedSiteId: site, budId: bud, displayName: "Private app", slug: site,
+  const machine = "machine-" + randomUUID();
+  await database.insert(schema.machineTable).values({ machineId: machine, name: "Fixture", os: "test", arch: "test", createdByUserId: owner });
+  await database.insert(schema.budTable).values({ budId: bud, name: "Fixture", originMachineId: machine, createdByUserId: owner });
+  await database.insert(schema.budMachineTable).values({ budId: bud, machineId: machine, isDefault: true, createdByUserId: owner });
+  await database.insert(schema.proxiedSiteTable).values({ proxiedSiteId: site, machineId: machine, displayName: "Private app", slug: site,
     endpointHost: `${site}.example.invalid`, targetHost: "localhost", targetPort: 3210, auditCorrelationId: randomUUID(),
     expiresAt: new Date(Date.now() + 7 * 86400_000), createdByUserId: owner });
   const repo = new InvocationRepository(database);

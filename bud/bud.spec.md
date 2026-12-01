@@ -300,3 +300,15 @@ launchd/systemd stop budgets are 45 seconds; CLI waits allow 50 seconds.
 Launchd replacement signals/waits before unloading even an old five-second job.
 Unconfirmed daemon/profile exit blocks replacement; terminal process-group
 preservation remains unchanged. See [Phase 7](../plan/daemon-readiness/phase-7-browser-safe-upgrade-and-restart.md).
+
+## Machine identity and confirmed close
+
+- The daemon is one **machine** to the service. Its id is `machine_id` in the identity file
+  and on the wire (`hello`, `hello_proof`, `hello_ack`, `data_attach`, `reconnect_report`,
+  the device-auth poll). An identity file that still says `bud_id` is read and rewritten on
+  first load (`src/identity.rs`). The service must be on a version that accepts
+  `machine_id` before this daemon is rolled out.
+- `terminal_close` is confirmed: see `src/terminal/terminal.spec.md` and
+  `stem/stem.spec.md` (`Registry::terminate`). `hello` advertises
+  `terminal_close_confirmed`.
+- The busy error code is `MACHINE_BUSY`.

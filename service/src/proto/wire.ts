@@ -254,7 +254,7 @@ export function encodeBudEnvelope(
   writeOptionalString(chunks, 4, envelope.operation_id);
   writeOptionalString(chunks, 5, envelope.stream_id);
   writeOptionalString(chunks, 6, envelope.trace_id);
-  writeOptionalString(chunks, 7, envelope.bud_id);
+  writeOptionalString(chunks, 7, envelope.machine_id);
   writeOptionalString(chunks, 8, envelope.device_session_id);
   writeOptionalString(chunks, 9, envelope.transport_session_id);
   writeString(chunks, 10, envelope.sent_at);
@@ -280,7 +280,7 @@ export function decodeBudEnvelope(bytes: Uint8Array): LegacyJsonBudEnvelope {
     operation_id?: string;
     stream_id?: string;
     trace_id?: string;
-    bud_id?: string;
+    machine_id?: string;
     device_session_id?: string;
     transport_session_id?: string;
     sent_at?: string;
@@ -315,7 +315,7 @@ export function decodeBudEnvelope(bytes: Uint8Array): LegacyJsonBudEnvelope {
         decoded.trace_id = reader.readStringForWireType(wireType);
         break;
       case 7:
-        decoded.bud_id = reader.readStringForWireType(wireType);
+        decoded.machine_id = reader.readStringForWireType(wireType);
         break;
       case 8:
         decoded.device_session_id = reader.readStringForWireType(wireType);
@@ -387,7 +387,7 @@ export function decodeBudEnvelope(bytes: Uint8Array): LegacyJsonBudEnvelope {
     operation_id: decoded.operation_id,
     stream_id: decoded.stream_id,
     trace_id: decoded.trace_id,
-    bud_id: decoded.bud_id,
+    machine_id: decoded.machine_id,
     device_session_id: decoded.device_session_id,
     transport_session_id: decoded.transport_session_id,
     sent_at: decoded.sent_at,
@@ -587,12 +587,12 @@ function encodeFieldLevelPayload(frameType: string, frame: Record<string, unknow
       writeOptionalString(chunks, 4, stringField(frame, "version"));
       writeOptionalString(chunks, 5, stringField(frame, "installation_id"));
       writeOptionalString(chunks, 6, stringField(frame, "token"));
-      writeOptionalString(chunks, 7, stringField(frame, "bud_id"));
+      writeOptionalString(chunks, 7, machineIdField(frame));
       writeOptionalJsonBytes(chunks, 8, frame.capabilities);
       break;
     case "hello_ack":
       writeOptionalString(chunks, 1, stringField(frame, "session_id"));
-      writeOptionalString(chunks, 2, stringField(frame, "bud_id"));
+      writeOptionalString(chunks, 2, machineIdField(frame));
       writeOptionalUint32(chunks, 3, numberField(frame, "heartbeat_sec"));
       writeOptionalString(chunks, 4, stringField(frame, "device_secret"));
       break;
@@ -600,7 +600,7 @@ function encodeFieldLevelPayload(frameType: string, frame: Record<string, unknow
       writeOptionalString(chunks, 1, stringField(frame, "nonce"));
       break;
     case "hello_proof":
-      writeOptionalString(chunks, 1, stringField(frame, "bud_id"));
+      writeOptionalString(chunks, 1, machineIdField(frame));
       writeOptionalString(chunks, 2, stringField(frame, "hmac"));
       break;
     case "heartbeat":
@@ -686,7 +686,7 @@ function encodeFieldLevelPayload(frameType: string, frame: Record<string, unknow
       writeOptionalJsonBytes(chunks, 3, frame.data);
       break;
     case "reconnect_report":
-      writeOptionalString(chunks, 1, stringField(frame, "bud_id"));
+      writeOptionalString(chunks, 1, machineIdField(frame));
       writeOptionalString(chunks, 2, stringField(frame, "device_session_id"));
       writeRepeatedMessages(chunks, 3, arrayField(frame, "operations").map(encodeOperationStatus));
       writeRepeatedMessages(chunks, 4, arrayField(frame, "streams").map(encodeStreamStatus));
@@ -698,7 +698,7 @@ function encodeFieldLevelPayload(frameType: string, frame: Record<string, unknow
       writeRepeatedMessages(chunks, 2, arrayField(frame, "streams").map(encodeStreamStatus));
       break;
     case "data_attach":
-      writeOptionalString(chunks, 1, stringField(frame, "bud_id"));
+      writeOptionalString(chunks, 1, machineIdField(frame));
       writeOptionalString(chunks, 2, stringField(frame, "device_session_id"));
       writeOptionalString(chunks, 3, stringField(frame, "control_transport_session_id"));
       writeRepeatedStrings(chunks, 4, stringArrayField(frame, "streams"));
@@ -706,7 +706,7 @@ function encodeFieldLevelPayload(frameType: string, frame: Record<string, unknow
       writeOptionalUint64(chunks, 6, numberField(frame, "initial_credit_bytes"));
       break;
     case "data_attach_ack":
-      writeOptionalString(chunks, 1, stringField(frame, "bud_id"));
+      writeOptionalString(chunks, 1, machineIdField(frame));
       writeOptionalString(chunks, 2, stringField(frame, "device_session_id"));
       writeOptionalString(chunks, 3, stringField(frame, "transport_session_id"));
       writeRepeatedStrings(chunks, 4, stringArrayField(frame, "streams"));
@@ -771,7 +771,7 @@ function decodeFieldLevelPayload(
         else reader.skip(wireType);
         break;
       case "hello_proof":
-        if (fieldNumber === 1) frame.bud_id = reader.readStringForWireType(wireType);
+        if (fieldNumber === 1) frame.machine_id = reader.readStringForWireType(wireType);
         else if (fieldNumber === 2) frame.hmac = reader.readStringForWireType(wireType);
         else reader.skip(wireType);
         break;
@@ -1075,14 +1075,14 @@ function readHelloField(frame: Record<string, unknown>, reader: ProtoReader, fie
   else if (fieldNumber === 4) frame.version = reader.readStringForWireType(wireType);
   else if (fieldNumber === 5) frame.installation_id = reader.readStringForWireType(wireType);
   else if (fieldNumber === 6) frame.token = reader.readStringForWireType(wireType);
-  else if (fieldNumber === 7) frame.bud_id = reader.readStringForWireType(wireType);
+  else if (fieldNumber === 7) frame.machine_id = reader.readStringForWireType(wireType);
   else if (fieldNumber === 8) frame.capabilities = parseJsonBytes(reader.readBytesForWireType(wireType));
   else reader.skip(wireType);
 }
 
 function readHelloAckField(frame: Record<string, unknown>, reader: ProtoReader, fieldNumber: number, wireType: number): void {
   if (fieldNumber === 1) frame.session_id = reader.readStringForWireType(wireType);
-  else if (fieldNumber === 2) frame.bud_id = reader.readStringForWireType(wireType);
+  else if (fieldNumber === 2) frame.machine_id = reader.readStringForWireType(wireType);
   else if (fieldNumber === 3) frame.heartbeat_sec = Number(reader.readVarintForWireType(wireType));
   else if (fieldNumber === 4) frame.device_secret = reader.readStringForWireType(wireType);
   else reader.skip(wireType);
@@ -1134,7 +1134,7 @@ function readTerminalObserveResultField(frame: Record<string, unknown>, reader: 
 }
 
 function readReconnectReportField(frame: Record<string, unknown>, reader: ProtoReader, fieldNumber: number, wireType: number): void {
-  if (fieldNumber === 1) frame.bud_id = reader.readStringForWireType(wireType);
+  if (fieldNumber === 1) frame.machine_id = reader.readStringForWireType(wireType);
   else if (fieldNumber === 2) frame.device_session_id = reader.readStringForWireType(wireType);
   else if (fieldNumber === 3) pushArrayValue(frame, "operations", decodeOperationStatus(reader.readBytesForWireType(wireType)));
   else if (fieldNumber === 4) pushArrayValue(frame, "streams", decodeStreamStatus(reader.readBytesForWireType(wireType)));
@@ -1144,7 +1144,7 @@ function readReconnectReportField(frame: Record<string, unknown>, reader: ProtoR
 }
 
 function readDataAttachField(frame: Record<string, unknown>, reader: ProtoReader, fieldNumber: number, wireType: number): void {
-  if (fieldNumber === 1) frame.bud_id = reader.readStringForWireType(wireType);
+  if (fieldNumber === 1) frame.machine_id = reader.readStringForWireType(wireType);
   else if (fieldNumber === 2) frame.device_session_id = reader.readStringForWireType(wireType);
   else if (fieldNumber === 3) frame.control_transport_session_id = reader.readStringForWireType(wireType);
   else if (fieldNumber === 4) pushArrayValue(frame, "streams", reader.readStringForWireType(wireType));
@@ -1154,7 +1154,7 @@ function readDataAttachField(frame: Record<string, unknown>, reader: ProtoReader
 }
 
 function readDataAttachAckField(frame: Record<string, unknown>, reader: ProtoReader, fieldNumber: number, wireType: number): void {
-  if (fieldNumber === 1) frame.bud_id = reader.readStringForWireType(wireType);
+  if (fieldNumber === 1) frame.machine_id = reader.readStringForWireType(wireType);
   else if (fieldNumber === 2) frame.device_session_id = reader.readStringForWireType(wireType);
   else if (fieldNumber === 3) frame.transport_session_id = reader.readStringForWireType(wireType);
   else if (fieldNumber === 4) pushArrayValue(frame, "streams", reader.readStringForWireType(wireType));
@@ -1230,6 +1230,14 @@ function jsonBytes(value: unknown): Buffer | null {
 function sentAtToMillis(value: string): number {
   const millis = Date.parse(value);
   return Number.isFinite(millis) ? millis : 0;
+}
+
+/**
+ * The machine's id in a frame. Frames built by code that predates the rename
+ * carry it as `bud_id`; remove that fallback once every daemon has upgraded.
+ */
+function machineIdField(frame: Record<string, unknown>): string | undefined {
+  return stringField(frame, "machine_id") ?? stringField(frame, "bud_id");
 }
 
 function stringField(record: Record<string, unknown>, field: string): string | undefined {

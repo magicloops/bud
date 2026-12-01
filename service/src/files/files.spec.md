@@ -99,3 +99,12 @@ Focused unit coverage for file-edge request/frame assembly.
 ---
 
 *Referenced by: [../src.spec.md](../src.spec.md)*
+
+## Machine and Bud split (agent architecture phase 2a)
+
+File sessions are keyed by machine (`file_session.machine_id`, routes under
+`/api/machines/:machine_id/file-sessions`). A session created with a `thread_id` also
+requires that the thread's Bud holds a grant to the machine
+(`getAuthorizedThreadForFileSession`). The thread file-open route picks the machine from
+where the link's message was produced and never falls back to another machine; see
+`../routes/threads/threads.spec.md`.

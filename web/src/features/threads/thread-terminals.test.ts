@@ -14,7 +14,7 @@ import {
 } from './thread-terminals.ts'
 
 const terminal = (handle: string, extra: Partial<ThreadTerminal> = {}): ThreadTerminal => ({
-  session_id: `sess_${handle}`, handle, label: null, state: 'ready', is_default: false, ...extra,
+  session_id: `sess_${handle}`, handle, label: null, state: 'ready', is_default: false, machine_id: 'machine', ...extra,
 })
 const t1 = terminal('t1', { is_default: true })
 const t2 = terminal('t2', { label: 'dev server' })
@@ -76,10 +76,13 @@ test('local list edits append new terminals, replace known ones and remove close
 test('terminal.open/close/list results yield the live list; failures and other tools do not', () => {
   const payload = { tool: 'terminal.open', kind: 'terminals', ok: true, summary: 'Opened t2',
     terminals: [
-      { terminal: 't1', session_id: 'sess_t1', label: null, default: true, state: 'ready', cwd: '/home' },
-      { terminal: 't2', session_id: 'sess_t2', label: 'dev server', default: false, state: 'pending', cwd: null },
+      { terminal: 't1', session_id: 'sess_t1', label: null, default: true, state: 'ready', cwd: '/home', machine_id: 'machine' },
+      { terminal: 't2', session_id: 'sess_t2', label: 'dev server', default: false, state: 'pending', cwd: null, machine_id: 'other' },
     ] }
-  assert.deepEqual(terminalsFromToolPayload(payload), [t1, { ...t2, state: 'pending' }])
+  // Each entry names its machine.
+  assert.deepEqual(terminalsFromToolPayload(payload), [t1, { ...t2, state: 'pending', machine_id: 'other' }])
+  // An entry with no machine is not a usable list: the thread row stays the source.
+  assert.equal(terminalsFromToolPayload({ ...payload, terminals: [{ terminal: 't1', session_id: 'sess_t1', state: 'ready' }] }), null)
   assert.equal(terminalsFromToolPayload({ ...payload, ok: false }), null)
   assert.equal(terminalsFromToolPayload({ tool: 'terminal.send', kind: 'command', ok: true }), null)
   assert.equal(terminalsFromToolPayload({ ...payload, terminals: [{ terminal: 't1' }] }), null)

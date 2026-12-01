@@ -34,6 +34,7 @@ import { useAgentStream } from '@/features/threads/use-agent-stream'
 import { getAgentStateRuntimeErrorMessage } from '@/features/threads/agent-state-error'
 import { useFileViewer } from '@/features/threads/use-file-viewer'
 import { useWebView } from '@/features/threads/use-web-view'
+import { applyTerminalMachinePresence } from '@/features/threads/agent-environment'
 import { useTerminalSession } from '@/features/threads/use-terminal-session'
 import { useThreadTerminals } from '@/features/threads/use-thread-terminals'
 import { TerminalTagContext } from '@/features/threads/terminal-tag-context'
@@ -117,13 +118,13 @@ function ThreadViewContent() {
     agentState: initialAgentState,
     thread: initialThread,
   } = Route.useLoaderData()
-  const { threads, upsertThreadSummary, patchThreadSummary } = useBudRouteContext()
+  const { threads, upsertThreadSummary, patchThreadSummary, defaultMachineId, openAddMachine } = useBudRouteContext()
 
   // Thread panel visibility - from global context (shared across all buds/threads)
   const { threadPanelOpen, toggleThreadPanel } = useLayout()
 
-  // Bud status - update context when SSE events indicate bud online/offline
-  const { updateStatus: updateBudStatus } = useBudStatus()
+  // Machine presence from the terminal stream; the context maps it to Buds.
+  const { updateMachineStatus } = useBudStatus()
 
   const currentThreadRef = useRef({ threadId })
   if (currentThreadRef.current.threadId !== threadId) currentThreadRef.current = { threadId }
@@ -330,7 +331,7 @@ function ThreadViewContent() {
     shouldAbortForUnauthorized,
   })
   const webView = useWebView({
-    budId,
+    machineId: defaultMachineId,
     threadId,
     onError: handleFeatureError,
     shouldAbortForUnauthorized,
@@ -828,7 +829,6 @@ function ThreadViewContent() {
     terminalScrolledToTop,
     terminalState,
   } = useTerminalSession({
-    budId,
     threadId,
     // One terminal is rendered at a time: the selected tab. With none
     // selected (the thread has no terminal yet) the hook resolves the default.
@@ -839,7 +839,7 @@ function ThreadViewContent() {
     threadPanelOpen,
     onError: handleFeatureError,
     shouldAbortForUnauthorized,
-    updateBudStatus,
+    updateMachineStatus,
   })
   const previousTerminalConnectionRef = useRef(terminalConnection)
   const terminalConnectedRecoveryEpochRef = useRef(terminalConnection === 'connected' ? 1 : 0)
@@ -878,53 +878,16 @@ function ThreadViewContent() {
     webViewHttpTransportUnavailable,
   ])
 
+  // The machine of the terminal on screen; the environment follows the Bud's default machine.
+  const terminalMachineId = threadTerminals.terminals.find((terminal) => terminal.session_id === currentSessionId)?.machine_id ?? null
   useEffect(() => {
-    if (!budId || (terminalConnection !== 'connected' && terminalConnection !== 'offline')) {
+    if (!budId || !terminalMachineId || (terminalConnection !== 'connected' && terminalConnection !== 'offline')) {
       return
     }
-    setAgentEnvironment((current) => {
-      const base: ApiAgentEnvironment = current?.bud_id === budId
-        ? current
-        : {
-            mode: 'normal' as const,
-            bud_id: budId,
-            bud_status: 'online' as const,
-            reason: null,
-            last_seen_at: null,
-            tools: {
-              terminal: 'available' as const,
-              web_view: 'available' as const,
-              ask_user_questions: 'available' as const,
-            },
-          }
-
-      if (terminalConnection === 'connected') {
-        return {
-          ...base,
-          mode: 'normal' as const,
-          bud_status: 'online' as const,
-          reason: null,
-          tools: {
-            terminal: 'available' as const,
-            web_view: 'available' as const,
-            ask_user_questions: 'available' as const,
-          },
-        }
-      }
-
-      return {
-        ...base,
-        mode: 'bud_offline' as const,
-        bud_status: 'offline' as const,
-        reason: 'bud_disconnected' as const,
-        tools: {
-          terminal: 'unavailable' as const,
-          web_view: 'unavailable' as const,
-          ask_user_questions: 'available' as const,
-        },
-      }
-    })
-  }, [budId, terminalConnection])
+    setAgentEnvironment((current) => applyTerminalMachinePresence(current, {
+      budId, defaultMachineId, terminalMachineId, online: terminalConnection === 'connected',
+    }))
+  }, [budId, defaultMachineId, terminalConnection, terminalMachineId])
 
   const performCancelAgentTurn = useCallback(async () => {
     if (!threadId || cancelAgentTurnInFlightRef.current) return
@@ -1258,6 +1221,7 @@ function ThreadViewContent() {
             closingSessionId={threadTerminals.closingSessionId}
             terminalNotice={threadTerminals.notice}
             onDismissTerminalNotice={threadTerminals.dismissNotice}
+            onAddMachine={openAddMachine}
           />
           {viewMode === 'browser' && (
             <div className="absolute inset-0 z-20 flex min-h-0 bg-background">

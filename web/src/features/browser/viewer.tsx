@@ -11,7 +11,10 @@ import { BrowserCanvas, type BrowserFrame } from "./media";
 type Session = {
   session_id: string;
   thread_id: string;
+  /** The thread's Bud, for linking to the conversation. */
   bud_id: string;
+  /** The machine the browser runs on. */
+  machine_id: string;
   generation: string;
   state: string;
   control_state: string;
@@ -910,7 +913,7 @@ export function BrowserViewer({ stateFeed: sharedFeed, sessionId, mobile = false
           </button>
         </div>
       )}
-      <BrowserControls sessionId={sessionId} budId={session?.bud_id} threadId={session?.thread_id} stateFeed={stateFeed}
+      <BrowserControls sessionId={sessionId} budId={session?.bud_id} machineId={session?.machine_id} threadId={session?.thread_id} stateFeed={stateFeed}
         mobile={mobile} embedded={embedded} active={active} owns={owns} busy={working || resizing || !active}
         canSelect={active && owns && connected}
         canTake={!!session && session.can_take_control !== false && session.control_state === "agent" && session.runtime_status !== "disconnected"}

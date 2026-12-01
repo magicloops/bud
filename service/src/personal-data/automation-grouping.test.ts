@@ -33,7 +33,7 @@ test("location triggers for one conversation combine into one timeline run, one 
     "location_observation", "location_visit", "location_visit_name", "place", "place_presence", "place_presence_event",
     "health_workout", "data_domain_event",
     "automation", "automation_revision", "automation_delivery", "automation_bootstrap", "automation_bootstrap_member", "automation_bootstrap_group",
-    "agent_invocation", "agent_invocation_action", "agent_data_grant", "agent_data_grant_history", "data_access_log", "bud", "thread", "message", "browser_handoff"])
+    "agent_invocation", "agent_invocation_action", "agent_data_grant", "agent_data_grant_history", "data_access_log", "machine", "bud", "bud_machine", "thread", "message", "browser_handoff"])
     await admin.query(`create table "${namespace}"."${table}" (like public."${table}" including all)`);
 
   const owner = "grouping-owner", budId = "bud", thread = randomUUID();
@@ -65,7 +65,10 @@ test("location triggers for one conversation combine into one timeline run, one 
   const home = await places.create(owner, { name: "Home", latitude: 37.70, longitude: -122.4 }, "user");
   const office = await places.create(owner, { name: "Office", latitude: 37.71, longitude: -122.4 }, "user");
   await db.update(s.placeTable).set({ geometryChangedAt: ago(1000) });
-  await db.insert(s.budTable).values({ budId, name: "Fixture", os: "test", arch: "test", createdByUserId: owner });
+  // The device, the agent Bud, and the grant that makes the device the Bud's default machine.
+  await db.insert(s.machineTable).values({ machineId: "machine", name: "Fixture", os: "test", arch: "test", createdByUserId: owner });
+  await db.insert(s.budTable).values({ budId, name: "Fixture", createdByUserId: owner });
+  await db.insert(s.budMachineTable).values({ budId, machineId: "machine", isDefault: true, createdByUserId: owner });
   await db.insert(s.threadTable).values({ threadId: thread, budId, createdByUserId: owner, modelId: "gpt-6-astra", reasoningEffort: "medium" });
   await db.insert(s.agentDataGrantTable).values({ createdByUserId: owner, updatedByUserId: owner, version: 1, scopes: ["location.read"], historyDays: 90 });
   const common = { instruction: "", bud_id: budId, model_mode: "inherit", origin_thread_id: thread, model: "", reasoning_effort: "none",

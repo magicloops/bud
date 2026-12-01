@@ -26,7 +26,7 @@ pub struct HelloAckFrame {
     #[serde(flatten)]
     pub envelope: Envelope,
     pub session_id: String,
-    pub bud_id: String,
+    pub machine_id: String,
     pub heartbeat_sec: Option<u64>,
     pub device_secret: Option<String>,
 }

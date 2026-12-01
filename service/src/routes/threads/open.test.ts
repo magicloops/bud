@@ -41,7 +41,7 @@ test("open authorizes before bounded reads and captures one early runtime bounda
     return chain as never;
   });
   await registerThreadOpenRoute(server, {
-    getEnvironmentForBud: async () => ({ mode: "normal", bud_status: "online" }),
+    getEnvironmentForBud: async () => ({ mode: "normal", machine_status: "online" }),
     getContextTools: () => assert.fail("open must not reconstruct idle context"),
   } as never, { getSnapshot: () => {
     snapshots++;

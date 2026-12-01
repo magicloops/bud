@@ -80,10 +80,12 @@ function setup() {
   const errors: (string | null)[] = []
   const resolved: string[] = []
   const gone: string[] = []
+  const presence: string[] = []
+  const updateMachineStatus = (machineId: string, status: string) => { presence.push(`${machineId}:${status}`) }
   function Terminal({ thread, session = null }: { thread: string | null; session?: string | null }) {
-    terminal = useTerminalSession({ budId: 'bud', threadId: thread, sessionId: session, viewMode: 'chat', threadPanelOpen: true,
+    terminal = useTerminalSession({ threadId: thread, sessionId: session, viewMode: 'chat', threadPanelOpen: true,
       onTerminalResolved: t => resolved.push(t.session_id), onTerminalGone: id => gone.push(id),
-      onError, shouldAbortForUnauthorized: authorized, updateBudStatus: noop })
+      onError, shouldAbortForUnauthorized: authorized, updateMachineStatus })
     return null
   }
   function Pane({ thread }: { thread: string }) {
@@ -101,7 +103,7 @@ function setup() {
     return null
   }
   return {
-    requests, logs, errors, timers, resolved, gone,
+    requests, logs, errors, timers, resolved, gone, presence,
     async select(session: string | null, thread = 'A') {
       await act(async () => {
         const node = createElement(Terminal, { thread, session })
@@ -146,7 +148,7 @@ function setup() {
     },
   }
 }
-const offline = () => Response.json({ error: 'bud_offline' }, { status: 503 })
+const offline = () => Response.json({ error: 'machine_offline' }, { status: 503 })
 const count = (requests: string[], path: string) => requests.filter(url => url.includes(path)).length
 
 test('60-second offline mount: six ensures, no snapshots or warnings; missed online event recovers', async () => fixture(async f => {
@@ -166,7 +168,37 @@ test('60-second offline mount: six ensures, no snapshots or warnings; missed onl
   assert.equal(count(f.requests, '/snapshot'), 1)
 }))
 
-for (const outcome of ['success', 'offline'] as const) test(`Bud-online racing with pending ${outcome} coalesces without losing wake-up`, async () => fixture(async f => {
+test('presence is recorded for the machine named by ensure and by stream events', async () => fixture(async f => {
+  let online = true
+  f.setResponse(url => url.endsWith('/ensure')
+    ? online ? Response.json({ machine_id: 'm_1' }) : Response.json({ error: 'machine_offline', machine_id: 'm_1' }, { status: 503 })
+    : url.includes('/snapshot') ? Response.json({ ring_next_offset: 42, history_text: 'out' })
+    : Response.json({ session_id: 's' }))
+  await f.mount(); await f.open()
+  assert.deepEqual(f.presence, ['m_1:online'])
+  online = false
+  await act(async () => Source.all.at(-1)!.emit('terminal.machine_offline', { machine_id: 'm_1', reason: 'disconnected' }))
+  assert.equal(f.terminal.terminalState, 'machine_offline')
+  await f.advance(2000)
+  assert.deepEqual(f.presence, ['m_1:online', 'm_1:offline', 'm_1:offline'])
+  online = true
+  await act(async () => Source.all.at(-1)!.emit('terminal.machine_online', { machine_id: 'm_1' }))
+  await f.advance(0); await f.open()
+  assert.deepEqual(f.presence.slice(3), ['m_1:online', 'm_1:online'])
+  assert.equal(f.terminal.terminalConnection, 'connected')
+}))
+
+test('a Bud with no machine: the default terminal is unavailable, without retries', async () => fixture(async f => {
+  f.setResponse(() => Response.json({ error: 'no_machine' }, { status: 409 }))
+  await f.mount()
+  await f.advance(60_000)
+  assert.equal(f.requests.length, 1)
+  assert.equal(f.terminal.terminalState, 'no_machine')
+  assert.equal(f.terminal.terminalConnection, 'disconnected')
+  assert.deepEqual(f.presence, [])
+}))
+
+for (const outcome of ['success', 'offline'] as const) test(`Machine-online racing with pending ${outcome} coalesces without losing wake-up`, async () => fixture(async f => {
   await f.mount(); await f.open()
   const source = Source.all.at(-1)!
   const before = f.requests.length
@@ -179,10 +211,10 @@ for (const outcome of ['success', 'offline'] as const) test(`Bud-online racing w
     }
     return Response.json({ ring_next_offset: 99, history_text: 'new' })
   })
-  await act(async () => source.emit('terminal.bud_offline'))
+  await act(async () => source.emit('terminal.machine_offline'))
   await f.advance(2000)
   assert.equal(ensures, 1)
-  await act(async () => { source.emit('terminal.bud_online'); source.emit('terminal.bud_online') })
+  await act(async () => { source.emit('terminal.machine_online'); source.emit('terminal.machine_online') })
   assert.equal(ensures, 1)
   await act(async () => resolve(outcome === 'success' ? Response.json({}) : offline()))
   await f.advance(0); await f.open()
@@ -199,7 +231,7 @@ test('CONNECTING waits for open; online bypasses capped delay and keeps output',
   const retained = f.terminal.terminalGridState.scrollback
   const source = Source.all.at(-1)!
   f.setResponse(url => url.endsWith('/ensure') ? offline() : Response.json({}))
-  await act(async () => source.emit('terminal.bud_offline'))
+  await act(async () => source.emit('terminal.machine_offline'))
   source.readyState = 0
   const before = f.requests.length
   await f.advance(8000)
@@ -208,7 +240,7 @@ test('CONNECTING waits for open; online bypasses capped delay and keeps output',
   assert.equal(f.requests.length, before + 1)
   assert.deepEqual(f.terminal.terminalGridState.scrollback, retained)
   f.setResponse(url => Response.json(url.includes('/snapshot') ? { ring_next_offset: 100, history_text: 'new' } : {}))
-  await act(async () => source.emit('terminal.bud_online'))
+  await act(async () => source.emit('terminal.machine_online'))
   await f.advance(0); await f.open()
   assert.equal(f.terminal.terminalConnection, 'connected')
 }))
@@ -248,7 +280,7 @@ test('obsolete decoded snapshot cannot publish across A → B → A or logout', 
 for (const status of [401, 403, 404, 410]) test(`terminal ${status} stops and clears protected view`, async () => fixture(async f => {
   await f.mount(); await f.open()
   f.setResponse(() => Response.json({}, { status }))
-  await act(async () => Source.all.at(-1)!.emit('terminal.bud_offline'))
+  await act(async () => Source.all.at(-1)!.emit('terminal.machine_offline'))
   await f.advance(2000)
   assert.equal(f.terminal.terminalConnection, 'disconnected')
   assert.equal(f.terminal.currentSessionId, null)

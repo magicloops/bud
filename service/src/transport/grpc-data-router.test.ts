@@ -13,7 +13,7 @@ import {
 
 function makeTracker(write: (frame: unknown) => boolean = () => true): GrpcDataSessionTracker {
   return {
-    budId: "b_test",
+    machineId: "b_test",
     deviceSessionId: "s_test",
     controlTransportSessionId: "ts_control",
     transportSessionId: "ts_data",

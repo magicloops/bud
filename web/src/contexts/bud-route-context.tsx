@@ -3,8 +3,12 @@ import type { ThreadSummary } from '@/components/workbench/thread-panel'
 import type { ApiThread } from '@/lib/api-types'
 
 export type BudRouteContextValue = {
-  /** Active bud's human label (display_name ?? name); null before resolution. */
+  /** Active Bud's name; null before resolution. */
   budLabel: string | null
+  /** Active Bud's default machine, where its device features run; null when it has none. */
+  defaultMachineId: string | null
+  /** Opens the add-machine flow with the active Bud preselected. */
+  openAddMachine: () => void
   threads: ThreadSummary[]
   upsertThreadSummary: (thread: ApiThread | ThreadSummary) => void
   patchThreadSummary: (threadId: string, patch: Partial<ThreadSummary>) => void

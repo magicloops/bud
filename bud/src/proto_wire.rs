@@ -376,18 +376,18 @@ fn encode_field_level_payload(frame_type: &str, frame: &Value) -> Result<Option<
             write_optional_string(&mut out, 4, string_value(frame, "version"));
             write_optional_string(&mut out, 5, string_value(frame, "installation_id"));
             write_optional_string(&mut out, 6, string_value(frame, "token"));
-            write_optional_string(&mut out, 7, string_value(frame, "bud_id"));
+            write_optional_string(&mut out, 7, string_value(frame, "machine_id"));
             write_optional_json_bytes(&mut out, 8, frame.get("capabilities"))?;
         }
         "hello_ack" => {
             write_optional_string(&mut out, 1, string_value(frame, "session_id"));
-            write_optional_string(&mut out, 2, string_value(frame, "bud_id"));
+            write_optional_string(&mut out, 2, string_value(frame, "machine_id"));
             write_optional_u32(&mut out, 3, u64_value(frame, "heartbeat_sec"));
             write_optional_string(&mut out, 4, string_value(frame, "device_secret"));
         }
         "hello_challenge" => write_optional_string(&mut out, 1, string_value(frame, "nonce")),
         "hello_proof" => {
-            write_optional_string(&mut out, 1, string_value(frame, "bud_id"));
+            write_optional_string(&mut out, 1, string_value(frame, "machine_id"));
             write_optional_string(&mut out, 2, string_value(frame, "hmac"));
         }
         "heartbeat" | "heartbeat_ack" => {
@@ -399,7 +399,7 @@ fn encode_field_level_payload(frame_type: &str, frame: &Value) -> Result<Option<
         // encoding for terminal frames retired with the 0.2 contract; the
         // matching decode branches below remain as inbound tolerance only.
         "reconnect_report" => {
-            write_optional_string(&mut out, 1, string_value(frame, "bud_id"));
+            write_optional_string(&mut out, 1, string_value(frame, "machine_id"));
             write_optional_string(&mut out, 2, string_value(frame, "device_session_id"));
             write_repeated_messages(
                 &mut out,
@@ -439,7 +439,7 @@ fn encode_field_level_payload(frame_type: &str, frame: &Value) -> Result<Option<
             );
         }
         "data_attach" => {
-            write_optional_string(&mut out, 1, string_value(frame, "bud_id"));
+            write_optional_string(&mut out, 1, string_value(frame, "machine_id"));
             write_optional_string(&mut out, 2, string_value(frame, "device_session_id"));
             write_optional_string(
                 &mut out,
@@ -451,7 +451,7 @@ fn encode_field_level_payload(frame_type: &str, frame: &Value) -> Result<Option<
             write_optional_u64(&mut out, 6, u64_value(frame, "initial_credit_bytes"));
         }
         "data_attach_ack" => {
-            write_optional_string(&mut out, 1, string_value(frame, "bud_id"));
+            write_optional_string(&mut out, 1, string_value(frame, "machine_id"));
             write_optional_string(&mut out, 2, string_value(frame, "device_session_id"));
             write_optional_string(&mut out, 3, string_value(frame, "transport_session_id"));
             write_repeated_strings(&mut out, 4, string_array_value(frame, "streams"));
@@ -523,7 +523,7 @@ fn decode_field_level_payload(
                 if field_number == 1 {
                     insert_string(
                         &mut frame,
-                        "bud_id",
+                        "machine_id",
                         reader.read_string_for_wire_type(wire_type)?,
                     );
                 } else if field_number == 2 {
@@ -945,7 +945,7 @@ fn read_hello_field(
         6 => insert_string(frame, "token", reader.read_string_for_wire_type(wire_type)?),
         7 => insert_string(
             frame,
-            "bud_id",
+            "machine_id",
             reader.read_string_for_wire_type(wire_type)?,
         ),
         8 => {
@@ -973,7 +973,7 @@ fn read_hello_ack_field(
         ),
         2 => insert_string(
             frame,
-            "bud_id",
+            "machine_id",
             reader.read_string_for_wire_type(wire_type)?,
         ),
         3 => insert_u64(
@@ -1069,7 +1069,7 @@ fn read_reconnect_report_field(
     match field_number {
         1 => insert_string(
             frame,
-            "bud_id",
+            "machine_id",
             reader.read_string_for_wire_type(wire_type)?,
         ),
         2 => insert_string(
@@ -1111,7 +1111,7 @@ fn read_data_attach_field(
     match field_number {
         1 => insert_string(
             frame,
-            "bud_id",
+            "machine_id",
             reader.read_string_for_wire_type(wire_type)?,
         ),
         2 => insert_string(
@@ -1153,7 +1153,7 @@ fn read_data_attach_ack_field(
     match field_number {
         1 => insert_string(
             frame,
-            "bud_id",
+            "machine_id",
             reader.read_string_for_wire_type(wire_type)?,
         ),
         2 => insert_string(
@@ -2163,7 +2163,7 @@ mod tests {
             "id": "msg_data_attach",
             "ts": 1777132800000_u64,
             "ext": {},
-            "bud_id": "b_test",
+            "machine_id": "b_test",
             "device_session_id": "s_test",
             "streams": ["terminal_output"],
             "max_chunk_bytes": 16384
@@ -2236,7 +2236,7 @@ mod tests {
                     "id": "msg_data_attach",
                     "ts": 1777132800000_u64,
                     "ext": {},
-                    "bud_id": "b_test",
+                    "machine_id": "b_test",
                     "device_session_id": "s_test",
                     "control_transport_session_id": "ts_control",
                     "streams": ["file_read", "localhost_http_proxy"],
@@ -2252,7 +2252,7 @@ mod tests {
                     "id": "msg_data_attach_ack",
                     "ts": 1777132800000_u64,
                     "ext": {},
-                    "bud_id": "b_test",
+                    "machine_id": "b_test",
                     "device_session_id": "s_test",
                     "transport_session_id": "ts_data",
                     "streams": ["file_read"],

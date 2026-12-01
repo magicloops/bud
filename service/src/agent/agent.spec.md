@@ -252,7 +252,7 @@ The prompt/tool-definition ownership now lives in the extracted modules:
 
 The retired 0.2 vocabulary (`wait_for`, readiness confidence/hints, `observe_after_ms`, `timeout_ms`) appears nowhere in tool schemas or prompt text. The service owns all terminal wait budgets (`await`ed sends get 2 minutes; `terminal_wait` gets 30 minutes; dispatch-only sends and plain observes get 30s).
 
-When the current agent environment is `bud_offline`, provider calls use a Bud-specific denylist that removes terminal (`terminal_send`, `terminal_observe`, `terminal_wait`) and web-view tools while keeping service-level tools, including `ask_user_questions`, available by default.
+When the current agent environment is `machine_offline`, provider calls use a Bud-specific denylist that removes terminal (`terminal_send`, `terminal_observe`, `terminal_wait`) and web-view tools while keeping service-level tools, including `ask_user_questions`, available by default.
 
 #### AgentService Class
 
@@ -278,7 +278,7 @@ When the current agent environment is `bud_offline`, provider calls use a Bud-sp
 |--------|---------|
 | `startUserMessage(threadId, options)` | Entry point - seeds active runtime state, captures the resolved Bud environment, then spawns async agent flow while carrying thread-owner stamping plus the resolved model-selection source |
 | `runAgentFlow(...)` | Main loop - delegates conversation/model/tool/transcript work across the extracted ownership seams, refreshing Bud environment before provider/tool steps |
-| `getEnvironmentForThread(threadId)` / `getEnvironmentForBud(budId)` | Client-safe environment resolvers used by send routes, `/agent/state`, and active turns to distinguish normal vs `bud_offline` mode |
+| `getEnvironmentForThread(threadId)` / `getEnvironmentForBud(budId)` | Client-safe environment resolvers used by send routes, `/agent/state`, and active turns to distinguish normal vs `machine_offline` mode |
 | `submitQuestionResponse(...)` | Validate an owned question response, resolve a live waiter, or persist a fallback user message and start a follow-up turn |
 | `supersedePendingUserQuestionsForFollowUp(...)` | Close pending question requests as skipped before a normal follow-up message starts a fresh turn |
 | `cancelThread(threadId)` | Abort running agent via AbortController |
@@ -352,7 +352,7 @@ startUserMessage()
 - Empty final responses now fail with a structured diagnostic error that includes the canonical response and any provider completion payload attached by the LLM adapter, so normal agent failure logs show the model result without requiring the OpenAI debug flag.
 - OpenAI debug response logging emits `llm_response` as a structured canonical response object rather than a pre-stringified JSON blob, so log viewers can pretty-print nested fields without escaped newline formatting.
 - `startUserMessage()` now allocates the turn id and seeds `/agent/state` before terminal session ensure returns, so clients can bootstrap with a resumable cursor even before the first visible event; turn startup, explicit question responses, follow-up supersession, and cancel use a short per-thread transition guard for state handoffs.
-- If the resolved environment is `bud_offline`, startup skips path context and terminal ensure, then runs the provider with a request-time offline instruction plus the Bud-specific tool denylist. The user message still succeeds so the assistant can explain recovery or ask follow-up questions without terminal/web-view tools.
+- If the resolved environment is `machine_offline`, startup skips path context and terminal ensure, then runs the provider with a request-time offline instruction plus the Bud-specific tool denylist. The user message still succeeds so the assistant can explain recovery or ask follow-up questions without terminal/web-view tools.
 - Active turns refresh the Bud environment before provider calls and before Bud-specific tool dispatch, allowing a reconnect during a turn to restore normal tool availability on a later step.
 - Normal online provider calls do not inject terminal freshness notes because toggling a transient top-of-context system message disrupts prompt-cache reuse for local providers such as ds4. The agent can still call `terminal.observe` explicitly when current terminal output or cwd matters.
 - Terminal tool rows still persist `message.metadata.terminal_visibility` watermarks (output-byte watermark, cwd, timestamp, session id, source) so a future append-only freshness prompt can be reintroduced without losing visibility state; the readiness-version component is always `null` under proto 0.3.
@@ -427,7 +427,7 @@ Compaction-summary calls intentionally do not use these normal-agent tools and t
 Client-safe agent environment helpers.
 
 **Responsibilities**:
-- define `normal` vs `bud_offline` agent environment snapshots
+- define `normal` vs `machine_offline` agent environment snapshots
 - expose tool availability for terminal, web-view, and `ask_user_questions` in `/agent/state`
 - build request-time offline instructions that are injected into provider calls without becoming transcript rows
 - `buildRuntimeInstructionMessages` / `applyRuntimeInstructionsWithSources`: the same placement `AgentService.applyRuntimeInstructions` uses (after the base system prompt), keeping the loader's provenance side-channel aligned for the model-view endpoint
@@ -525,7 +525,7 @@ Terminal tool execution ownership extracted from `AgentService` (proto 0.3 surfa
 - attach daemon-observed session context facts (`mode`, `integration`, `cwd`) from `TerminalSessionManager.getSessionContext(...)` to every result
 - shape conservative summaries (`Ran "cmd" (exit 1 in 2.3s)`, still-running, no-visible-change) and snake_case persisted tool payloads
 - map user-triggered `interrupted` terminal waits into normal tool results with `error: "interrupted"` and an unresolved command status
-- map Bud transport failures into structured retryable tool results, including canonical `BUD_DISCONNECTED` codes for offline/disconnected cases
+- map Bud transport failures into structured retryable tool results, including canonical `MACHINE_DISCONNECTED` codes for offline/disconnected cases
 
 ### `terminal-tool-executor.test.ts`
 
@@ -1747,3 +1747,28 @@ See `debug/interrupted-run-pauses-thread-with-nothing-to-review.md`.
   to `needs_review` rows (counts only, no evidence). `listForThread` and the
   `agent.invocation_changed` publisher use it; `serializeInvocation` emits it.
 
+## Machine and Bud split (agent architecture phase 2a)
+
+See [the phase 2 plan](/Users/adam/bud/plan/bud-agent-architecture/phase-2-machine-and-bud-split.md), "Implementation notes (slice 2a)".
+
+- `environment.ts`: the snapshot is built from the machines granted to the thread's Bud.
+  `mode` is `normal` (default machine online), `machine_offline` (default machine
+  disconnected) or `no_machine` (no grant at all). It carries `bud_id`, `machine_id` (the
+  default machine or null), `machine_status`, `reason` and `machines[]`. Each non-normal mode
+  has its own runtime instruction; the `no_machine` one says the Bud has no machine and that
+  one can be added from its settings.
+- `AgentService.getEnvironmentForBud(budId)` loads grants through
+  `../machines/grants.ts`. The first-use terminal open names no machine: the session store
+  resolves the default machine and checks the grant.
+- `invocation-executor.ts` preflight: a machine-local model (`machine-local:<machine_id>:…`)
+  is checked against the machine named in its id, which need not be the default. A machine
+  the Bud has not been granted is an error for a human turn (`model_machine_not_granted`)
+  and a wait for an automation. Automations still wait (`waiting_for_machine`) while the
+  environment is not `normal`.
+- `browser-tool-executor.ts`: the context carries `budId` and `machineId`; `authorize` also
+  requires the grant.
+- `web-view-tool-executor.ts`: web views run on the default machine; with none the tool
+  returns a normal `no_machine` error.
+- `terminal-tool-executor.ts`: `terminal_open` reports `no_machine` /
+  `machine_not_granted` as normal tool errors.
+- Provider context (`ProviderInvocationContext`) carries `machineId`, not `budId`.

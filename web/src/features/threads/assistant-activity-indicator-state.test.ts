@@ -90,7 +90,7 @@ test('fresh working status remains eligible despite the last snapshot being idle
 })
 
 test('accepted recovery snapshots still suppress inactive, waiting and finished invocations', () => {
-  for (const invocationStatus of ['waiting_for_bud', 'waiting_for_model', 'needs_review', 'failed', 'succeeded', 'canceled', 'expired'] as const) {
+  for (const invocationStatus of ['waiting_for_machine', 'waiting_for_model', 'needs_review', 'failed', 'succeeded', 'canceled', 'expired'] as const) {
     const recovered = snapshot({ active: true, turn_id: 'T', phase: 'thinking',
       invocations: [{ turn_id: 'T', status: invocationStatus } as NonNullable<ApiAgentState['invocations']>[number]] })
     assert.equal(getStatusFromAgentState(recovered), 'idle')
@@ -123,7 +123,7 @@ test('post-send admission stays visible until runtime starts, then text suppress
 })
 
 test('inactive admitted waits and terminal outcomes do not hold startup progress open', () => {
-  for (const invocationStatus of ['waiting_for_bud', 'waiting_for_model', 'waiting_for_user', 'retry_wait', 'needs_review', 'failed', 'succeeded', 'canceled', 'expired'] as const) {
+  for (const invocationStatus of ['waiting_for_machine', 'waiting_for_model', 'waiting_for_user', 'retry_wait', 'needs_review', 'failed', 'succeeded', 'canceled', 'expired'] as const) {
     const ended = snapshot({ invocations: [{
       invocation_id: 'new', turn_id: 'T', status: invocationStatus, reserves_thread: true,
     } as NonNullable<ApiAgentState['invocations']>[number]] })

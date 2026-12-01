@@ -759,3 +759,55 @@ no new rows, row stamps or private media authority.
 New budget reads use requireAuthorizedThreadAccess before runtime/context work.
 Pending hints carry kinds only on the already-authorized thread stream. This does
 not implement Phase 5 account disablement or immediate credential revocation.
+
+## Machine and Bud split (agent architecture phase 2a)
+
+Resources: a **machine** is owned by the user who claimed it
+(`machine.created_by_user_id`, never null). A **Bud** is owned by its creator
+(`bud.created_by_user_id`, never null). A grant (`bud_machine`) carries the
+same owner as both, enforced by composite foreign keys. A thread uses a
+machine only through its Bud's grant.
+
+- [ ] `GET /api/buds` and `GET /api/machines` filter by owner in SQL; a second
+  user sees none of the first user's rows.
+- [ ] `PATCH /api/buds/:bud_id` returns `404` for a signed-in non-owner before
+  any write.
+- [ ] Every `/api/machines/:machine_id/…` route (`sessions`, `sessions/:id`
+  delete, `proxy-sessions`, `proxied-sites`, `file-sessions`, `browser`,
+  `browser/lifecycle`, `browser/state`) returns `404` for a signed-in
+  non-owner before any read, write or daemon work; the state stream refuses
+  before attaching a listener.
+- [ ] Grant check, one user: Buds A and B, machine M granted only to A. A
+  thread of B cannot open a terminal on M (`machine_not_granted`), cannot
+  create a file or proxy session on M with its `thread_id`, cannot attach a
+  web view for a site on M, and cannot select a `machine-local:` model served
+  by M.
+- [ ] A grant row cannot be inserted for a Bud and a machine with different
+  owners (database constraint).
+- [ ] Thread file open with a link produced on machine A opens on A while A is
+  granted, and answers `FILE_MACHINE_UNAVAILABLE` after A's grant is removed,
+  never opening the same path on another machine.
+- [ ] Browser: after a grant row is removed, the viewer inventory no longer
+  returns that Bud's workspace and its mobile visit token no longer resolves;
+  another Bud's workspace on the same machine is unaffected.
+
+## Buds, grants and revocation (agent architecture phase 2b)
+
+- [ ] `POST /api/buds` with another user's `machine_id` is `404` and creates
+  nothing. `PUT /api/buds/:bud_id/machines/:machine_id` is `404` when either
+  the Bud or the machine is another user's; the database also refuses such a
+  grant.
+- [ ] `DELETE /api/buds/:bud_id`, `DELETE /api/buds/:bud_id/machines/:machine_id`
+  and `DELETE /api/machines/:machine_id` are `404` for a signed-in non-owner
+  before any write or revocation.
+- [ ] Revocation with one user, Buds A and B on machine M (each with an open
+  file session, one with an attached stream, a proxy session and a browser
+  workspace): remove A's grant. A's file URL fails, A's stream ends with an
+  error, A's proxy and browser sessions are closed; all of B's keep working.
+- [ ] Offline revocation with a real daemon (`pnpm smoke:ws-terminal:offline-close`):
+  the terminal is refused at once; after the machine reconnects with a fresh
+  daemon process, the holder is gone on the machine and the pending close is
+  cleared.
+- [ ] `machine_presence` on the owner feed reaches only the machine's owner.
+- [ ] A claim that names another user's Bud approves the machine and grants
+  nothing.

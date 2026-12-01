@@ -58,7 +58,7 @@ function mockCurrentContextCheckpointBoundary() {
 
 type CompactConversationIfNeeded = (args: {
   threadId: string;
-  budId: string;
+  machineId: string | null;
   turnId: string;
   sessionId: string | null;
   model: string;
@@ -81,8 +81,8 @@ type CompactConversationIfNeeded = (args: {
 function buildNormalEnvironment(): AgentEnvironmentSnapshot {
   return buildAgentEnvironmentSnapshot({
     budId: "bud-1",
-    online: true,
-    lastSeenAt: new Date("2026-05-01T00:00:00.000Z"),
+    machines: [{ machineId: "machine-1", name: "Fixture", os: "test", online: true, isDefault: true,
+      lastSeenAt: new Date("2026-05-01T00:00:00.000Z") }],
   });
 }
 
@@ -95,7 +95,7 @@ function stubNormalEnvironment(service: AgentService): AgentEnvironmentSnapshot 
 function buildCompactionArgs() {
   return {
     threadId: "017dbb12-3865-44fc-8228-17bc55af2cd5",
-    budId: "bud-1",
+    machineId: "machine-1",
     turnId: "01KQG8FX9YZAR32E4RGWVVA67G",
     sessionId: "sess_test",
     model: "gpt-6-astra",
@@ -399,7 +399,7 @@ test("agent flow stores sanitized runtime error after non-cancel provider failur
     async invokeModel() {
       throw {
         code: "DATA_PLANE_STREAM_LIMIT_EXCEEDED",
-        message: "Bud already has 1 active local_llm_http stream(s)",
+        message: "Machine already has 1 active local_llm_http stream(s)",
         retryable: true,
       };
     },

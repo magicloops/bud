@@ -288,7 +288,6 @@ export class AgentTranscriptWriter {
           budId: threadTable.budId,
           threadTitle: threadTable.title,
           threadOwnerUserId: threadTable.createdByUserId,
-          budDisplayName: budTable.displayName,
           budName: budTable.name,
         })
         .from(threadTable)
@@ -296,7 +295,7 @@ export class AgentTranscriptWriter {
         .where(eq(threadTable.threadId, threadId))
         .limit(1);
 
-      const budLabel = threadInfo?.budDisplayName ?? threadInfo?.budName ?? "Bud";
+      const budLabel = threadInfo?.budName ?? "Bud";
       const title = buildNotificationTitle(threadInfo?.threadTitle ?? null, budLabel);
       const body = buildAssistantPreviewBody(message);
       const notificationUserId = ownerUserId ?? threadInfo?.threadOwnerUserId ?? null;

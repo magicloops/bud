@@ -2,11 +2,14 @@ import type { FastifyBaseLogger } from "fastify";
 import { and, asc, desc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import { ulid } from "ulid";
 import { db } from "../../db/client.js";
-import { budTable, terminalSessionTable, threadTable } from "../../db/schema.js";
+import { machineTable, terminalSessionTable, threadTable } from "../../db/schema.js";
 import { TERMINAL_PROTO_VERSION } from "../../config.js";
 import type { DaemonTransportRouter } from "../../transport/daemon-router.js";
 import { daemonTransportRouter } from "../../transport/composite-daemon-router.js";
 import type { TerminalSession } from "./session-types.js";
+import type { MachineId } from "../../db/schema.js";
+import { getDefaultMachineForThread, getThreadMachine } from "../../machines/grants.js";
+import { recordPendingClose } from "./pending-close.js";
 
 type TerminalSessionRow = typeof terminalSessionTable.$inferSelect;
 
@@ -15,7 +18,8 @@ export const MAX_OPEN_TERMINALS_PER_THREAD = 8;
 
 export type OpenTerminalInput = {
   threadId: string;
-  budId: string;
+  /** Omitted: the default machine of the thread's Bud. Named: it must be granted to that Bud. */
+  machineId?: MachineId | null;
   createdByUserId?: string | null;
 } & (
   | { mode: "default"; cwd?: string | null; label?: string | null }
@@ -24,7 +28,7 @@ export type OpenTerminalInput = {
 
 export class TerminalOpenError extends Error {
   constructor(
-    readonly code: "thread_not_found" | "terminal_limit_reached",
+    readonly code: "thread_not_found" | "terminal_limit_reached" | "no_machine" | "machine_not_granted",
     /** Handles of the live terminals, for the limit error. */
     readonly openHandles: string[] = [],
   ) {
@@ -101,6 +105,15 @@ export class TerminalSessionStore {
         throw new TerminalOpenError("terminal_limit_reached", live.map((row) => row.handle ?? row.sessionId));
       }
 
+      // The thread's Bud must hold a grant to the machine. With none named, the
+      // Bud's default machine is used.
+      const machine = input.machineId
+        ? await getThreadMachine(input.threadId, input.machineId, tx)
+        : await getDefaultMachineForThread(input.threadId, tx);
+      if (!machine) {
+        throw new TerminalOpenError(input.machineId ? "machine_not_granted" : "no_machine");
+      }
+
       const [counter] = await tx
         .update(threadTable)
         .set({ terminalHandleSeq: sql`${threadTable.terminalHandleSeq} + 1` })
@@ -111,7 +124,7 @@ export class TerminalSessionStore {
       const [row] = await tx.insert(terminalSessionTable).values({
         sessionId,
         threadId: input.threadId,
-        budId: input.budId,
+        machineId: machine.machineId,
         instanceId: null,
         state: "pending",
         handle: `t${counter.seq}`,
@@ -125,7 +138,7 @@ export class TerminalSessionStore {
       }).returning();
 
       this.logger.info(
-        { threadId: input.threadId, sessionId, budId: input.budId, handle: row.handle, isDefault: row.isDefault },
+        { threadId: input.threadId, sessionId, machineId: machine.machineId, handle: row.handle, isDefault: row.isDefault },
         "Opened terminal for thread"
       );
       return { session: this.rowToSession(row), created: true };
@@ -168,10 +181,10 @@ export class TerminalSessionStore {
   }
 
   /** The bud's last advertised `hello` capabilities (null when unknown). */
-  async getBudCapabilities(budId: string): Promise<Record<string, unknown> | null> {
-    const row = await db.query.budTable.findFirst({
+  async getMachineCapabilities(machineId: MachineId): Promise<Record<string, unknown> | null> {
+    const row = await db.query.machineTable.findFirst({
       columns: { capabilities: true },
-      where: eq(budTable.budId, budId),
+      where: eq(machineTable.machineId, machineId),
     });
     const capabilities = row?.capabilities;
     return capabilities && typeof capabilities === "object" && !Array.isArray(capabilities)
@@ -200,12 +213,12 @@ export class TerminalSessionStore {
     }
 
     if (session.state === "ready" || session.state === "active" || session.state === "idle") {
-      if (!this.daemonTransport.isBudOnline(session.budId)) {
+      if (!this.daemonTransport.isMachineOnline(session.machineId)) {
         this.logger.warn(
-          { sessionId, budId: session.budId, state: session.state },
+          { sessionId, machineId: session.machineId, state: session.state },
           "Session state is ready but bud is offline"
         );
-        return { ok: false, resumed: false, error: "bud_offline" };
+        return { ok: false, resumed: false, error: "machine_offline" };
       }
       return { ok: true, resumed: true };
     }
@@ -235,10 +248,10 @@ export class TerminalSessionStore {
       ...(resumeFromOffset > 0 ? { resume_from_offset: resumeFromOffset } : {})
     };
 
-    const sent = this.daemonTransport.sendFrameToBud(session.budId, payload);
+    const sent = this.daemonTransport.sendFrameToMachine(session.machineId, payload);
     if (!sent) {
-      this.logger.warn({ sessionId, budId: session.budId }, "Failed to send terminal_ensure (bud offline)");
-      return { ok: false, resumed: false, error: "bud_offline" };
+      this.logger.warn({ sessionId, machineId: session.machineId }, "Failed to send terminal_ensure (bud offline)");
+      return { ok: false, resumed: false, error: "machine_offline" };
     }
 
     await db
@@ -246,46 +259,21 @@ export class TerminalSessionStore {
       .set({ state: "creating", lastActivityAt: new Date() })
       .where(eq(terminalSessionTable.sessionId, sessionId));
 
-    this.logger.info({ sessionId, budId: session.budId }, "terminal_ensure sent");
+    this.logger.info({ sessionId, machineId: session.machineId }, "terminal_ensure sent");
     return { ok: true, resumed: false, created: true };
   }
 
   /**
    * Close the row. If it was the thread's default, the oldest remaining live
    * terminal becomes the default; a thread may also be left with none.
+   *
+   * Closing the row withdraws access; it does not stop the holder process on
+   * the machine. Unless the daemon has just confirmed that the holder is gone
+   * (`holderGone`), the same transaction records a pending close, which is
+   * resent until the daemon confirms it. See `pending-close.ts`.
    */
-  async markClosed(sessionId: string): Promise<void> {
-    await db.transaction(async (tx) => {
-      const [current] = await tx
-        .select({ threadId: terminalSessionTable.threadId })
-        .from(terminalSessionTable)
-        .where(eq(terminalSessionTable.sessionId, sessionId))
-        .limit(1);
-      if (!current) {
-        return;
-      }
-      // Same lock order as `openTerminal`: thread row first.
-      if (current.threadId) {
-        await tx.select({ threadId: threadTable.threadId }).from(threadTable)
-          .where(eq(threadTable.threadId, current.threadId)).for("update");
-      }
-      await tx
-        .update(terminalSessionTable)
-        .set({ state: "closed", closedAt: sql`COALESCE(closed_at, now())`, isDefault: false })
-        .where(eq(terminalSessionTable.sessionId, sessionId));
-      if (!current.threadId) {
-        return;
-      }
-      const live = await tx
-        .select({ sessionId: terminalSessionTable.sessionId, isDefault: terminalSessionTable.isDefault })
-        .from(terminalSessionTable)
-        .where(and(eq(terminalSessionTable.threadId, current.threadId), isNull(terminalSessionTable.closedAt)))
-        .orderBy(asc(terminalSessionTable.createdAt), asc(terminalSessionTable.sessionId));
-      if (live.length > 0 && !live.some((row) => row.isDefault)) {
-        await tx.update(terminalSessionTable).set({ isDefault: true })
-          .where(eq(terminalSessionTable.sessionId, live[0].sessionId));
-      }
-    });
+  async markClosed(sessionId: string, options: { reason?: string | null; holderGone?: boolean } = {}): Promise<void> {
+    await db.transaction((tx) => closeTerminalRow(tx, sessionId, options));
   }
 
   async updateStatus(
@@ -300,10 +288,17 @@ export class TerminalSessionStore {
         ring_next_offset?: number;
         mode?: string;
         integration?: string;
+        close_confirmed?: boolean;
       };
     }
   ): Promise<void> {
     const now = new Date();
+    if (payload.state === "closed") {
+      // Before the row is stamped closed, so the transition is still visible
+      // to `markClosed`. Releases the default flag and promotes another live
+      // terminal; queues a close unless the daemon proved the holder is gone.
+      await this.markClosed(sessionId, { reason: "daemon_closed", holderGone: payload.info?.close_confirmed === true });
+    }
 
     await db
       .update(terminalSessionTable)
@@ -323,11 +318,6 @@ export class TerminalSessionStore {
         lastActivityAt: now
       })
       .where(eq(terminalSessionTable.sessionId, sessionId));
-
-    if (payload.state === "closed") {
-      // Releases the default flag and promotes another live terminal.
-      await this.markClosed(sessionId);
-    }
   }
 
   async updateCwd(sessionId: string, cwd: string): Promise<void> {
@@ -337,16 +327,16 @@ export class TerminalSessionStore {
       .where(eq(terminalSessionTable.sessionId, sessionId));
   }
 
-  async listSessionIdsForBud(
-    budId: string,
+  async listSessionIdsForMachine(
+    machineId: MachineId,
     options?: { activeOnly?: boolean }
   ): Promise<string[]> {
     const where = options?.activeOnly
       ? and(
-          eq(terminalSessionTable.budId, budId),
+          eq(terminalSessionTable.machineId, machineId),
           isNull(terminalSessionTable.closedAt)
         )
-      : eq(terminalSessionTable.budId, budId);
+      : eq(terminalSessionTable.machineId, machineId);
 
     const rows = await db.query.terminalSessionTable.findMany({
       where,
@@ -356,20 +346,20 @@ export class TerminalSessionStore {
     return rows.map((row) => row.sessionId);
   }
 
-  async suspendSessionsForBud(budId: string): Promise<void> {
+  async suspendSessionsForMachine(machineId: MachineId): Promise<void> {
     const result = await db
       .update(terminalSessionTable)
       .set({ state: "pending" })
       .where(
         and(
-          eq(terminalSessionTable.budId, budId),
+          eq(terminalSessionTable.machineId, machineId),
           inArray(terminalSessionTable.state, ["ready", "active", "idle", "creating"]),
           isNull(terminalSessionTable.closedAt)
         )
       );
 
     this.logger.info(
-      { budId, updatedCount: result.rowCount, component: "terminal_session_store" },
+      { machineId, updatedCount: result.rowCount, component: "terminal_session_store" },
       "Suspended terminal sessions for offline bud"
     );
   }
@@ -403,7 +393,7 @@ export class TerminalSessionStore {
     return {
       sessionId: row.sessionId,
       threadId: row.threadId,
-      budId: row.budId,
+      machineId: row.machineId,
       instanceId: row.instanceId,
       handle: row.handle,
       isDefault: row.isDefault,
@@ -421,4 +411,52 @@ export class TerminalSessionStore {
       tenantId: row.tenantId ?? null
     };
   }
+}
+
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/**
+ * Close one terminal row inside the caller's transaction, so a caller that is
+ * withdrawing access for another reason (a grant removed, a Bud deleted) closes
+ * the terminal and records its pending close together with that change.
+ * Returns the machine the terminal was on, or null if there was no such row.
+ */
+export async function closeTerminalRow(tx: Transaction, sessionId: string,
+  options: { reason?: string | null; holderGone?: boolean } = {}): Promise<MachineId | null> {
+  const [current] = await tx
+    .select({ threadId: terminalSessionTable.threadId, machineId: terminalSessionTable.machineId,
+      closedAt: terminalSessionTable.closedAt })
+    .from(terminalSessionTable)
+    .where(eq(terminalSessionTable.sessionId, sessionId))
+    .limit(1);
+  if (!current) {
+    return null;
+  }
+  // Only the transition to closed owes a close: marking an already closed
+  // row again must not re-queue one the daemon has confirmed.
+  if (!options.holderGone && current.closedAt === null) {
+    await recordPendingClose(tx, current.machineId, sessionId, options.reason ?? null);
+  }
+  // Same lock order as `openTerminal`: thread row first.
+  if (current.threadId) {
+    await tx.select({ threadId: threadTable.threadId }).from(threadTable)
+      .where(eq(threadTable.threadId, current.threadId)).for("update");
+  }
+  await tx
+    .update(terminalSessionTable)
+    .set({ state: "closed", closedAt: sql`COALESCE(closed_at, now())`, isDefault: false })
+    .where(eq(terminalSessionTable.sessionId, sessionId));
+  if (!current.threadId) {
+    return current.machineId;
+  }
+  const live = await tx
+    .select({ sessionId: terminalSessionTable.sessionId, isDefault: terminalSessionTable.isDefault })
+    .from(terminalSessionTable)
+    .where(and(eq(terminalSessionTable.threadId, current.threadId), isNull(terminalSessionTable.closedAt)))
+    .orderBy(asc(terminalSessionTable.createdAt), asc(terminalSessionTable.sessionId));
+  if (live.length > 0 && !live.some((row) => row.isDefault)) {
+    await tx.update(terminalSessionTable).set({ isDefault: true })
+      .where(eq(terminalSessionTable.sessionId, live[0].sessionId));
+  }
+  return current.machineId;
 }

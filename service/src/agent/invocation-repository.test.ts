@@ -42,7 +42,10 @@ test("durable admission: atomic inputs, concurrency, stale fences and ambiguous 
     await pool.query(`create table "${isolated}"."${tablename}" (like public."${tablename}" including all)`);
   }
   await database.insert(schema.authUserTable).values(owners.map(id => ({ id, name: "Invocation fixture", email: `${id}@example.invalid`, emailVerified: false })));
-  await database.insert(schema.budTable).values(owners.map((owner, i) => ({ budId: buds[i], name: "Fixture", os: "test", arch: "test", createdByUserId: owner })));
+  const machines = owners.map(() => "machine-test-" + randomUUID());
+  await database.insert(schema.machineTable).values(owners.map((owner, i) => ({ machineId: machines[i], name: "Fixture", os: "test", arch: "test", createdByUserId: owner })));
+  await database.insert(schema.budTable).values(owners.map((owner, i) => ({ budId: buds[i], name: "Fixture", originMachineId: machines[i], createdByUserId: owner })));
+  await database.insert(schema.budMachineTable).values(owners.map((owner, i) => ({ budId: buds[i], machineId: machines[i], isDefault: true, createdByUserId: owner })));
   await database.insert(schema.threadTable).values(owners.map((owner, i) => ({ threadId: threads[i], budId: buds[i], createdByUserId: owner })));
   const repo = new InvocationRepository(database);
   // Execute the reviewed migration against empty representative parent tables
@@ -271,7 +274,9 @@ test("durable admission: atomic inputs, concurrency, stale fences and ambiguous 
     const otherBud = "bud-test-" + randomUUID();
     buds.push(otherBud);
     threads.push(...extraThreads);
-    await database.insert(schema.budTable).values({ budId: otherBud, name: "Other fixture", os: "test", arch: "test", createdByUserId: owners[1] });
+    // A second Bud of the same owner, on the same machine: capacity is per Bud, not per machine.
+    await database.insert(schema.budTable).values({ budId: otherBud, name: "Other fixture", originMachineId: machines[1], createdByUserId: owners[1] });
+    await database.insert(schema.budMachineTable).values({ budId: otherBud, machineId: machines[1], isDefault: true, createdByUserId: owners[1] });
     await database.insert(schema.threadTable).values(extraThreads.map((threadId, i) => ({
       threadId, budId: i === 3 ? otherBud : buds[1], createdByUserId: owners[1],
     })));

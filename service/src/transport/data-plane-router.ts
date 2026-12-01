@@ -16,6 +16,7 @@ import { rankDataPlaneTransport } from "./carrier-policy.js";
 import type { DaemonTransportPayload } from "./daemon-router.js";
 import { grpcDaemonTransportRouter } from "./grpc-daemon-router.js";
 import { websocketDaemonTransportRouter } from "./websocket-daemon-router.js";
+import type { MachineId } from "../db/schema.js";
 
 export const DATA_PLANE_UNAVAILABLE = "DATA_PLANE_UNAVAILABLE";
 export const STREAM_FAMILY_UNSUPPORTED = "STREAM_FAMILY_UNSUPPORTED";
@@ -63,7 +64,7 @@ export interface DataPlaneRuntimeStream {
 }
 
 export interface DataPlaneSessionTracker {
-  budId: string;
+  machineId: MachineId;
   deviceSessionId: string;
   controlTransportSessionId?: string;
   transportSessionId?: string;
@@ -182,28 +183,28 @@ type DataPlaneStreamFrameHandlerArgs = {
 };
 
 export function dataPlaneSessionKey(
-  budId: string,
+  machineId: MachineId,
   deviceSessionId: string,
   transportKind: DataPlaneTransportKind,
 ): string {
-  return `${budId}:${deviceSessionId}:${transportKind}`;
+  return `${machineId}:${deviceSessionId}:${transportKind}`;
 }
 
 export function registerActiveDataPlaneSessionTracker(
   tracker: DataPlaneSessionTracker,
 ): DataPlaneSessionTracker | null {
-  const key = dataPlaneSessionKey(tracker.budId, tracker.deviceSessionId, tracker.transportKind);
+  const key = dataPlaneSessionKey(tracker.machineId, tracker.deviceSessionId, tracker.transportKind);
   const previous = dataPlaneSessions.get(key) ?? null;
   dataPlaneSessions.set(key, tracker);
   return previous;
 }
 
 export function getActiveDataPlaneSessionTracker(args: {
-  budId: string;
+  machineId: MachineId;
   deviceSessionId: string;
   transportKind: DataPlaneTransportKind;
 }): DataPlaneSessionTracker | null {
-  const tracker = dataPlaneSessions.get(dataPlaneSessionKey(args.budId, args.deviceSessionId, args.transportKind));
+  const tracker = dataPlaneSessions.get(dataPlaneSessionKey(args.machineId, args.deviceSessionId, args.transportKind));
   if (!tracker || !isDataPlaneSessionConnected(tracker)) {
     return null;
   }
@@ -216,7 +217,7 @@ export function deleteDataPlaneSessionTrackerIfCurrent(
   if (!tracker) {
     return false;
   }
-  const key = dataPlaneSessionKey(tracker.budId, tracker.deviceSessionId, tracker.transportKind);
+  const key = dataPlaneSessionKey(tracker.machineId, tracker.deviceSessionId, tracker.transportKind);
   if (dataPlaneSessions.get(key) !== tracker) {
     return false;
   }
@@ -224,15 +225,15 @@ export function deleteDataPlaneSessionTrackerIfCurrent(
   return true;
 }
 
-export function getActiveDataPlaneSessionForBud(args: {
-  budId: string;
+export function getActiveDataPlaneSessionForMachine(args: {
+  machineId: MachineId;
   deviceSessionId?: string | null;
   streamType?: string;
   transportKind?: DataPlaneTransportKind;
   includeDraining?: boolean;
   policy?: DaemonTransportPolicy;
 }): DataPlaneSessionTracker | null {
-  const candidates = rankedDataPlaneSessions(args.budId, args.deviceSessionId ?? undefined, args.policy).filter((tracker) => {
+  const candidates = rankedDataPlaneSessions(args.machineId, args.deviceSessionId ?? undefined, args.policy).filter((tracker) => {
     if (args.transportKind && tracker.transportKind !== args.transportKind) {
       return false;
     }
@@ -251,13 +252,13 @@ export function getActiveDataPlaneSessionForBud(args: {
 }
 
 export function selectDataPlaneCarrier(args: {
-  budId: string;
+  machineId: MachineId;
   deviceSessionId?: string | null;
   streamType: string;
   preferredTransportKind?: DataPlaneTransportKind;
   policy?: DaemonTransportPolicy;
 }): DataPlaneCarrierSelection {
-  const connected = rankedDataPlaneSessions(args.budId, args.deviceSessionId ?? undefined, args.policy).filter(
+  const connected = rankedDataPlaneSessions(args.machineId, args.deviceSessionId ?? undefined, args.policy).filter(
     isDataPlaneSessionConnected,
   );
   const filtered = args.preferredTransportKind
@@ -367,13 +368,13 @@ export function registerDataPlaneRuntimeStream(
   return stream;
 }
 
-export function countActiveDataPlaneRuntimeStreamsForBud(args: {
-  budId: string;
+export function countActiveDataPlaneRuntimeStreamsForMachine(args: {
+  machineId: MachineId;
   streamType?: string;
 }): number {
   let count = 0;
   for (const tracker of dataPlaneSessions.values()) {
-    if (tracker.budId !== args.budId || !isDataPlaneSessionConnected(tracker)) {
+    if (tracker.machineId !== args.machineId || !isDataPlaneSessionConnected(tracker)) {
       continue;
     }
     for (const stream of tracker.runtimeStreams.values()) {
@@ -390,12 +391,12 @@ export function countActiveDataPlaneRuntimeStreamsForBud(args: {
 }
 
 export function checkDataPlaneRuntimeStreamCapacity(args: {
-  budId: string;
+  machineId: MachineId;
   streamType: string;
   maxConcurrentStreams: number;
 }): { ok: true; activeStreams: number } | { ok: false; activeStreams: number; code: string; message: string } {
-  const activeStreams = countActiveDataPlaneRuntimeStreamsForBud({
-    budId: args.budId,
+  const activeStreams = countActiveDataPlaneRuntimeStreamsForMachine({
+    machineId: args.machineId,
     streamType: args.streamType,
   });
   if (activeStreams < args.maxConcurrentStreams) {
@@ -405,7 +406,7 @@ export function checkDataPlaneRuntimeStreamCapacity(args: {
     ok: false,
     activeStreams,
     code: "DATA_PLANE_STREAM_LIMIT_EXCEEDED",
-    message: `Bud already has ${activeStreams} active ${args.streamType} stream(s)`,
+    message: `Machine already has ${activeStreams} active ${args.streamType} stream(s)`,
   };
 }
 
@@ -515,14 +516,14 @@ export async function sendDataPlaneStreamData(
   });
 }
 
-export async function sendDataPlaneFrameToBud(args: {
-  budId: string;
+export async function sendDataPlaneFrameToMachine(args: {
+  machineId: MachineId;
   deviceSessionId?: string | null;
   streamType?: string;
   frame: Record<string, unknown>;
 }): Promise<boolean> {
-  const tracker = getActiveDataPlaneSessionForBud({
-    budId: args.budId,
+  const tracker = getActiveDataPlaneSessionForMachine({
+    machineId: args.machineId,
     deviceSessionId: args.deviceSessionId,
     streamType: args.streamType,
   });
@@ -539,9 +540,9 @@ export function sendDataPlaneControlFrame(
 ): boolean {
   switch (tracker.transportKind) {
     case "websocket":
-      return websocketDaemonTransportRouter.sendFrameToBud(tracker.budId, payload);
+      return websocketDaemonTransportRouter.sendFrameToMachine(tracker.machineId, payload);
     case "h2_data":
-      return grpcDaemonTransportRouter.sendFrameToBud(tracker.budId, payload);
+      return grpcDaemonTransportRouter.sendFrameToMachine(tracker.machineId, payload);
     case "quic":
       return false;
   }
@@ -669,7 +670,7 @@ export async function finalizeDataPlaneSessionTracker(args: {
 
 export async function finalizeDataPlaneSessionsForControlTracker(args: {
   tracker: {
-    budId: string;
+    machineId: MachineId;
     sessionId?: string;
     deviceSessionId?: string;
     transportSessionId?: string;
@@ -683,7 +684,7 @@ export async function finalizeDataPlaneSessionsForControlTracker(args: {
     [args.tracker.deviceSessionId, args.tracker.sessionId].filter((value): value is string => typeof value === "string"),
   );
   const sessions = Array.from(dataPlaneSessions.values()).filter((session) => {
-    if (session.budId !== args.tracker.budId) {
+    if (session.machineId !== args.tracker.machineId) {
       return false;
     }
     if (deviceSessionIds.size > 0 && !deviceSessionIds.has(session.deviceSessionId)) {
@@ -717,7 +718,7 @@ export async function finalizeDataPlaneSessionsForControlTracker(args: {
   for (const result of finalizations) {
     if (result.status === "rejected") {
       args.logger.error(
-        { err: result.reason, budId: args.tracker.budId, component: "data_plane_runtime" },
+        { err: result.reason, machineId: args.tracker.machineId, component: "data_plane_runtime" },
         "Failed to finalize subordinate data-plane session",
       );
     }
@@ -766,7 +767,7 @@ export async function resetRuntimeStreamsForDataPlaneTracker(args: {
     await args.daemonStateStore
       .appendAuditEvent({
         eventType: "data_plane.stream_reset",
-        budId: args.tracker.budId,
+        machineId: args.tracker.machineId,
         streamId: stream.streamId,
         eventData: {
           reason: "transport_lost",
@@ -784,13 +785,13 @@ export async function resetRuntimeStreamsForDataPlaneTracker(args: {
 }
 
 function rankedDataPlaneSessions(
-  budId: string,
+  machineId: MachineId,
   deviceSessionId?: string,
   policy?: DaemonTransportPolicy,
 ): DataPlaneSessionTracker[] {
   return Array.from(dataPlaneSessions.values())
     .filter((tracker) => {
-      if (tracker.budId !== budId) {
+      if (tracker.machineId !== machineId) {
         return false;
       }
       if (deviceSessionId && tracker.deviceSessionId !== deviceSessionId) {
@@ -984,7 +985,7 @@ async function handleStreamData(
     await (args.daemonStateStore ?? new DaemonStateStore())
       .appendAuditEvent({
         eventType: "data_plane.stream_reset",
-        budId: tracker.budId,
+        machineId: tracker.machineId,
         streamId: frame.stream_id,
         eventData: {
           reason: "local_error",
@@ -1094,7 +1095,7 @@ async function handleStreamReset(
   await (args.daemonStateStore ?? new DaemonStateStore())
     .appendAuditEvent({
       eventType: "data_plane.stream_reset",
-      budId: tracker.budId,
+      machineId: tracker.machineId,
       streamId: result.data.stream_id,
       eventData: {
         reason: result.data.reason,
@@ -1155,7 +1156,7 @@ async function handleStreamClose(
     await daemonStateStore
       .appendAuditEvent({
         eventType: "data_plane.stream_reset",
-        budId: tracker.budId,
+        machineId: tracker.machineId,
         streamId: result.data.stream_id,
         eventData: {
           reason: "protocol_error",
@@ -1195,7 +1196,7 @@ async function handleStreamClose(
   await daemonStateStore
     .appendAuditEvent({
       eventType: "data_plane.stream_close",
-      budId: tracker.budId,
+      machineId: tracker.machineId,
       streamId: result.data.stream_id,
       eventData: {
         final_offset: result.data.final_offset,

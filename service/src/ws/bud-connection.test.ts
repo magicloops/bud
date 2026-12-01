@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import test, { mock } from "node:test";
+import { config } from "../config.js";
 import { db } from "../db/client.js";
+import { budMachineTable, budTable, machineTable } from "../db/schema.js";
 import { decodeLegacyJsonFrame } from "../proto/wire.js";
 import {
   dataPlaneSessions,
@@ -52,7 +54,7 @@ function createSocket() {
   };
 }
 
-test("handleOfflineTransition rejects pending waits before suspending Bud-owned sessions", async (t) => {
+test("handleOfflineTransition rejects pending waits before suspending the machine's sessions", async (t) => {
   t.after(() => {
     mock.restoreAll();
   });
@@ -72,35 +74,35 @@ test("handleOfflineTransition rejects pending waits before suspending Bud-owned 
     createServer() as never,
     createSocket() as never,
     {
-      async rejectPendingRequestsForBud() {
-        calls.push("rejectPendingRequestsForBud");
+      async rejectPendingRequestsForMachine() {
+        calls.push("rejectPendingRequestsForMachine");
       },
-      async clearCachesForBud() {
-        calls.push("clearCachesForBud");
+      async clearCachesForMachine() {
+        calls.push("clearCachesForMachine");
       },
-      async clearEventBuffersForBud() {
-        calls.push("clearEventBuffersForBud");
+      async clearEventBuffersForMachine() {
+        calls.push("clearEventBuffersForMachine");
       },
-      async suspendSessionsForBud() {
-        calls.push("suspendSessionsForBud");
+      async suspendSessionsForMachine() {
+        calls.push("suspendSessionsForMachine");
       },
-      async emitBudOfflineForSessions() {
-        calls.push("emitBudOfflineForSessions");
+      async emitMachineOfflineForSessions() {
+        calls.push("emitMachineOfflineForSessions");
       },
     } as never,
   );
   const handleOfflineTransition = Reflect.get(connection, "handleOfflineTransition") as (
-    budId: string,
+    machineId: string,
   ) => Promise<void>;
 
-  await handleOfflineTransition.call(connection, "bud-1");
+  await handleOfflineTransition.call(connection, "machine-1");
 
   assert.deepEqual(calls, [
-    "rejectPendingRequestsForBud",
-    "clearCachesForBud",
-    "clearEventBuffersForBud",
-    "suspendSessionsForBud",
-    "emitBudOfflineForSessions",
+    "rejectPendingRequestsForMachine",
+    "clearCachesForMachine",
+    "clearEventBuffersForMachine",
+    "suspendSessionsForMachine",
+    "emitMachineOfflineForSessions",
   ]);
 });
 
@@ -110,7 +112,7 @@ test("hello frames without binary BudEnvelope support are rejected before auth",
     createServer() as never,
     socket as never,
     {
-      async rejectPendingRequestsForBud() {
+      async rejectPendingRequestsForMachine() {
         // noop
       },
     } as never,
@@ -150,14 +152,14 @@ test("binary BudEnvelope sessions reject legacy JSON text frames", async () => {
     createServer() as never,
     socket as never,
     {
-      async rejectPendingRequestsForBud() {
+      async rejectPendingRequestsForMachine() {
         // noop
       },
     } as never,
   );
   Reflect.set(connection, "state", {
     kind: "connected",
-    budId: "b_test",
+    machineId: "b_test",
     sessionId: "s_test",
     hello: binaryEnvelopeHello(),
   });
@@ -191,14 +193,14 @@ test("unknown protobuf payload fields fail with typed unsupported-payload errors
     createServer() as never,
     socket as never,
     {
-      async rejectPendingRequestsForBud() {
+      async rejectPendingRequestsForMachine() {
         // noop
       },
     } as never,
   );
   Reflect.set(connection, "state", {
     kind: "connected",
-    budId: "b_test",
+    machineId: "b_test",
     sessionId: "s_test",
     hello: binaryEnvelopeHello(),
   });
@@ -226,7 +228,7 @@ test("WebSocket stream frames dispatch into the shared data-plane runtime", asyn
 
   const socket = createSocket();
   const connection = new BudConnection(createServer() as never, socket as never, {
-    async rejectPendingRequestsForBud() {
+    async rejectPendingRequestsForMachine() {
       // noop
     },
   } as never);
@@ -237,7 +239,7 @@ test("WebSocket stream frames dispatch into the shared data-plane runtime", asyn
   });
 
   const sessionTracker: SessionTracker = {
-    budId: "b_test",
+    machineId: "b_test",
     sessionId: "s_test",
     deviceSessionId: "ds_test",
     transportSessionId: "ts_ws",
@@ -252,7 +254,7 @@ test("WebSocket stream frames dispatch into the shared data-plane runtime", asyn
   Reflect.set(connection, "tracker", sessionTracker);
   Reflect.set(connection, "state", {
     kind: "connected",
-    budId: "b_test",
+    machineId: "b_test",
     sessionId: "s_test",
     hello: {
       capabilities: {
@@ -270,7 +272,7 @@ test("WebSocket stream frames dispatch into the shared data-plane runtime", asyn
   const chunks: Buffer[] = [];
   const sentFrames: Record<string, unknown>[] = [];
   const dataTracker: DataPlaneSessionTracker = {
-    budId: "b_test",
+    machineId: "b_test",
     deviceSessionId: "ds_test",
     controlTransportSessionId: "ts_ws",
     transportSessionId: "ts_ws",
@@ -333,7 +335,7 @@ test("WebSocket stream frame dispatch is not blocked by activity heartbeat write
 
   const socket = createSocket();
   const connection = new BudConnection(createServer() as never, socket as never, {
-    async rejectPendingRequestsForBud() {
+    async rejectPendingRequestsForMachine() {
       // noop
     },
   } as never);
@@ -354,7 +356,7 @@ test("WebSocket stream frame dispatch is not blocked by activity heartbeat write
   });
 
   const sessionTracker: SessionTracker = {
-    budId: "b_test",
+    machineId: "b_test",
     sessionId: "s_test",
     deviceSessionId: "ds_test",
     transportSessionId: "ts_ws",
@@ -369,7 +371,7 @@ test("WebSocket stream frame dispatch is not blocked by activity heartbeat write
   Reflect.set(connection, "tracker", sessionTracker);
   Reflect.set(connection, "state", {
     kind: "connected",
-    budId: "b_test",
+    machineId: "b_test",
     sessionId: "s_test",
     hello: {
       capabilities: {
@@ -388,7 +390,7 @@ test("WebSocket stream frame dispatch is not blocked by activity heartbeat write
   const closeFrames: unknown[] = [];
   const sentFrames: Record<string, unknown>[] = [];
   const dataTracker: DataPlaneSessionTracker = {
-    budId: "b_test",
+    machineId: "b_test",
     deviceSessionId: "ds_test",
     controlTransportSessionId: "ts_ws",
     transportSessionId: "ts_ws",
@@ -517,7 +519,7 @@ function encodeVarint(value: number): Buffer {
   return Buffer.from(chunks);
 }
 
-test("terminal frames from a socket authenticated as a different bud are dropped (S-C1)", async () => {
+test("terminal frames from a socket authenticated as a different machine are dropped (S-C1)", async () => {
   const { TerminalSessionManager } = await import("../runtime/terminal-session-manager.js");
   const emitted: Array<Record<string, unknown>> = [];
   const manager = new TerminalSessionManager(
@@ -533,7 +535,7 @@ test("terminal frames from a socket authenticated as a different bud are dropped
       return {
         sessionId,
         threadId: "thread-1",
-        budId: "b_owner",
+        machineId: "b_owner",
         instanceId: null,
         state: "active",
         cols: 200,
@@ -577,7 +579,7 @@ test("terminal frames from a socket authenticated as a different bud are dropped
   const connection = new BudConnection(createServer() as never, socket as never, manager);
   Reflect.set(connection, "state", {
     kind: "connected",
-    budId: "b_intruder",
+    machineId: "b_intruder",
     sessionId: "s_intruder",
     hello: binaryEnvelopeHello(),
   });
@@ -634,7 +636,7 @@ test("terminal_observe_result frames thread ring_next_offset through to the disp
       return {
         sessionId,
         threadId: "thread-1",
-        budId: "b_owner",
+        machineId: "b_owner",
         instanceId: null,
         state: "active",
         cols: 200,
@@ -660,7 +662,7 @@ test("terminal_observe_result frames thread ring_next_offset through to the disp
   const connection = new BudConnection(createServer() as never, socket as never, manager);
   Reflect.set(connection, "state", {
     kind: "connected",
-    budId: "b_owner",
+    machineId: "b_owner",
     sessionId: "s_owner",
     hello: binaryEnvelopeHello(),
   });
@@ -767,4 +769,94 @@ test("terminal frames on an unauthenticated socket are dropped before any sessio
     }),
   );
   await handleRaw.call(connection, JSON.stringify({ ...base, type: "terminal_status", state: "ready" }));
+});
+
+test("dev enrollment bypass needs an owner, and enrolls a machine with a Bud granted it by default", async (t) => {
+  const previous = { token: config.devTokenBypass, owner: config.devTokenBypassOwner };
+  t.after(() => {
+    config.devTokenBypass = previous.token;
+    config.devTokenBypassOwner = previous.owner;
+    mock.restoreAll();
+  });
+  config.devTokenBypass = "dev-bypass-token";
+
+  const writes: Array<{ table: unknown; values: Record<string, unknown> }> = [];
+  const transaction = mock.method(db, "transaction", (async (callback: (tx: unknown) => Promise<unknown>) => callback({
+    // createBud reads the owner's other Buds to pick the next accent.
+    select: () => ({ from: () => ({ where: async () => [] }) }),
+    insert(table: unknown) {
+      return {
+        values(values: Record<string, unknown>) {
+          writes.push({ table, values });
+          const done = Promise.resolve(undefined);
+          return {
+            onConflictDoUpdate: () => done,
+            returning: async () => [values],
+            then: done.then.bind(done),
+          };
+        },
+      };
+    },
+  })) as never);
+
+  const enroll = async (token: string) => {
+    const socket = createSocket();
+    const online: string[] = [];
+    const connection = new BudConnection(createServer() as never, socket as never, {
+      async rejectPendingRequestsForMachine() {
+        // noop
+      },
+      async emitMachineOnlineForSessions(machineId: string) {
+        online.push(machineId);
+      },
+    } as never);
+    const registered: string[] = [];
+    Reflect.set(connection, "registerSession", async (machineId: string) => {
+      registered.push(machineId);
+    });
+    const handleRaw = Reflect.get(connection, "handleRaw") as (raw: string) => Promise<void>;
+    await handleRaw.call(connection, JSON.stringify({ ...binaryEnvelopeHello(), installation_id: "install-dev", token }));
+    return {
+      socket, online, registered,
+      // Pre-auth errors go out as JSON text; the hello_ack uses the binary envelope.
+      frames: socket.sentFrames.map((frame) => typeof frame === "string"
+        ? JSON.parse(frame) as Record<string, unknown>
+        : decodeLegacyJsonFrame(frame) as Record<string, unknown>),
+    };
+  };
+
+  // Without an owner there is nobody to own the machine: refused, nothing written.
+  config.devTokenBypassOwner = "";
+  const ownerless = await enroll("dev-bypass-token");
+  assert.equal(ownerless.socket.readyState, 3);
+  assert.deepEqual(ownerless.frames.map((frame) => [frame.type, frame.code]), [["error", "AUTH_FAILED"]]);
+  assert.match(ownerless.frames[0]!.message as string, /DEV_BUD_TOKEN_BYPASS_OWNER/);
+  // A token that is not the bypass token is refused whether or not an owner is configured.
+  config.devTokenBypassOwner = "user-dev";
+  const wrongToken = await enroll("some-other-token");
+  assert.equal(wrongToken.socket.readyState, 3);
+  assert.deepEqual(wrongToken.frames.map((frame) => [frame.type, frame.code]), [["error", "AUTH_FAILED"]]);
+  assert.equal(transaction.mock.callCount(), 0);
+  assert.deepEqual([ownerless.registered, wrongToken.registered, writes], [[], [], []]);
+
+  // With an owner: a machine owned by that user, a Bud of theirs made from it, and a default grant.
+  const enrolled = await enroll("dev-bypass-token");
+  assert.equal(enrolled.socket.readyState, 1);
+  assert.deepEqual(writes.map((write) => write.table), [machineTable, budTable, budMachineTable]);
+  const [machine, bud, grant] = writes.map((write) => write.values);
+  assert.match(String(machine!.machineId), /^m_/);
+  assert.deepEqual([machine!.createdByUserId, machine!.installationId, machine!.name, machine!.status],
+    ["user-dev", "install-dev", "bud-test", "online"]);
+  assert.match(String(bud!.budId), /^bud_/);
+  assert.deepEqual([bud!.createdByUserId, bud!.name, bud!.originMachineId], ["user-dev", "bud-test", machine!.machineId]);
+  assert.deepEqual(grant, {
+    budId: bud!.budId, machineId: machine!.machineId, isDefault: true, tenantId: null, createdByUserId: "user-dev",
+  });
+  assert.deepEqual([enrolled.registered, enrolled.online], [[machine!.machineId], [machine!.machineId]]);
+  // `hello_ack` travels as a typed envelope here, where the id is a numbered
+  // field: each daemon decodes it under its own name for it.
+  const [ack] = enrolled.frames;
+  assert.equal(ack!.type, "hello_ack");
+  assert.equal(ack!.machine_id, machine!.machineId);
+  assert.equal(ack!.device_secret, machine!.deviceSecret);
 });

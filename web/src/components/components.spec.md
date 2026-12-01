@@ -39,42 +39,146 @@ Theme context provider for light/dark/system mode.
 
 ### `bud-settings-modal.tsx`
 
-Per-Bud settings dialog (`BudSettingsModal`) with three tabs. Opened from the
+Per-Bud settings dialog (`BudSettingsModal`) with four tabs (General, Machines, Sessions, Device). Opened from the
 thread panel header (gear or Bud name) on **General**; `initialTab` still
 allows opening on any tab. Escape and the backdrop close it;
 `role="dialog"` + `aria-labelledby`.
 
 **Props**:
-- `bud: ApiBud` - full API row (name, display_name, accent_color, os/arch/version, status, last_seen_at)
-- `isOpen`, `initialTab: 'general' | 'sessions' | 'device'`, `onClose`
-- `onNavigateToThread` - Sessions tab thread links
-- `onBudUpdated(bud)` - fired with the server row after a successful save
+- `bud: ApiBud` - full API row (name, accent_color, `default_machine_id`, `machines`). Device facts
+  (status, platform, sessions) are read from the Bud's default machine (`defaultMachine` in `lib/bud-machine.ts`);
+  a Bud with none shows "No machine" in the header. The header and Device status use live presence
+  (`machineStatus` over `useBudStatus().machineStatuses`), so the modal needs `BudStatusProvider` above it
+- `isOpen`, `initialTab: 'general' | 'machines' | 'sessions' | 'device'`, `onClose`
+- `onNavigateToThread(budId, threadId)` - Sessions tab thread links; `budId` is the session row's `bud_id`,
+  since a machine's sessions can belong to another Bud's threads
+- `onBudUpdated(bud)` - fired with the server row after a successful save or grant change
+- `onBudDeleted(budId)` - fired after the Bud is deleted (omitted: no delete section)
+- `onAddMachine()` - starts the add-machine flow with this Bud preselected (omitted: no action)
 
 **General tab**:
-- Display-name input (placeholder = daemon `name`; Reset clears it so the
-  daemon name shows again), a swatch row of the `BUD_ACCENT_PRESETS`
-  (`DEFAULT_AVATAR_COLORS` + `BUD_ACCENT_GRAY`, a preset-only neutral that
-  auto-assignment never hands out) plus a "custom" swatch, and a hue slider (`accentColorForHue`: the
-  palette's fixed lightness/chroma, free hue — every result is an in-range
-  `oklch(L C H)` string, so black text stays legible on the tinted chips and
-  the server's range check accepts it; the track is an oklch gradient of the
-  reachable colors)
+- Name input (a Bud always has a name; there is no reset to a default) and the shared `AccentPicker`
 - Save sends one `PATCH /api/buds/:budId` with only the changed fields
-  (`display_name` as `null` to reset); button is disabled until dirty; Enter in
-  the input saves; success/error via the shared mutation-status banner
-- Renames write `display_name`, never `name` (`name` is daemon-driven)
+  (`name`, `accent_color`); the button is disabled until dirty and while the
+  name is empty (the service rejects an empty name); Enter in the input saves;
+  success/error via the shared mutation-status banner
+- Below it, each with its own save: `BudDefaultModel` and (with `onBudDeleted`) `BudDelete`
 
-**Sessions tab** (`SessionsTab`, the former Terminal Sessions modal body):
-- Fetches `/api/buds/:id/sessions` on mount, shows state, thread link, output stats
+**Machines tab**: `BudMachinesTab` (below).
+
+**Sessions tab** (`SessionsTab`): the open terminals on the Bud's default machine.
+With no machine it says so and offers "Add a machine" (`onAddMachine`).
+- Fetches `/api/machines/:machineId/sessions` on mount, shows state, thread link, output stats
 - One row per session; a thread can own several rows. Each row shows the
   terminal's `handle` (`t2`) and `label`, and marks the default when its thread
   has more than one session listed. The close confirm names the handle and says
   whether the thread's other terminals stay open or a new session is created on return
-- Close session with confirmation; bud online/offline gates the close button
+- Close session (`DELETE /api/machines/:machineId/sessions/:sessionId`) with confirmation;
+  `machine_online` gates the close button
 - Mutation-status banner for close success/failure and retryable load failures
 
-**Device tab**: read-only daemon name, Bud ID (copy button), platform, daemon
-version, status, last seen.
+**Device tab**: Bud ID (copy button), then the default machine's read-only
+facts: name, machine ID, platform, daemon version, status, last seen. With no
+machine: the same line and "Add a machine" action as the Sessions tab.
+
+### `accent-picker.tsx`
+
+`AccentPicker({ value, onChange })`: a swatch row of the `BUD_ACCENT_PRESETS`
+(`DEFAULT_AVATAR_COLORS` + `BUD_ACCENT_GRAY`, a preset-only neutral that
+auto-assignment never hands out) plus a "custom" swatch, and a hue slider
+(`accentColorForHue`: the palette's fixed lightness/chroma, free hue, so every
+result is an in-range `oklch(L C H)` string the server accepts; the track is an
+oklch gradient of the reachable colors). `value: null` means nothing chosen
+(create dialog, where the service picks). Used by the settings modal and the
+create dialog.
+
+### `model-options.tsx`
+
+`ModelOptions({ models })`: the `<option>`s of a model `<select>`, grouped by
+provider, with the "Local machine" and "experimental" suffixes. Shared by the
+composer's model selector and `BudDefaultModel`.
+
+### `bud-default-model.tsx`
+
+`BudDefaultModel({ bud, onBudUpdated })`: what a new conversation on the Bud
+starts with. Loads the Bud's catalog with `useAvailableModels(bud.bud_id)`
+(`GET /api/models?bud_id=…`); a model select whose first option is "Service
+default", and a reasoning select when the chosen model has levels (reset to the
+model's default level when the model changes). Saves with
+`PATCH /api/buds/:bud_id`: `{ default_model, default_reasoning_effort }`, or
+`{ default_model: null }` to clear both. A saved model the catalog no longer
+lists (e.g. a machine-local model whose machine is offline) stays selectable as
+"(currently unavailable)". Existing conversations keep their model; the copy says so.
+
+### `bud-machines-tab.tsx`
+
+`BudMachinesTab({ bud, onBudUpdated, onAddMachine })`: the Bud's granted
+machines (`bud.machines`, default first) with live status, a "Default" marker,
+and per machine "Make default" (`PUT /api/buds/:bud_id/machines/:machine_id`
+`{ is_default: true }`) and "Remove" (`DELETE` on the same path) behind a
+confirm that says the Bud's open terminals and file/web views on that machine
+close, its conversations are kept, and the machine stays in the account (and,
+for the default, that another machine becomes the default, which is what the
+service does). "Add machine" is a select of account machines not yet granted
+(`GET /api/machines`, `PUT` with `{}`), plus "Set up a new machine…"
+(`onAddMachine`). Every mutation hands the returned Bud to `onBudUpdated`.
+
+### `bud-delete.tsx`
+
+`BudDelete({ bud, onBudDeleted })`: `DELETE /api/buds/:bud_id` behind a
+`ConfirmDialog` that needs the Bud's name typed and states that the Bud and its
+conversations are deleted, their open terminals and views close, and its
+machines stay in the account.
+
+### `create-bud-dialog.tsx`
+
+`CreateBudDialog({ onClose, onCreated })`: name (optional; the service calls it
+"Bud"), `AccentPicker` (optional; the service picks the next palette colour),
+and a machine select ("No machine" plus `GET /api/machines`). `POST /api/buds`
+with only what was chosen; `onCreated(bud)` lets the caller navigate. Opened
+from the rail's "+" and from the "Create your first Bud" screen.
+
+### `add-machine-dialog.tsx`
+
+`AddMachineDialog({ buds, initialBudId, onClose, onAdded, pollIntervalMs? })`:
+the add-machine flow.
+1. Choose a Bud to add the machine to ("No Bud (account only)" or one of
+   `buds`; `initialBudId` preselects) and press "Get install command":
+   `POST /api/device-install-claims` with `{ bud_id }` or `{}`. Nothing is
+   requested until the button is pressed.
+2. The `install_command` is shown with a copy button; the dialog polls
+   `GET /api/device-install-claims/:id` every `pollIntervalMs` (2 s).
+3. `redeemed`: it reloads `/api/buds` and `/api/machines`, reports the machine
+   by name and either the Bud it was added to or that no Bud uses it yet, and
+   calls `onAdded()`. The Bud is reported only if its machines really include
+   the redeemed machine: the claim keeps `grant_bud_id` even when the grant was
+   skipped (Bud deleted meanwhile), which gets its own message.
+   `expired`: says nothing was added and offers a new command. A `404` drops
+   the command and asks for a new one; other poll failures retry.
+
+### `machines-screen.tsx`
+
+`MachinesScreen({ navigation?, reloadKey?, onOpenBud? })`: the `/machines` page
+body. Loads `GET /api/machines` and `GET /api/buds`; one card per machine with
+name, live status, OS/arch, daemon version, last seen, and the Buds that use it
+(`bud_ids` mapped to names; `onOpenBud` makes them links). Per machine:
+"Add to Bud…" (a select of Buds that do not use it, then `PUT` the grant) and
+"Remove from account" (`DELETE /api/machines/:machine_id`) behind a confirm
+that says every Bud loses it, terminals and views on it close, no Bud or
+conversation is deleted, and the daemon is not uninstalled. "Add machine" opens
+`AddMachineDialog` with no Bud preselected. Rows just loaded seed the status
+context (`updateMachineStatus`), so presence seen before a reload does not
+override fresher rows. The page sits in `.settings-surface`; its dialogs render
+outside it so the settings button styles do not apply to them. Router-free, so
+it renders in tests; the route supplies `SettingsNavigation` and navigation.
+
+### `bud-machine-ui.test.tsx`
+
+Render tests (`pnpm test:render`) for `CreateBudDialog`, `AddMachineDialog`,
+`MachinesScreen`, `BudMachinesTab`, `BudDelete` and `BudDefaultModel` with a
+stubbed `fetch`: request bodies, the poll outcomes (added to a Bud, no Bud,
+grant skipped, expired), that destructive calls wait for their confirm, and the
+confirm copy.
 
 ### `debug-panel.tsx`
 
@@ -135,7 +239,7 @@ Run the JSX render tests from web with `pnpm exec tsx --tsconfig tsconfig.app.js
 ### `settings-layout.tsx` / `settings-layout.css`
 
 Shared SettingsNavigation and scoped, theme-token-based management controls.
-Account settings, Data sources, Browse data and Automations share modest borders,
+Account settings, Machines, Data sources, Browse data and Automations share modest borders,
 small shadows, responsive spacing and focus states. Full-page settings surfaces
 share the thread panel's secondary background tint; inline reviews and dialogs
 retain their own surface background.

@@ -122,12 +122,12 @@ export class SourceRequests {
    * about which source or why.
    */
   private async enqueuePush(tx: Transaction, row: Row) {
-    const [thread] = await tx.select({ title: threads.title, budDisplayName: buds.displayName, budName: buds.name })
+    const [thread] = await tx.select({ title: threads.title, budName: buds.name })
       .from(threads).innerJoin(buds, eq(buds.budId, threads.budId)).where(eq(threads.threadId, row.threadId)).limit(1);
     await tx.insert(outbox).values({ notificationId: ulid(), userId: row.createdByUserId, threadId: row.threadId,
       kind: "human_input_requested", status: "pending",
       dedupeKey: `user:${row.createdByUserId}:source_request:${row.id}`, collapseKey: `thread:${row.threadId}`,
-      title: buildNotificationTitle(thread?.title ?? null, thread?.budDisplayName ?? thread?.budName ?? "Bud"),
+      title: buildNotificationTitle(thread?.title ?? null, thread?.budName ?? "Bud"),
       body: buildGenericNotificationBody("human_input_requested"),
       payload: { kind: "human_input_requested", thread_id: row.threadId, bud_id: row.budId, request_id: row.id,
         sent_at: this.now().toISOString() },

@@ -136,7 +136,10 @@ test("Postgres contact scans publish complete generations once, suppress baselin
   assert.equal(ownerState.publicationSequence, 1, "baseline/replay/rebuild never advance live publication");
   const rule = randomUUID();
   const budId = "automation-bud-" + randomUUID();
-  await db.insert(s.budTable).values({ budId, name: "Fixture", os: "test", arch: "test", createdByUserId: owner, tenantId: "fixture-tenant" });
+  // The device, the agent Bud, and the grant that makes the device the Bud's default machine.
+  await db.insert(s.machineTable).values({ machineId: "machine", name: "Fixture", os: "test", arch: "test", createdByUserId: owner, tenantId: "fixture-tenant" });
+  await db.insert(s.budTable).values({ budId, name: "Fixture", createdByUserId: owner, tenantId: "fixture-tenant" });
+  await db.insert(s.budMachineTable).values({ budId, machineId: "machine", isDefault: true, createdByUserId: owner, tenantId: "fixture-tenant" });
   await db.insert(s.automationTable).values({ id: rule, draft: {}, createdByUserId: owner, updatedByUserId: owner });
   const ruleDefinition = { event_type: "contact.added", name: "Contacts", instruction: "First instruction",
     sources: { source_ids: [] }, bud_id: budId, model_mode: "explicit", model: "gpt-5.6-luna", reasoning_effort: "low",

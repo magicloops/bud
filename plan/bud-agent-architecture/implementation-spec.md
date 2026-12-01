@@ -1,6 +1,6 @@
 # Plan: Bud agent architecture (parent implementation spec)
 
-**Status**: Planned. No phase has started.
+**Status**: Phases 0 and 1 are committed. Phase 2 is built and not yet committed or deployed (2026-12-01). Phases 3 to 5 have not started.
 **Date**: 2026-11-30
 
 ## Context
@@ -37,9 +37,9 @@ shipped (skills). MCP is deferred and has no phase file.
 
 | Phase | File | Outcome | State of design |
 |---|---|---|---|
-| 0 | [phase-0-groundwork.md](./phase-0-groundwork.md) | Stale docs and duplicate paths cleared; two facts verified | Implemented, not yet committed or deployed |
-| 1 | [phase-1-many-terminals.md](./phase-1-many-terminals.md) | A thread can have several terminals | Implemented, not yet committed or deployed |
-| 2 | [phase-2-machine-and-bud-split.md](./phase-2-machine-and-bud-split.md) | `machine` and `bud` are separate; grants; a Bud with no machine | Ready |
+| 0 | [phase-0-groundwork.md](./phase-0-groundwork.md) | Stale docs and duplicate paths cleared; two facts verified | Implemented and committed |
+| 1 | [phase-1-many-terminals.md](./phase-1-many-terminals.md) | A thread can have several terminals | Implemented, committed and tested by hand |
+| 2 | [phase-2-machine-and-bud-split.md](./phase-2-machine-and-bud-split.md) | `machine` and `bud` are separate; grants; a Bud with no machine | Built; one item open (file viewer widening); daemon not released |
 | 3 | [phase-3-threads-forks-clones-and-handoff.md](./phase-3-threads-forks-clones-and-handoff.md) | Fork a thread, clone a Bud, agent hand-off and messaging | Ready |
 | 4 | [phase-4-bud-content-and-skills.md](./phase-4-bud-content-and-skills.md) | `BUD.md`, a git-backed Bud repository, the Bud page, instruction-only skills | Direction set; needs a detailed design first |
 | 5 | [phase-5-machine-mirror.md](./phase-5-machine-mirror.md) | The Bud's repository mirrored one way to its machines | Direction set; needs a detailed design first |
@@ -56,8 +56,9 @@ Each phase file lists slices. A slice is one reviewable change that leaves
   one planned bridge is the daemon reading an identity file that still says
   `bud_id` (phase 2).
 - **No mobile bridge.** Only development builds exist (confirmed 2026-11-30).
-  Each phase that changes the client contract updates the mobile contract docs
-  in `design/` and `reference/`.
+  Mobile is scoped once, after the whole plan is done, not phase by phase
+  (decided 2026-11-30). Each phase file's implementation notes list the
+  contract changes a client has to follow.
 - **Ownership.** Every new route, stream and table names its owner, filters by
   owner in SQL, returns 404 for another user's resource, and adds an item to
   [the auth validation checklist](../init-auth/validation-checklist.md)

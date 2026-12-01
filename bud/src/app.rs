@@ -150,7 +150,7 @@ async fn connection_stage<T, E: From<anyhow::Error>>(
 }
 
 struct SessionMeta {
-    bud_id: String,
+    machine_id: String,
     session_id: String,
     heartbeat_sec: u64,
     envelope_binary: bool,
@@ -257,7 +257,7 @@ impl BudApp {
         self.installation_id = load_or_create_installation_id(&self.installation_id_path).await?;
         self.identity = load_identity(&self.identity_path).await?;
         if let Some(identity) = &self.identity {
-            info!(bud_id = %identity.bud_id, "Loaded existing identity");
+            info!(machine_id = %identity.machine_id, "Loaded existing identity");
         } else {
             info!(
                 installation_id = %self.installation_id,
@@ -317,7 +317,7 @@ impl BudApp {
             match self.perform_handshake(stream).await {
                 Ok((stream, meta)) => {
                     info!(
-                        bud_id = %meta.bud_id,
+                        machine_id = %meta.machine_id,
                         session_id = %meta.session_id,
                         heartbeat_sec = meta.heartbeat_sec,
                         "Handshake established"
@@ -394,7 +394,7 @@ impl BudApp {
             match self.perform_grpc_handshake(&sender, &mut stream).await {
                 Ok(meta) => {
                     info!(
-                        bud_id = %meta.bud_id,
+                        machine_id = %meta.machine_id,
                         session_id = %meta.session_id,
                         heartbeat_sec = meta.heartbeat_sec,
                         "gRPC handshake established"
@@ -517,7 +517,7 @@ impl BudApp {
                         "id": new_message_id(),
                         "ts": now_millis(),
                         "ext": {},
-                        "bud_id": identity.bud_id,
+                        "machine_id": identity.machine_id,
                         "hmac": proof
                     });
                     send_transport_frame(sender, proof_frame).map_err(HandshakeError::Other)?;
@@ -579,7 +579,7 @@ impl BudApp {
             "id": new_message_id(),
             "ts": now_millis(),
             "ext": {},
-            "bud_id": &meta.bud_id,
+            "machine_id": &meta.machine_id,
             "device_session_id": &meta.session_id,
             "streams": streams,
             "max_chunk_bytes": 16 * 1024,
@@ -902,7 +902,7 @@ impl BudApp {
     ) -> std::result::Result<SessionMeta, HandshakeError> {
         if let Some(secret) = ack.device_secret {
             let identity = DeviceIdentity {
-                bud_id: ack.bud_id.clone(),
+                machine_id: ack.machine_id.clone(),
                 device_secret: secret,
                 server_url: self.args.server.clone(),
                 name: self.device_name.clone(),
@@ -915,7 +915,7 @@ impl BudApp {
             return Err(anyhow!("hello_ack missing device_secret during enrollment").into());
         }
         Ok(SessionMeta {
-            bud_id: ack.bud_id,
+            machine_id: ack.machine_id,
             session_id: ack.session_id,
             heartbeat_sec: ack.heartbeat_sec.unwrap_or(DEFAULT_HEARTBEAT_SEC),
             envelope_binary,
@@ -996,7 +996,7 @@ impl BudApp {
                         "id": new_message_id(),
                         "ts": now_millis(),
                         "ext": {},
-                        "bud_id": identity.bud_id,
+                        "machine_id": identity.machine_id,
                         "hmac": proof
                     });
                     let proof_message = if envelope_binary {
@@ -1427,7 +1427,7 @@ impl BudApp {
             "id": new_message_id(),
             "ts": now_millis(),
             "ext": {},
-            "bud_id": &meta.bud_id,
+            "machine_id": &meta.machine_id,
             "device_session_id": &meta.session_id,
             "operations": &empty,
             "streams": &empty,
@@ -1475,7 +1475,7 @@ impl BudApp {
         if let Some(identity) = &self.identity {
             println!(
                 "Already claimed as `{}` ({}). Nothing to do.",
-                identity.name, identity.bud_id
+                identity.name, identity.machine_id
             );
             return Ok(());
         }
@@ -1527,16 +1527,16 @@ impl BudApp {
                     time::sleep(Duration::from_millis(wait_ms)).await;
                 }
                 "approved" => {
-                    let bud_id = poll
-                        .bud_id
+                    let machine_id = poll
+                        .machine_id
                         .clone()
-                        .ok_or_else(|| anyhow!("device auth response missing bud_id"))?;
+                        .ok_or_else(|| anyhow!("device auth response missing machine_id"))?;
                     let device_secret = poll
                         .device_secret
                         .clone()
                         .ok_or_else(|| anyhow!("device auth response missing device_secret"))?;
                     let identity = DeviceIdentity {
-                        bud_id: bud_id.clone(),
+                        machine_id: machine_id.clone(),
                         device_secret,
                         server_url: self.args.server.clone(),
                         name: self.device_name.clone(),
@@ -1547,7 +1547,7 @@ impl BudApp {
                     self.args.token = None;
                     self.args.claim_id = None;
                     println!();
-                    println!("Device claim approved for Bud `{}`.", bud_id);
+                    println!("Device claim approved for Bud `{}`.", machine_id);
                     println!();
                     return Ok(());
                 }
@@ -1604,7 +1604,7 @@ impl BudApp {
         );
 
         if let Some(identity) = &self.identity {
-            frame.insert("bud_id".into(), Value::String(identity.bud_id.clone()));
+            frame.insert("machine_id".into(), Value::String(identity.machine_id.clone()));
         } else if let Some(token) = &self.args.token {
             frame.insert("token".into(), Value::String(token.clone()));
         } else {
@@ -1633,6 +1633,12 @@ impl BudApp {
             // daemons lacking it (an unknown await variant fails the frame
             // parse, which tears down the control connection).
             "terminal_send_auto": true,
+            // `terminal_close` is answered `closed` with `info.close_confirmed`
+            // only once the holder is verified gone (found through the on-disk
+            // registry, so it holds across daemon restarts), and `close_failed`
+            // otherwise. Without this capability the service must not treat a
+            // `closed` status as proof.
+            "terminal_close_confirmed": true,
             "bud_envelope": {
                 "version": 1,
                 "websocket_binary": true,
@@ -1787,7 +1793,7 @@ mod tests {
             data_attachment: Duration::from_millis(250),
         };
         let identity = DeviceIdentity {
-            bud_id: "bud-timeout-test".into(),
+            machine_id: "bud-timeout-test".into(),
             device_secret: "test-only-secret".into(),
             server_url: app.args.server.clone(),
             name: "test".into(),
@@ -1807,7 +1813,7 @@ mod tests {
 
     fn test_ack() -> Value {
         let mut frame = test_frame("hello_ack");
-        frame["bud_id"] = json!("bud-timeout-test");
+        frame["machine_id"] = json!("bud-timeout-test");
         frame["session_id"] = json!("session-test");
         frame["heartbeat_sec"] = json!(30);
         frame
@@ -1902,7 +1908,7 @@ mod tests {
             })
             .await
             .unwrap();
-            assert_eq!(app.identity.as_ref().unwrap().bud_id, "bud-timeout-test");
+            assert_eq!(app.identity.as_ref().unwrap().machine_id, "bud-timeout-test");
             assert_eq!(tokio::fs::read(&app.identity_path).await.unwrap(), before);
         }
     }
@@ -1933,7 +1939,7 @@ mod tests {
                     };
                     let hello: Value =
                         serde_json::from_str(&decode_bud_frame(&hello).unwrap()).unwrap();
-                    assert_eq!(hello["bud_id"], "bud-timeout-test");
+                    assert_eq!(hello["machine_id"], "bud-timeout-test");
                     // Authentication delay succeeds within the budget.
                     time::sleep(Duration::from_millis(20)).await;
                     ws.send(Message::Text(test_ack().to_string()))
@@ -1944,7 +1950,7 @@ mod tests {
                     };
                     let report: Value = serde_json::from_str(&report).unwrap();
                     assert_eq!(report["type"], "reconnect_report");
-                    assert_eq!(report["bud_id"], "bud-timeout-test");
+                    assert_eq!(report["machine_id"], "bud-timeout-test");
                     assert_eq!(report["device_session_id"], "session-test");
                     time::sleep(Duration::from_millis(800)).await;
                     ws.send(Message::Ping(vec![9])).await.unwrap();
@@ -2017,7 +2023,7 @@ mod tests {
             .await
             .ok()
             .unwrap();
-        assert_eq!(meta.bud_id, "bud-timeout-test");
+        assert_eq!(meta.machine_id, "bud-timeout-test");
     }
 
     #[tokio::test]
@@ -2041,7 +2047,7 @@ mod tests {
                     assert!(error.to_string().contains("transport_setup timed out"));
                     app.args.grpc_data_url = Some(endpoint);
                     let meta = SessionMeta {
-                        bud_id: "test".into(),
+                        machine_id: "test".into(),
                         session_id: "test-session".into(),
                         heartbeat_sec: 30,
                         envelope_binary: true,
@@ -2139,7 +2145,7 @@ mod tests {
             .await
             .ok()
             .unwrap();
-        assert_eq!(meta.bud_id, "bud-timeout-test");
+        assert_eq!(meta.machine_id, "bud-timeout-test");
         assert!(app.args.token.is_none());
         assert_eq!(
             load_identity(&app.identity_path)
@@ -2220,7 +2226,7 @@ mod tests {
                 })
                 .await
                 .unwrap();
-                assert_eq!(app.identity.as_ref().unwrap().bud_id, "bud-timeout-test");
+                assert_eq!(app.identity.as_ref().unwrap().machine_id, "bud-timeout-test");
             })
             .await;
     }

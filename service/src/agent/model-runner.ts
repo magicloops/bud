@@ -720,6 +720,7 @@ export class AgentModelRunner {
           tool: "terminal.open",
           ...(typeof args.cwd === "string" && args.cwd.trim() ? { cwd: args.cwd.trim() } : {}),
           ...(typeof args.label === "string" && args.label.trim() ? { label: args.label.trim() } : {}),
+          ...(typeof args.machine === "string" && args.machine.trim() ? { machine: args.machine.trim() } : {}),
           callId: toolCall.id,
         };
       case "terminal_close":

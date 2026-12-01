@@ -6,6 +6,7 @@ import type {
 import { orderedControlTransportKinds, type ControlTransportKind } from "./carrier-policy.js";
 import { grpcDaemonTransportRouter } from "./grpc-daemon-router.js";
 import { websocketDaemonTransportRouter } from "./websocket-daemon-router.js";
+import type { MachineId } from "../db/schema.js";
 
 const defaultRouters: Record<ControlTransportKind, DaemonTransportRouter> = {
   websocket: websocketDaemonTransportRouter,
@@ -19,24 +20,24 @@ export function createCompositeDaemonRouter(args: {
   const routers = args.routers ?? defaultRouters;
   const getOrderedKinds = args.orderedKinds ?? orderedControlTransportKinds;
   return {
-    getActiveBudIds(): string[] {
+    getActiveMachineIds(): MachineId[] {
       return Array.from(
-        new Set(Object.values(routers).flatMap((router) => router.getActiveBudIds())),
+        new Set(Object.values(routers).flatMap((router) => router.getActiveMachineIds())),
       );
     },
 
-    isBudOnline(budId: string): boolean {
-      return Object.values(routers).some((router) => router.isBudOnline(budId));
+    isMachineOnline(machineId: MachineId): boolean {
+      return Object.values(routers).some((router) => router.isMachineOnline(machineId));
     },
 
-    sendFrameToBud(budId: string, payload: DaemonTransportPayload): boolean {
+    sendFrameToMachine(machineId: MachineId, payload: DaemonTransportPayload): boolean {
       for (const kind of getOrderedKinds()) {
         const router = routers[kind];
-        if (!router.isBudOnline(budId)) {
+        if (!router.isMachineOnline(machineId)) {
           continue;
         }
         try {
-          if (router.sendFrameToBud(budId, payload)) {
+          if (router.sendFrameToMachine(machineId, payload)) {
             return true;
           }
         } catch {
@@ -46,14 +47,14 @@ export function createCompositeDaemonRouter(args: {
       return false;
     },
 
-    getTransportStatus(budId: string): DaemonTransportStatus {
+    getTransportStatus(machineId: MachineId): DaemonTransportStatus {
       for (const kind of getOrderedKinds()) {
-        const status = routers[kind].getTransportStatus(budId);
+        const status = routers[kind].getTransportStatus(machineId);
         if (status.online) {
           return status;
         }
       }
-      return routers.websocket.getTransportStatus(budId);
+      return routers.websocket.getTransportStatus(machineId);
     },
   };
 }

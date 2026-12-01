@@ -24,7 +24,7 @@ for(const privateControl of [false,true]) test(`mounted shared viewer: 60 second
   const captures:{closed:boolean;status:(state:string)=>void}[]=[]
   const sessionId='browser_01AAAAAAAAAAAAAAAAAAAAAAAA'
   const requests:{url:string;operation?:string}[]=[]
-  const snapshot=()=>({session_id:sessionId,thread_id:'thread',bud_id:'bud',generation:'g',revision,
+  const snapshot=()=>({session_id:sessionId,thread_id:'thread',bud_id:'bud',machine_id:'machine',generation:'g',revision,
     state:'ready',control_state:owns?'human_private':'agent',can_view:!owns,owns_control:owns,override_id:owns?'override':null})
   globalThis.fetch=async(url,init)=>{
     const operation=init?.body?JSON.parse(String(init.body)).operation:undefined

@@ -179,7 +179,7 @@ export async function registerThreadMessageRoutes(
       }
       reply.code(admitted.duplicate ? 200 : 201).send({ message_id: message.message_id,
         client_id: message.client_id, message, invocation: serializeInvocation(admitted.invocation),
-        agent: { started: false, queued: true, mode: environment.mode, bud_status: environment.bud_status } });
+        agent: { started: false, queued: true, mode: environment.mode, machine_status: environment.machine_status } });
     } catch (error) {
       if (error instanceof InvocationError) {
         reply.code(error.code === "thread_not_found" ? 404 : error.code === "admission_conflict" ? 409 : 400).send({ error: error.code });

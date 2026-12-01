@@ -33,7 +33,7 @@ export type ApiDeviceAuthFlow = {
   expires_at: string
   approved_at: string | null
   completed_at: string | null
-  approved_bud_id: string | null
+  approved_machine_id: string | null
   error_code: string | null
   device: {
     name: string
@@ -45,22 +45,61 @@ export type ApiDeviceAuthFlow = {
 
 export type ApiDeviceAuthApproval = {
   status: 'approved'
-  bud_id: string
+  machine_id: string
+  /** A Bud that can use the machine; null when none has been granted it. */
+  bud_id: string | null
 }
 
+/** A device running the daemon. Device facts live here, not on the Bud. */
+export type ApiMachine = {
+  machine_id: string
+  name: string
+  os: string
+  arch: string
+  version: string | null
+  tags: string[]
+  capabilities: Record<string, unknown>
+  status: string
+  last_seen_at: string | null
+  created_at: string
+}
+
+export type ApiBudMachine = ApiMachine & { is_default: boolean }
+
+/** `GET /api/machines`: the owner's inventory, with the Buds granted each machine. */
+export type ApiMachineInventoryEntry = ApiMachine & { bud_ids: string[] }
+
+/**
+ * The agent a thread talks to. It reaches devices through `machines` (its
+ * grants, default first); `default_machine_id` is null for a Bud with none.
+ */
 export type ApiBud = {
   bud_id: string
   name: string
-  display_name?: string | null
-  accent_color?: string | null
-  status: string
-  os?: string
-  arch?: string
-  version?: string | null
-  last_seen_at?: string | null
-  created_at?: string
-  tags?: string[]
-  capabilities?: Record<string, unknown> | null
+  /** Never null from `GET /api/buds`; the `PATCH` response returns the stored value, which can be. */
+  accent_color: string | null
+  /** What a new thread on this Bud starts with; null means the service default. */
+  default_model: string | null
+  default_reasoning_effort: string | null
+  created_at: string
+  default_machine_id: string | null
+  machines: ApiBudMachine[]
+}
+
+/** `POST /api/device-install-claims`: a one-time command that installs the daemon and claims the machine. */
+export type ApiInstallClaimCreated = {
+  install_claim_id: string
+  expires_at: string
+  install_command: string
+}
+
+/** `GET /api/device-install-claims/:id`. `grant_bud_id` is the Bud the machine was to be added to. */
+export type ApiInstallClaim = {
+  install_claim_id: string
+  status: 'pending' | 'redeemed' | 'expired'
+  expires_at: string
+  redeemed_machine_id: string | null
+  grant_bud_id: string | null
 }
 
 export type ApiReasoningLevel = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
@@ -73,12 +112,13 @@ export type ApiThreadTerminal = {
   label: string | null
   state: string
   is_default: boolean
+  /** The machine the terminal runs on. */
+  machine_id: string
 }
 
 /** `GET/POST /api/threads/:threadId/terminals[/:sessionId]`. */
 export type ApiTerminal = ApiThreadTerminal & {
   thread_id: string
-  bud_id: string
   cwd: string | null
   cols: number
   rows: number
@@ -167,23 +207,37 @@ export type ApiCreateMessageResponse = {
     started: boolean
     queued?: boolean
     mode: ApiAgentEnvironmentMode
-    bud_status: ApiAgentBudStatus
+    machine_status: ApiAgentMachineStatus
     stream_cursor?: string
   }
 }
 
-export type ApiAgentEnvironmentMode = 'normal' | 'bud_offline'
+/** Follows the Bud's default machine: online, disconnected, or the Bud has none. */
+export type ApiAgentEnvironmentMode = 'normal' | 'machine_offline' | 'no_machine'
 
-export type ApiAgentBudStatus = 'online' | 'offline'
+export type ApiAgentMachineStatus = 'online' | 'offline' | 'none'
+
+export type ApiAgentEnvironmentMachine = {
+  machine_id: string
+  name: string
+  os: string
+  status: 'online' | 'offline'
+  is_default: boolean
+  last_seen_at: string | null
+}
 
 export type ApiAgentToolAvailability = 'available' | 'unavailable'
 
 export type ApiAgentEnvironment = {
   mode: ApiAgentEnvironmentMode
   bud_id: string
-  bud_status: ApiAgentBudStatus
-  reason: 'bud_disconnected' | null
+  /** The Bud's default machine: where tools run when a call names none. */
+  machine_id: string | null
+  machine_status: ApiAgentMachineStatus
+  reason: 'machine_disconnected' | 'no_machine' | null
   last_seen_at: string | null
+  /** Every machine granted to the Bud, default first. */
+  machines: ApiAgentEnvironmentMachine[]
   tools: {
     terminal: ApiAgentToolAvailability
     web_view: ApiAgentToolAvailability
@@ -618,7 +672,7 @@ export type ApiAgentState = {
 
 export type ApiFileSession = {
   file_session_id: string
-  bud_id: string
+  machine_id: string
   thread_id: string | null
   operation_id?: string | null
   active_stream_id?: string | null
@@ -675,7 +729,7 @@ export type ApiProxyTransport = {
 
 export type ApiProxiedSite = {
   proxied_site_id: string
-  bud_id: string
+  machine_id: string
   display_name: string
   slug: string
   endpoint_host: string
@@ -706,7 +760,7 @@ export type ApiProxiedSiteListResponse = {
 
 export type ApiThreadWebView = {
   thread_id: string
-  bud_id: string
+  machine_id: string
   proxied_site_id: string
   selected_path: string | null
   created_at: string

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { PROTO_VERSION, TERMINAL_PROTO_VERSION } from "../config.js";
+import type { MachineId } from "../db/schema.js";
 
 export const EnvelopeSchema = z.object({
   proto: z.literal(PROTO_VERSION),
@@ -33,6 +34,8 @@ const CapabilitiesSchema = z
       .optional(),
     /** §6.7.4: the daemon accepts `terminal_send` `await:"auto"`. */
     terminal_send_auto: z.boolean().optional(),
+    /** The daemon answers `terminal_close` with proof that the holder is gone. */
+    terminal_close_confirmed: z.boolean().optional(),
     supports_pty: z.boolean().optional(),
     sessions_backends: z.array(z.string()).optional(),
     tmux_version: z.string().optional(),
@@ -48,6 +51,7 @@ const CapabilitiesSchema = z
     terminal: capabilities.terminal,
     ...(capabilities.terminal_proto ? { terminal_proto: capabilities.terminal_proto } : {}),
     ...(capabilities.terminal_send_auto === true ? { terminal_send_auto: true } : {}),
+    ...(capabilities.terminal_close_confirmed === true ? { terminal_close_confirmed: true } : {}),
     ...(capabilities.bud_envelope ? { bud_envelope: capabilities.bud_envelope } : {}),
     ...(capabilities.proxy ? { proxy: capabilities.proxy } : {}),
     ...(capabilities.files ? { files: capabilities.files } : {}),
@@ -55,7 +59,27 @@ const CapabilitiesSchema = z
     ...(capabilities.llm ? { llm: capabilities.llm } : {}),
   }));
 
-export const HelloSchema = EnvelopeSchema.extend({
+/**
+ * The machine names itself as `machine_id`. Daemons from before the Bud/machine
+ * split send `bud_id`; it is read as the same thing. Remove once they have
+ * upgraded (the service also still sends both names; see `machineIdentity`).
+ */
+export function acceptLegacyMachineId(raw: unknown): unknown {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const frame = raw as Record<string, unknown>;
+    if (frame.machine_id === undefined && typeof frame.bud_id === "string") {
+      return { ...frame, machine_id: frame.bud_id };
+    }
+  }
+  return raw;
+}
+
+/** Both names, for frames sent to a daemon that may be on either side of the rename. */
+export function machineIdentity(machineId: string): { machine_id: string; bud_id: string } {
+  return { machine_id: machineId, bud_id: machineId };
+}
+
+const HelloObjectSchema = EnvelopeSchema.extend({
   type: z.literal("hello"),
   name: z.string(),
   os: z.string(),
@@ -63,18 +87,19 @@ export const HelloSchema = EnvelopeSchema.extend({
   version: z.string().optional(),
   installation_id: z.string().optional(),
   token: z.string().optional(),
-  bud_id: z.string().optional(),
+  machine_id: z.string().optional(),
   capabilities: CapabilitiesSchema
 });
+export const HelloSchema = z.preprocess(acceptLegacyMachineId, HelloObjectSchema);
 
-export type HelloFrame = z.infer<typeof HelloSchema>;
-export type HelloWithBudId = HelloFrame & { bud_id: string };
+export type HelloFrame = z.infer<typeof HelloObjectSchema>;
+export type HelloWithMachineId = HelloFrame & { machine_id: string };
 
-export const HelloProofSchema = EnvelopeSchema.extend({
+export const HelloProofSchema = z.preprocess(acceptLegacyMachineId, EnvelopeSchema.extend({
   type: z.literal("hello_proof"),
-  bud_id: z.string(),
+  machine_id: z.string(),
   hmac: z.string()
-});
+}));
 
 export const TerminalStatusSchema = TerminalEnvelopeSchema.extend({
   type: z.literal("terminal_status"),
@@ -218,21 +243,21 @@ const ReconnectStreamReportSchema = z.object({
   updated_at: z.string().nullable().optional(),
 });
 
-export const ReconnectReportSchema = EnvelopeSchema.extend({
+export const ReconnectReportSchema = z.preprocess(acceptLegacyMachineId, EnvelopeSchema.extend({
   type: z.literal("reconnect_report"),
-  bud_id: z.string(),
+  machine_id: z.string(),
   device_session_id: z.string().optional(),
   operations: z.array(ReconnectOperationReportSchema).optional().default([]),
   streams: z.array(ReconnectStreamReportSchema).optional().default([]),
   terminal_sessions: z.array(z.string()).optional().default([]),
   local_policy_version: z.string().nullable().optional(),
-});
+}));
 
 export type ConnectionState =
   | { kind: "awaiting_hello" }
   | {
       kind: "awaiting_proof";
-      budId: string;
+      machineId: MachineId;
       deviceSecret: string;
       nonce: string;
       hello: HelloFrame;
@@ -244,7 +269,7 @@ export type ConnectionState =
     }
   | {
       kind: "connected";
-      budId: string;
+      machineId: MachineId;
       sessionId: string;
       hello: HelloFrame;
     }

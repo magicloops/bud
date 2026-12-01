@@ -18,6 +18,9 @@ Route-scoped shared state for the `/$budId` workbench layout.
 **Context Value**:
 ```typescript
 {
+  budLabel: string | null           // active Bud's name
+  defaultMachineId: string | null   // active Bud's default machine; null when it has none
+  openAddMachine: () => void        // opens the add-machine flow with the active Bud preselected
   threads: ThreadSummary[]
   upsertThreadSummary: (thread) => void
   patchThreadSummary: (threadId, patch) => void
@@ -75,15 +78,22 @@ Bud-status context object and consumer hook.
 
 ### `bud-status-provider.tsx`
 
-Real-time bud online/offline status tracking.
+Real-time online/offline status per Bud. Presence is a machine fact: the
+provider stores live status per machine id and derives each Bud's status from
+its default machine (`budStatusesFromMachines` in `lib/bud-machine.ts`), so one
+machine's presence reaches every Bud whose default machine it is. A Bud with no
+live presence yet (or no machine) has no entry; consumers fall back to the
+loaded row.
 
 **Type**: `BudStatus = 'online' | 'offline'`
 
 **Context Value**:
 ```typescript
 {
-  statuses: Record<string, BudStatus>  // budId → status
-  updateStatus: (budId: string, status: BudStatus) => void
+  statuses: Record<string, BudStatus>  // budId → status of its default machine
+  machineStatuses: Record<string, BudStatus>  // machineId → live status; absent until seen (use `machineStatus` in lib/bud-machine.ts)
+  updateMachineStatus: (machineId: string, status: BudStatus) => void
+  setBuds: (buds) => void              // the loaded Buds (`/$budId` layout), for the machine → Bud mapping
 }
 ```
 
@@ -91,11 +101,17 @@ Real-time bud online/offline status tracking.
 
 **Hook**: `useBudStatus()`
 
+Presence reaches the provider from three places: the owner feed's
+`machine_presence` events (`useThreadList` in the `/$budId` layout,
+`useMachinePresence` on `/machines`), so status updates with no terminal open;
+the terminal stream's `terminal.machine_online` / `terminal.machine_offline`;
+and rows the machines page has just loaded.
+
 **Usage**:
 ```typescript
-// In component receiving SSE events
-const { updateStatus } = useBudStatus()
-updateStatus(budId, 'online')
+// In component receiving terminal presence (`terminal.machine_online` carries `machine_id`)
+const { updateMachineStatus } = useBudStatus()
+updateMachineStatus(machineId, 'online')
 
 // In BudRail displaying status
 const { statuses } = useBudStatus()

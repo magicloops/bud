@@ -57,10 +57,12 @@ Drizzle schema definitions. Defines all tables:
 
 | Table | Purpose | Key Columns |
 |-------|---------|-------------|
-| `budTable` | Registered devices | `budId`, `installationId`, `name`, `os`, `arch`, `capabilities`, `status`, `deviceSecret`, `createdByUserId` |
+| `machineTable` | Claimed daemon installs. Ids predate the Bud/machine split (`b_<ULID>` before it, `m_<ULID>` after) because installed daemons keep theirs. `createdByUserId` is NOT NULL; unique `(machineId, createdByUserId)` | `machineId`, `installationId`, `name`, `os`, `arch`, `capabilities`, `status`, `deviceSecret`, `createdByUserId` |
+| `budTable` | The agent a thread talks to. Owns no machine and can exist with no grant. `createdByUserId` is NOT NULL; unique `(budId, createdByUserId)` | `budId` (`bud_<ULID>`), `name`, `accentColor`, `originMachineId`, `createdByUserId` |
+| `budMachineTable` | Grants: this Bud's threads may use this machine. Composite foreign keys to `bud` and `machine` on the owner make "grant owner = Bud owner = machine owner" a database invariant; a partial unique index allows one default per Bud | `budId`, `machineId`, `isDefault`, `createdByUserId` |
 | `enrollmentTokenTable` | Legacy one-time registration tokens retained for migration/debug compatibility; gateways no longer accept these for production enrollment | `tokenHash`, `expiresAt`, `consumedAt` |
-| `deviceAuthFlowTable` | Browser-mediated device claim state | `flowId`, `installationId`, `pollSecretHash`, `status`, `approvedByUserId`, `budId` |
-| `deviceInstallClaimTable` | Authenticated one-command daemon install claim state | `installClaimId`, `claimTokenHash`, `createdByUserId`, `expiresAt`, `redeemedAt`, `redeemedBudId` |
+| `deviceAuthFlowTable` | Browser-mediated device claim state | `flowId`, `installationId`, `pollSecretHash`, `status`, `approvedByUserId`, `machineId` |
+| `deviceInstallClaimTable` | Authenticated one-command daemon install claim state | `installClaimId`, `claimTokenHash`, `createdByUserId`, `expiresAt`, `redeemedAt`, `redeemedMachineId` |
 | `threadTable` | Conversations | `threadId`, `budId`, `title`, `modelId`, `reasoningEffort`, `lastActivityAt`, `messageCount`, `lastAttentionMessageId`, `lastAttentionMessageCreatedAt`, `lastAttentionKind`, `deletedAt`, `createdByUserId` |
 | `messageTable` | Chat messages plus browser-visible artifacts (reasoning rows, compaction marker rows) | `messageId`, `clientId`, `threadId`, `role`, `content`, `metadata`, `createdByUserId` |
 | `llmCallTable` | Provider invocation ledger for same-provider replay, cache diagnostics, and reconstruction-mode metadata | `llmCallId`, `threadId`, `turnId`, `stepIndex`, `provider`, `model`, `requestMode`, `providerResponseId`, `usage`, `cacheMetadata`, `createdByUserId` |
@@ -161,14 +163,14 @@ const byteaColumn = customType<{ data: Buffer }>({
 - the service stores a fresh long-lived `issuedDeviceSecret` until the daemon reconnects
 - successful `/ws` auth marks approved flows as `completed` and clears the pending issued secret
 
-`budTable.installationId` is unique when present so the same physical install can re-claim the same `bud_id` if only the device secret is lost.
+`machineTable.installationId` is unique when present so the same physical install can re-claim the same `machine_id` if only the device secret is lost.
 
 `deviceInstallClaimTable` backs the authenticated one-command install path:
 
 - browser users create 10 minute install claims through `/api/device-install-claims`
 - the copyable shell command carries a high-entropy `BUD_CLAIM_ID` bearer value
 - only the SHA-256 claim-token hash is stored at rest
-- daemon redemption is single-use and records `redeemed_at`, `redeemed_bud_id`, `redeemed_installation_id`, user agent, and IP when available
+- daemon redemption is single-use and records `redeemed_at`, `redeemed_machine_id`, `redeemed_installation_id`, user agent, and IP when available
 - the redeemed Bud inherits `created_by_user_id` from the issuing claim owner
 
 #### Indexes
@@ -250,25 +252,30 @@ authUserTable
     ├── 1:N ──► pushEndpointTable (owned by `user_id`, not by a Bud)
     └── 1:1 ──► userProfileTable
 
-budTable
+budTable (the agent)
     │
-    ├── 1:N ──► threadTable
-    │              │
-    │              ├── 1:N ──► messageTable
-    │              ├── 1:N ──► llmCallTable ──► llmCallItemTable
-    │              │                                  │
-    │              │                                  └── N:1 ──► messageTable (optional visible-row link)
-    │              ├── 1:N ──► agentContextCheckpointTable
-    │              ├── 1:N ──► agentQuestionRequestTable
-    │              ├── 1:N ──► threadReadStateTable
-    │              ├── 1:N ──► pushNotificationOutboxTable
-    │              │
-    │              ├── 1:N ──► terminalCommandTable (thread FK, set null on thread delete)
-    │              │
-    │              └── 1:N ──► terminalSessionTable ──► terminalSessionOutputTable
-    │                                                   terminalSessionInputLogTable
-    │                                                   terminalCommandTable (session FK, cascade)
+    ├── N:M ──► machineTable through budMachineTable (grants; at most one default per Bud)
+    ├── N:1 ──► machineTable (originMachineId, set null on machine delete)
+    └── 1:N ──► threadTable (cascade: deleting a Bud deletes its threads)
+                   │
+                   ├── 1:N ──► messageTable
+                   ├── 1:N ──► llmCallTable ──► llmCallItemTable
+                   │                                  │
+                   │                                  └── N:1 ──► messageTable (optional visible-row link)
+                   ├── 1:N ──► agentContextCheckpointTable
+                   ├── 1:N ──► agentQuestionRequestTable
+                   ├── 1:N ──► threadReadStateTable
+                   ├── 1:N ──► pushNotificationOutboxTable
+                   │
+                   ├── 1:N ──► terminalCommandTable (thread FK, set null on thread delete)
+                   │
+                   └── 1:N ──► terminalSessionTable ──► terminalSessionOutputTable
+                                                        terminalSessionInputLogTable
+                                                        terminalCommandTable (session FK, cascade)
+
+machineTable (the device; deleting one never deletes a Bud or a thread)
     │
+    ├── 1:N ──► terminalSessionTable (machineId: where the terminal runs)
     ├── 1:N ──► deviceSessionTable ──► transportSessionTable
     ├── 1:N ──► budOperationTable ──► budStreamTable
     ├── 1:N ──► proxySessionTable
@@ -277,15 +284,40 @@ budTable
     │             ├── 1:N ──► proxiedSiteViewerGrantTable
     │             └── 1:N ──► proxiedSiteViewerSessionTable
     ├── 1:N ──► fileSessionTable
+    ├── 1:N ──► browserResourceTable
     ├── 1:N ──► auditEventTable
     ├── enrollmentTokenTable (no FK)
     └── deviceAuthFlowTable
             ├── N:1 ──► authUserTable (approvedByUserId)
-            └── N:1 ──► budTable (budId)
+            └── N:1 ──► machineTable (machineId)
     └── deviceInstallClaimTable
             ├── N:1 ──► authUserTable (createdByUserId)
-            └── N:1 ──► budTable (redeemedBudId)
+            └── N:1 ──► machineTable (redeemedMachineId)
 ```
+
+### `bud_id` and `machine_id`
+
+`bud_id` always means the agent Bud; `machine_id` always means a device. The
+two are never the same value. `MachineId` and `BudId` are named types in
+`schema.ts` (`asMachineId`, `asBudId` mark a plain string as one).
+
+- `machine_id`: `terminal_session`, `terminal_command`, `device_session`,
+  `transport_session`, `bud_operation`, `bud_stream`, `proxy_session`,
+  `proxied_site` and its viewer tables, `thread_web_view`, `file_session`,
+  `audit_event`, `browser_resource`, `device_auth_flow`,
+  `device_install_claim.redeemed_machine_id`.
+- `bud_id` as part of thread identity (the composite key
+  `(thread_id, bud_id, created_by_user_id)` and the foreign keys that target
+  it): `thread`, `agent_invocation`, `data_source_request`,
+  `automation_proposal`, `automation_bootstrap_proposal`,
+  `web_retrieval_request`, `web_retrieval_artifact`, `browser_handoff`,
+  `browser_viewer_visit`.
+- Both: `data_access_request` (asking thread's Bud; the site's machine) and
+  `browser_session` (thread's Bud; the machine whose browser holds the
+  workspace).
+
+A thread reaches a machine only through a `bud_machine` grant. The check lives
+in `../machines/grants.ts`.
 
 ## Auth Bootstrap Note
 
@@ -325,7 +357,7 @@ Push-specific ownership follows the same rule:
 Install-claim ownership is rooted in the authenticated browser user:
 - `device_install_claim.created_by_user_id` scopes browser reads and is the source of truth for redeemed Bud ownership
 - `claim_token_hash` is the daemon bearer lookup key and is unique; raw claim tokens are returned only during issuance
-- `redeemed_bud_id` and `redeemed_installation_id` audit which daemon install consumed the claim
+- `redeemed_machine_id` and `redeemed_installation_id` audit which daemon install consumed the claim
 
 Network-upgrade durable rows follow the same ownership direction:
 - `device_session`, `transport_session`, `bud_operation`, `bud_stream`, and `audit_event` include nullable `tenant_id` and `created_by_user_id`
@@ -693,3 +725,12 @@ tool action (unique on invocation + call). It holds `source`, the agent's `purpo
 `reading_event_id`, `answered_from` (`ios`, `web`), `answered_at` and `seen_at` (when a client
 first showed the card; a seen request sends no push). An answered status requires `settled`
 and `answered_at`. A trigger publishes pending-request hints for the thread.
+
+## Phase 2b schema (migrations `0073`, `0074`)
+
+- `terminal_pending_close (machine_id, session_id, reason, attempts, last_sent_at, last_error,
+  created_at)`, primary key `(machine_id, session_id)`, cascade from `machine`. No reference
+  to the session, thread or Bud.
+- `bud.default_model_id`, `bud.default_reasoning_effort`, `bud.deleted_at` (soft delete).
+- `thread_web_view` primary key is `(thread_id, proxied_site_id)`.
+- `device_install_claim.grant_bud_id` (set null on Bud delete).

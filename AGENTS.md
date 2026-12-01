@@ -7,13 +7,14 @@
 
 ## 0) Project Overview
 
-Bud is a **device-agent platform** enabling AI-assisted terminal access and command execution across remote machines. The system has three tiers:
+Bud is a **device-agent platform** enabling AI-assisted terminal access and command execution across remote machines. A **Bud** is an agent the user talks to; a **machine** is a device running the daemon. A Bud uses machines through grants and can exist with none. The system has three tiers:
 
-- **Bud Daemon** (`/bud`): Rust CLI that connects to the backend via WebSocket and manages persistent PTY terminal sessions via the `stem` crate (detached holder processes).
+- **Bud Daemon** (`/bud`): Rust CLI that runs on a machine, connects to the backend via WebSocket and manages persistent PTY terminal sessions via the `stem` crate (detached holder processes).
 - **Service** (`/service`): Node.js/Fastify backend with REST + SSE to the web, WebSocket to buds, and LLM integration via OpenAI Responses API.
 - **Web UI** (`/web`): React + Vite chat interface with real-time terminal streaming via xterm.js.
 
 **Core Concepts**:
+- **Buds and Machines**: `bud_id` always means the agent Bud; `machine_id` always means a device. A thread belongs to a Bud and reaches a machine only through that Bud's grant (`bud_machine`); one grant is the Bud's default machine. On the daemon wire the id is `machine_id`; daemons released before the rename send `bud_id`, which the service still accepts.
 - **Thread-Scoped Sessions**: Each conversation thread owns its terminals, enabling parallel workstreams without state collision. A thread has one default terminal (opened on first use) and can open more, each named by a handle (`t1`, `t2`, …).
 - **Persistent Terminals**: `stem` holder-backed sessions survive network disconnects AND daemon restarts, maintaining state across agent interactions.
 - **Terminal Facts**: OSC 133 shell integration yields exact command lifecycle (real exit codes); VT-emulator damage tracking yields TUI settling; sessions carry typed mode/integration facts instead of readiness guesses.
@@ -183,7 +184,7 @@ If you change:
 ### 3.7) Define ownership before adding browser-facing features
 
 Before adding or changing any browser-facing route, SSE stream, loader, or DB-backed UI feature, explicitly identify:
-- who owns the resource (`bud`, `thread`, `message`, `run`, `terminal_session`, etc.)
+- who owns the resource (`bud`, `machine`, `thread`, `message`, `run`, `terminal_session`, etc.)
 - how the acting viewer is resolved
 - where authorization happens before data is read, written, or streamed
 - which rows must be stamped with `created_by_user_id` or acting `user_id`
@@ -255,6 +256,7 @@ Sessions are **thread-scoped**. A thread can hold several terminals (up to 8), e
 pending → creating → ready ↔ active → idle → closed
 ```
 
+- Closing a terminal is durable: the row is closed and a pending close recorded in one transaction, the close is resent on every reconnect of its machine, and it is cleared only when the daemon confirms the holder process is gone (`terminal_status` `closed` with `info.close_confirmed`)
 - Sessions persist across reconnects AND daemon restarts (`stem` holder processes: detached PTY holders with file-backed output rings)
 - Session IDs are service-owned ULIDs (`sess_<ULID>`); REST and SSE address a terminal as `/api/threads/:thread_id/terminals/:session_id/…`, and every terminal row is created by one operation (`TerminalSessionStore.openTerminal`)
 - Output stored in `terminal_session_output` with byte offsets; command lifecycle stored in `terminal_command` (ULID ids, exit codes, output byte ranges)
@@ -299,13 +301,16 @@ Bud is now an authenticated, user-scoped system. Treat these as hard contracts:
 
 - Every browser-facing Bud/thread/run/message/terminal read must be scoped to the authenticated viewer.
 - List endpoints must filter by owner in SQL. Do not fetch globally and filter in memory.
-- Resource lookups must resolve through ownership-aware helpers such as `getAuthorizedBud(...)` and `getAuthorizedThread(...)`.
+- Resource lookups must resolve through ownership-aware helpers such as `getAuthorizedBud(...)`, `getAuthorizedMachine(...)` and `getAuthorizedThread(...)`.
+- Wherever a thread touches a machine (terminal, file, proxy, web view, browser, local model), check the grant through `service/src/machines/grants.ts` (`getThreadMachine` / `threadMayUseMachine`), on each request.
 - `401` is for unauthenticated browser requests only. If a signed-in user asks for another user's resource, return `404`.
 - SSE and stream endpoints must authorize before attaching listeners or replaying buffered events.
 - Terminal history/output reads must follow the same ownership rules as normal REST reads.
 
 Row stamping rules:
-- `bud.created_by_user_id` is set from the approving human during device claim.
+- `machine.created_by_user_id` is set from the approving human during device claim and is never null.
+- `bud.created_by_user_id` is set when the Bud is created and is never null.
+- `bud_machine.created_by_user_id` must equal both the Bud's and the machine's owner (composite foreign keys).
 - `thread.created_by_user_id` is set when the thread is created.
 - `message.created_by_user_id` is set for user, assistant, tool, and system messages.
 - `run.created_by_user_id` is set from the owning thread or acting user.
@@ -314,14 +319,15 @@ Row stamping rules:
 - `terminal_session_input_log.user_id` is set for human-originated terminal input.
 
 Ownership inheritance rules:
-- Bud ownership is the root for browser-visible Bud inventory.
+- Bud ownership is the root for browser-visible Bud inventory; machine ownership is the root for the machine inventory.
 - Thread ownership must match the owning Bud user in the current single-user-per-Bud model.
+- A thread may use a machine only when its Bud holds a grant to it. Owning the machine is not enough.
 - Assistant/tool/system messages inherit the thread owner unless a future collaboration model changes this explicitly.
 - Terminal sessions inherit thread ownership.
 - Shared-Bud ACLs and multi-user collaboration are out of scope unless a design doc explicitly introduces them.
 
 Implementation guardrails:
-- Never trust raw `bud_id`, `thread_id`, or `session_id` from the client without re-resolving ownership on the server.
+- Never trust raw `bud_id`, `machine_id`, `thread_id`, or `session_id` from the client without re-resolving ownership on the server.
 - When adding a new browser-facing table, decide whether it needs `created_by_user_id`, `tenant_id`, or both before shipping.
 - When adding a new write path, verify both authorization and owner stamping in the same change.
 - When adding a new read/stream path, add the corresponding multi-user validation item to the auth checklist in `plan/init-auth/validation-checklist.md`.
@@ -478,7 +484,7 @@ See `debug/drizzle-migration-not-applied.md` for context on this decision.
 - **React**: Small components, no global mutable state for streams.
 - **API / SSE / WSS fields**: Bud-owned wire contracts should use `snake_case` for request bodies, response bodies, SSE payloads, and Bud↔Service WebSocket payload fields. Internal code may use language-native naming, but translate at the boundary. Only deviate when matching an external third-party contract.
 - **IDs**: ULIDs for runs, events, sessions.
-- **Errors**: Canonical codes: `AUTH_FAILED`, `PROTO_VERSION_MISMATCH`, `BUD_BUSY`, `EXEC_FAILED`, `TIMEOUT`, `CANCELED`, `BUD_DISCONNECTED`, `SERVER_RESTARTED`.
+- **Errors**: Canonical codes: `AUTH_FAILED`, `PROTO_VERSION_MISMATCH`, `MACHINE_BUSY` (`BUD_BUSY` from daemons released before the rename), `EXEC_FAILED`, `TIMEOUT`, `CANCELED`, `MACHINE_DISCONNECTED`, `SERVER_RESTARTED`.
 
 ---
 

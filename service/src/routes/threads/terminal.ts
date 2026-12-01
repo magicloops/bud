@@ -26,7 +26,7 @@ function serializeTerminal(session: TerminalSession) {
   return {
     session_id: session.sessionId,
     thread_id: session.threadId,
-    bud_id: session.budId,
+    machine_id: session.machineId,
     handle: session.handle,
     label: session.label,
     is_default: session.isDefault,
@@ -105,7 +105,7 @@ export async function registerThreadTerminalRoutes(
     }
 
     const { thread, viewer } = access;
-    const owner = { threadId: params.threadId, budId: thread.budId, createdByUserId: thread.createdByUserId ?? viewer.userId };
+    const owner = { threadId: params.threadId, createdByUserId: thread.createdByUserId ?? viewer.userId };
     try {
       const opened = await terminalSessionManager.openTerminal(body.data.ensure_default
         ? { ...owner, mode: "default" }
@@ -115,6 +115,10 @@ export async function registerThreadTerminalRoutes(
       if (error instanceof TerminalOpenError) {
         if (error.code === "terminal_limit_reached") {
           return reply.code(409).send({ error: error.code, limit: MAX_OPEN_TERMINALS_PER_THREAD, open_terminals: error.openHandles });
+        }
+        // The Bud has no machine to open a terminal on, or not the one named.
+        if (error.code === "no_machine" || error.code === "machine_not_granted") {
+          return reply.code(409).send({ error: error.code });
         }
         return reply.code(404).send({ error: "thread_not_found" });
       }
@@ -156,14 +160,14 @@ export async function registerThreadTerminalRoutes(
       return reply.code(503).send({
         error: error ?? "terminal_unavailable",
         session_id: session.sessionId,
-        bud_id: session.budId
+        machine_id: session.machineId
       });
     }
 
     return {
       ok: true,
       session_id: session.sessionId,
-      bud_id: session.budId,
+      machine_id: session.machineId,
       state: session.state,
       resumed
     };
@@ -204,8 +208,8 @@ export async function registerThreadTerminalRoutes(
       return reply.code(404).send({ error: "no_terminal_session" });
     }
 
-    if (!terminalSessionManager.isBudOnline(session.budId)) {
-      return reply.code(503).send({ error: "bud_offline" });
+    if (!terminalSessionManager.isMachineOnline(session.machineId)) {
+      return reply.code(503).send({ error: "machine_offline" });
     }
 
     // Two observes on the same session: history (scrollback text) first, then
@@ -227,8 +231,8 @@ export async function registerThreadTerminalRoutes(
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : "observe_failed";
-      if (message === "bud_offline") {
-        return reply.code(503).send({ error: "bud_offline" });
+      if (message === "machine_offline") {
+        return reply.code(503).send({ error: "machine_offline" });
       }
       request.log.warn(
         { err, sessionId: session.sessionId, component: "terminal_snapshot" },

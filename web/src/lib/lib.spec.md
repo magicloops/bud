@@ -70,15 +70,17 @@ Shared browser API types plus narrow response normalization helpers.
 
 | Type | Description |
 |------|-------------|
-| `ApiBud` | Bud response (id, name, status, capabilities) |
+| `ApiInstallClaimCreated` / `ApiInstallClaim` | `POST /api/device-install-claims` (`install_claim_id`, `expires_at`, `install_command`) and its poll (`status: pending \| redeemed \| expired`, `redeemed_machine_id`, `grant_bud_id`) |
+| `ApiBud` | The agent Bud: `bud_id`, `name`, `accent_color`, `default_model` / `default_reasoning_effort` (null = service default), `created_at`, `default_machine_id` (null with no machine) and `machines` (its grants, default first, each `ApiBudMachine` = `ApiMachine` + `is_default`). No device facts of its own |
+| `ApiMachine` / `ApiMachineInventoryEntry` | A device running the daemon: `machine_id`, `name`, `os`, `arch`, `version`, `tags`, `capabilities`, `status`, `last_seen_at`, `created_at`; the `GET /api/machines` inventory adds `bud_ids` |
 | `ApiThread` | Thread response (id, title, `terminals`, stored/effective model selection). `terminals` is present on list, `/open` and owner-feed rows and absent on mutation responses; `has_terminal_session` / `session_state` / `session_id` are gone |
-| `ApiThreadTerminal` | One live terminal on a thread row: `session_id`, `handle` (`t1`, `t2`, …), `label`, `state`, `is_default` |
-| `ApiTerminal` / `ApiOpenTerminalResponse` | `GET/POST /api/threads/:threadId/terminals[/:sessionId]` bodies (`ApiThreadTerminal` plus thread, Bud, cwd, size and timestamps; open adds `created`) |
+| `ApiThreadTerminal` | One live terminal on a thread row: `session_id`, `handle` (`t1`, `t2`, …), `label`, `state`, `is_default`, `machine_id` (where it runs) |
+| `ApiTerminal` / `ApiOpenTerminalResponse` | `GET/POST /api/threads/:threadId/terminals[/:sessionId]` bodies (`ApiThreadTerminal` plus thread, cwd, size and timestamps; open adds `created`) |
 | `ApiTerminalLimitReached` | The `409` body from opening a terminal at the per-thread cap (`limit`, `open_terminals`) |
 | `ApiMessage` | Message response (`message_id`, `client_id`, role, content) |
 | `ApiMessagePage` | Cursor-paged thread transcript window with `{ messages, page }` |
-| `ApiAgentEnvironment` | Client-safe Bud environment snapshot (`normal` or `bud_offline`) plus terminal, web-view, and user-question tool availability |
-| `ApiCreateMessageResponse` | Message-create response with canonical message fields plus optional `agent` startup metadata such as mode, Bud status, and stream cursor |
+| `ApiAgentEnvironment` | Client-safe Bud environment snapshot: `mode` (`normal`, `machine_offline` or `no_machine`, following the default machine), `machine_id`, `machine_status`, `reason`, the granted `machines`, plus terminal, web-view, and user-question tool availability |
+| `ApiCreateMessageResponse` | Message-create response with canonical message fields plus optional `agent` startup metadata such as mode, machine status, and stream cursor |
 | `ApiAgentState` | Current in-flight agent snapshot with `stream_cursor`, environment, `pending_tool.client_id`, `pending_tool.started_at`, model-facing `pending_tool.args` for terminal tools (`terminal.wait` carries `until?`), `waiting_for_user` and `waiting_for_terminal` phase support, `draft_assistant.client_id`, `draft_assistant.started_at`, `draft_reasoning`, optional `context_budget`, and optional runtime-only `last_error` |
 | `ApiDraftReasoning` | Visible in-flight provider reasoning segment from `/agent/state.draft_reasoning`, keyed by `client_id` for reconciliation with persisted `role: "reasoning"` rows |
 | `ApiAgentLastError` | Runtime-only non-cancel agent failure snapshot from `/agent/state` with stable code, sanitized message, retryability, and timestamp |
@@ -87,11 +89,11 @@ Shared browser API types plus narrow response normalization helpers.
 | `ApiAgentCompactionStartEvent` / `ApiAgentCompactionDoneEvent` / `ApiAgentCompactionFailedEvent` | Agent SSE activity markers for automatic context compaction, including token counts, phase/reason, checkpoint id on success, optional post-compaction `context_budget`, the optional persisted `role: "compaction"` `message` row on success, and sanitized failure metadata |
 | `ApiCurrentUser` | Authenticated user/session/profile payload from `/api/me` |
 | `ApiUpdateProfileInput` | Username update payload for `/api/me/profile` |
-| `ApiDeviceAuthFlow` / `ApiDeviceAuthApproval` | Device-claim browser contracts |
-| `ApiFileSession` / `ApiOpenThreadFileResponse` | File-viewer session and thread-open response contracts |
+| `ApiDeviceAuthFlow` / `ApiDeviceAuthApproval` | Device-claim browser contracts: the public flow has `approved_machine_id`; approval returns `{ machine_id, bud_id \| null }` |
+| `ApiFileSession` / `ApiOpenThreadFileResponse` | File-viewer session (`machine_id`) and thread-open response contracts |
 | `ApiProxyTransport` | Browser-visible proxy data-plane availability and health summary |
-| `ApiProxiedSite` / `ApiProxiedSiteListResponse` | Durable Bud-owned proxied-site contracts, including separate HTTP proxy and WebSocket/HMR transport readiness |
-| `ApiThreadWebView` / `ApiThreadWebViewResponse` | Current thread web-view attachment contract |
+| `ApiProxiedSite` / `ApiProxiedSiteListResponse` | Durable machine-owned proxied-site contracts (`machine_id`), including separate HTTP proxy and WebSocket/HMR transport readiness |
+| `ApiThreadWebView` / `ApiThreadWebViewResponse` | Current thread web-view attachment contract (`machine_id`) |
 | `ApiViewerGrantResponse` | One-time hosted-auth bootstrap URL for private proxied sites |
 | `ApiAskUserQuestionsRequest` / `ApiAskUserQuestionsResponseInput` / `ApiAskUserQuestionsToolResult` | `ask_user_questions` prompt, response, and completed tool-result contracts, including the `place` kind (`ApiAskUserQuestionPlace`; answer `{ kind: "place", name, latitude, longitude, radius_m, address? }`, plus `place_id`/`operation` once saved) |
 
@@ -110,10 +112,36 @@ Tool transcript note:
 - terminal tool rows and live pending-tool snapshots expose the effective `wait_for` value so clients can detect settled waits without elapsed-time heuristics
 - web-view tool rows may expose a `web_view` runtime payload instead of
   terminal `output`/`readiness` fields
-- message-create responses may expose `agent.mode: "bud_offline"` and `agent.stream_cursor` so routes can treat an offline Bud send as a successful assistant turn rather than a failed submit
+- message-create responses may expose `agent.mode: "machine_offline"` (or `"no_machine"`) and `agent.stream_cursor` so routes can treat a send to a Bud whose machine is offline as a successful assistant turn rather than a failed submit
 - user-question pending tool rows expose normalized `ask_user_questions_request_v1` payloads, and completed rows may expose `ask_user_questions_tool_result_v1` Q/A summaries
 - provider reasoning can arrive as live `agent.reasoning_*` events and persisted `role: "reasoning"` messages; reasoning rows are display-only and should not be treated as assistant final answers or notification previews
 - `/agent/state.last_error` is UI/runtime status only; it is not a transcript row and should be rendered through route-owned error state rather than the timeline
+
+### `bud-machine.ts`
+
+"This Bud's default machine": the one place the UI turns a Bud into device facts.
+
+- `defaultMachine(bud)`: the machine named by `default_machine_id`, or null
+- `budStatus(bud)`: `online` when the default machine is; a Bud with no machine is `offline`
+- `budStatusesFromMachines(buds, machineStatuses)`: live status per Bud id from
+  live status per machine id (each Bud takes its default machine's); used by
+  `BudStatusProvider`. Buds with no live presence are left out
+- `machineStatus(machine, live)`: one machine's status, live presence when seen, else the loaded row's
+- `MachineStatus`, `BudMachines` types
+
+`bud-machine.test.ts` covers default-machine facts, the no-machine case, and
+one machine's presence reaching every Bud whose default it is, and live
+presence taking precedence over a loaded row.
+
+### `buds-api.ts`
+
+The calls for Buds, machines, grants and install claims, in one place:
+`listBuds`, `createBud`, `updateBud`, `deleteBud`, `grantMachine(budId, machineId, { is_default? })`,
+`removeGrant`, `listMachines`, `deleteMachine`, `createInstallClaim(budId | null)`,
+`getInstallClaim`. `describeApiError(error, fallback)` turns a failed call into
+copy: the service's `message` when it sends one, plain words for the known
+codes (`bud_not_found`, `machine_not_found`, `grant_not_found`, `invalid_bud*`),
+else the fallback with the code.
 
 ### `agent-message-metadata.ts`
 
@@ -166,8 +194,8 @@ Shared model-list loading for workbench routes.
 - Loads `/api/models` globally or `/api/models?bud_id=...` for Bud-scoped
   workbench routes
 - Consumes catalog-backed product models directly
-- Consumes Bud-local ds4 metadata (`request_mode`, `compatibility`, and
-  `source.kind`) without exposing endpoint or compatibility-mode selectors
+- Consumes machine-local model metadata (`request_mode`, `compatibility`, and
+  `source: { kind: 'bud_local', machine_id }`; ids are `machine-local:<machine_id>:<served id>`) without exposing endpoint or compatibility-mode selectors
 - Consumes ds4's catalog-backed `ds4_responses_reasoning_effort` metadata so
   the normal reasoning selector can show `Fast` and `Thinking` without a
   provider-specific browser request field
@@ -266,7 +294,7 @@ Hosted-claim callback helpers for native/mobile app handoff.
 
 **Exports**:
 - `parseClaimMobileHandoff(search)` - normalized mobile-callback state for the claim route
-- `buildClaimSuccessCallbackUrl(baseUrl, payload)` - appends `flow_id` and `bud_id`
+- `buildClaimSuccessCallbackUrl(baseUrl, payload)` - appends `flow_id`, and `bud_id` when a Bud can use the claimed machine
 - `buildClaimErrorCallbackUrl(baseUrl, payload)` - appends `flow_id`, `error`, and optional `error_description`
 
 ### `auth-client.ts`
@@ -326,13 +354,14 @@ orange, cyan, purple, green. MUST stay identical (colors and order) to
 `BUD_ACCENT_PALETTE` in `service/src/bud-accent.ts`, which applies the same
 first-free-in-creation-order rule: the service persists a palette color at
 claim time and resolves legacy NULL rows the same way, so client and server
-always agree on a Bud's color. The web copy only matters against an older
-service that still returns NULL accents.
+always agree on a Bud's color. `GET /api/buds` never returns a NULL accent; the
+web copy covers the `PATCH /api/buds/:budId` response, which returns the stored
+value.
 
 Accent fallbacks are positional by **creation** order (first Bud pink, second
-orange, …), never by index in the bud list — `/api/buds` is ordered by
-`last_seen_at`, which moves with every heartbeat, so list-index colors
-reshuffled between navigations
+orange, …), keyed on the Bud (`bud_id`, `created_at`), never by index in the
+bud list: the list was once ordered by `last_seen_at`, which moved with every
+heartbeat, so list-index colors reshuffled between navigations
 (`debug/bud-accent-color-flips-between-chats.md`).
 
 **Palette Generation**:

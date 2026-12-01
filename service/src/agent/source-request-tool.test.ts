@@ -7,7 +7,7 @@ import { resolveAgentToolsForEnvironment } from "./tool-definitions.js";
 import { parseSourceRequestInput } from "../personal-data/source-requests.js";
 import { OpenAIProvider } from "../llm/providers/openai.js";
 
-const environment = buildAgentEnvironmentSnapshot({ budId: "bud", online: false });
+const environment = buildAgentEnvironmentSnapshot({ budId: "bud", machines: [{ machineId: "machine", name: "Fixture", os: "test", online: false, isDefault: true }] });
 const logger = { info() {}, warn() {}, error() {} };
 
 test("the source request tool is offered only when a turn can park, and replaces the question kind", () => {

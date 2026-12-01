@@ -107,7 +107,7 @@ React components: UI primitives, workbench layouts, message renderers.
 
 ### `contexts/` → [contexts/contexts.spec.md](./contexts/contexts.spec.md)
 
-React context providers for global state plus the Bud-route shared thread-summary context.
+React context providers for global state plus the Bud-route shared thread-summary context. Bud status is keyed by Bud id and derived from the presence of each Bud's default machine.
 
 ### `features/` → [features/features.spec.md](./features/features.spec.md)
 
@@ -145,6 +145,7 @@ main.tsx
                                 ├── /login
                                 ├── /data (Contacts and import status)
                                 ├── /settings
+                                ├── /machines (the account's machines)
                                 ├── /devices/claim/$flowId
                                 ├── / (auth-aware entry)
                                 └── /$budId (layout)

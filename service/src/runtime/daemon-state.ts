@@ -10,6 +10,7 @@ import {
   streamStateValues,
   transportSessionTable,
 } from "../db/schema.js";
+import type { MachineId } from "../db/schema.js";
 
 export type OperationState = (typeof operationStateValues)[number];
 export type StreamState = (typeof streamStateValues)[number];
@@ -112,7 +113,7 @@ export function isAllowedStreamTransition(from: StreamState, to: StreamState): b
 export class DaemonStateStore {
   async registerDeviceSession(args: {
     deviceSessionId?: string;
-    budId: string;
+    machineId: MachineId;
     capabilities?: Record<string, unknown>;
     gatewayInstanceId?: string | null;
     createdByUserId?: string | null;
@@ -124,7 +125,7 @@ export class DaemonStateStore {
       .insert(deviceSessionTable)
       .values({
         deviceSessionId,
-        budId: args.budId,
+        machineId: args.machineId,
         status: "active",
         gatewayInstanceId: args.gatewayInstanceId ?? undefined,
         capabilities: args.capabilities ?? {},
@@ -151,7 +152,7 @@ export class DaemonStateStore {
 
   async registerTransportSession(args: {
     transportSessionId?: string;
-    budId: string;
+    machineId: MachineId;
     deviceSessionId?: string | null;
     transportKind: string;
     remoteAddr?: string | null;
@@ -165,7 +166,7 @@ export class DaemonStateStore {
       .insert(transportSessionTable)
       .values({
         transportSessionId,
-        budId: args.budId,
+        machineId: args.machineId,
         deviceSessionId: args.deviceSessionId ?? undefined,
         transportKind: args.transportKind,
         status: "active",
@@ -251,7 +252,7 @@ export class DaemonStateStore {
 
   async createOperation(args: {
     operationId?: string;
-    budId: string;
+    machineId: MachineId;
     operationType: string;
     trafficClass?: string;
     state?: OperationState;
@@ -269,7 +270,7 @@ export class DaemonStateStore {
       .insert(budOperationTable)
       .values({
         operationId,
-        budId: args.budId,
+        machineId: args.machineId,
         operationType: args.operationType,
         trafficClass: args.trafficClass ?? "control",
         state: args.state ?? "offered",
@@ -326,7 +327,7 @@ export class DaemonStateStore {
   async createStream(args: {
     streamId?: string;
     operationId?: string | null;
-    budId: string;
+    machineId: MachineId;
     streamType: string;
     trafficClass?: string;
     state?: StreamState;
@@ -341,7 +342,7 @@ export class DaemonStateStore {
       .values({
         streamId,
         operationId: args.operationId ?? undefined,
-        budId: args.budId,
+        machineId: args.machineId,
         streamType: args.streamType,
         trafficClass: args.trafficClass ?? "interactive",
         state: args.state ?? "opening",
@@ -417,7 +418,7 @@ export class DaemonStateStore {
   }
 
   async reconcileReconnectReport(args: {
-    budId: string;
+    machineId: MachineId;
     deviceSessionId?: string | null;
     transportSessionId?: string | null;
     operations: ReconnectOperationReport[];
@@ -432,13 +433,13 @@ export class DaemonStateStore {
       ? await db
           .select()
           .from(budOperationTable)
-          .where(and(eq(budOperationTable.budId, args.budId), inArray(budOperationTable.operationId, operationIds)))
+          .where(and(eq(budOperationTable.machineId, args.machineId), inArray(budOperationTable.operationId, operationIds)))
       : [];
     const streamRows = streamIds.length
       ? await db
           .select()
           .from(budStreamTable)
-          .where(and(eq(budStreamTable.budId, args.budId), inArray(budStreamTable.streamId, streamIds)))
+          .where(and(eq(budStreamTable.machineId, args.machineId), inArray(budStreamTable.streamId, streamIds)))
       : [];
 
     const operationRowsById = new Map(operationRows.map((row) => [row.operationId, row]));
@@ -446,7 +447,7 @@ export class DaemonStateStore {
 
     await this.appendAuditEvent({
       eventType: "daemon.reconnect_report",
-      budId: args.budId,
+      machineId: args.machineId,
       eventData: {
         device_session_id: args.deviceSessionId ?? null,
         transport_session_id: args.transportSessionId ?? null,
@@ -528,7 +529,7 @@ export class DaemonStateStore {
     auditEventId?: string;
     eventType: string;
     eventData?: Record<string, unknown>;
-    budId?: string | null;
+    machineId?: MachineId | null;
     userId?: string | null;
     operationId?: string | null;
     streamId?: string | null;
@@ -541,7 +542,7 @@ export class DaemonStateStore {
         auditEventId: args.auditEventId ?? `aud_${ulid()}`,
         eventType: args.eventType,
         eventData: args.eventData ?? {},
-        budId: args.budId ?? undefined,
+        machineId: args.machineId ?? undefined,
         userId: args.userId ?? undefined,
         operationId: args.operationId ?? undefined,
         streamId: args.streamId ?? undefined,

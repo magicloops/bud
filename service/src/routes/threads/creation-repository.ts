@@ -5,6 +5,7 @@ import { db, type Database } from "../../db/client.js";
 import { budTable, threadTable, messageTable, agentInvocationTable, threadCreationReceiptTable as receipts } from "../../db/schema.js";
 import { InvocationRepository, InvocationError, type InvocationAdmission } from "../../agent/invocation-repository.js";
 import { invocationTimingTransaction } from "../../agent/invocation-timing.js";
+import type { BudId } from "../../db/schema.js";
 
 /** Parsed semantic input only; sorted object keys make JSON ordering irrelevant. */
 export function creationFingerprint(input: unknown): string {
@@ -26,13 +27,19 @@ type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
  * delivery state rolls the thread back with the rest. The owner must own the
  * Bud; the thread inherits the Bud's tenant.
  */
-export async function insertThread(tx: Transaction, input: { owner: string; budId: string;
+export async function insertThread(tx: Transaction, input: { owner: string; budId: BudId;
   title?: string | null; modelId: string | null; reasoningEffort: string | null }) {
-  const [bud] = await tx.select({ tenantId: budTable.tenantId }).from(budTable).where(and(eq(budTable.budId, input.budId),
-    eq(budTable.createdByUserId, input.owner))).for("share").limit(1);
+  const [bud] = await tx.select({ tenantId: budTable.tenantId, defaultModelId: budTable.defaultModelId,
+    defaultReasoningEffort: budTable.defaultReasoningEffort }).from(budTable).where(and(eq(budTable.budId, input.budId),
+    eq(budTable.createdByUserId, input.owner), isNull(budTable.deletedAt))).for("share").limit(1);
   if (!bud) throw new InvocationError("bud_not_found");
+  // A thread created with no model of its own starts on its Bud's default.
+  // It is copied here, at creation: changing the Bud's default later is for
+  // the threads that come after.
+  const inherit = input.modelId === null && bud.defaultModelId !== null;
   const [thread] = await tx.insert(threadTable).values({ budId: input.budId, title: input.title ?? null,
-    modelId: input.modelId, reasoningEffort: input.reasoningEffort,
+    modelId: inherit ? bud.defaultModelId : input.modelId,
+    reasoningEffort: inherit ? bud.defaultReasoningEffort : input.reasoningEffort,
     createdByUserId: input.owner, tenantId: bud.tenantId }).returning();
   return thread;
 }
@@ -47,14 +54,14 @@ type PreparedCreation = {
 export class ThreadCreationRepository {
   constructor(private readonly database: Database = db) {}
 
-  async create(input: { owner: string; budId: string; key: string; fingerprint: string },
-    prepare: () => Promise<PreparedCreation | null>) {
+  async create(input: { owner: string; budId: BudId; key: string; fingerprint: string },
+    prepare: (bud: { defaultModelId: string | null; defaultReasoningEffort: string | null }) => Promise<PreparedCreation | null>) {
     return invocationTimingTransaction(this.database, async tx => {
       // The unique constraint is the durable invariant. This transaction lock
       // also serializes preparation, so a retry never resolves new defaults.
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify([input.owner, input.key])}, 0))`);
       const [bud] = await tx.select().from(budTable).where(and(eq(budTable.budId, input.budId),
-        eq(budTable.createdByUserId, input.owner))).for("share").limit(1);
+        eq(budTable.createdByUserId, input.owner), isNull(budTable.deletedAt))).for("share").limit(1);
       if (!bud) throw new InvocationError("bud_not_found");
       const [receipt] = await tx.select().from(receipts).where(and(eq(receipts.createdByUserId, input.owner),
         eq(receipts.creationKey, input.key))).limit(1);
@@ -72,7 +79,7 @@ export class ThreadCreationRepository {
         if (!result) throw new InvocationError("thread_not_found");
         return { ...result, duplicate: true };
       }
-      const prepared = await prepare();
+      const prepared = await prepare(bud);
       if (!prepared) return null;
       const thread = await insertThread(tx, { owner: input.owner, budId: input.budId, title: prepared.title,
         modelId: prepared.modelId, reasoningEffort: prepared.reasoningEffort });

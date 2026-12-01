@@ -22,7 +22,10 @@ test("Stop releases uncertain work without a second acknowledgement", { skip: pr
       assert.match(tablename, /^[a-zA-Z0-9_]+$/);
       await pool.query(`create table "${isolated}"."${tablename}" (like public."${tablename}" including all)`);
     }
-    await db.insert(schema.budTable).values({ budId: bud, name: "Fixture", os: "test", arch: "test", createdByUserId: owner });
+    const machine = "machine-" + randomUUID();
+    await db.insert(schema.machineTable).values({ machineId: machine, name: "Fixture", os: "test", arch: "test", createdByUserId: owner });
+    await db.insert(schema.budTable).values({ budId: bud, name: "Fixture", originMachineId: machine, createdByUserId: owner });
+    await db.insert(schema.budMachineTable).values({ budId: bud, machineId: machine, isDefault: true, createdByUserId: owner });
     const repo = new InvocationRepository(db);
     for (const mode of ["finish", "expiry", "unexpected"] as const) {
       await t.test(mode, async () => {
@@ -37,7 +40,7 @@ test("Stop releases uncertain work without a second acknowledgement", { skip: pr
         await db.insert(schema.agentQuestionRequestTable).values({ questionRequestId: questionId,
           threadId, turnId: lease.turnId, callId: "question", clientId: randomUUID(), createdByUserId: owner });
         await db.insert(schema.dataAccessRequestTable).values({ id: requestId, invocationId: lease.id,
-          threadId, budId: bud, callId: "permission", proxiedSiteId: "fixture", definition: {},
+          threadId, budId: bud, machineId: machine, callId: "permission", proxiedSiteId: "fixture", definition: {},
           definitionHash: "fixture", expiresAt: new Date(Date.now() + 60000), createdByUserId: owner });
         const next = await repo.admit({ ...input, idempotencyKey: randomUUID() });
         await assert.rejects(repo.requestCancel("foreign", lease.id), /invocation_not_found/);

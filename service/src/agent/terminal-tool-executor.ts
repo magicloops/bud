@@ -6,6 +6,8 @@ import {
   type TerminalSession,
   type TerminalSessionManager,
 } from "../runtime/terminal-session-manager.js";
+import type { MachineId } from "../db/schema.js";
+import type { AgentEnvironmentMachine } from "./environment.js";
 import type { TerminalEventOutcome } from "../terminal/types.js";
 import {
   buildToolArgs,
@@ -16,6 +18,7 @@ import {
   type AgentTransportToolError,
   type TerminalCallResult,
   type TerminalListEntry,
+  type TerminalMachineEntry,
   type TerminalManageToolCallDirective,
   type TerminalToolCallDirective,
   type TerminalWaitOutcome,
@@ -60,7 +63,16 @@ function describeOpenTerminals(sessions: TerminalSession[]): string {
     .join(", ") + ".";
 }
 
-function terminalListEntry(session: TerminalSession): TerminalListEntry {
+/** The Bud's machines for one turn, from the agent environment. */
+export type ToolMachines = ReadonlyArray<AgentEnvironmentMachine>;
+
+/** A machine is named to the model only when the Bud has more than one to tell apart. */
+function machineNameFor(machines: ToolMachines | undefined, machineId: string): string | undefined {
+  return machines && machines.length > 1 ? machines.find((machine) => machine.machine_id === machineId)?.name : undefined;
+}
+
+function terminalListEntry(session: TerminalSession, machines?: ToolMachines): TerminalListEntry {
+  const machine = machineNameFor(machines, session.machineId);
   return {
     terminal: session.handle ?? session.sessionId,
     session_id: session.sessionId,
@@ -68,7 +80,13 @@ function terminalListEntry(session: TerminalSession): TerminalListEntry {
     default: session.isDefault,
     state: session.state,
     cwd: session.cwd,
+    machine_id: session.machineId,
+    ...(machine ? { machine } : {}),
   };
+}
+
+function machineEntries(machines: ToolMachines): TerminalMachineEntry[] {
+  return machines.map((machine) => ({ machine: machine.name, os: machine.os, status: machine.status, default: machine.is_default }));
 }
 
 type TerminalSendGesture = {
@@ -188,9 +206,16 @@ export class TerminalToolExecutor {
   async execute(
     threadId: string,
     directive: TerminalToolCallDirective,
+    options: { machines?: ToolMachines } = {},
   ): Promise<ExecutedTerminalTool> {
     const result = await this.executeDirective(threadId, directive);
     const args = buildToolArgs(directive);
+    // With several machines the result says which one the terminal is on.
+    let machine: string | undefined;
+    if (result.sessionId && options.machines && options.machines.length > 1) {
+      const session = await this.terminalSessionManager.getSession(result.sessionId);
+      machine = session ? machineNameFor(options.machines, session.machineId) : undefined;
+    }
     const summary = this.buildToolSummary(directive, result);
     const outputTruncationReason =
       result.truncated === true
@@ -205,7 +230,7 @@ export class TerminalToolExecutor {
       summary,
       outputTruncationReason,
       result,
-      payload: this.buildPayload(directive, args, summary, result, outputTruncationReason),
+      payload: { ...this.buildPayload(directive, args, summary, result, outputTruncationReason), ...(machine ? { machine } : {}) },
     };
   }
 
@@ -369,7 +394,7 @@ export class TerminalToolExecutor {
   async executeManage(
     threadId: string,
     directive: TerminalManageToolCallDirective,
-    context: { budId: string; ownerUserId?: string | null },
+    context: { ownerUserId?: string | null; machines?: ToolMachines },
   ): Promise<ExecutedTerminalManageTool> {
     const args = buildToolArgs(directive);
     const finish = (
@@ -391,7 +416,10 @@ export class TerminalToolExecutor {
           kind: "terminals",
           ok: outcome.ok,
           ...(outcome.ok ? outcome.data : { error: outcome.error }),
-          terminals: terminals.map(terminalListEntry),
+          terminals: terminals.map((session) => terminalListEntry(session, context.machines)),
+          // Listed only when there is a choice to make.
+          ...(directive.tool === "terminal.list" && context.machines && context.machines.length > 1
+            ? { machines: machineEntries(context.machines) } : {}),
           summary,
         },
       };
@@ -416,11 +444,24 @@ export class TerminalToolExecutor {
           data: { closed: directive.terminal } }, terminals);
       }
       case "terminal.open": {
+        // A named machine must be one of the Bud's; the store checks the grant again.
+        let machineId: MachineId | undefined;
+        if (directive.machine) {
+          const wanted = directive.machine.toLowerCase();
+          const match = (context.machines ?? []).find((machine) => machine.name.toLowerCase() === wanted || machine.machine_id === directive.machine);
+          if (!match) {
+            const terminals = await this.terminalSessionManager.listSessionsForThread(threadId);
+            const names = (context.machines ?? []).map((machine) => machine.name);
+            return finish({ ok: false, error: `This Bud has no machine named "${directive.machine}". ` +
+              (names.length > 0 ? `Its machines: ${names.join(", ")}.` : "It has no machine.") }, terminals);
+          }
+          machineId = match.machine_id;
+        }
         let opened: { session: TerminalSession; created: boolean };
         try {
           opened = await this.terminalSessionManager.openTerminal({
             threadId,
-            budId: context.budId,
+            machineId,
             createdByUserId: context.ownerUserId,
             mode: "explicit",
             cwd: directive.cwd,
@@ -435,9 +476,15 @@ export class TerminalToolExecutor {
             return finish({ ok: false, error: `This thread already has ${MAX_OPEN_TERMINALS_PER_THREAD} open terminals, which is the limit. ` +
               `Close one with terminal_close before opening another. ${describeOpenTerminals(terminals)}` }, terminals);
           }
+          if (err instanceof TerminalOpenError && (err.code === "no_machine" || err.code === "machine_not_granted")) {
+            const terminals = await this.terminalSessionManager.listSessionsForThread(threadId);
+            return finish({ ok: false, error: err.code === "no_machine"
+              ? "This Bud has no machine to open a terminal on."
+              : "This Bud has not been given access to that machine." }, terminals);
+          }
           throw err;
         }
-        // Start the shell now so a bad `cwd` or an offline Bud is reported
+        // Start the shell now so a bad `cwd` or an offline machine is reported
         // here, not on the first command.
         const ensured = await this.terminalSessionManager.ensureSession(opened.session.sessionId);
         const terminals = await this.terminalSessionManager.listSessionsForThread(threadId);
@@ -449,7 +496,7 @@ export class TerminalToolExecutor {
         }
         return finish({ ok: true, sessionId: opened.session.sessionId,
           summary: `Opened terminal ${handle}${opened.session.label ? ` ("${opened.session.label}")` : ""}. Pass terminal: "${handle}" to use it.`,
-          data: { opened: terminalListEntry(opened.session) } }, terminals);
+          data: { opened: terminalListEntry(opened.session, context.machines) } }, terminals);
       }
     }
   }
@@ -1328,12 +1375,12 @@ export class TerminalToolExecutor {
   ): AgentTransportToolError | null {
     const isObserve = directive.tool === "terminal.observe" || directive.tool === "terminal.wait";
     return normalizeAgentTransportError(err, {
-      BUD_DISCONNECTED: isObserve
-        ? "The Bud disconnected before terminal output could be observed."
-        : "The Bud disconnected before terminal input could be confirmed.",
+      MACHINE_DISCONNECTED: isObserve
+        ? "The machine disconnected before terminal output could be observed."
+        : "The machine disconnected before terminal input could be confirmed.",
       TIMEOUT: isObserve
-        ? "Terminal observation timed out before the Bud returned a result."
-        : "Terminal input was sent, but the Bud did not return a result before the timeout.",
+        ? "Terminal observation timed out before the machine returned a result."
+        : "Terminal input was sent, but the machine did not return a result before the timeout.",
       EXEC_FAILED: isObserve
         ? "Terminal output could not be observed because the terminal session was unavailable."
         : "Terminal input could not be delivered because the terminal session was unavailable.",

@@ -77,17 +77,33 @@ const byteaColumn = customType<{ data: Buffer }>({
   }
 });
 
-export const budTable = pgTable(
-  "bud",
+/**
+ * Two different ids that must never be mixed. A machine is a claimed daemon
+ * install; a Bud is the agent a thread talks to. A Bud reaches machines only
+ * through `bud_machine` grants.
+ */
+// Named, not branded: a brand would force a cast at every test fixture and wire
+// boundary. To hunt for a mix-up, make them `string & { readonly __id: … }`
+// for a moment and let the compiler list every site (that is how the split
+// was done).
+export type MachineId = string;
+export type BudId = string;
+export const asMachineId = (value: string) => value as MachineId;
+export const asBudId = (value: string) => value as BudId;
+
+// A claimed daemon install. Ids predate the Bud/machine split (`b_<ULID>` for
+// machines claimed before it, `m_<ULID>` after) because installed daemons keep
+// theirs in an identity file.
+export const machineTable = pgTable(
+  "machine",
   {
-    budId: text("bud_id").primaryKey(),
+    machineId: text("machine_id").$type<MachineId>().primaryKey(),
     installationId: text("installation_id"),
+    // Daemon-reported, made unique per owner on every hello (see machine-name.ts).
     name: text("name").notNull(),
-    displayName: text("display_name"),
     os: text("os").notNull(),
     arch: text("arch").notNull(),
     version: text("version"),
-    accentColor: text("accent_color"),
     tags: jsonb("tags")
       .$type<string[]>()
       .notNull()
@@ -101,11 +117,67 @@ export const budTable = pgTable(
     deviceSecret: text("device_secret"),
     devicePubkey: text("device_pubkey"),
     tenantId: text("tenant_id"),
-    createdByUserId: text("created_by_user_id"),
+    createdByUserId: text("created_by_user_id").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`).notNull(),
   },
   (table) => ({
-    installationIdx: uniqueIndex("bud_installation_id_idx").on(table.installationId),
+    installationIdx: uniqueIndex("machine_installation_id_idx").on(table.installationId),
+    ownerKey: unique("machine_owner_key").on(table.machineId, table.createdByUserId),
+    ownerIdx: index("machine_owner_idx").on(table.createdByUserId, table.createdAt),
+  }),
+);
+
+// The agent a thread talks to. Portable: it owns no machine and can exist with
+// no grant at all.
+export const budTable = pgTable(
+  "bud",
+  {
+    budId: text("bud_id").$type<BudId>().primaryKey(),
+    name: text("name").notNull(),
+    accentColor: text("accent_color"),
+    // The machine this Bud was made from when the tables were split. Messages
+    // stamped before terminals recorded their machine resolve file links here.
+    originMachineId: text("origin_machine_id")
+      .$type<MachineId>()
+      .references(() => machineTable.machineId, { onDelete: "set null" }),
+    // What a new thread on this Bud starts with. Null means the service default.
+    // A thread keeps its own override in `thread.model_id`.
+    defaultModelId: text("default_model_id"),
+    defaultReasoningEffort: text("default_reasoning_effort"),
+    // A deleted Bud keeps its row, like a deleted thread: invocations, browser
+    // workspaces and review records reference its threads without cascading.
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    tenantId: text("tenant_id"),
+    createdByUserId: text("created_by_user_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`).notNull(),
+  },
+  (table) => ({
+    ownerKey: unique("bud_owner_key").on(table.budId, table.createdByUserId),
+    ownerIdx: index("bud_owner_idx").on(table.createdByUserId, table.createdAt),
+  }),
+);
+
+// A grant: this Bud's threads may use this machine. The composite foreign keys
+// make "grant owner = Bud owner = machine owner" a database invariant.
+export const budMachineTable = pgTable(
+  "bud_machine",
+  {
+    budId: text("bud_id").$type<BudId>().notNull(),
+    machineId: text("machine_id").$type<MachineId>().notNull(),
+    // The machine tools use when a call names none. At most one per Bud.
+    isDefault: boolean("is_default").notNull().default(false),
+    tenantId: text("tenant_id"),
+    createdByUserId: text("created_by_user_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`).notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ name: "bud_machine_pk", columns: [table.budId, table.machineId] }),
+    budFk: foreignKey({ name: "bud_machine_bud_owner_fk", columns: [table.budId, table.createdByUserId],
+      foreignColumns: [budTable.budId, budTable.createdByUserId] }).onDelete("cascade"),
+    machineFk: foreignKey({ name: "bud_machine_machine_owner_fk", columns: [table.machineId, table.createdByUserId],
+      foreignColumns: [machineTable.machineId, machineTable.createdByUserId] }).onDelete("cascade"),
+    defaultIdx: uniqueIndex("bud_machine_default_idx").on(table.budId).where(sql`${table.isDefault}`),
+    machineIdx: index("bud_machine_machine_idx").on(table.machineId),
   }),
 );
 
@@ -319,7 +391,7 @@ export const deviceAuthFlowTable = pgTable(
     approvedByUserId: text("approved_by_user_id").references(() => authUserTable.id, {
       onDelete: "set null",
     }),
-    budId: text("bud_id").references(() => budTable.budId, { onDelete: "set null" }),
+    machineId: text("machine_id").$type<MachineId>().references(() => machineTable.machineId, { onDelete: "set null" }),
     issuedDeviceSecret: text("issued_device_secret"),
     errorCode: text("error_code"),
     lastPolledAt: timestamp("last_polled_at", { withTimezone: true }),
@@ -348,10 +420,13 @@ export const deviceInstallClaimTable = pgTable(
     installScope: text("install_scope").notNull().default("machine"),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     redeemedAt: timestamp("redeemed_at", { withTimezone: true }),
-    redeemedBudId: text("redeemed_bud_id").references(() => budTable.budId, {
+    redeemedMachineId: text("redeemed_machine_id").$type<MachineId>().references(() => machineTable.machineId, {
       onDelete: "set null",
     }),
     redeemedInstallationId: text("redeemed_installation_id"),
+    // The Bud to grant the machine to when the daemon redeems this claim.
+    // Null: the machine joins the account with no grant.
+    grantBudId: text("grant_bud_id").$type<BudId>().references(() => budTable.budId, { onDelete: "set null" }),
     redeemedUserAgent: text("redeemed_user_agent"),
     redeemedIp: text("redeemed_ip"),
     createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`).notNull(),
@@ -363,7 +438,7 @@ export const deviceInstallClaimTable = pgTable(
       table.createdByUserId,
       table.expiresAt,
     ),
-    redeemedBudIdx: index("device_install_claim_redeemed_bud_idx").on(table.redeemedBudId),
+    redeemedMachineIdx: index("device_install_claim_redeemed_machine_idx").on(table.redeemedMachineId),
   }),
 );
 
@@ -371,7 +446,7 @@ export const threadTable = pgTable(
   "thread",
   {
     threadId: uuid("thread_id").primaryKey().defaultRandom(),
-    budId: text("bud_id")
+    budId: text("bud_id").$type<BudId>()
       .notNull()
       .references(() => budTable.budId, { onDelete: "cascade" }),
     title: text("title"),
@@ -393,7 +468,7 @@ export const threadTable = pgTable(
     // increases, so a closed terminal's handle is never given to another.
     terminalHandleSeq: integer("terminal_handle_seq").notNull().default(0),
     tenantId: text("tenant_id"),
-    createdByUserId: text("created_by_user_id"),
+    createdByUserId: text("created_by_user_id").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`).notNull()
   },
   (table) => ({
@@ -736,9 +811,9 @@ export const terminalSessionTable = pgTable(
     sessionId: text("session_id").primaryKey(),
     threadId: uuid("thread_id")
       .references(() => threadTable.threadId, { onDelete: "set null" }),
-    budId: text("bud_id")
+    machineId: text("machine_id").$type<MachineId>()
       .notNull()
-      .references(() => budTable.budId, { onDelete: "cascade" }),
+      .references(() => machineTable.machineId, { onDelete: "cascade" }),
     instanceId: text("instance_id"),
     // `t1`, `t2`, …: how the agent and clients name this terminal within its
     // thread. Null only on rows closed before handles existed.
@@ -774,7 +849,7 @@ export const terminalSessionTable = pgTable(
     createdByUserId: text("created_by_user_id")
   },
   (table) => ({
-    budStateIdx: index("terminal_session_bud_state_idx").on(table.budId, table.state),
+    machineStateIdx: index("terminal_session_machine_state_idx").on(table.machineId, table.state),
     instanceIdx: index("terminal_session_instance_idx").on(table.instanceId),
     threadIdx: index("terminal_session_thread_idx").on(table.threadId),
     // A thread may hold several live terminals; each has its own handle.
@@ -813,13 +888,37 @@ export const terminalSessionOutputTable = pgTable(
 // output byte ranges slice transcript output from terminal_session_output.
 // Owner stamping (created_by_user_id / tenant_id) inherits from the owning
 // terminal session's thread per AGENTS.md §4.6.
+// A terminal the service has closed but whose holder process is not yet known
+// to be gone. Written in the same transaction that withdraws access, resent on
+// every reconnect of the machine, and removed only when the daemon confirms
+// the holder exited. Keyed by machine, with no reference to the session,
+// thread or Bud, so it outlives all three.
+export const terminalPendingCloseTable = pgTable(
+  "terminal_pending_close",
+  {
+    machineId: text("machine_id")
+      .$type<MachineId>()
+      .notNull()
+      .references(() => machineTable.machineId, { onDelete: "cascade" }),
+    sessionId: text("session_id").notNull(),
+    reason: text("reason"),
+    attempts: integer("attempts").notNull().default(0),
+    lastSentAt: timestamp("last_sent_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`).notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ name: "terminal_pending_close_pk", columns: [table.machineId, table.sessionId] }),
+  }),
+);
+
 export const terminalCommandTable = pgTable(
   "terminal_command",
   {
     commandId: text("command_id").primaryKey(),
     terminalSessionId: text("terminal_session_id").notNull(),
     threadId: uuid("thread_id"),
-    budId: text("bud_id").notNull(),
+    machineId: text("machine_id").$type<MachineId>().notNull(),
     createdByUserId: text("created_by_user_id"),
     tenantId: text("tenant_id"),
     commandStartedAt: timestamp("command_started_at", { withTimezone: true }).notNull(),
@@ -832,7 +931,7 @@ export const terminalCommandTable = pgTable(
   (table) => ({
     sessionIdx: index("terminal_command_session_idx").on(table.terminalSessionId, table.commandStartedAt),
     threadIdx: index("terminal_command_thread_idx").on(table.threadId, table.commandStartedAt),
-    budIdx: index("terminal_command_bud_idx").on(table.budId),
+    machineIdx: index("terminal_command_machine_idx").on(table.machineId),
     sessionFk: foreignKey({
       columns: [table.terminalSessionId],
       foreignColumns: [terminalSessionTable.sessionId],
@@ -876,9 +975,9 @@ export const deviceSessionTable = pgTable(
   "device_session",
   {
     deviceSessionId: text("device_session_id").primaryKey(),
-    budId: text("bud_id")
+    machineId: text("machine_id").$type<MachineId>()
       .notNull()
-      .references(() => budTable.budId, { onDelete: "cascade" }),
+      .references(() => machineTable.machineId, { onDelete: "cascade" }),
     status: text("status").notNull().default("active"),
     gatewayInstanceId: text("gateway_instance_id"),
     capabilities: jsonb("capabilities")
@@ -896,7 +995,7 @@ export const deviceSessionTable = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).default(sql`now()`).notNull(),
   },
   (table) => ({
-    budStatusIdx: index("device_session_bud_status_idx").on(table.budId, table.status),
+    machineStatusIdx: index("device_session_machine_status_idx").on(table.machineId, table.status),
     heartbeatIdx: index("device_session_heartbeat_idx").on(table.lastHeartbeatAt),
   }),
 );
@@ -906,9 +1005,9 @@ export const transportSessionTable = pgTable(
   {
     transportSessionId: text("transport_session_id").primaryKey(),
     deviceSessionId: text("device_session_id"),
-    budId: text("bud_id")
+    machineId: text("machine_id").$type<MachineId>()
       .notNull()
-      .references(() => budTable.budId, { onDelete: "cascade" }),
+      .references(() => machineTable.machineId, { onDelete: "cascade" }),
     transportKind: text("transport_kind").notNull(),
     status: text("status").notNull().default("active"),
     remoteAddr: text("remote_addr"),
@@ -925,8 +1024,8 @@ export const transportSessionTable = pgTable(
   },
   (table) => ({
     deviceIdx: index("transport_session_device_idx").on(table.deviceSessionId),
-    budKindStatusIdx: index("transport_session_bud_kind_status_idx").on(
-      table.budId,
+    machineKindStatusIdx: index("transport_session_machine_kind_status_idx").on(
+      table.machineId,
       table.transportKind,
       table.status,
     ),
@@ -942,9 +1041,9 @@ export const budOperationTable = pgTable(
   "bud_operation",
   {
     operationId: text("operation_id").primaryKey(),
-    budId: text("bud_id")
+    machineId: text("machine_id").$type<MachineId>()
       .notNull()
-      .references(() => budTable.budId, { onDelete: "cascade" }),
+      .references(() => machineTable.machineId, { onDelete: "cascade" }),
     threadId: uuid("thread_id").references(() => threadTable.threadId, { onDelete: "set null" }),
     terminalSessionId: text("terminal_session_id"),
     deviceSessionId: text("device_session_id"),
@@ -973,9 +1072,9 @@ export const budOperationTable = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).default(sql`now()`).notNull(),
   },
   (table) => ({
-    budStateIdx: index("bud_operation_bud_state_idx").on(table.budId, table.state),
+    machineStateIdx: index("bud_operation_machine_state_idx").on(table.machineId, table.state),
     threadIdx: index("bud_operation_thread_idx").on(table.threadId, table.createdAt),
-    idempotencyIdx: uniqueIndex("bud_operation_idempotency_idx").on(table.budId, table.idempotencyKey),
+    idempotencyIdx: uniqueIndex("bud_operation_idempotency_idx").on(table.machineId, table.idempotencyKey),
     terminalSessionFk: foreignKey({
       columns: [table.terminalSessionId],
       foreignColumns: [terminalSessionTable.sessionId],
@@ -1001,9 +1100,9 @@ export const budStreamTable = pgTable(
     operationId: text("operation_id").references(() => budOperationTable.operationId, {
       onDelete: "cascade",
     }),
-    budId: text("bud_id")
+    machineId: text("machine_id").$type<MachineId>()
       .notNull()
-      .references(() => budTable.budId, { onDelete: "cascade" }),
+      .references(() => machineTable.machineId, { onDelete: "cascade" }),
     deviceSessionId: text("device_session_id"),
     transportSessionId: text("transport_session_id"),
     streamType: text("stream_type").notNull(),
@@ -1027,7 +1126,7 @@ export const budStreamTable = pgTable(
   },
   (table) => ({
     operationIdx: index("bud_stream_operation_idx").on(table.operationId),
-    budStateIdx: index("bud_stream_bud_state_idx").on(table.budId, table.state),
+    machineStateIdx: index("bud_stream_machine_state_idx").on(table.machineId, table.state),
     transportIdx: index("bud_stream_transport_idx").on(table.transportSessionId, table.state),
     deviceSessionFk: foreignKey({
       columns: [table.deviceSessionId],
@@ -1046,9 +1145,9 @@ export const proxySessionTable = pgTable(
   "proxy_session",
   {
     proxySessionId: text("proxy_session_id").primaryKey(),
-    budId: text("bud_id")
+    machineId: text("machine_id").$type<MachineId>()
       .notNull()
-      .references(() => budTable.budId, { onDelete: "cascade" }),
+      .references(() => machineTable.machineId, { onDelete: "cascade" }),
     threadId: uuid("thread_id").references(() => threadTable.threadId, { onDelete: "set null" }),
     operationId: text("operation_id").references(() => budOperationTable.operationId, {
       onDelete: "set null",
@@ -1085,7 +1184,7 @@ export const proxySessionTable = pgTable(
       table.state,
       table.expiresAt,
     ),
-    budStateIdx: index("proxy_session_bud_state_idx").on(table.budId, table.state, table.expiresAt),
+    machineStateIdx: index("proxy_session_machine_state_idx").on(table.machineId, table.state, table.expiresAt),
     threadIdx: index("proxy_session_thread_idx").on(table.threadId, table.createdAt),
     auditCorrelationIdx: index("proxy_session_audit_correlation_idx").on(table.auditCorrelationId),
   }),
@@ -1095,9 +1194,9 @@ export const proxiedSiteTable = pgTable(
   "proxied_site",
   {
     proxiedSiteId: text("proxied_site_id").primaryKey(),
-    budId: text("bud_id")
+    machineId: text("machine_id").$type<MachineId>()
       .notNull()
-      .references(() => budTable.budId, { onDelete: "cascade" }),
+      .references(() => machineTable.machineId, { onDelete: "cascade" }),
     operationId: text("operation_id").references(() => budOperationTable.operationId, {
       onDelete: "set null",
     }),
@@ -1133,15 +1232,15 @@ export const proxiedSiteTable = pgTable(
   },
   (table) => ({
     endpointHostIdx: uniqueIndex("proxied_site_endpoint_host_idx").on(table.endpointHost),
-    appDataOwnerKey: unique("proxied_site_app_data_owner_key").on(table.proxiedSiteId, table.budId, table.createdByUserId),
-    ownerIdx: index("proxied_site_owner_idx").on(table.createdByUserId, table.budId),
-    budEnabledIdx: index("proxied_site_bud_enabled_idx").on(
-      table.budId,
+    appDataOwnerKey: unique("proxied_site_app_data_owner_key").on(table.proxiedSiteId, table.machineId, table.createdByUserId),
+    ownerIdx: index("proxied_site_owner_idx").on(table.createdByUserId, table.machineId),
+    machineEnabledIdx: index("proxied_site_machine_enabled_idx").on(
+      table.machineId,
       table.enabled,
       table.expiresAt,
     ),
     reuseIdx: index("proxied_site_reuse_idx").on(
-      table.budId,
+      table.machineId,
       table.createdByUserId,
       table.targetHost,
       table.targetPort,
@@ -1155,11 +1254,11 @@ export const threadWebViewTable = pgTable(
   "thread_web_view",
   {
     threadId: uuid("thread_id")
-      .primaryKey()
-      .references(() => threadTable.threadId, { onDelete: "cascade" }),
-    budId: text("bud_id")
       .notNull()
-      .references(() => budTable.budId, { onDelete: "cascade" }),
+      .references(() => threadTable.threadId, { onDelete: "cascade" }),
+    machineId: text("machine_id").$type<MachineId>()
+      .notNull()
+      .references(() => machineTable.machineId, { onDelete: "cascade" }),
     proxiedSiteId: text("proxied_site_id")
       .notNull()
       .references(() => proxiedSiteTable.proxiedSiteId, { onDelete: "cascade" }),
@@ -1173,6 +1272,9 @@ export const threadWebViewTable = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).default(sql`now()`).notNull(),
   },
   (table) => ({
+    // One row per thread and site: a thread whose Bud uses several machines
+    // can have attached a site on each. The most recently updated is current.
+    pk: primaryKey({ name: "thread_web_view_pk", columns: [table.threadId, table.proxiedSiteId] }),
     siteIdx: index("thread_web_view_site_idx").on(table.proxiedSiteId, table.updatedAt),
     ownerIdx: index("thread_web_view_owner_idx").on(table.createdByUserId, table.updatedAt),
   }),
@@ -1183,9 +1285,9 @@ export const proxiedSiteViewerGrantTable = pgTable(
   {
     viewerGrantId: text("viewer_grant_id").primaryKey(),
     proxiedSiteId: text("proxied_site_id").notNull(),
-    budId: text("bud_id")
+    machineId: text("machine_id").$type<MachineId>()
       .notNull()
-      .references(() => budTable.budId, { onDelete: "cascade" }),
+      .references(() => machineTable.machineId, { onDelete: "cascade" }),
     userId: text("user_id")
       .notNull()
       .references(() => authUserTable.id, { onDelete: "cascade" }),
@@ -1220,9 +1322,9 @@ export const proxiedSiteViewerSessionTable = pgTable(
   {
     viewerSessionId: text("viewer_session_id").primaryKey(),
     proxiedSiteId: text("proxied_site_id").notNull(),
-    budId: text("bud_id")
+    machineId: text("machine_id").$type<MachineId>()
       .notNull()
-      .references(() => budTable.budId, { onDelete: "cascade" }),
+      .references(() => machineTable.machineId, { onDelete: "cascade" }),
     userId: text("user_id")
       .notNull()
       .references(() => authUserTable.id, { onDelete: "cascade" }),
@@ -1261,9 +1363,9 @@ export const fileSessionTable = pgTable(
   "file_session",
   {
     fileSessionId: text("file_session_id").primaryKey(),
-    budId: text("bud_id")
+    machineId: text("machine_id").$type<MachineId>()
       .notNull()
-      .references(() => budTable.budId, { onDelete: "cascade" }),
+      .references(() => machineTable.machineId, { onDelete: "cascade" }),
     threadId: uuid("thread_id").references(() => threadTable.threadId, { onDelete: "set null" }),
     operationId: text("operation_id").references(() => budOperationTable.operationId, {
       onDelete: "set null",
@@ -1302,7 +1404,7 @@ export const fileSessionTable = pgTable(
       table.state,
       table.expiresAt,
     ),
-    budStateIdx: index("file_session_bud_state_idx").on(table.budId, table.state, table.expiresAt),
+    machineStateIdx: index("file_session_machine_state_idx").on(table.machineId, table.state, table.expiresAt),
     threadIdx: index("file_session_thread_idx").on(table.threadId, table.createdAt),
     auditCorrelationIdx: index("file_session_audit_correlation_idx").on(table.auditCorrelationId),
   }),
@@ -1312,7 +1414,7 @@ export const auditEventTable = pgTable(
   "audit_event",
   {
     auditEventId: text("audit_event_id").primaryKey(),
-    budId: text("bud_id").references(() => budTable.budId, { onDelete: "set null" }),
+    machineId: text("machine_id").$type<MachineId>().references(() => machineTable.machineId, { onDelete: "set null" }),
     userId: text("user_id").references(() => authUserTable.id, { onDelete: "set null" }),
     operationId: text("operation_id").references(() => budOperationTable.operationId, {
       onDelete: "set null",
@@ -1328,7 +1430,7 @@ export const auditEventTable = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`).notNull(),
   },
   (table) => ({
-    budIdx: index("audit_event_bud_idx").on(table.budId, table.createdAt),
+    machineIdx: index("audit_event_machine_idx").on(table.machineId, table.createdAt),
     userIdx: index("audit_event_user_idx").on(table.userId, table.createdAt),
     operationIdx: index("audit_event_operation_idx").on(table.operationId),
     streamIdx: index("audit_event_stream_idx").on(table.streamId),
@@ -1779,14 +1881,14 @@ export const dataInstallationSourceStateTable = pgTable("data_installation_sourc
 }));
 
 export const agentInvocationStatusValues = [
-  "pending", "retry_wait", "leased", "waiting_for_bud", "waiting_for_model",
+  "pending", "retry_wait", "leased", "waiting_for_machine", "waiting_for_model",
   "running", "waiting_for_user", "succeeded", "failed", "canceled", "expired", "needs_review",
 ] as const;
 
 // Admission is staged separately from the existing detached agent runner.
 export const agentInvocationTable = pgTable("agent_invocation", {
   id: text("id").primaryKey(), turnId: text("turn_id").notNull(),
-  threadId: uuid("thread_id").notNull(), budId: text("bud_id").notNull(),
+  threadId: uuid("thread_id").notNull(), budId: text("bud_id").$type<BudId>().notNull(),
   inputMessageId: uuid("input_message_id").notNull(),
   origin: text("origin", { enum: ["human", "automation"] }).notNull(),
   idempotencyKey: text("idempotency_key").notNull(),
@@ -1818,7 +1920,7 @@ export const agentInvocationTable = pgTable("agent_invocation", {
   ownerIdx: index("agent_invocation_owner_idx").on(t.createdByUserId, t.createdAt),
   threadFk: foreignKey({ name: "agent_invocation_thread_owner_fk", columns: [t.threadId, t.budId, t.createdByUserId], foreignColumns: [threadTable.threadId, threadTable.budId, threadTable.createdByUserId] }).onDelete("cascade"),
   inputFk: foreignKey({ name: "agent_invocation_input_owner_fk", columns: [t.inputMessageId, t.threadId, t.createdByUserId], foreignColumns: [messageTable.messageId, messageTable.threadId, messageTable.createdByUserId] }),
-  statusCheck: check("agent_invocation_status_check", sql`${t.status} in ('pending','retry_wait','leased','waiting_for_bud','waiting_for_model','running','waiting_for_user','succeeded','failed','canceled','expired','needs_review')`),
+  statusCheck: check("agent_invocation_status_check", sql`${t.status} in ('pending','retry_wait','leased','waiting_for_machine','waiting_for_model','running','waiting_for_user','succeeded','failed','canceled','expired','needs_review')`),
   originCheck: check("agent_invocation_origin_check", sql`${t.origin} in ('human','automation')`),
   leaseCheck: check("agent_invocation_lease_check", sql`(${t.status} in ('leased','running')) = (${t.workerId} is not null and ${t.leaseExpiresAt} is not null)`),
 }));
@@ -1974,7 +2076,9 @@ export const automationBootstrapGroupTable = pgTable("automation_bootstrap_group
 // generic question answers and model output cannot create a query credential.
 export const dataAccessRequestTable = pgTable("data_access_request", {
   id: text("id").primaryKey(), invocationId: text("invocation_id").notNull(),
-  threadId: uuid("thread_id").notNull(), budId: text("bud_id").notNull(), callId: text("call_id").notNull(),
+  threadId: uuid("thread_id").notNull(), budId: text("bud_id").$type<BudId>().notNull(), callId: text("call_id").notNull(),
+  // The machine the site runs on. `bud_id` is the asking thread's Bud.
+  machineId: text("machine_id").$type<MachineId>().notNull(),
   proxiedSiteId: text("proxied_site_id").notNull(),
   definition: jsonb("definition").$type<Record<string, unknown>>().notNull(),
   definitionHash: text("definition_hash").notNull(),
@@ -1996,7 +2100,7 @@ export const dataAccessRequestTable = pgTable("data_access_request", {
   expiryIdx: index("data_access_request_expiry_idx").on(t.status, t.expiresAt),
   invocationFk: foreignKey({ name: "data_access_request_invocation_fk", columns: [t.invocationId, t.threadId, t.budId, t.createdByUserId], foreignColumns: [agentInvocationTable.id, agentInvocationTable.threadId, agentInvocationTable.budId, agentInvocationTable.createdByUserId] }),
   actionFk: foreignKey({ name: "data_access_request_action_fk", columns: [t.invocationId, t.callId], foreignColumns: [agentInvocationActionTable.invocationId, agentInvocationActionTable.callId] }),
-  siteFk: foreignKey({ name: "data_access_request_site_fk", columns: [t.proxiedSiteId, t.budId, t.createdByUserId], foreignColumns: [proxiedSiteTable.proxiedSiteId, proxiedSiteTable.budId, proxiedSiteTable.createdByUserId] }),
+  siteFk: foreignKey({ name: "data_access_request_site_fk", columns: [t.proxiedSiteId, t.machineId, t.createdByUserId], foreignColumns: [proxiedSiteTable.proxiedSiteId, proxiedSiteTable.machineId, proxiedSiteTable.createdByUserId] }),
   stateCheck: check("data_access_request_state_check", sql`${t.status} in ('pending','approved','declined','canceled','expired') and ${t.version} >= 0`),
   decisionCheck: check("data_access_request_decision_check", sql`(${t.status} in ('approved','declined')) = (${t.decisionRequest} is not null and ${t.decisionIdempotencyKey} is not null and ${t.decidedByUserId} is not null and ${t.decidedAt} is not null)`),
   actorCheck: check("data_access_request_actor_check", sql`${t.decidedByUserId} is null or ${t.decidedByUserId} = ${t.createdByUserId}`),
@@ -2008,7 +2112,7 @@ export const dataAccessRequestTable = pgTable("data_access_request", {
 // read from the service's own state when the user responds and stored here.
 export const dataSourceRequestTable = pgTable("data_source_request", {
   id: text("id").primaryKey(), invocationId: text("invocation_id").notNull(),
-  threadId: uuid("thread_id").notNull(), budId: text("bud_id").notNull(), turnId: text("turn_id").notNull(),
+  threadId: uuid("thread_id").notNull(), budId: text("bud_id").$type<BudId>().notNull(), turnId: text("turn_id").notNull(),
   callId: text("call_id").notNull(),
   source: text("source").notNull(), purpose: text("purpose").notNull(),
   // `always` when the task needs background location; otherwise null.
@@ -2041,7 +2145,7 @@ export const dataSourceRequestTable = pgTable("data_source_request", {
 export const automationProposalTable = pgTable("automation_proposal", {
   id: text("id").primaryKey(), automationId: text("automation_id").notNull(),
   invocationId: text("invocation_id").notNull(), threadId: uuid("thread_id").notNull(),
-  budId: text("bud_id").notNull(), callId: text("call_id").notNull(),
+  budId: text("bud_id").$type<BudId>().notNull(), callId: text("call_id").notNull(),
   definition: jsonb("definition").$type<Record<string, unknown>>().notNull(),
   draftVersion: integer("draft_version").notNull(), grantVersion: integer("grant_version").notNull(),
   version: integer("version").notNull().default(0),
@@ -2079,7 +2183,7 @@ export const automationBootstrapProposalTable = pgTable("automation_bootstrap_pr
   id: text("id").primaryKey(), automationId: text("automation_id").notNull(),
   revision: integer("revision").notNull(),
   invocationId: text("invocation_id").notNull(), threadId: uuid("thread_id").notNull(),
-  budId: text("bud_id").notNull(), callId: text("call_id").notNull(),
+  budId: text("bud_id").$type<BudId>().notNull(), callId: text("call_id").notNull(),
   frozen: jsonb("frozen").$type<Record<string, unknown>>().notNull(),
   fingerprint: text("fingerprint").notNull(), memberCount: integer("member_count").notNull(),
   version: integer("version").notNull().default(0),
@@ -2155,7 +2259,7 @@ export const dataAppKeyTable = pgTable("data_app_key", {
 
 // Request receipts outlive expiring content so TTL cannot reset a turn's budget.
 export const webRetrievalRequestTable = pgTable("web_retrieval_request", {
-  id: text("id").primaryKey(), threadId: uuid("thread_id").notNull(), budId: text("bud_id").notNull(),
+  id: text("id").primaryKey(), threadId: uuid("thread_id").notNull(), budId: text("bud_id").$type<BudId>().notNull(),
   turnId: text("turn_id").notNull(), callId: text("call_id").notNull(),
   fingerprint: text("fingerprint").notNull(), backend: text("backend").notNull(),
   status: text("status").notNull().default("started"),
@@ -2169,7 +2273,7 @@ export const webRetrievalRequestTable = pgTable("web_retrieval_request", {
 }));
 
 export const webRetrievalArtifactTable = pgTable("web_retrieval_artifact", {
-  id: text("id").primaryKey(), threadId: uuid("thread_id").notNull(), budId: text("bud_id").notNull(),
+  id: text("id").primaryKey(), threadId: uuid("thread_id").notNull(), budId: text("bud_id").$type<BudId>().notNull(),
   requestId: text("request_id").notNull().references(() => webRetrievalRequestTable.id, { onDelete: "cascade" }),
   operation: text("operation").notNull(), backend: text("backend").notNull(),
   payload: jsonb("payload").$type<Record<string, unknown>>().notNull(), byteLength: integer("byte_length").notNull(),
@@ -2188,7 +2292,7 @@ export const webRetrievalArtifactTable = pgTable("web_retrieval_artifact", {
 // independent of thread workspaces; control intent survives service/daemon loss.
 export const browserResourceTable = pgTable("browser_resource", {
   id: text("id").primaryKey(),
-  budId: text("bud_id").notNull().references(() => budTable.budId),
+  machineId: text("machine_id").$type<MachineId>().notNull().references(() => machineTable.machineId),
   createdByUserId: text("created_by_user_id").notNull(), tenantId: text("tenant_id"),
   profileGeneration: integer("profile_generation").notNull().default(1),
   controlState: text("control_state").notNull().default("agent"),
@@ -2211,9 +2315,9 @@ export const browserResourceTable = pgTable("browser_resource", {
   createdAt: timestamp("created_at", {withTimezone:true}).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", {withTimezone:true}).notNull().defaultNow(),
 }, t => ({
-  ownerKey: unique("browser_resource_owner_key").on(t.id,t.budId,t.createdByUserId),
-  activeBud: uniqueIndex("browser_resource_active_bud_idx").on(t.budId).where(sql`${t.retiredAt} is null`),
-  ownerIdx: index("browser_resource_owner_idx").on(t.createdByUserId,t.budId),
+  ownerKey: unique("browser_resource_owner_key").on(t.id,t.machineId,t.createdByUserId),
+  activeMachine: uniqueIndex("browser_resource_active_machine_idx").on(t.machineId).where(sql`${t.retiredAt} is null`),
+  ownerIdx: index("browser_resource_owner_idx").on(t.createdByUserId,t.machineId),
   pendingIdx: index("browser_resource_pending_idx").on(t.desiredState,t.updatedAt),
   overrideExpiryIdx: index("browser_resource_override_expiry_idx").on(t.overrideExpiresAt).where(sql`${t.overrideId} is not null`),
   overrideCheck: check("browser_resource_override_check", sql`(${t.overrideId} is null and ${t.overrideViewerId} is null and ${t.overrideCarrierId} is null and ${t.overrideExpiresAt} is null) or (${t.overrideId} is not null and ${t.overrideViewerId} is not null and ${t.overrideCarrierId} is not null and ${t.overrideExpiresAt} is not null and ${t.controlSessionId} is not null)`),
@@ -2227,7 +2331,9 @@ export const browserResourceTable = pgTable("browser_resource", {
 // Browser lifecycle is independent of terminals and app-preview proxies. Keep
 // cleanup intent until the daemon confirms close (including offline deletion).
 export const browserSessionTable = pgTable("browser_session", {
-  id: text("id").primaryKey(), threadId: uuid("thread_id").notNull(), budId: text("bud_id").notNull(),
+  id: text("id").primaryKey(), threadId: uuid("thread_id").notNull(), budId: text("bud_id").$type<BudId>().notNull(),
+  // The machine whose browser this workspace lives in. `bud_id` is the thread's Bud.
+  machineId: text("machine_id").$type<MachineId>().notNull(),
   createdByUserId: text("created_by_user_id").notNull(), tenantId: text("tenant_id"),
   browserId: text("browser_id"),
   generation: text("generation").notNull(), bootId: text("boot_id").notNull(),
@@ -2241,13 +2347,13 @@ export const browserSessionTable = pgTable("browser_session", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   closedAt: timestamp("closed_at", { withTimezone: true }),
 }, t => ({
-  browserFk: foreignKey({name:"browser_session_resource_owner_fk", columns:[t.browserId,t.budId,t.createdByUserId], foreignColumns:[browserResourceTable.id,browserResourceTable.budId,browserResourceTable.createdByUserId]}),
+  browserFk: foreignKey({name:"browser_session_resource_owner_fk", columns:[t.browserId,t.machineId,t.createdByUserId], foreignColumns:[browserResourceTable.id,browserResourceTable.machineId,browserResourceTable.createdByUserId]}),
   linkedCheck: check("browser_session_linked_check", sql`${t.closedAt} is not null or ${t.browserId} is not null`),
   resourceIdx: index("browser_session_resource_idx").on(t.browserId,t.closedAt),
   ownerKey: unique("browser_session_context_key").on(t.id, t.threadId, t.budId, t.createdByUserId),
   activeThread: uniqueIndex("browser_session_active_thread_idx").on(t.threadId).where(sql`${t.closedAt} is null`),
   ownerIdx: index("browser_session_owner_idx").on(t.createdByUserId, t.budId),
-  cleanupIdx: index("browser_session_cleanup_idx").on(t.budId, t.desiredState, t.closedAt),
+  cleanupIdx: index("browser_session_cleanup_idx").on(t.machineId, t.desiredState, t.closedAt),
   threadFk: foreignKey({ name: "browser_session_thread_owner_fk", columns: [t.threadId, t.budId, t.createdByUserId],
     foreignColumns: [threadTable.threadId, threadTable.budId, threadTable.createdByUserId] }),
   stateCheck: check("browser_session_state_check", sql`${t.state} in ('opening','ready','interrupted','closed') and ${t.desiredState} in ('open','closed')`),
@@ -2257,7 +2363,7 @@ export const browserSessionTable = pgTable("browser_session", {
 // No input, frames or credentials are stored in durable handoff records.
 export const browserHandoffTable = pgTable("browser_handoff", {
   id: text("id").primaryKey(), sessionId: text("session_id").notNull(),
-  threadId: uuid("thread_id").notNull(), budId: text("bud_id").notNull(),
+  threadId: uuid("thread_id").notNull(), budId: text("bud_id").$type<BudId>().notNull(),
   invocationId: text("invocation_id"), callId: text("call_id"), clientId: uuid("client_id"),
   reason: text("reason").notNull(), kind: text("kind").notNull(),
   status: text("status").notNull().default("pending"),
@@ -2283,7 +2389,7 @@ export const browserHandoffTable = pgTable("browser_handoff", {
 // Native WKWebView credentials are scoped to one workspace and visit, not a web login.
 export const browserViewerVisitTable = pgTable("browser_viewer_visit", {
   id: text("id").primaryKey(), sessionId: text("session_id").notNull(),
-  threadId: uuid("thread_id").notNull(), budId: text("bud_id").notNull(),
+  threadId: uuid("thread_id").notNull(), budId: text("bud_id").$type<BudId>().notNull(),
   viewerId: uuid("viewer_id").notNull(),
   createdByUserId: text("created_by_user_id").notNull(), tenantId: text("tenant_id"),
   grantHash: text("grant_hash").notNull(), tokenHash: text("token_hash"),

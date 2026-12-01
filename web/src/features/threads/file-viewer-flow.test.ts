@@ -267,6 +267,29 @@ test('openFileViewerCandidateFlow retries once when a session reports content ch
   assert.equal(activeEntry?.content, 'export const fresh = true\n')
 })
 
+test('a file on a machine the Bud cannot use shows the service message as unavailable', async () => {
+  const { stateAccess, getState } = createStateHarness()
+  const errors: string[] = []
+  await openFileViewerCandidateFlow({
+    threadId: 'thread-1',
+    candidate: createCandidate(),
+    stateAccess,
+    transport: createTransport({
+      open: async () => {
+        throw Object.assign(new Error('FILE_MACHINE_UNAVAILABLE'), {
+          status: 424,
+          body: { error: 'FILE_MACHINE_UNAVAILABLE', message: 'The machine this file is on is not available to this Bud' },
+        })
+      },
+    }),
+    onError: (message) => errors.push(message),
+  })
+  const entry = getActiveEntry(getState())
+  assert.equal(entry?.status, 'offline')
+  assert.equal(entry?.error_message, 'The machine this file is on is not available to this Bud')
+  assert.deepEqual(errors, [])
+})
+
 test('fileSessionRequestPath strips server-minted origins but keeps path + query', () => {
   // The service builds file_url from ITS configured APP_BASE_URL; the
   // browser must route the request through its own API transport instead
@@ -463,7 +486,7 @@ function createOpenResponse(
   return {
     file_session: {
       file_session_id: 'fs_test',
-      bud_id: 'bud-1',
+      machine_id: 'm-1',
       thread_id: 'thread-1',
       root: { key: 'workspace' },
       path: {

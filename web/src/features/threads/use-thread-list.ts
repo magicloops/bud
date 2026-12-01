@@ -2,8 +2,13 @@ import { useEffect, useRef, useState } from 'react'
 import { apiFetchJson, createAuthEventSource, isApiError } from '../../lib/transport'
 import type { ApiThread, ApiThreadListPage } from '../../lib/api-types'
 import { ThreadListWindow, type ThreadListPatch } from './thread-list-state'
+import { parseMachinePresence, type MachinePresenceHandler } from './machine-presence'
 
-export function useThreadList(budId: string) {
+/**
+ * `onMachinePresence` receives the owner feed's `machine_presence` events (any
+ * of the owner's machines, not only this Bud's).
+ */
+export function useThreadList(budId: string, onMachinePresence?: MachinePresenceHandler) {
   const [threads, setThreads] = useState<ApiThread[]>([])
   const [loading, setLoading] = useState(true)
   const [connectionAttempt, setConnectionAttempt] = useState(0)
@@ -13,6 +18,8 @@ export function useThreadList(budId: string) {
   const [pageBoundary, setPageBoundary] = useState<{ cursor: string; row: ApiThread } | null>(null)
   const refreshRef = useRef<() => void>(() => {})
   const olderRef = useRef<() => void>(() => {})
+  const presenceRef = useRef(onMachinePresence)
+  presenceRef.current = onMachinePresence
   useEffect(() => {
     let stopped = false, ready = false, reading = false, dirty = false, generation = 0
     let retry: ReturnType<typeof setTimeout> | undefined
@@ -77,6 +84,12 @@ export function useThreadList(budId: string) {
     })
     source.onerror = () => { generation++; controller?.abort(); ready = false; void checkUnauthorized() }
     source.addEventListener('heartbeat', () => { lastFrameAt = Date.now() })
+    source.addEventListener('machine_presence', message => {
+      if (stopped) return
+      lastFrameAt = Date.now()
+      const presence = parseMachinePresence(message.data)
+      if (presence) presenceRef.current?.(presence.machine_id, presence.status)
+    })
     const health = setInterval(() => {
       if (!stopped && Date.now() - lastFrameAt > 45_000) {
         stopped = true; controller?.abort(); source.close(); setConnectionAttempt(value => value + 1)

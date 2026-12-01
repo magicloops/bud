@@ -185,7 +185,7 @@ test('finished runs are a dismissible note; reserving and waiting runs are not',
   assert.equal(notice(expired, dismissInvocationNotice(new Set(), 'inv-1')), null)
   // A newer run that expires is a different note.
   assert.ok(notice(invocation({ status: 'expired', invocation_id: 'inv-2' }), new Set(['inv-1'])))
-  for (const status of ['needs_review', 'waiting_for_bud', 'waiting_for_model', 'retry_wait']) {
+  for (const status of ['needs_review', 'waiting_for_machine', 'waiting_for_model', 'retry_wait']) {
     assert.equal(notice(invocation({ status }), new Set(['inv-1']))?.dismissKey, null, status)
   }
   for (const status of ['succeeded', 'canceled', 'running', 'pending']) assert.equal(notice(invocation({ status })), null, status)

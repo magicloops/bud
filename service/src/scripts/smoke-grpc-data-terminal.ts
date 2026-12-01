@@ -12,7 +12,8 @@ type SmokeMode = "data" | "control-fallback" | "large-output";
 
 const serviceDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const repoRoot = path.resolve(serviceDir, "..");
-const budBinary = path.join(repoRoot, "bud/target/debug/bud");
+// SMOKE_BUD_BINARY runs another daemon build, e.g. the previous release, to check a mixed-version pair.
+const budBinary = process.env.SMOKE_BUD_BINARY ?? path.join(repoRoot, "bud/target/debug/bud");
 
 const smokeMode = parseSmokeMode(process.env.SMOKE_GRPC_DATA_MODE);
 const dataEnabled = smokeMode !== "control-fallback";
@@ -21,6 +22,7 @@ const controlPort = await reservePort();
 const dataPort = await reservePort();
 const smokeId = ulid();
 const token = `smoke-token-${smokeId}`;
+const userId = `smoke-user-${smokeId}`;
 const deviceName = `bud-grpc-data-smoke-${smokeId}`;
 const marker = `bud-data-smoke-${smokeId}`;
 const tmpDir = await mkdtemp(path.join(os.tmpdir(), "bud-grpc-data-smoke-"));
@@ -34,10 +36,12 @@ process.env.GRPC_DATA_ENABLED = dataEnabled ? "true" : "false";
 process.env.GRPC_DATA_HOST = "127.0.0.1";
 process.env.GRPC_DATA_PORT = String(dataPort);
 process.env.DEV_BUD_TOKEN_BYPASS = token;
+// The dev bypass enrolls the machine on behalf of this user; it must be set before config loads.
+process.env.DEV_BUD_TOKEN_BYPASS_OWNER = userId;
 process.env.LOG_LEVEL = process.env.LOG_LEVEL ?? "warn";
 
 const { db, pool } = await import("../db/client.js");
-const { budTable, terminalSessionOutputTable, threadTable, transportSessionTable } = await import("../db/schema.js");
+const { budMachineTable, budTable, machineTable, terminalSessionOutputTable, threadTable, transportSessionTable } = await import("../db/schema.js");
 const { TerminalEventBus } = await import("../runtime/event-bus.js");
 const { TerminalSessionManager } = await import("../runtime/terminal-session-manager.js");
 const { startGrpcControlGateway } = await import("../grpc/control-gateway.js");
@@ -49,6 +53,7 @@ const logger = createLogger();
 const events = new TerminalEventBus();
 const terminalSessionManager = new TerminalSessionManager(logger as never, events);
 let daemon: ChildProcessWithoutNullStreams | null = null;
+let machineId: string | null = null;
 let budId: string | null = null;
 let threadId: string | null = null;
 let sessionId: string | null = null;
@@ -66,16 +71,19 @@ try {
   }
 
   daemon = spawnBudDaemon();
-  budId = await waitForBudId(deviceName);
-  await waitForTransport(budId, "h2_grpc");
+  machineId = await waitForMachineId(deviceName);
+  await waitForTransport(machineId, "h2_grpc");
   if (dataEnabled) {
-    await waitForTransport(budId, "h2_data");
+    await waitForTransport(machineId, "h2_data");
   } else {
-    await assertNoActiveTransport(budId, "h2_data");
+    await assertNoActiveTransport(machineId, "h2_data");
   }
 
+  // The bypass enrolled the machine for the smoke user and made a Bud with a
+  // default grant on it. A thread talks to that Bud; its terminal opens on the
+  // Bud's default machine.
+  budId = await findEnrolledBudId(machineId);
   threadId = randomUUID();
-  const userId = `smoke-user-${smokeId}`;
   await db.insert(threadTable).values({
     threadId,
     budId,
@@ -83,7 +91,10 @@ try {
     createdByUserId: userId,
   });
 
-  const ensured = await terminalSessionManager.openTerminal({ threadId, budId, createdByUserId: userId, mode: "default" });
+  const ensured = await terminalSessionManager.openTerminal({ threadId, createdByUserId: userId, mode: "default" });
+  if (ensured.session.machineId !== machineId) {
+    throw new Error(`terminal opened on ${ensured.session.machineId}, expected the enrolled machine ${machineId}`);
+  }
   sessionId = ensured.session.sessionId;
   const ensureResult = await terminalSessionManager.ensureSession(sessionId);
   if (!ensureResult.ok) {
@@ -113,7 +124,7 @@ try {
     timeoutMs: largeOutput ? 30_000 : 20_000,
     marker,
   });
-  const dataTracker = Array.from(grpcDataSessions.values()).find((tracker) => tracker.budId === budId);
+  const dataTracker = Array.from(grpcDataSessions.values()).find((tracker) => tracker.machineId === machineId);
   if (dataEnabled) {
     if (!dataTracker || dataTracker.framesReceived <= 0 || dataTracker.bytesReceived <= 0) {
       throw new Error("terminal output persisted, but no gRPC data tracker recorded received bytes");
@@ -127,13 +138,13 @@ try {
     if (dataTracker) {
       throw new Error("control-fallback mode unexpectedly registered a gRPC data tracker");
     }
-    await assertNoActiveTransport(budId, "h2_data");
+    await assertNoActiveTransport(machineId, "h2_data");
   }
 
   console.log(JSON.stringify({
     ok: true,
     mode: smokeMode,
-    bud_id: budId,
+    bud_id: machineId,
     device_session_id: dataTracker?.deviceSessionId ?? null,
     data_transport_session_id: dataTracker?.transportSessionId ?? null,
     session_id: sessionId,
@@ -164,11 +175,14 @@ try {
   }
   await dataGateway?.close().catch(() => undefined);
   await controlGateway?.close().catch(() => undefined);
-  if (budId) {
-    await db.delete(budTable).where(eq(budTable.budId, budId)).catch(() => undefined);
+  if (machineId) {
+    await db.delete(machineTable).where(eq(machineTable.machineId, machineId)).catch(() => undefined);
   }
   if (threadId) {
     await db.delete(threadTable).where(eq(threadTable.threadId, threadId)).catch(() => undefined);
+  }
+  if (budId) {
+    await db.delete(budTable).where(eq(budTable.budId, budId)).catch(() => undefined);
   }
   await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
   await pool.end().catch(() => undefined);
@@ -184,6 +198,8 @@ function spawnBudDaemon(): ChildProcessWithoutNullStreams {
       BUD_GRPC_CONTROL_URL: `http://127.0.0.1:${controlPort}`,
       BUD_ENROLLMENT_TOKEN: token,
       BUD_DEVICE_NAME: deviceName,
+      // A base of its own: the installed daemon holds the lock on the default one.
+      BUD_BASE_DIR: tmpDir,
       BUD_IDENTITY_FILE: identityFile,
       BUD_TERMINAL_ENABLED: "true",
       BUD_TERMINAL_BASE_DIR: terminalBaseDir,
@@ -198,25 +214,45 @@ function spawnBudDaemon(): ChildProcessWithoutNullStreams {
   return child;
 }
 
-async function waitForBudId(name: string): Promise<string> {
+async function waitForMachineId(name: string): Promise<string> {
   return waitFor(async () => {
     const rows = await db
-      .select({ budId: budTable.budId })
-      .from(budTable)
-      .where(eq(budTable.name, name))
-      .orderBy(desc(budTable.createdAt))
+      .select({ machineId: machineTable.machineId })
+      .from(machineTable)
+      .where(eq(machineTable.name, name))
+      .orderBy(desc(machineTable.createdAt))
       .limit(1);
-    return rows[0]?.budId ?? null;
+    return rows[0]?.machineId ?? null;
   }, { timeoutMs: 15_000, label: "bud enrollment" });
 }
 
-async function waitForTransport(budId: string, transportKind: string): Promise<void> {
+async function findEnrolledBudId(enrolledMachineId: string): Promise<string> {
+  const [machine] = await db
+    .select({ owner: machineTable.createdByUserId })
+    .from(machineTable)
+    .where(eq(machineTable.machineId, enrolledMachineId))
+    .limit(1);
+  if (machine?.owner !== userId) {
+    throw new Error(`dev-enrolled machine is owned by ${machine?.owner ?? "nobody"}, expected ${userId}`);
+  }
+  const [grant] = await db
+    .select({ budId: budMachineTable.budId, isDefault: budMachineTable.isDefault })
+    .from(budMachineTable)
+    .where(and(eq(budMachineTable.machineId, enrolledMachineId), eq(budMachineTable.createdByUserId, userId)))
+    .limit(1);
+  if (!grant?.isDefault) {
+    throw new Error("dev enrollment did not create a Bud with a default grant on the machine");
+  }
+  return grant.budId;
+}
+
+async function waitForTransport(machineId: string, transportKind: string): Promise<void> {
   await waitFor(async () => {
     const rows = await db
       .select({ transportSessionId: transportSessionTable.transportSessionId })
       .from(transportSessionTable)
       .where(and(
-        eq(transportSessionTable.budId, budId),
+        eq(transportSessionTable.machineId, machineId),
         eq(transportSessionTable.transportKind, transportKind),
         eq(transportSessionTable.status, "active"),
       ))
@@ -225,12 +261,12 @@ async function waitForTransport(budId: string, transportKind: string): Promise<v
   }, { timeoutMs: 15_000, label: `${transportKind} transport` });
 }
 
-async function assertNoActiveTransport(budId: string, transportKind: string): Promise<void> {
+async function assertNoActiveTransport(machineId: string, transportKind: string): Promise<void> {
   const rows = await db
     .select({ transportSessionId: transportSessionTable.transportSessionId })
     .from(transportSessionTable)
     .where(and(
-      eq(transportSessionTable.budId, budId),
+      eq(transportSessionTable.machineId, machineId),
       eq(transportSessionTable.transportKind, transportKind),
       eq(transportSessionTable.status, "active"),
     ))

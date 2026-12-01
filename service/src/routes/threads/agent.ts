@@ -215,7 +215,7 @@ export async function registerThreadAgentRoutes(
       const invocations = await agentService.durableInvocations.listForThread(access.viewer.userId, thread.threadId);
       const target = z.object({ invocation_id: z.string().min(1).max(128).optional() }).parse(request.body ?? {}).invocation_id;
       const current = target ? await agentService.durableInvocations.findForThread(access.viewer.userId,thread.threadId,target) : invocations.find(row => row.reservesThread) ?? invocations.find(row =>
-        ["pending", "retry_wait", "waiting_for_bud", "waiting_for_model", "waiting_for_user"].includes(row.status));
+        ["pending", "retry_wait", "waiting_for_machine", "waiting_for_model", "waiting_for_user"].includes(row.status));
       if (target && !current) return reply.code(404).send({error:"invocation_not_found"});
       if (current) await agentService.durableInvocations.requestCancel(access.viewer.userId, current.id);
       if (target && current?.turnId !== agentRuntime.getSnapshot(thread.threadId).turn_id) return reply.send({ok:true});

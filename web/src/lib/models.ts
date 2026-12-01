@@ -37,12 +37,10 @@ export type ModelInfo = {
   }
   request_mode?: string
   compatibility?: string[]
-  /** Unvalidated for agentic tool use (generic bud-local models). */
+  /** Unvalidated for agentic tool use (generic machine-local models). */
   experimental?: boolean
-  source?: {
-    kind: 'service_local_dev' | 'bud_local'
-    bud_id?: string
-  }
+  /** `bud_local` models are served by the named machine; their id is `machine-local:<machine_id>:<served id>`. */
+  source?: { kind: 'service_local_dev' } | { kind: 'bud_local'; machine_id: string }
 }
 
 type ModelsResponse = {

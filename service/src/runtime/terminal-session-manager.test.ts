@@ -34,7 +34,7 @@ function createSession(overrides: Partial<TerminalSession> = {}): TerminalSessio
   return {
     sessionId: "sess_test",
     threadId: "thread-1",
-    budId: "bud-1",
+    machineId: "machine-1",
     instanceId: null,
     handle: "t1",
     isDefault: true,
@@ -81,7 +81,7 @@ test("mode_changed events update the session runtime context and forward to SSE"
   const manager = createManager(events);
   stubSessionStore(manager, createSession());
 
-  await manager.handleTerminalEvent("bud-1", "sess_test", {
+  await manager.handleTerminalEvent("machine-1", "sess_test", {
     event: "mode_changed",
     data: { mode: "tui", integration: "osc133" },
     ts: 1731,
@@ -112,7 +112,7 @@ test("prompt_ready events store the latest cwd on runtime state and DB", async (
     },
   });
 
-  await manager.handleTerminalEvent("bud-1", "sess_test", {
+  await manager.handleTerminalEvent("machine-1", "sess_test", {
     event: "prompt_ready",
     data: { cwd: "/Users/adam/bud" },
     ts: 1731,
@@ -128,7 +128,7 @@ test("unknown terminal_event values are ignored for processing but still forward
   const manager = createManager(events);
   stubSessionStore(manager, createSession());
 
-  await manager.handleTerminalEvent("bud-1", "sess_test", {
+  await manager.handleTerminalEvent("machine-1", "sess_test", {
     event: "hologram_ready",
     data: { anything: true },
     ts: 1731,
@@ -156,7 +156,7 @@ test("child_exited closes the session locally and rejects pending requests", asy
     },
   });
 
-  await manager.handleTerminalEvent("bud-1", "sess_test", {
+  await manager.handleTerminalEvent("machine-1", "sess_test", {
     event: "child_exited",
     data: { exit_code: 0 },
     ts: 1731,
@@ -184,12 +184,12 @@ test("command_started and command_finished persist owner-stamped command rows", 
     },
   });
 
-  await manager.handleTerminalEvent("bud-1", "sess_test", {
+  await manager.handleTerminalEvent("machine-1", "sess_test", {
     event: "command_started",
     data: { command_id: "cmd_1", output_byte_start: 16384 },
     ts: 1_700_000_000_000,
   });
-  await manager.handleTerminalEvent("bud-1", "sess_test", {
+  await manager.handleTerminalEvent("machine-1", "sess_test", {
     event: "command_finished",
     data: {
       command_id: "cmd_1",
@@ -222,10 +222,10 @@ test("command_started and command_finished persist owner-stamped command rows", 
   ]);
 });
 
-test("terminal frames from a bud that does not own the session are dropped", async () => {
+test("terminal frames from a machine that does not own the session are dropped", async () => {
   const events: EmittedEvent[] = [];
   const manager = createManager(events);
-  stubSessionStore(manager, createSession({ budId: "bud-owner" }));
+  stubSessionStore(manager, createSession({ machineId: "machine-owner" }));
 
   let outputIngested = 0;
   Reflect.set(manager, "outputStore", {
@@ -253,29 +253,29 @@ test("terminal frames from a bud that does not own the session are dropped", asy
     },
   });
 
-  await manager.handleTerminalOutput("bud-intruder", "sess_test", {
+  await manager.handleTerminalOutput("machine-intruder", "sess_test", {
     data: Buffer.from("stolen").toString("base64"),
     byte_offset: 0,
   });
-  await manager.handleTerminalEvent("bud-intruder", "sess_test", {
+  await manager.handleTerminalEvent("machine-intruder", "sess_test", {
     event: "prompt_ready",
     data: { cwd: "/tmp" },
     ts: 1731,
   });
-  await manager.handleSendResult("bud-intruder", "sess_test", {
+  await manager.handleSendResult("machine-intruder", "sess_test", {
     requestId: "send_1",
     dispatched: true,
     outcome: null,
     error: null,
   });
-  await manager.handleObserveResult("bud-intruder", "sess_test", {
+  await manager.handleObserveResult("machine-intruder", "sess_test", {
     requestId: "obs_1",
     view: "screen",
     output: "",
     linesCaptured: 0,
     error: null,
   });
-  await manager.handleTerminalStatus("bud-intruder", "sess_test", { state: "ready" });
+  await manager.handleTerminalStatus("machine-intruder", "sess_test", { state: "ready" });
 
   assert.equal(outputIngested, 0);
   assert.equal(sendResults, 0);
@@ -283,8 +283,8 @@ test("terminal frames from a bud that does not own the session are dropped", asy
   assert.equal(events.length, 0);
   assert.equal(manager.getSessionContext("sess_test").cwd, null);
 
-  // The owning bud's frames still flow.
-  await manager.handleTerminalOutput("bud-owner", "sess_test", {
+  // The owning machine's frames still flow.
+  await manager.handleTerminalOutput("machine-owner", "sess_test", {
     data: Buffer.from("ok").toString("base64"),
     byte_offset: 0,
   });
@@ -303,7 +303,7 @@ test("terminal frames for unknown sessions are dropped", async () => {
     },
   });
 
-  await manager.handleTerminalOutput("bud-1", "sess_missing", {
+  await manager.handleTerminalOutput("machine-1", "sess_missing", {
     data: Buffer.from("x").toString("base64"),
     byte_offset: 0,
   });
@@ -325,7 +325,7 @@ test("getPathContextForSession returns cached cwd metadata without daemon access
     reported_by: "prompt_ready_osc7",
     terminal_session_id: "sess_test",
     terminal: "t1",
-    bud_id: "bud-1",
+    machine_id: "machine-1",
     host_cwd: "/Users/adam/bud/service",
     captured_at: "2026-05-01T20:00:00.000Z",
   });
@@ -365,11 +365,11 @@ function createGridHarness(session: TerminalSession | null = createSession()) {
       },
     } as never,
     {
-      sendFrameToBud(_budId: string, payload: Record<string, unknown>) {
+      sendFrameToMachine(_machineId: string, payload: Record<string, unknown>) {
         sentFrames.push(payload);
         return true;
       },
-      isBudOnline() {
+      isMachineOnline() {
         return true;
       },
       getTransportStatus() {
@@ -384,7 +384,7 @@ function createGridHarness(session: TerminalSession | null = createSession()) {
 test("terminal_grid frames forward to SSE unbuffered with ownership enforced", async () => {
   const { manager, emitted } = createGridHarness();
 
-  await manager.handleTerminalGrid("bud-1", "sess_test", {
+  await manager.handleTerminalGrid("machine-1", "sess_test", {
     generation: 3,
     full: false,
     cols: 120,
@@ -402,8 +402,8 @@ test("terminal_grid frames forward to SSE unbuffered with ownership enforced", a
   assert.equal(emitted[0]?.event.data.session_id, "sess_test");
   assert.deepEqual(emitted[0]?.options, { buffer: false }, "grid frames must not enter the replay buffer");
 
-  // A non-owning bud's grid frames are dropped.
-  await manager.handleTerminalGrid("bud-intruder", "sess_test", { generation: 4 });
+  // A non-owning machine's grid frames are dropped.
+  await manager.handleTerminalGrid("machine-intruder", "sess_test", { generation: 4 });
   assert.equal(emitted.length, 1);
 });
 
@@ -437,7 +437,7 @@ test("grid viewer refcount sends watch enable on first viewer and disable on las
 test("ready status re-arms the grid watch while viewers exist", async () => {
   const { manager, sentFrames } = createGridHarness();
 
-  await manager.handleTerminalStatus("bud-1", "sess_test", { state: "ready" });
+  await manager.handleTerminalStatus("machine-1", "sess_test", { state: "ready" });
   assert.equal(sentFrames.length, 0, "no viewers — no watch traffic");
 
   await manager.addGridViewer("sess_test");
@@ -445,12 +445,14 @@ test("ready status re-arms the grid watch while viewers exist", async () => {
 
   // A daemon re-ensure/reconnect reports ready again: watch state died with
   // the old attachment, so the service re-arms.
-  await manager.handleTerminalStatus("bud-1", "sess_test", { state: "ready" });
+  await manager.handleTerminalStatus("machine-1", "sess_test", { state: "ready" });
   assert.equal(sentFrames.length, 2);
   assert.equal(sentFrames[1]?.enabled, true);
 
-  await manager.handleTerminalStatus("bud-1", "sess_test", { state: "closed" });
-  assert.equal(sentFrames.length, 2, "non-ready statuses do not re-arm");
+  await manager.handleTerminalStatus("machine-1", "sess_test", { state: "closed" });
+  assert.equal(sentFrames.filter((frame) => frame.type === "terminal_grid_watch").length, 2, "non-ready statuses do not re-arm");
+  // A close the daemon announced without proof is answered with a request for a confirmed one.
+  assert.deepEqual(sentFrames.filter((frame) => frame.type === "terminal_close").map((frame) => frame.session_id), ["sess_test"]);
 });
 
 test("terminal_output SSE emission stays in byte order when an earlier frame's async work finishes later", async () => {
@@ -471,11 +473,11 @@ test("terminal_output SSE emission stays in byte order when an earlier frame's a
 
   // Gateways dispatch frames concurrently (`void handleIncoming`) — model that
   // by NOT awaiting the first call before issuing the second.
-  const first = manager.handleTerminalOutput("bud-1", "sess_test", {
+  const first = manager.handleTerminalOutput("machine-1", "sess_test", {
     byte_offset: 0,
     data: "QUFB",
   } as never);
-  const second = manager.handleTerminalOutput("bud-1", "sess_test", {
+  const second = manager.handleTerminalOutput("machine-1", "sess_test", {
     byte_offset: 3,
     data: "QkJC",
   } as never);

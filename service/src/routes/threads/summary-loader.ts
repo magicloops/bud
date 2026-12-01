@@ -4,6 +4,7 @@ import { budTable, terminalSessionTable, threadReadStateTable, threadTable } fro
 import { hasUnseenAttention } from "../../notifications/index.js";
 import { serializeThreadModelSelection } from "./shared.js";
 import type { ThreadListCursor } from "./list-cursor.js";
+import type { BudId } from "../../db/schema.js";
 
 export type ThreadTerminalSummary = {
   session_id: string;
@@ -11,10 +12,12 @@ export type ThreadTerminalSummary = {
   label: string | null;
   state: string;
   is_default: boolean;
+  /** The machine the terminal runs on. */
+  machine_id: string;
 };
 
 /** Caller resolves the viewer; every projection repeats owner scope in SQL. */
-export async function loadThreadSummaries(owner: string, options: { budId?: string; threadId?: string; limit?: number; cursor?: ThreadListCursor | null } = {}) {
+export async function loadThreadSummaries(owner: string, options: { budId?: BudId; threadId?: string; limit?: number; cursor?: ThreadListCursor | null } = {}) {
     const threads = await db
       .select({
         threadId: threadTable.threadId,
@@ -40,7 +43,7 @@ export async function loadThreadSummaries(owner: string, options: { budId?: stri
           select json_agg(json_build_object(
             'session_id', ${terminalSessionTable.sessionId}, 'handle', ${terminalSessionTable.handle},
             'label', ${terminalSessionTable.label}, 'state', ${terminalSessionTable.state},
-            'is_default', ${terminalSessionTable.isDefault})
+            'is_default', ${terminalSessionTable.isDefault}, 'machine_id', ${terminalSessionTable.machineId})
             order by ${terminalSessionTable.createdAt}, ${terminalSessionTable.sessionId})
           from ${terminalSessionTable}
           where ${terminalSessionTable.threadId} = ${threadTable.threadId}

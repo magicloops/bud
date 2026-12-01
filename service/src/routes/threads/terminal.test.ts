@@ -185,7 +185,7 @@ function createSnapshotManager(overrides: Record<string, unknown> = {}) {
       return {
         sessionId: "sess-1",
         threadId: THREAD_ID,
-        budId: "bud-1",
+        machineId: "machine-1",
         state: "active",
         cols: 120,
         rows: 40,
@@ -194,7 +194,7 @@ function createSnapshotManager(overrides: Record<string, unknown> = {}) {
         lastActivityAt: null,
       };
     },
-    isBudOnline() {
+    isMachineOnline() {
       return true;
     },
     async observeTerminal(sessionId: string, options: { view?: string; lines?: number }) {
@@ -339,7 +339,7 @@ test("GET /terminal/snapshot returns 404 without an open terminal session", asyn
   assert.deepEqual(response.payload, { error: "no_terminal_session" });
 });
 
-test("GET /terminal/snapshot returns 503 when the bud is offline", async (t) => {
+test("GET /terminal/snapshot returns 503 when the machine is offline", async (t) => {
   t.after(() => {
     mock.restoreAll();
   });
@@ -348,23 +348,23 @@ test("GET /terminal/snapshot returns 503 when the bud is offline", async (t) => 
   mock.method(db.query.threadTable, "findFirst", async () => THREAD as never);
 
   const offline = createSnapshotManager({
-    isBudOnline() {
+    isMachineOnline() {
       return false;
     },
   });
   const offlineResponse = await invokeSnapshot(offline.manager, { query: {} });
   assert.equal(offlineResponse.statusCode, 503);
-  assert.deepEqual(offlineResponse.payload, { error: "bud_offline" });
+  assert.deepEqual(offlineResponse.payload, { error: "machine_offline" });
 
-  // Race: the bud drops between the online check and the observe dispatch.
+  // Race: the machine drops between the online check and the observe dispatch.
   const raced = createSnapshotManager({
     async observeTerminal() {
-      throw new Error("bud_offline");
+      throw new Error("machine_offline");
     },
   });
   const racedResponse = await invokeSnapshot(raced.manager, { query: {} });
   assert.equal(racedResponse.statusCode, 503);
-  assert.deepEqual(racedResponse.payload, { error: "bud_offline" });
+  assert.deepEqual(racedResponse.payload, { error: "machine_offline" });
 });
 
 test("GET /terminal/snapshot returns 502 when a daemon observe fails or times out", async (t) => {
@@ -406,7 +406,7 @@ test("GET /terminal/stream resumes from a byte-offset Last-Event-ID via durable 
         return {
           sessionId: "sess-1",
           threadId: THREAD_ID,
-          budId: "bud-1",
+          machineId: "machine-1",
           state: "active",
           cols: 200,
           rows: 50,
@@ -530,7 +530,7 @@ async function runStreamResume(request: {
         return {
           sessionId: "sess-1",
           threadId: THREAD_ID,
-          budId: "bud-1",
+          machineId: "machine-1",
           state: "active",
           cols: 200,
           rows: 50,
@@ -691,7 +691,7 @@ function terminalFixture(handle: string, overrides: Record<string, unknown> = {}
   return {
     sessionId: `sess-${handle}`,
     threadId: THREAD_ID,
-    budId: "bud-1",
+    machineId: "machine-1",
     handle,
     label: null,
     isDefault: handle === "t1",
@@ -717,6 +717,7 @@ test("terminal collection routes list, open and close a thread's terminals", asy
   const opens: Array<Record<string, unknown>> = [];
   const closed: string[] = [];
   let atLimit = false;
+  let machineRefusal: "no_machine" | "machine_not_granted" | null = null;
   await registerThreadTerminalRoutes(
     server,
     {
@@ -725,6 +726,7 @@ test("terminal collection routes list, open and close a thread's terminals", asy
       },
       async openTerminal(input: Record<string, unknown>) {
         opens.push(input);
+        if (machineRefusal) throw new TerminalOpenError(machineRefusal);
         if (atLimit) throw new TerminalOpenError("terminal_limit_reached", ["t1", "t2"]);
         return input.mode === "default"
           ? { session: terminalFixture("t1"), created: false }
@@ -748,21 +750,39 @@ test("terminal collection routes list, open and close a thread's terminals", asy
   const listed = await call("GET /api/threads/:threadId/terminals");
   assert.deepEqual((listed.payload as { terminals: Array<Record<string, unknown>> }).terminals.map((row) => [row.session_id, row.handle, row.label, row.is_default]),
     [["sess-t1", "t1", null, true], ["sess-t2", "t2", "dev server", false]]);
+  // A terminal names the machine it runs on; the thread's Bud is not repeated on it.
+  for (const row of (listed.payload as { terminals: Array<Record<string, unknown>> }).terminals) {
+    assert.equal(row.machine_id, "machine-1");
+    assert.ok(!("bud_id" in row));
+  }
 
   // First view: the default terminal, created only if the thread has none.
   const ensured = await call("POST /api/threads/:threadId/terminals", { body: { ensure_default: true } });
   assert.deepEqual([ensured.statusCode, (ensured.payload as Record<string, unknown>).created], [200, false]);
-  assert.deepEqual(opens[0], { threadId: THREAD_ID, budId: "bud-1", createdByUserId: "user-1", mode: "default" });
+  assert.deepEqual(opens[0], { threadId: THREAD_ID, createdByUserId: "user-1", mode: "default" });
 
   // An explicit open carries its request key through to the one open operation.
   const opened = await call("POST /api/threads/:threadId/terminals", { body: { cwd: "/srv/app", label: "dev server", request_key: "k1" } });
   assert.equal(opened.statusCode, 201);
-  assert.deepEqual(opens[1], { threadId: THREAD_ID, budId: "bud-1", createdByUserId: "user-1", mode: "explicit",
+  assert.deepEqual(opens[1], { threadId: THREAD_ID, createdByUserId: "user-1", mode: "explicit",
     cwd: "/srv/app", label: "dev server", requestKey: "k1" });
   assert.deepEqual([(opened.payload as Record<string, unknown>).handle, (opened.payload as Record<string, unknown>).created], ["t3", true]);
+  assert.equal((opened.payload as Record<string, unknown>).machine_id, "machine-1");
+  // The route never names a machine: the store resolves the default machine of the thread's Bud.
+  assert.ok(opens.every((input) => !("machineId" in input) && !("budId" in input)));
 
   const unknownField = await call("POST /api/threads/:threadId/terminals", { body: { machine: "m1" } });
   assert.equal(unknownField.statusCode, 400);
+
+  // The thread's Bud has no machine to open a terminal on (or not the one asked for).
+  for (const code of ["no_machine", "machine_not_granted"] as const) {
+    machineRefusal = code;
+    for (const body of [{ ensure_default: true }, {}]) {
+      const noMachine = await call("POST /api/threads/:threadId/terminals", { body });
+      assert.deepEqual([noMachine.statusCode, noMachine.payload], [409, { error: code }]);
+    }
+  }
+  machineRefusal = null;
 
   atLimit = true;
   const refused = await call("POST /api/threads/:threadId/terminals", { body: {} });
@@ -798,7 +818,7 @@ test("per-terminal routes return 404 for a terminal the thread does not own, bef
       tailOutput: refuse("tailOutput"),
       readOutputRange: refuse("readOutputRange"),
       addGridViewer: refuse("addGridViewer"),
-      isBudOnline: () => true,
+      isMachineOnline: () => true,
     } as never,
     { attach: refuse("attach"), attachCallback: refuse("attachCallback") } as never,
   );

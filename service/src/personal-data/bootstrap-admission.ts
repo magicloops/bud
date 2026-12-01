@@ -54,7 +54,7 @@ export class BootstrapAdmission {
       const [grant] = await tx.select().from(grants).where(eq(grants.createdByUserId, owner));
       if (!grant || grant.version !== policy.revision.grantVersion || definition.data_access.history_days > grant.historyDays ||
         !definition.data_access.scopes.every(scope => grant.scopes.includes(scope))) return finish("failed", "data_permission_changed");
-      const [bud] = await tx.select({ id: buds.budId }).from(buds).where(and(eq(buds.budId, definition.bud_id), eq(buds.createdByUserId, owner))).limit(1);
+      const [bud] = await tx.select({ id: buds.budId }).from(buds).where(and(eq(buds.budId, definition.bud_id), eq(buds.createdByUserId, owner), isNull(buds.deletedAt))).limit(1);
       if (!bud) return finish("failed", "automation_target_unavailable");
       if (definition.target.mode === "existing_thread") {
         const [thread] = await tx.select({ id: threads.threadId }).from(threads).where(and(eq(threads.threadId, definition.target.thread_id),

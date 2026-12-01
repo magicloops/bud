@@ -20,7 +20,7 @@ test('images survive store recreation, preserve pairing and enforce owner/thread
   assert.equal(await restarted.get(artifact.id,'alice','thread','other'),null);
   assert.equal(await restarted.get('../anything','alice','thread'),null);
   const messages:CanonicalMessage[] = [{role:'user',content:[{type:'tool_result',tool_use_id:'call',content:JSON.stringify({tool:'browser_exec',ok:true,data:{images:[artifact]}})}]}];
-  const context = { ownerUserId:'alice',threadId:'thread',budId:'bud' };
+  const context = { ownerUserId:'alice',threadId:'thread',machineId:'machine' };
   const hydrated = await hydrateBrowserImages(messages,context,true,restarted,async()=>true);
   assert.match(JSON.stringify(hydrated),/aW1hZ2U=/);
   assert.doesNotMatch(JSON.stringify(messages),/aW1hZ2U=/);
@@ -52,7 +52,7 @@ test('REPL image emissions hydrate separately with vision and call authorization
   const store = new ImageArtifacts(path);
   const images = await Promise.all(['first','second'].map(image => store.put({owner:'alice',thread:'thread',bud:'bud',call:'cell',session:'session',generation:'generation',epoch:1,target:'target',document:'document',image:Buffer.from(image).toString('base64'),mime_type:'image/png'})));
   const messages:CanonicalMessage[] = [{role:'user',content:[{type:'tool_result',tool_use_id:'cell',content:JSON.stringify({tool:'browser_exec',ok:true,data:{text:'Two views',images}})}]}];
-  const context = {ownerUserId:'alice',threadId:'thread',budId:'bud'};
+  const context = {ownerUserId:'alice',threadId:'thread',machineId:'machine'};
   const count = (items:CanonicalMessage[]) => items.flatMap(m=>Array.isArray(m.content)?m.content:[]).filter(b=>b.type==='image').length;
   assert.equal(count(await hydrateBrowserImages(messages,context,true,store,async()=>true)),2);
   assert.equal(count(await hydrateBrowserImages(messages,context,false,store,async()=>true)),0);

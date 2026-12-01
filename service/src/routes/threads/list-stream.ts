@@ -1,5 +1,7 @@
 import type { FastifyInstance } from "fastify";
-import { getAuthorizedBud, getAuthorizedThread, getOptionalViewer } from "../../auth/session.js";
+import { getAuthorizedBud, getAuthorizedMachine, getAuthorizedThread, getOptionalViewer } from "../../auth/session.js";
+import { subscribePresence } from "../../transport/presence-events.js";
+import { daemonTransportRouter } from "../../transport/composite-daemon-router.js";
 import type { ThreadChangeListener } from "./change-listener.js";
 import { ThreadListFeed, type ListEvent } from "./list-feed.js";
 
@@ -16,10 +18,13 @@ export async function registerThreadListStream(server: FastifyInstance,
     if (reply.raw.destroyed) return;
     let closed = false, checking = false;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
-    const queue: ListEvent[] = [];
+    // Machine presence rides on this owner-scoped stream, so a client learns a
+    // machine went offline or came back without holding a terminal open on it.
+    type PresenceEvent = { event: "machine_presence"; data: { machine_id: string; status: "online" | "offline" } };
+    const queue: Array<ListEvent | PresenceEvent> = [];
     const stop = () => {
       if (closed) return;
-      closed = true; clearInterval(heartbeat); unsubscribe(); queue.length = 0; reply.raw.end();
+      closed = true; clearInterval(heartbeat); unsubscribe(); unsubscribePresence(); queue.length = 0; reply.raw.end();
     };
     const drain = async () => {
       if (closed || checking) return;
@@ -48,6 +53,17 @@ export async function registerThreadListStream(server: FastifyInstance,
       if (closed) return;
       if (queue.length >= 128) { stop(); return; }
       queue.push(event); void drain();
+    });
+    const unsubscribePresence = subscribePresence(machineId => {
+      if (closed) return;
+      // Only the machine's owner hears about it; the lookup is owner-filtered in SQL.
+      void getAuthorizedMachine(viewer, machineId).then(machine => {
+        if (!machine || closed) return;
+        if (queue.length >= 128) { stop(); return; }
+        queue.push({ event: "machine_presence", data: { machine_id: machineId,
+          status: daemonTransportRouter.isMachineOnline(machineId) ? "online" : "offline" } });
+        void drain();
+      }).catch(() => {});
     });
     reply.raw.on("close", stop);
     reply.sse({ event: "ready", data: JSON.stringify(feed.checkpoint(viewer.userId)) });

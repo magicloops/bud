@@ -1,7 +1,7 @@
 # Phase 2: Machine and Bud split
 
 **Parent plan**: [implementation-spec.md](./implementation-spec.md)
-**Status**: Planned
+**Status**: Built, not committed or deployed (2026-12-01). Slices 2a, 2b and 2c are implemented except the file viewer widening (see "Open items"). The daemon changes are not released.
 
 ## Objective
 
@@ -251,6 +251,254 @@ After this slice every Bud has exactly one machine, as today.
 3. Browser module: `thread_id` and `owner_user_id` semantics are unchanged;
    confirm the one-workspace-per-thread rule holds when several Buds share a
    machine.
+
+## Implementation notes (slice 2a)
+
+Written while building, so a later reader does not have to rediscover them.
+
+**Schema** (`service/src/db/schema.ts`, migration `0072_fancy_hardball.sql`)
+
+- `machine` is the old `bud` table renamed, with `bud_id` renamed to
+  `machine_id`. Foreign keys that pointed at it followed the rename, which is
+  right for every machine-meaning column. Existing machine ids keep their
+  `b_<ULID>` values; new ones are `m_<ULID>`.
+- `bud` is a new table: `bud_id` (`bud_<ULID>`), `name`, `accent_color`,
+  `origin_machine_id`, `tenant_id`, `created_by_user_id NOT NULL`,
+  `created_at`. `machine.display_name` and `machine.accent_color` are gone:
+  a Bud's name is the old `coalesce(display_name, name)`.
+- `bud_machine (bud_id, machine_id, is_default, created_by_user_id, …)` with
+  composite foreign keys to `bud` and `machine` on the owner, and a partial
+  unique index for one default per Bud.
+- Renamed to `machine_id`: `device_auth_flow`, `device_install_claim`
+  (`redeemed_machine_id`), `terminal_session`, `terminal_command`,
+  `device_session`, `transport_session`, `bud_operation`, `bud_stream`,
+  `proxy_session`, `proxied_site`, `proxied_site_viewer_grant`,
+  `proxied_site_viewer_session`, `thread_web_view`, `file_session`,
+  `audit_event`, `browser_resource`. Their `…_bud_…` index names became
+  `…_machine_…`. The tables `bud_operation` and `bud_stream` keep their names.
+- Keep `bud_id` (now the agent, rewritten to the new ids): `thread`,
+  `agent_invocation`, `data_source_request`, `automation_proposal`,
+  `automation_bootstrap_proposal`, `web_retrieval_request`,
+  `web_retrieval_artifact`, `browser_handoff`, `browser_viewer_visit`.
+- Carry both: `data_access_request` and `browser_session` keep `bud_id` (the
+  thread's Bud) and gain `machine_id`. `browser_handoff` and
+  `browser_viewer_visit` reach their machine through their session, so they
+  did not need a column.
+- One Bud per `(machine, owner)`: a machine yields a Bud for its owner with a
+  default grant. A user who still has threads on a machine that another user
+  owns gets a Bud of their own with no grant, so "thread owner = Bud owner"
+  holds for every row.
+- Also in the migration: unowned machines (dev enrollments) are deleted;
+  `agent_invocation.status` `waiting_for_bud` becomes `waiting_for_machine`;
+  message `path_context.bud_id` becomes `path_context.machine_id`; the model id
+  prefix `bud-local:` becomes `machine-local:` in `thread.model_id`,
+  `agent_invocation.model`, `llm_call.model`,
+  `agent_context_checkpoint.source_model` and the automation JSON.
+  Not rewritten: model ids inside `message.metadata` (display history only).
+- Triggers: `retire_bud_browser_claim` is replaced by
+  `retire_machine_browser_claim`; `browser_state_changed` now notifies with
+  `machine_id` (a hand-off resolves it through its session, a thread through
+  its Bud's grants); `browser_state_bud` is `browser_state_machine`;
+  `bud_thread_owner_changed` fires on both `bud` and `machine`.
+
+**Code**
+
+- `MachineId` and `BudId` are named types in `schema.ts`. While refactoring
+  they were branded so the compiler rejected one passed as the other; that is
+  how every "reach a machine through a thread's Bud" site was found.
+- `service/src/machines/grants.ts` is the one place that answers "may this
+  thread use this machine": `getThreadMachine`, `threadMayUseMachine`,
+  `listGrantedMachines`, `getDefaultMachine`, `getDefaultMachineForThread`.
+- `TerminalSessionStore.openTerminal` takes an optional `machineId`. Omitted,
+  it uses the default machine of the thread's Bud; named, the Bud must hold a
+  grant. New errors: `no_machine`, `machine_not_granted`.
+- The agent environment is built from the Bud's granted machines:
+  `{ mode: normal | machine_offline | no_machine, bud_id, machine_id,
+  machine_status, reason, machines[], tools }`. `mode` follows the default
+  machine. `bud_offline`, `bud_disconnected`, `bud_status` and
+  `BUD_DISCONNECTED` are renamed to their `machine` forms.
+- `ProviderInvocationContext` carries `machineId` (the default machine, or
+  null). A machine-local model is routed to the machine named in its id after
+  a grant check, not to the thread's default machine.
+- Browser: the agent context carries `budId` and `machineId`. Dispatch,
+  viewer inventory, evidence and mobile visits each recheck the grant in SQL;
+  the cleanup sweep closes a workspace whose grant is gone. The browser accent
+  colour is the Bud's.
+- File open resolves its machine from where the message was produced
+  (recorded `machine_id`, else `bud.origin_machine_id` for a stamp with a cwd
+  and no machine, else the default machine) and returns
+  `FILE_MACHINE_UNAVAILABLE` instead of falling back. This is 2b task 13,
+  done here because the 2a helper made it the natural shape.
+- A newly claimed machine with no grant gets a Bud of its own, so 2a behaves
+  as before. Slice 2b removes that.
+- The dev enrollment bypass needs `DEV_BUD_TOKEN_BYPASS_OWNER`, because a
+  machine must have an owner.
+
+**REST**
+
+- `GET /api/buds` returns agent Buds: `{ bud_id, name, accent_color,
+  created_at, default_machine_id, machines: [machine + is_default] }`.
+  `PATCH /api/buds/:budId` takes `{ name?, accent_color? }`.
+- `GET /api/machines` returns the inventory with `bud_ids`.
+- Moved from `/api/buds/:budId/…` to `/api/machines/:machineId/…`: `sessions`,
+  `proxy-sessions`, `proxied-sites`, `file-sessions`, `browser`,
+  `browser/lifecycle`, `browser/state`. Errors use `machine_not_found`.
+- Machine resources serialize `machine_id` where they said `bud_id`.
+  Terminal presence events are `terminal.machine_offline` /
+  `terminal.machine_online` with `machine_id`.
+- Device claim: the public flow has `approved_machine_id`; approval returns
+  `{ machine_id, bud_id }`. The daemon-facing poll still returns `bud_id`
+  until slice 2c.
+
+**Still `bud_id` on the wire** (slice 2c): `hello`, `hello_ack`,
+`reconnect_report`, `data_attach`, the device-auth poll response, and the
+proto schema. `BUD_BUSY` is produced by the daemon and is renamed with it.
+
+## Implementation notes (slices 2b and 2c, in progress)
+
+**Daemon (done, not released)**
+
+- Confirmed close (2b task 15). `stem::registry::Registry::terminate` finds a
+  holder on disk, asks it to exit, escalates to SIGKILL, and returns only once
+  it is seen gone (`Killed`) or was never running (`NoHolder`). It signals a
+  pid only when that pid is known to be the session's holder: its socket just
+  answered, or its command line names the session directory. `handle_close`
+  uses it and replies `terminal_status` `closed` with
+  `info: { close_confirmed: true, holder }`, or `close_failed` with
+  `info.error`. `hello` advertises `terminal_close_confirmed`.
+- Wire rename (2c task 1). The daemon sends and reads `machine_id` in
+  `hello`, `hello_proof`, `hello_ack`, `data_attach`, `reconnect_report` and
+  the device-auth poll response. The proto schema fields are renamed (field
+  numbers unchanged, so the binary form is identical). An identity file that
+  says `bud_id` is read and rewritten with `machine_id` on first load.
+  `BUD_BUSY` is now `MACHINE_BUSY`; the service accepts both.
+- The daemon does not accept both names in one frame: the transitional service
+  sends `machine_id` and `bud_id` together, the upgraded daemon reads the
+  first and the previous daemon the second.
+
+**Service (slice 2b)**
+
+Schema (migrations `0073_illegal_silverclaw.sql`, `0074_*.sql`):
+`terminal_pending_close (machine_id, session_id, reason, attempts,
+last_sent_at, last_error)`; `bud.default_model_id`,
+`bud.default_reasoning_effort`, `bud.deleted_at`; `thread_web_view` keyed by
+`(thread_id, proxied_site_id)`; `device_install_claim.grant_bud_id`.
+
+- **Durable terminal close.** Every close path goes through
+  `closeTerminalRow`, which marks the row closed and records a pending close
+  in the same transaction. `terminal_close` is sent when the machine is
+  connected and resent on each reconnect (`resendPendingCloses`). Only
+  `terminal_status` `closed` with `info.close_confirmed` from the machine
+  itself removes the row; `close_failed` records the error and keeps it. A
+  close the daemon announces without proof is answered with a `terminal_close`.
+  A thread can now be deleted while its machine is offline.
+- **Revocation** (`service/src/machines/revocation.ts`). `removeGrant`,
+  `deleteBud` and `deleteMachine` run in one transaction each: terminals of the
+  Bud's threads on the machine are closed (with pending closes), their file and
+  proxy sessions revoked with the reason, their web views detached, their
+  browser workspaces marked to close and viewer visits deleted. After commit
+  the caller resets attached streams and finishes the terminals. Nothing is
+  revived by adding the grant back. What the owner opened on the machine with
+  no thread, and other Buds' resources, are untouched.
+- **Per-request recheck.** File and proxy session lookups, the thread web view,
+  browser dispatch, viewer inventory, evidence and mobile visits each require
+  the grant on every use, so a session a sweep missed still fails.
+- **Buds are soft-deleted** (`deleted_at`), like threads: invocations, browser
+  workspaces and review records reference threads without cascading, so a hard
+  delete would fail on history. Deleting a Bud soft-deletes its threads and
+  removes its grants.
+- **Deleting a machine** removes its grants with the same effects and deletes
+  the row. Its pending closes go with it: a deleted machine cannot
+  authenticate, so nothing could deliver them.
+- **Re-claim by another user** is not reachable: claiming an installation that
+  another user owns is refused (`installation_claim_conflict`), and the grant
+  foreign key refuses a change of machine owner while grants exist.
+- **Claiming a machine creates no Bud.** `approve` takes an optional `bud_id`
+  and an install claim an optional `bud_id` (`grant_bud_id`): the machine is
+  granted to that Bud, as its default if it has none. The dev enrollment
+  bypass still makes a Bud, for the smoke scripts.
+- **First Bud.** Creating a user profile creates one Bud named "Bud" with no
+  machine.
+- **Default model.** A thread created with no model copies its Bud's
+  `default_model_id` and effort at creation.
+- **Environment.** `mode` still follows the default machine. Terminal tools are
+  offered while any granted machine is online; web view and browser tools
+  follow the default machine. With more than one machine, or a default that
+  is offline while another is online, the runtime instruction names the
+  machines. A single online machine adds nothing, so those prompts are
+  unchanged.
+- **`terminal_open { machine? }`** takes a machine name. `terminal_list` adds
+  `machines` and each terminal's `machine`; send/observe/wait results add
+  `machine`. All three only when the Bud has more than one machine.
+- **Automations.** Preflight: a machine-local model is checked first against
+  its own machine; a Bud with no machine runs; a Bud with machines waits only
+  while none is online.
+- **Presence.** The owner feed (`/api/me/thread-list/stream`) sends
+  `machine_presence { machine_id, status }` to the machine's owner.
+
+REST added in 2b:
+
+- `POST /api/buds` `{ name?, accent_color?, machine_id?, default_model?,
+  default_reasoning_effort? }` → 201 Bud. `DELETE /api/buds/:bud_id` →
+  `{ ok, bud_id, threads_deleted }`.
+- `PATCH /api/buds/:bud_id` also takes `default_model` (null clears) and
+  `default_reasoning_effort`. Buds serialize `default_model` and
+  `default_reasoning_effort`.
+- `PUT /api/buds/:bud_id/machines/:machine_id` `{ is_default? }` grants a
+  machine or moves the default; `DELETE` on the same path removes the grant
+  (`404 grant_not_found`). Both return the Bud.
+- `DELETE /api/machines/:machine_id` → `{ ok, machine_id }`.
+- `POST /api/device-auth/flows/:flow_id/approve` `{ bud_id? }`;
+  `POST /api/device-install-claims` `{ bud_id? }`, serialized as
+  `grant_bud_id`.
+
+Deviations from the task list:
+
+- **Presence stays on the terminal stream as well** (task 12 said to remove
+  it). The terminal pane uses `terminal.machine_offline` /
+  `terminal.machine_online` to re-ensure its own terminal when that machine
+  returns, and the events now name their machine. The owner feed is what
+  drives Bud and machine status elsewhere.
+- **Runtime context placement** (task 8). The append-only prompt design is
+  still a proposal: runtime instructions are inserted after the system prompt
+  today. The machines note uses that same slot and is omitted for a Bud with
+  one online machine. Open terminals are not listed in it; `terminal_list`
+  and the compaction block already carry them.
+- **File viewer widening (2c task 2) is not done.** See "Open items" below.
+
+Verified with the real daemon (`service/src/scripts/smoke-*.ts`, which now
+take `SMOKE_BUD_BINARY` to run another daemon build):
+
+- Terminal smoke on WebSocket and on gRPC, with the upgraded daemon and with
+  the released v0.1.29 daemon: all four pass against the transitional service.
+- `pnpm smoke:ws-terminal:offline-close`: a terminal is closed while the
+  daemon is down; a fresh daemon process with no memory of it reconnects,
+  kills the holder (checked by pid on the machine), the session directory is
+  gone, the pending close clears, and a second terminal on the same machine
+  keeps working with contiguous output offsets.
+
+
+## Open items
+
+- **File viewer widening (2c task 2, design decision D14) is not built.** The
+  change removes the daemon's check that a file is under its single workspace
+  root, so the viewer can open any file its owner could (a second `fs` root,
+  with the daemon's own state directory, which holds the device secret, kept
+  out). The edit was stopped by the session's safety check on loosening an
+  access restriction, and was not retried another way. It needs Adam's
+  explicit go-ahead. Nothing else depends on it: file history routing shipped
+  in 2a and works with the workspace root.
+- **Machine re-claim by another user (2b task 4)** needed no code: the claim
+  flow refuses an installation another user owns, and the grant foreign key
+  refuses an owner change while grants exist.
+- **Daemon release.** The upgraded daemon (confirmed close, `machine_id`,
+  `MACHINE_BUSY`) is built and tested here but not released. Order: deploy
+  the service first (it accepts both wire names), then release the daemon,
+  then remove the `bud_id` acceptance and the dual-name sends.
+- **Still to check by hand:** the web UI in a browser against a live service;
+  a scheduled automation created before the migration firing after it; a
+  local-model invocation left waiting across the migration. The local data
+  has no local-model rows, so that rewrite ran over zero rows.
 
 ## Spec files to update
 

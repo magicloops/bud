@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import WebSocket from "ws";
 import { z } from "zod";
 import { config } from "../config.js";
-import { getAuthorizedBud, requireViewer } from "../auth/session.js";
+import { getAuthorizedMachine, requireViewer } from "../auth/session.js";
 import {
   resolveProxyTransportStatus,
   resolveWebSocketProxyTransportStatus,
@@ -28,7 +28,7 @@ import {
   getProxiedSiteByEndpointHost,
   getThreadWebViewForThread,
   isProxiedSiteOpenable,
-  listAuthorizedProxiedSitesForBud,
+  listAuthorizedProxiedSitesForMachine,
   proxiedSiteViewUrl,
   readCookie,
   resolveProxyGatewayHost,
@@ -38,9 +38,10 @@ import {
   disableAuthorizedProxiedSite,
 } from "../proxy/proxied-site.js";
 import { ThreadParamsSchema, requireAuthorizedThreadAccess } from "./threads/shared.js";
+import { asMachineId } from "../db/schema.js";
 
-const BudProxiedSitesParamsSchema = z.object({
-  budId: z.string().min(1),
+const MachineProxiedSitesParamsSchema = z.object({
+  machineId: z.string().min(1).transform(asMachineId),
 });
 
 const ProxiedSiteParamsSchema = z.object({
@@ -57,15 +58,15 @@ const BootstrapQuerySchema = z.object({
 });
 
 export async function registerProxiedSiteRoutes(server: FastifyInstance): Promise<void> {
-  server.post("/api/buds/:budId/proxied-sites", async (request, reply) => {
+  server.post("/api/machines/:machineId/proxied-sites", async (request, reply) => {
     const viewer = await requireViewer(request, reply);
     if (!viewer) {
       return;
     }
 
-    const params = BudProxiedSitesParamsSchema.parse(request.params);
-    if (!(await getAuthorizedBud(viewer, params.budId))) {
-      return reply.status(404).send({ error: "bud_not_found" });
+    const params = MachineProxiedSitesParamsSchema.parse(request.params);
+    if (!(await getAuthorizedMachine(viewer, params.machineId))) {
+      return reply.status(404).send({ error: "machine_not_found" });
     }
 
     const bodyResult = CreateProxiedSiteBodySchema.safeParse(request.body ?? {});
@@ -79,10 +80,10 @@ export async function registerProxiedSiteRoutes(server: FastifyInstance): Promis
     try {
       const result = await createOrReuseProxiedSite({
         viewer,
-        budId: params.budId,
+        machineId: params.machineId,
         body: bodyResult.data,
       });
-      const websocketTransportStatus = resolveWebSocketProxyTransportStatus(result.site.budId);
+      const websocketTransportStatus = resolveWebSocketProxyTransportStatus(result.site.machineId);
       return reply
         .status(result.reused ? 200 : 201)
         .send(serializeProxiedSite(result.site, result.transportStatus, websocketTransportStatus));
@@ -94,22 +95,22 @@ export async function registerProxiedSiteRoutes(server: FastifyInstance): Promis
     }
   });
 
-  server.get("/api/buds/:budId/proxied-sites", async (request, reply) => {
+  server.get("/api/machines/:machineId/proxied-sites", async (request, reply) => {
     const viewer = await requireViewer(request, reply);
     if (!viewer) {
       return;
     }
 
-    const params = BudProxiedSitesParamsSchema.parse(request.params);
-    if (!(await getAuthorizedBud(viewer, params.budId))) {
-      return reply.status(404).send({ error: "bud_not_found" });
+    const params = MachineProxiedSitesParamsSchema.parse(request.params);
+    if (!(await getAuthorizedMachine(viewer, params.machineId))) {
+      return reply.status(404).send({ error: "machine_not_found" });
     }
 
-    const transportStatus = resolveProxyTransportStatus(params.budId);
-    const websocketTransportStatus = resolveWebSocketProxyTransportStatus(params.budId);
-    const sites = await listAuthorizedProxiedSitesForBud({
+    const transportStatus = resolveProxyTransportStatus(params.machineId);
+    const websocketTransportStatus = resolveWebSocketProxyTransportStatus(params.machineId);
+    const sites = await listAuthorizedProxiedSitesForMachine({
       viewer,
-      budId: params.budId,
+      machineId: params.machineId,
     });
 
     return {
@@ -133,7 +134,7 @@ export async function registerProxiedSiteRoutes(server: FastifyInstance): Promis
       return reply.status(404).send({ error: "proxied_site_not_found" });
     }
     reply.header("Cache-Control", "no-store");
-    return serializeProxiedSite(site, resolveProxyTransportStatus(site.budId));
+    return serializeProxiedSite(site, resolveProxyTransportStatus(site.machineId));
   });
 
   server.get("/api/proxied-sites/:proxiedSiteId", async (request, reply) => {
@@ -148,8 +149,8 @@ export async function registerProxiedSiteRoutes(server: FastifyInstance): Promis
       return reply.status(404).send({ error: "proxied_site_not_found" });
     }
 
-    const transportStatus = resolveProxyTransportStatus(site.budId);
-    const websocketTransportStatus = resolveWebSocketProxyTransportStatus(site.budId);
+    const transportStatus = resolveProxyTransportStatus(site.machineId);
+    const websocketTransportStatus = resolveWebSocketProxyTransportStatus(site.machineId);
     return serializeProxiedSite(site, transportStatus, websocketTransportStatus);
   });
 
@@ -174,8 +175,8 @@ export async function registerProxiedSiteRoutes(server: FastifyInstance): Promis
       if (!site) {
         return reply.status(404).send({ error: "proxied_site_not_found" });
       }
-      const transportStatus = resolveProxyTransportStatus(site.budId);
-      const websocketTransportStatus = resolveWebSocketProxyTransportStatus(site.budId);
+      const transportStatus = resolveProxyTransportStatus(site.machineId);
+      const websocketTransportStatus = resolveWebSocketProxyTransportStatus(site.machineId);
       return serializeProxiedSite(site, transportStatus, websocketTransportStatus);
     } catch (err) {
       if (err instanceof ProxiedSiteValidationError) {
@@ -200,8 +201,8 @@ export async function registerProxiedSiteRoutes(server: FastifyInstance): Promis
       return reply.status(404).send({ error: "proxied_site_not_found" });
     }
 
-    const transportStatus = resolveProxyTransportStatus(site.budId);
-    const websocketTransportStatus = resolveWebSocketProxyTransportStatus(site.budId);
+    const transportStatus = resolveProxyTransportStatus(site.machineId);
+    const websocketTransportStatus = resolveWebSocketProxyTransportStatus(site.machineId);
     return serializeProxiedSite(site, transportStatus, websocketTransportStatus);
   });
 
@@ -229,7 +230,7 @@ export async function registerProxiedSiteRoutes(server: FastifyInstance): Promis
       }
       return {
         thread_id: attachment.threadId,
-        bud_id: attachment.budId,
+        machine_id: attachment.machineId,
         proxied_site_id: attachment.proxiedSiteId,
         selected_path: attachment.selectedPath,
         created_at: attachment.createdAt.toISOString(),
@@ -272,12 +273,12 @@ export async function registerProxiedSiteRoutes(server: FastifyInstance): Promis
       return { web_view: null };
     }
 
-    const transportStatus = resolveProxyTransportStatus(webView.site.budId);
-    const websocketTransportStatus = resolveWebSocketProxyTransportStatus(webView.site.budId);
+    const transportStatus = resolveProxyTransportStatus(webView.site.machineId);
+    const websocketTransportStatus = resolveWebSocketProxyTransportStatus(webView.site.machineId);
     return {
       web_view: {
         thread_id: webView.attachment.threadId,
-        bud_id: webView.attachment.budId,
+        machine_id: webView.attachment.machineId,
         proxied_site_id: webView.attachment.proxiedSiteId,
         selected_path: webView.attachment.selectedPath,
         created_at: webView.attachment.createdAt.toISOString(),
@@ -409,7 +410,7 @@ async function handleProxiedSiteGatewayRequest(args: {
     args.reply.header("Set-Cookie", buildViewerCookie(viewerSession.sessionToken));
   }
 
-  const transportStatus = resolveProxyTransportStatus(site.budId);
+  const transportStatus = resolveProxyTransportStatus(site.machineId);
   if (!transportStatus.available) {
     return args.reply.status(424).send({
       error: transportStatus.code ?? "PROXY_TRANSPORT_UNAVAILABLE",
@@ -464,7 +465,7 @@ async function handleProxiedSiteGatewayWebSocketRequest(args: {
     return;
   }
 
-  const transportStatus = resolveWebSocketProxyTransportStatus(site.budId);
+  const transportStatus = resolveWebSocketProxyTransportStatus(site.machineId);
   if (!transportStatus.available) {
     closeSocket(args.socket, 1013, transportStatus.code ?? "proxy WebSocket unavailable");
     return;

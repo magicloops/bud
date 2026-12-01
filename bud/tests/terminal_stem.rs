@@ -449,6 +449,74 @@ async fn close_kills_holder_and_reports_closed() {
     }
 }
 
+/// A restarted daemon has an empty session map while the detached holder is
+/// still running. It must find the holder on disk, kill it, and only then
+/// report the close as confirmed.
+#[tokio::test]
+async fn close_after_restart_kills_a_holder_the_daemon_never_attached_to() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (first, mut first_rx) = manager_with_sender(&tmp).await;
+    first
+        .handle_ensure(ensure_frame("sess-orphan", None))
+        .await
+        .unwrap();
+    wait_frame(
+        &mut first_rx,
+        Duration::from_secs(15),
+        "ready status",
+        |frame| is_status(frame, "ready"),
+    )
+    .await;
+    let registry = stem::registry::Registry::new(tmp.path().join("term")).unwrap();
+    assert!(registry.session_alive("sess-orphan").await);
+
+    // A second manager over the same directory: no `terminal_ensure`, so it
+    // has never heard of the session.
+    let (restarted, mut rx) = manager_with_sender(&tmp).await;
+    restarted
+        .handle_close(TerminalCloseFrame {
+            envelope: envelope("terminal_close"),
+            session_id: "sess-orphan".into(),
+            reason: Some("grant_removed".into()),
+        })
+        .await
+        .unwrap();
+    let status = wait_frame(&mut rx, Duration::from_secs(10), "closed status", |frame| {
+        is_status(frame, "closed")
+    })
+    .await;
+    let info = status.get("info").expect("closed status carries info");
+    assert_eq!(
+        info.get("close_confirmed").and_then(Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(info.get("holder").and_then(Value::as_str), Some("killed"));
+    // Confirmed means gone now, not eventually.
+    assert!(!registry.session_alive("sess-orphan").await);
+
+    // A session that never existed is also a confirmed close: nothing is running.
+    restarted
+        .handle_close(TerminalCloseFrame {
+            envelope: envelope("terminal_close"),
+            session_id: "sess-never".into(),
+            reason: None,
+        })
+        .await
+        .unwrap();
+    let status = wait_frame(&mut rx, Duration::from_secs(10), "closed status", |frame| {
+        is_status(frame, "closed")
+            && frame.get("session_id").and_then(Value::as_str) == Some("sess-never")
+    })
+    .await;
+    assert_eq!(
+        status
+            .get("info")
+            .and_then(|info| info.get("holder"))
+            .and_then(Value::as_str),
+        Some("none")
+    );
+}
+
 #[tokio::test]
 async fn reattach_with_resume_offset_is_gap_free_and_duplicate_free() {
     let tmp = tempfile::tempdir().unwrap();

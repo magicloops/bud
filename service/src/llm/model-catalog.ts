@@ -1,3 +1,4 @@
+import type { MachineId } from "../db/schema.js";
 export type ProviderId = "anthropic" | "openai" | "ds4" | "bud_local";
 
 export type ReasoningLevel =
@@ -421,24 +422,24 @@ export function listCatalogEntriesForProviders(providers: Iterable<string>): Mod
 // (design/generic-local-llm-support.md): keyed by owning bud so capability
 // refreshes replace that bud's set atomically. Static catalog always wins on
 // id collisions; the global catalog listing never includes dynamic entries.
-const DYNAMIC_CATALOG_BY_BUD = new Map<string, Map<string, ModelCatalogEntry>>();
+const DYNAMIC_CATALOG_BY_MACHINE = new Map<string, Map<string, ModelCatalogEntry>>();
 
 export function registerDynamicCatalogEntries(
-  budId: string,
+  machineId: MachineId,
   entries: ModelCatalogEntry[],
 ): void {
-  DYNAMIC_CATALOG_BY_BUD.set(
-    budId,
+  DYNAMIC_CATALOG_BY_MACHINE.set(
+    machineId,
     new Map(entries.map((entry) => [entry.id, entry])),
   );
 }
 
-export function clearDynamicCatalogEntries(budId: string): void {
-  DYNAMIC_CATALOG_BY_BUD.delete(budId);
+export function clearDynamicCatalogEntries(machineId: MachineId): void {
+  DYNAMIC_CATALOG_BY_MACHINE.delete(machineId);
 }
 
 export function getDynamicCatalogEntry(modelId: string): ModelCatalogEntry | null {
-  for (const entries of DYNAMIC_CATALOG_BY_BUD.values()) {
+  for (const entries of DYNAMIC_CATALOG_BY_MACHINE.values()) {
     const entry = entries.get(modelId);
     if (entry) {
       return entry;

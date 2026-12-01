@@ -106,3 +106,28 @@ Command ingest matrix: started→finished flow with owner stamping, started rede
 ---
 
 *Parent spec: [../runtime.spec.md](../runtime.spec.md)*
+
+## Machine and Bud split (agent architecture phase 2a)
+
+`TerminalSessionStore.openTerminal` takes an optional `machineId`. Omitted, the terminal
+opens on the default machine of the thread's Bud; named, the Bud must hold a grant to it
+(`../../machines/grants.ts`). Both are resolved inside the open transaction. New
+`TerminalOpenError` codes: `no_machine` (the Bud has none) and `machine_not_granted`.
+
+## Durable terminal close (agent architecture phase 2b)
+
+See [the phase 2 plan](/Users/adam/bud/plan/bud-agent-architecture/phase-2-machine-and-bud-split.md), "Implementation notes (slices 2b and 2c)".
+
+- `pending-close.ts`: the `terminal_pending_close` store. `recordPendingClose` (inside a
+  caller's transaction), `listPendingCloses(machineId)`, `confirmPendingClose`,
+  `notePendingCloseAttempt`, `hasPendingClose`. A row is the debt "this holder must still be
+  killed on this machine". It is keyed by machine and session id only, so it outlives the
+  terminal row, the thread and the Bud.
+- `session-store.ts`: `closeTerminalRow(tx, sessionId, { reason, holderGone })` is the one
+  place a terminal row is closed. It records the pending close in the same transaction,
+  unless the daemon has just proved the holder is gone, and only on the transition to closed.
+  `markClosed` and `updateStatus` use it; revocation calls it inside its own transaction.
+- `pending-close.test.ts` (PostgreSQL): a terminal closed while its machine is offline is
+  refused at once, the close is sent on reconnect (also after a service restart), survives
+  `close_failed` and a bare `closed`, cannot be settled by another machine, and is cleared by
+  `close_confirmed` even after the terminal row is gone.

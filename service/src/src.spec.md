@@ -91,13 +91,13 @@ that terminating its dedicated PostgreSQL backend invokes the loss callback and
 closes the child. Only fixture-owned processes/schema/backend sessions are touched;
 this does not replace a complete service/daemon dispatch recovery demonstration.
 
-### `bud-name.ts`
+### `machine-name.ts`
 
-Bud display-name resolution (dynamic install names): pure `pickBudName`
+Machine name resolution (dynamic install names): pure `pickMachineName`
 (owner-scoped numeric-suffix dedupe — `host`, `host-2`, … — with a
 reconnect stability rule so a suffixed name survives hellos that re-send
-the raw hostname) plus db-backed `resolveConnectedBudName` shared by the
-WebSocket and gRPC gateways. Node-tested in `bud-name.test.ts`.
+the raw hostname) plus db-backed `resolveConnectedMachineName` shared by the
+WebSocket and gRPC gateways. Node-tested in `machine-name.test.ts`.
 
 ### `bud-accent.ts`
 
@@ -155,8 +155,8 @@ Environment-based configuration with defaults.
 | `dataPlaneMaxChunkBytes` | `DATA_PLANE_MAX_CHUNK_BYTES` or `GRPC_DATA_MAX_CHUNK_BYTES` | 16KB | Carrier-neutral max decoded generic stream chunk size for file/proxy/local-LLM streams |
 | `dataPlaneInitialCreditBytes` | `DATA_PLANE_INITIAL_CREDIT_BYTES` or `GRPC_DATA_INITIAL_CREDIT_BYTES` | 1MB | Initial receive credit advertised for generic file/proxy/local-LLM streams |
 | `dataPlaneMaxInFlightBytes` | `DATA_PLANE_MAX_IN_FLIGHT_BYTES` | 1MB | Cap on accumulated outbound stream credit per runtime stream |
-| `dataPlaneMaxConcurrentFileStreamsPerBud` | `DATA_PLANE_MAX_CONCURRENT_FILE_STREAMS_PER_BUD` | 8 | Max active file streams per Bud across carriers |
-| `dataPlaneMaxConcurrentProxyStreamsPerBud` | `DATA_PLANE_MAX_CONCURRENT_PROXY_STREAMS_PER_BUD` | 16 | Max active proxy streams per Bud across carriers |
+| `dataPlaneMaxConcurrentFileStreamsPerMachine` | `DATA_PLANE_MAX_CONCURRENT_FILE_STREAMS_PER_BUD` | 8 | Max active file streams per machine across carriers |
+| `dataPlaneMaxConcurrentProxyStreamsPerMachine` | `DATA_PLANE_MAX_CONCURRENT_PROXY_STREAMS_PER_BUD` | 16 | Max active proxy streams per machine across carriers |
 | `dataPlaneStreamIdleTimeoutMs` | `DATA_PLANE_STREAM_IDLE_TIMEOUT_MS` | 60s | Idle timeout before the service resets a file/proxy runtime stream |
 | `dataPlaneStreamTtlMs` | `DATA_PLANE_STREAM_TTL_MS` | 5m | Absolute service TTL for one file/proxy runtime stream |
 | `fileSessionDefaultMaxBytes` | `FILE_SESSION_DEFAULT_MAX_BYTES` | 64MB | Default file-session byte ceiling when the browser omits `max_bytes` |
@@ -168,7 +168,7 @@ Environment-based configuration with defaults.
 | `proxyWebSocketOpenTimeoutMs` | `PROXY_WEBSOCKET_OPEN_TIMEOUT_MS` | 10s | Time to wait for Bud to accept a local WebSocket proxy open |
 | `proxyWebSocketIdleTimeoutMs` | `PROXY_WEBSOCKET_IDLE_TIMEOUT_MS` | 10m | Idle timeout for active proxied WebSocket sessions |
 | `proxyWebSocketMaxConnectionsPerSite` | `PROXY_WEBSOCKET_MAX_CONNECTIONS_PER_SITE` | 16 | Max active WebSocket sessions per proxied site |
-| `proxyWebSocketMaxConnectionsPerBud` | `PROXY_WEBSOCKET_MAX_CONNECTIONS_PER_BUD` | 64 | Max active proxied WebSocket sessions per Bud |
+| `proxyWebSocketMaxConnectionsPerMachine` | `PROXY_WEBSOCKET_MAX_CONNECTIONS_PER_BUD` | 64 | Max active proxied WebSocket sessions per machine |
 | `proxyGatewayEnabled` | `PROXY_GATEWAY_ENABLED` | true | Enable the host-routed product web-proxy gateway |
 | `proxyBaseDomain` | `PROXY_BASE_DOMAIN` | `proxy.localhost` locally, `bud.show` in production | Base domain for generated proxied-site endpoint hosts |
 | `proxyPublicScheme` | `PROXY_PUBLIC_SCHEME` | `http` locally, `https` in production | Public scheme used when building proxied-site URLs and cookies |
@@ -228,6 +228,14 @@ Provider-neutral public search/read backed by Firecrawl and owner/thread-scoped
 durable evidence. Enabled by `WEB_RETRIEVAL_ENABLED=1` plus `FIRECRAWL_API_KEY`.
 Server readiness checks its schema before advertising enabled tools; bounded
 minute cleanup is drained before database shutdown. No daemon upgrade required.
+
+### `machines/` → [machines.spec.md](./machines/machines.spec.md)
+
+The grant check: whether a thread's Bud may use a machine, and which machine is its default.
+
+### `buds/` → [buds.spec.md](./buds/buds.spec.md)
+
+Creating agent Buds, with or without a default machine.
 
 ### `personal-data/` → [personal-data.spec.md](./personal-data/personal-data.spec.md)
 

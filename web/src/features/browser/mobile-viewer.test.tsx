@@ -22,7 +22,7 @@ test('mobile suspension fences a late takeover and resumes passively with stable
  class Canvas {frame=null;close(){} }
  Object.assign(globalThis,{__mobileCanvas:Canvas});
  globalThis.setInterval=(()=>12345) as typeof setInterval;globalThis.clearInterval=(()=>{}) as typeof clearInterval;
- const metadata={session_id:'browser',thread_id:'thread',bud_id:'bud',generation:'gen',state:'ready',control_state:'agent',revision:1,can_view:true,can_resize_viewport:true,can_resize_agent_viewport:true};
+ const metadata={session_id:'browser',thread_id:'thread',bud_id:'bud',machine_id:'machine',generation:'gen',state:'ready',control_state:'agent',revision:1,can_view:true,can_resize_viewport:true,can_resize_agent_viewport:true};
  globalThis.fetch=async(url,init)=>{
   if(String(url).endsWith('/ensure')) { ensures++; return Response.json(metadata); }
   assert.ok(!String(url).endsWith('/viewport'),'no fit before a displayed frame');
@@ -67,7 +67,7 @@ test('mobile fits only explicitly, covers until matching drawn frame, and does n
  }
  Object.assign(globalThis,{__mobileCanvas:Canvas});
  globalThis.ResizeObserver=class {constructor(_callback:()=>void){}observe(){}disconnect(){}} as unknown as typeof ResizeObserver;
- const metadata={session_id:'browser',thread_id:'thread',bud_id:'bud',generation:'gen',state:'ready',control_state:'agent',revision:1,can_view:true,can_resize_viewport:true,can_resize_agent_viewport:true};
+ const metadata={session_id:'browser',thread_id:'thread',bud_id:'bud',machine_id:'machine',generation:'gen',state:'ready',control_state:'agent',revision:1,can_view:true,can_resize_viewport:true,can_resize_agent_viewport:true};
  globalThis.fetch=async(url,init)=>{
   if(String(url).endsWith('/ensure')) return Response.json(metadata);
   if(init?.method==='POST'){
@@ -142,7 +142,7 @@ test('mobile swipes target the finger origin and local zoom survives control cal
  const original=globalThis.fetch;
  const inputs:Record<string,number|string>[]=[];
  const clients:Canvas[]=[];
- const metadata={session_id:'browser',thread_id:'thread',bud_id:'bud',generation:'gen',state:'ready',control_state:'agent',revision:1,can_view:true,can_show_window:true};
+ const metadata={session_id:'browser',thread_id:'thread',bud_id:'bud',machine_id:'machine',generation:'gen',state:'ready',control_state:'agent',revision:1,can_view:true,can_show_window:true};
  class Canvas {
   frame={target_id:'page',document_id:'doc',frame_token:'frame',viewport_id:'viewport',width:600,height:1200,targets:[{target_id:'page',origin:'https://example.test'}]};
   constructor(_canvas:unknown,_url:string,_viewer:string,readonly status:(state:string,targets:typeof this.frame.targets)=>void){clients.push(this)}
@@ -182,7 +182,7 @@ test('rapid mobile gestures dispatch behind an in-flight wheel without queuing c
  globalThis.requestAnimationFrame=callback=>{callbacks.set(++next,callback);return next};
  globalThis.cancelAnimationFrame=id=>{callbacks.delete(id)};
  const inputs:{delta_y:number}[]=[], pending:((response:Response)=>void)[]=[], clients:Canvas[]=[];
- const metadata={session_id:'browser',thread_id:'thread',bud_id:'bud',generation:'gen',state:'ready',control_state:'agent',revision:1,can_view:true};
+ const metadata={session_id:'browser',thread_id:'thread',bud_id:'bud',machine_id:'machine',generation:'gen',state:'ready',control_state:'agent',revision:1,can_view:true};
  class Canvas {
   frame={target_id:'page',document_id:'doc',frame_token:'frame',media_generation:'stream-generation',viewport_id:'viewport',width:600,height:1200,targets:[{target_id:'page',origin:'https://example.test'}]};
   constructor(_canvas:unknown,_url:string,_viewer:string,readonly status:(state:string,targets:typeof this.frame.targets)=>void){clients.push(this)}
@@ -238,7 +238,7 @@ test('mobile keyboard opens only for confirmed editable clicks and fences late n
  let focused=0, blurred=0;
  const keyboardRequests:(()=>void)[]=[];
  let acknowledge!: (response:Response)=>void;
- const metadata={session_id:'browser',thread_id:'thread',bud_id:'bud',generation:'gen',state:'ready',control_state:'agent',revision:1,can_view:true};
+ const metadata={session_id:'browser',thread_id:'thread',bud_id:'bud',machine_id:'machine',generation:'gen',state:'ready',control_state:'agent',revision:1,can_view:true};
  class Canvas {
   frame={target_id:'page',document_id:'doc',frame_token:'frame',media_generation:'stream',width:600,height:1200,targets:[]};
   constructor(_canvas:unknown,_url:string,_viewer:string,readonly status:(state:string,targets:typeof this.frame.targets)=>void){clients.push(this)}
@@ -333,7 +333,7 @@ test('reopened private viewer shows saved agent pixels without control and fence
  const original = globalThis.fetch;
  let loads=0, mediaCount=0;
  const writes:string[]=[];
- const metadata={session_id:'browser',thread_id:'thread',bud_id:'bud',generation:'gen',state:'ready',control_state:'paused',revision:2,can_view:false};
+ const metadata={session_id:'browser',thread_id:'thread',bud_id:'bud',machine_id:'machine',generation:'gen',state:'ready',control_state:'paused',revision:2,can_view:false};
  let pending:((response:Response)=>void)|undefined;
  let delay=false, denied=false;
  Object.assign(globalThis,{__mobileCanvas:class {constructor(){mediaCount++}close(){}}});

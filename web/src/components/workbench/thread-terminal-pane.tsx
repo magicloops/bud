@@ -54,6 +54,8 @@ type ThreadTerminalPaneProps = {
   /** Outcome of an open/close that needs saying, e.g. the per-thread limit. */
   terminalNotice?: string | null
   onDismissTerminalNotice?: () => void
+  /** Starts the add-machine flow for this Bud; offered when it has no machine. */
+  onAddMachine?: () => void
 }
 
 export function ThreadTerminalPane({
@@ -86,6 +88,7 @@ export function ThreadTerminalPane({
   closingSessionId = null,
   terminalNotice = null,
   onDismissTerminalNotice,
+  onAddMachine,
 }: ThreadTerminalPaneProps) {
   const [terminalMenuOpen, setTerminalMenuOpen] = useState(false)
 
@@ -334,14 +337,28 @@ export function ThreadTerminalPane({
         )}
         {showDisconnectOverlay && viewMode === 'terminal' && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            {terminalState === 'bud_offline' ? (
+            {terminalState === 'no_machine' ? (
+              <div className="pointer-events-auto flex max-w-xs flex-col items-center gap-2 rounded-lg border-2 border-orange-500/50 bg-orange-500/20 px-4 py-3 text-center text-orange-200">
+                <span className="font-mono text-sm">No machine</span>
+                <span className="text-xs">This Bud has no machine, so it has nowhere to open a terminal.</span>
+                {onAddMachine && (
+                  <button
+                    type="button"
+                    onClick={onAddMachine}
+                    className="rounded-md border-2 border-orange-200/70 px-3 py-1 font-mono text-[11px] font-bold uppercase transition-colors hover:bg-orange-500/30"
+                  >
+                    Add a machine
+                  </button>
+                )}
+              </div>
+            ) : terminalState === 'machine_offline' ? (
               <div className="flex items-center gap-2 rounded-lg border-2 border-orange-500/50 bg-orange-500/20 px-4 py-2 text-orange-200">
                 <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
                   <line x1="12" y1="9" x2="12" y2="13" />
                   <line x1="12" y1="17" x2="12.01" y2="17" />
                 </svg>
-                <span className="font-mono text-sm">Bud offline</span>
+                <span className="font-mono text-sm">Machine offline</span>
               </div>
             ) : (
               <div className="flex items-center gap-2 rounded-lg border-2 border-yellow-500/50 bg-yellow-500/20 px-4 py-2 text-yellow-200">

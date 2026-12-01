@@ -7,6 +7,8 @@ import { MutationStatus, type MutationStatusTone } from '@/components/ui/mutatio
 import { BudRail, type BudProfile, type BudCapabilities } from '@/components/workbench/bud-rail'
 import { ThreadPanel, type ThreadSummary } from '@/components/workbench/thread-panel'
 import { BudSettingsModal, type BudSettingsTab } from '@/components/bud-settings-modal'
+import { CreateBudDialog } from '@/components/create-bud-dialog'
+import { AddMachineDialog } from '@/components/add-machine-dialog'
 import { deriveBudPalette, withFallbackAccentColors } from '@/lib/theme-colors'
 import { BudRouteContext, type BudRouteContextValue } from '@/contexts/bud-route-context'
 import {
@@ -14,6 +16,8 @@ import {
   isApiError,
 } from '@/lib/transport'
 import { normalizeCapabilities, type ApiBud, type ApiThread } from '@/lib/api-types'
+import { budStatus, defaultMachine } from '@/lib/bud-machine'
+import { useBudStatus } from '@/contexts/bud-status-context'
 import { toLoginRedirect } from '@/lib/route-auth'
 import { useLayout } from '@/contexts/layout-context'
 import { useAppHeightVar, useIsCompact, useIsMobile } from '@/lib/use-viewport'
@@ -120,13 +124,20 @@ function BudLayout() {
   }, [rawBuds])
   // Every row downstream carries an accent: the service resolves legacy NULL
   // colors positionally by creation order, and withFallbackAccentColors does
-  // the same here for older services (never by this list's last_seen_at order).
+  // the same here for a saved row, whose response carries the stored value.
   const apiBuds = useMemo(
     () => withFallbackAccentColors(rawBuds.map((apiBud) => budOverrides[apiBud.bud_id] ?? apiBud)),
     [rawBuds, budOverrides],
   )
+  // Presence arrives per machine; the status context maps it to these Buds.
+  const { setBuds: setStatusBuds, updateMachineStatus } = useBudStatus()
+  useEffect(() => {
+    setStatusBuds(apiBuds)
+  }, [apiBuds, setStatusBuds])
   const [threadPanelStatus, setThreadPanelStatus] = useState<{ tone: MutationStatusTone; message: string } | null>(null)
-  const { threads, setThreads, canLoadMore, loadMore, showLatest, error: listError } = useThreadList(budId)
+  const { threads, setThreads, canLoadMore, loadMore, showLatest, error: listError } = useThreadList(budId, updateMachineStatus)
+  const [creatingBud, setCreatingBud] = useState(false)
+  const [addingMachine, setAddingMachine] = useState(false)
 
   // Get threadId from child route match (if we're on /$budId/$threadId)
   const matches = useMatches()
@@ -135,16 +146,17 @@ function BudLayout() {
     return (threadMatch?.params as { threadId?: string })?.threadId ?? null
   }, [matches])
 
-  // Convert API buds to BudProfile format
+  // Convert API buds to BudProfile format. Device facts are the default machine's.
   const buds: BudProfile[] = useMemo(() => {
     return apiBuds.map((apiBud) => {
+      const machine = defaultMachine(apiBud)
       return {
         id: apiBud.bud_id,
-        label: apiBud.display_name ?? apiBud.name,
+        label: apiBud.name,
         accentColor: apiBud.accent_color ?? 'var(--accent)',
-        status: apiBud.status,
-        tags: apiBud.tags,
-        capabilities: normalizeCapabilities(apiBud.capabilities) as BudCapabilities | null,
+        status: budStatus(apiBud),
+        tags: machine?.tags,
+        capabilities: normalizeCapabilities(machine?.capabilities) as BudCapabilities | null,
       }
     })
   }, [apiBuds])
@@ -226,9 +238,27 @@ function BudLayout() {
     void router.invalidate()
   }, [router])
 
-  const handleNavigateToThread = useCallback((threadId: string) => {
-    navigate({ to: '/$budId/$threadId', params: { budId, threadId } })
-  }, [navigate, budId])
+  const handleBudCreated = useCallback((bud: ApiBud) => {
+    setCreatingBud(false)
+    void router.invalidate()
+    void navigate({ to: '/$budId', params: { budId: bud.bud_id } })
+  }, [navigate, router])
+
+  // The index route picks another Bud, or shows "Create your first Bud".
+  const handleBudDeleted = useCallback(() => {
+    setBudSettings((prev) => ({ ...prev, open: false }))
+    void navigate({ to: '/' })
+  }, [navigate])
+
+  const openAddMachine = useCallback(() => setAddingMachine(true), [])
+  const handleMachineAdded = useCallback(() => {
+    void router.invalidate()
+  }, [router])
+
+  // A machine's sessions can belong to another Bud's threads; the row names the Bud.
+  const handleNavigateToThread = useCallback((threadBudId: string, threadId: string) => {
+    navigate({ to: '/$budId/$threadId', params: { budId: threadBudId, threadId } })
+  }, [navigate])
 
   const threadPanel = activeBudProfile ? (
     <ThreadPanel
@@ -264,6 +294,7 @@ function BudLayout() {
           buds={buds}
           activeBudId={budId}
           onSelectBud={handleSelectBud}
+          onCreateBud={() => setCreatingBud(true)}
           onOpenSettings={handleOpenSettings}
         />
       </div>
@@ -288,6 +319,10 @@ function BudLayout() {
                   handleSelectBud(id)
                   setThreadPanelOpen(false)
                 }}
+                onCreateBud={() => {
+                  setCreatingBud(true)
+                  setThreadPanelOpen(false)
+                }}
                 onOpenSettings={handleOpenSettings}
               />
             )}
@@ -305,6 +340,18 @@ function BudLayout() {
           onClose={handleCloseBudSettings}
           onNavigateToThread={handleNavigateToThread}
           onBudUpdated={handleBudUpdated}
+          onBudDeleted={handleBudDeleted}
+          onAddMachine={openAddMachine}
+        />
+      )}
+      {creatingBud && <CreateBudDialog onClose={() => setCreatingBud(false)} onCreated={handleBudCreated} />}
+      {addingMachine && (
+        <AddMachineDialog
+          key={budId}
+          buds={apiBuds}
+          initialBudId={budId}
+          onClose={() => setAddingMachine(false)}
+          onAdded={handleMachineAdded}
         />
       )}
       <div className="flex flex-1 flex-col overflow-hidden">
@@ -319,6 +366,8 @@ function BudLayout() {
         <BudRouteContext.Provider
           value={{
             budLabel: activeBudProfile?.label ?? null,
+            defaultMachineId: activeApiBud?.default_machine_id ?? null,
+            openAddMachine,
             threads,
             upsertThreadSummary,
             patchThreadSummary,

@@ -433,6 +433,7 @@ export class AgentConversationLoader {
         terminal?: string;
         cwd?: string;
         label?: string;
+        machine?: string;
       };
 
       const callId =
@@ -518,6 +519,7 @@ export class AgentConversationLoader {
             tool: "terminal.open",
             ...(typeof payload.cwd === "string" ? { cwd: payload.cwd } : {}),
             ...(typeof payload.label === "string" ? { label: payload.label } : {}),
+            ...(typeof payload.machine === "string" ? { machine: payload.machine } : {}),
             callId,
           };
         case "terminal.close": {

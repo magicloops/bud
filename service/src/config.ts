@@ -205,11 +205,11 @@ export const config = {
   dataPlaneMaxChunkBytes,
   dataPlaneInitialCreditBytes,
   dataPlaneMaxInFlightBytes,
-  dataPlaneMaxConcurrentFileStreamsPerBud: toPositiveInteger(
+  dataPlaneMaxConcurrentFileStreamsPerMachine: toPositiveInteger(
     process.env.DATA_PLANE_MAX_CONCURRENT_FILE_STREAMS_PER_BUD,
     8,
   ),
-  dataPlaneMaxConcurrentProxyStreamsPerBud: toPositiveInteger(
+  dataPlaneMaxConcurrentProxyStreamsPerMachine: toPositiveInteger(
     process.env.DATA_PLANE_MAX_CONCURRENT_PROXY_STREAMS_PER_BUD,
     16,
   ),
@@ -254,7 +254,7 @@ export const config = {
     process.env.PROXY_WEBSOCKET_MAX_CONNECTIONS_PER_SITE,
     16,
   ),
-  proxyWebSocketMaxConnectionsPerBud: toPositiveInteger(
+  proxyWebSocketMaxConnectionsPerMachine: toPositiveInteger(
     process.env.PROXY_WEBSOCKET_MAX_CONNECTIONS_PER_BUD,
     64,
   ),
@@ -284,6 +284,9 @@ export const config = {
   ),
   enrollmentHashSecret: process.env.ENROLLMENT_HASH_SECRET ?? "dev-secret",
   devTokenBypass: process.env.DEV_BUD_TOKEN_BYPASS ?? "",
+  // The user who owns machines enrolled through the dev bypass. A machine
+  // always has an owner, so the bypass refuses to enroll without this.
+  devTokenBypassOwner: process.env.DEV_BUD_TOKEN_BYPASS_OWNER ?? "",
   openaiApiKey: process.env.OPENAI_API_KEY ?? "",
   ds4DirectBaseUrl: toNullable(process.env.DS4_DIRECT_BASE_URL),
   ds4DirectModel: process.env.DS4_DIRECT_MODEL ?? "deepseek-v4-flash",

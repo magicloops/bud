@@ -28,7 +28,10 @@ test("automation review parks atomically and resumes the same invocation with on
       assert.match(tablename, /^[a-zA-Z0-9_]+$/);
       await pool.query(`create table "${isolated}"."${tablename}" (like public."${tablename}" including all)`);
     }
-    await db.insert(schema.budTable).values({ budId: bud, name: "Fixture", os: "test", arch: "test", createdByUserId: owner });
+    const machine = "machine-" + randomUUID();
+    await db.insert(schema.machineTable).values({ machineId: machine, name: "Fixture", os: "test", arch: "test", createdByUserId: owner });
+    await db.insert(schema.budTable).values({ budId: bud, name: "Fixture", originMachineId: machine, createdByUserId: owner });
+    await db.insert(schema.budMachineTable).values({ budId: bud, machineId: machine, isDefault: true, createdByUserId: owner });
     const repo = new InvocationRepository(db), proposals = new AutomationProposals(db), rules = new Automations(db);
     await new DataGrants(db).update(owner, { version: 0, scopes: ["contacts.read"], history_days: 30 });
     const definition = { event_type: "contact.added", name: "Fixture", instruction: "Read evidence", sources: { source_ids: [] },

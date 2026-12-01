@@ -49,12 +49,17 @@ test(
     const database = drizzle(pool, { schema });
     const repo = new InvocationRepository(database);
     const controls = new BrowserControlRepository(pool);
-    await database.insert(schema.budTable).values({
-      budId: "bud",
+    // One machine, and the Bud whose threads use its browser by default.
+    await database.insert(schema.machineTable).values({
+      machineId: "machine",
       name: "Fixture",
       os: "test",
       arch: "test",
       createdByUserId: "alice",
+    });
+    await database.insert(schema.budTable).values({ budId: "bud", name: "Fixture", createdByUserId: "alice" });
+    await database.insert(schema.budMachineTable).values({
+      budId: "bud", machineId: "machine", isDefault: true, createdByUserId: "alice",
     });
     for (const provider of [
       "redirect",
@@ -98,12 +103,13 @@ test(
       if (!userTakeover)
         await repo.recordAction(lease, callId, "browser_request_handoff");
       const resources = new BrowserResourceRepository(pool);
-      const resource = await resources.ensure("alice", "bud");
+      const resource = await resources.ensure("alice", "machine");
       await database.insert(schema.browserSessionTable).values({
         browserId: resource.id,
         id: sessionId,
         threadId: thread,
         budId: "bud",
+        machineId: "machine",
         createdByUserId: "alice",
         generation: "generation",
         bootId: "boot",
@@ -147,9 +153,9 @@ test(
           })),
         );
       if (returnControl) {
-        await pool.query("update browser_resource set control_state='human_private',private_content=true,control_session_id=$1 where bud_id='bud'",[sessionId]);
+        await pool.query("update browser_resource set control_state='human_private',private_content=true,control_session_id=$1 where machine_id='machine'",[sessionId]);
         await repo.recordAction(lease,callId,"browser_exec");
-        await assert.rejects(new BrowserRepository(pool).prepare({ownerUserId:"alice",threadId:thread,budId:"bud",
+        await assert.rejects(new BrowserRepository(pool).prepare({ownerUserId:"alice",threadId:thread,budId:"bud",machineId:"machine",
           turnId:lease.turnId, invocation:{id:lease.id,fence:lease.fence,workerId:lease.workerId!},
           callId,waitClientId:clientId,signal:new AbortController().signal},"boot",{action:"exec",code:"saved++"}),BrowserToolWait);
         assert.equal((await pool.query("select evidence->>'browser_dispatched' as dispatched from agent_invocation_action where invocation_id=$1",[lease.id])).rows[0].dispatched,"false");
@@ -158,6 +164,7 @@ test(
             ownerUserId: "alice",
             threadId: thread,
             budId: "bud",
+            machineId: "machine",
             turnId: lease.turnId,
             invocation: {
               id: lease.id,
@@ -226,7 +233,7 @@ test(
         await repo.admit({owner:"alice",threadId:thread,origin:"human",idempotencyKey:`${thread}-second`,text:"Browse too",model:"fixture",reasoningEffort:"none"});
         const second=await repo.claim("second","alice"); assert.ok(second); await repo.start(second);
         await repo.recordAction(second,"second-call","browser_exec");
-        await assert.rejects(new BrowserRepository(pool).prepare({ownerUserId:"alice",threadId:thread,budId:"bud",
+        await assert.rejects(new BrowserRepository(pool).prepare({ownerUserId:"alice",threadId:thread,budId:"bud",machineId:"machine",
           turnId:second.turnId,invocation:{id:second.id,fence:second.fence,workerId:second.workerId!},
           callId:"second-call",waitClientId:randomUUID(),signal:new AbortController().signal},"boot",{action:"exec",code:"await handle.click()"}),BrowserToolWait);
         assert.equal((await repo.pendingBrowserWaitsForThread("alice",thread)).length,2);
@@ -249,8 +256,8 @@ test(
       assert.equal(await repo.claim("concurrent", "alice"), null);
       if (canceling) await repo.requestCancel("alice", lease.id);
       if (provider === "stop-browser") {
-        const current = (await resources.get("alice", "bud"))!;
-        const stopping = await resources.requestLifecycle("alice", "bud", current.revision, "stop");
+        const current = (await resources.get("alice", "machine"))!;
+        const stopping = await resources.requestLifecycle("alice", "machine", current.revision, "stop");
         await resources.acknowledgeLifecycle(stopping);
         await repo.recoverExpired("alice");
         assert.equal((await repo.findForThread("alice", thread, lease.id))?.status, "canceled", "stop stranded a browser wait");

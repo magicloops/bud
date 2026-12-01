@@ -33,8 +33,9 @@ import {
   type StreamDataFrame,
   type StreamResetFrame,
 } from "../transport/data-plane-router.js";
-import { EnvelopeSchema, TerminalOutputSchema } from "../ws/protocol.js";
+import { EnvelopeSchema, TerminalOutputSchema, acceptLegacyMachineId, machineIdentity } from "../ws/protocol.js";
 import { decodeGrpcLegacyJsonEnvelope, encodeGrpcLegacyJsonEnvelope } from "./envelope-codec.js";
+import { asMachineId } from "../db/schema.js";
 
 export {
   parseStreamDataFrame,
@@ -58,15 +59,15 @@ type LoadedBudProto = {
 
 const GRPC_DATA_SHUTDOWN_REASON = "grpc_data_gateway_shutdown";
 
-const DataAttachSchema = EnvelopeSchema.extend({
+const DataAttachSchema = z.preprocess(acceptLegacyMachineId, EnvelopeSchema.extend({
   type: z.literal("data_attach"),
-  bud_id: z.string(),
+  machine_id: z.string(),
   device_session_id: z.string(),
   control_transport_session_id: z.string().optional(),
   streams: z.array(z.string()).optional().default([]),
   max_chunk_bytes: z.number().int().positive().optional(),
   initial_credit_bytes: z.number().int().nonnegative().optional(),
-});
+}));
 
 export type DataAttachFrame = z.infer<typeof DataAttachSchema>;
 
@@ -164,7 +165,7 @@ export function dataAttachMatchesControlSession(
   if (!tracker || tracker.finalized || tracker.call.destroyed) {
     return false;
   }
-  if (tracker.budId !== attach.bud_id) {
+  if (tracker.machineId !== attach.machine_id) {
     return false;
   }
   if (tracker.deviceSessionId !== attach.device_session_id && tracker.sessionId !== attach.device_session_id) {
@@ -200,7 +201,7 @@ export async function finalizeGrpcDataSessionTracker(args: {
 }
 
 export async function finalizeGrpcDataSessionsForControlTracker(args: {
-  tracker: Pick<GrpcSessionTracker, "budId" | "sessionId" | "deviceSessionId">;
+  tracker: Pick<GrpcSessionTracker, "machineId" | "sessionId" | "deviceSessionId">;
   reason: string;
   markDraining?: boolean;
   logger: FastifyBaseLogger;
@@ -211,7 +212,7 @@ export async function finalizeGrpcDataSessionsForControlTracker(args: {
     [tracker.deviceSessionId, tracker.sessionId].filter((value): value is string => typeof value === "string"),
   );
   const sessions = Array.from(grpcDataSessions.values()).filter(
-    (session) => session.budId === tracker.budId && deviceSessionIds.has(session.deviceSessionId),
+    (session) => session.machineId === tracker.machineId && deviceSessionIds.has(session.deviceSessionId),
   );
   if (sessions.length === 0) {
     return 0;
@@ -237,7 +238,7 @@ export async function finalizeGrpcDataSessionsForControlTracker(args: {
   for (const result of finalizations) {
     if (result.status === "rejected") {
       logger.error(
-        { err: result.reason, budId: tracker.budId, component: "grpc_data_gateway" },
+        { err: result.reason, machineId: tracker.machineId, component: "grpc_data_gateway" },
         "Failed to finalize subordinate gRPC data session",
       );
     }
@@ -314,7 +315,7 @@ class GrpcDataConnection {
     }
 
     if (!this.trackerMatchesActiveControl()) {
-      await this.sendError("BUD_DISCONNECTED", "gRPC data stream no longer has an active control session");
+      await this.sendError("MACHINE_DISCONNECTED", "gRPC data stream no longer has an active control session");
       this.endStream();
       return;
     }
@@ -349,9 +350,10 @@ class GrpcDataConnection {
       return;
     }
 
+    const machineId = asMachineId(attach.machine_id);
     const controlTracker = getActiveGrpcSessionTracker(
-      attach.bud_id,
-      grpcSessions.get(attach.bud_id) ?? null,
+      machineId,
+      grpcSessions.get(machineId) ?? null,
     );
     if (!controlTracker || !dataAttachMatchesControlSession(attach, controlTracker)) {
       await this.sendError("AUTH_FAILED", "gRPC data stream is not bound to an active control session");
@@ -360,7 +362,7 @@ class GrpcDataConnection {
     }
 
     const transportSession = await this.daemonStateStore.registerTransportSession({
-      budId: attach.bud_id,
+      machineId,
       deviceSessionId: controlTracker.deviceSessionId ?? attach.device_session_id,
       transportKind: "h2_data",
       remoteAddr: this.call.getPeer?.(),
@@ -370,7 +372,7 @@ class GrpcDataConnection {
     const streams = new Set(attach.streams.length > 0 ? attach.streams : ["terminal_output"]);
     let tracker: GrpcDataSessionTracker;
     tracker = {
-      budId: attach.bud_id,
+      machineId,
       deviceSessionId: controlTracker.deviceSessionId ?? attach.device_session_id,
       controlTransportSessionId: controlTracker.transportSessionId,
       transportSessionId: transportSession.transportSessionId,
@@ -391,7 +393,7 @@ class GrpcDataConnection {
         !this.closed &&
         !this.call.destroyed &&
         this.tracker === tracker &&
-        getActiveGrpcDataSessionTracker(tracker.budId, tracker.deviceSessionId) === tracker,
+        getActiveGrpcDataSessionTracker(tracker.machineId, tracker.deviceSessionId) === tracker,
       close: () => {
         if (!this.call.destroyed) {
           this.call.end();
@@ -416,7 +418,7 @@ class GrpcDataConnection {
 
     await this.daemonStateStore.appendAuditEvent({
       eventType: "daemon.data_attach",
-      budId: tracker.budId,
+      machineId: tracker.machineId,
       eventData: {
         device_session_id: tracker.deviceSessionId,
         control_transport_session_id: tracker.controlTransportSessionId ?? null,
@@ -426,7 +428,7 @@ class GrpcDataConnection {
     });
 
     await this.sendFrame("data_attach_ack", {
-      bud_id: tracker.budId,
+      ...machineIdentity(tracker.machineId),
       device_session_id: tracker.deviceSessionId,
       transport_session_id: tracker.transportSessionId,
       streams: Array.from(streams),
@@ -436,7 +438,7 @@ class GrpcDataConnection {
 
     this.logger.info(
       {
-        budId: tracker.budId,
+        machineId: tracker.machineId,
         deviceSessionId: tracker.deviceSessionId,
         transportSessionId: tracker.transportSessionId,
         streams: Array.from(streams),
@@ -473,7 +475,7 @@ class GrpcDataConnection {
 
     this.tracker.framesReceived += 1;
     this.tracker.bytesReceived += decodedBytes;
-    await this.terminalSessionManager.handleTerminalOutput(this.tracker.budId, result.data.session_id, {
+    await this.terminalSessionManager.handleTerminalOutput(this.tracker.machineId, result.data.session_id, {
       data: result.data.data,
       byte_offset: result.data.byte_offset,
     });
@@ -484,7 +486,7 @@ class GrpcDataConnection {
     if (!tracker) {
       return false;
     }
-    const controlTracker = getActiveGrpcSessionTracker(tracker.budId, grpcSessions.get(tracker.budId) ?? null);
+    const controlTracker = getActiveGrpcSessionTracker(tracker.machineId, grpcSessions.get(tracker.machineId) ?? null);
     return dataAttachMatchesControlSession(
       {
         proto: PROTO_VERSION,
@@ -492,7 +494,7 @@ class GrpcDataConnection {
         id: "internal",
         ts: Date.now(),
         ext: {},
-        bud_id: tracker.budId,
+        ...machineIdentity(tracker.machineId),
         device_session_id: tracker.deviceSessionId,
         ...(tracker.controlTransportSessionId
           ? { control_transport_session_id: tracker.controlTransportSessionId }
@@ -526,7 +528,7 @@ class GrpcDataConnection {
     if (this.tracker) {
       this.logger.info(
         {
-          budId: this.tracker.budId,
+          machineId: this.tracker.machineId,
           deviceSessionId: this.tracker.deviceSessionId,
           transportSessionId: this.tracker.transportSessionId,
           framesReceived: this.tracker.framesReceived,

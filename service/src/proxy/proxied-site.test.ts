@@ -153,7 +153,7 @@ test("reuse matches owner/Bud/origin rather than path and only renews the oldest
   mock.method(db, "select", () => ({ from: () => ({ where: (where: never) => {
     const query = dialect.sqlToQuery(where);
     predicate = query.sql;
-    assert.deepEqual(query.params, ["bud-1", "owner", "127.0.0.1", 5176, "private_owner", true]);
+    assert.deepEqual(query.params, ["machine-1", "owner", "127.0.0.1", 5176, "private_owner", true]);
     return { orderBy: (...order: never[]) => {
       ordering = order.map(value => dialect.sqlToQuery(value).sql).join(",");
       return { limit: async () => [existing] };
@@ -165,7 +165,7 @@ test("reuse matches owner/Bud/origin rather than path and only renews the oldest
   } }) as never);
   const result = await createOrReuseProxiedSite({
     viewer: { userId: "owner", sessionId: null, email: null, authType: "cookie" },
-    budId: "bud-1", body: CreateProxiedSiteBodySchema.parse({ target_host: "127.0.0.1", target_port: 5176, path: "/people/dennis/index.html" }),
+    machineId: "machine-1", body: CreateProxiedSiteBodySchema.parse({ target_host: "127.0.0.1", target_port: 5176, path: "/people/dennis/index.html" }),
   });
   assert.equal(result.site.endpointHost, "old.bud.show");
   assert.equal(result.site.defaultPath, "/");

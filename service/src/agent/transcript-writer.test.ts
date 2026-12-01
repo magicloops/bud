@@ -626,8 +626,7 @@ test("final assistant messages persist final_answer assistant phase metadata", a
                             budId: "bud-1",
                             threadTitle: null,
                             threadOwnerUserId: null,
-                            budDisplayName: "Bud",
-                            budName: "bud",
+                            budName: "Bud",
                           },
                         ]);
                       },

@@ -105,11 +105,15 @@ export const AGENT_CANONICAL_TOOLS: CanonicalTool[] = [
       properties: {
         cwd: {
           type: "string",
-          description: "Absolute directory to start the shell in. Defaults to the Bud's default directory.",
+          description: "Absolute directory to start the shell in. Defaults to the machine's default directory.",
         },
         label: {
           type: "string",
           description: 'Short name shown to the user on the terminal tab, such as "dev server".',
+        },
+        machine: {
+          type: "string",
+          description: "Name of the machine to open the terminal on, when this Bud can use more than one. Omit it to use the Bud's default machine. terminal_list shows the machines.",
         },
       },
       required: [],
@@ -146,7 +150,7 @@ export const AGENT_CANONICAL_TOOLS: CanonicalTool[] = [
   {
     name: "web_view_open",
     description:
-      "Open or reuse a browser web view for an HTTP server running on the Bud host loopback interface, then attach it to the current thread.",
+      "Open or reuse a browser web view for an HTTP server running on the machine's loopback interface, then attach it to the current thread.",
     parameters: {
       type: "object",
       properties: {
@@ -308,14 +312,18 @@ export const AGENT_CANONICAL_TOOLS: CanonicalTool[] = [
   },
 ];
 
-const BUD_SPECIFIC_TOOL_NAMES: ReadonlySet<string> = new Set([
-  ...BROWSER_TOOL_NAMES,
+// Tools that need a machine, by what they need of it.
+const TERMINAL_TOOL_NAMES: ReadonlySet<string> = new Set([
   "terminal_send",
   "terminal_observe",
   "terminal_wait",
   "terminal_open",
   "terminal_close",
   "terminal_list",
+]);
+// These run on the Bud's default machine.
+const DEFAULT_MACHINE_TOOL_NAMES: ReadonlySet<string> = new Set([
+  ...BROWSER_TOOL_NAMES,
   "web_view_open",
   "web_view_close",
   "web_view_list",
@@ -332,12 +340,12 @@ export function resolveAgentToolsForEnvironment(
     ...(options.sourceRequests ? [SOURCE_REQUEST_CANONICAL_TOOL] : []),
     ...(options.automations ? AUTOMATION_CANONICAL_TOOLS : []),
     ...(options.automations && options.existingContactReviews ? [EXISTING_CONTACTS_REVIEW_TOOL] : [])];
-  if (environment.mode === "normal") {
-    return tools;
-  }
-
+  // Terminal tools are offered while any granted machine is online; tools tied
+  // to the default machine follow it.
   return tools.filter((tool) => {
-    return !BUD_SPECIFIC_TOOL_NAMES.has(tool.name);
+    if (TERMINAL_TOOL_NAMES.has(tool.name)) return environment.tools.terminal === "available";
+    if (DEFAULT_MACHINE_TOOL_NAMES.has(tool.name)) return environment.tools.web_view === "available";
+    return true;
   });
 }
 

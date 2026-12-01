@@ -63,7 +63,7 @@ New thread creation view - allows users to start a new conversation.
   `useAvailableModels(budId)` hook using the normalized snake_case catalog
   contract (`service_default_model`, `default_model`,
   `default_reasoning_effort`, model `display_name`, `provider_model`,
-  capabilities, per-model `reasoning`, and optional Bud-local ds4 source
+  capabilities, per-model `reasoning`, and optional machine-local source
   metadata)
 - Normalizes the selected reasoning level against the selected model and default reasoning metadata, omitting model fields only if the model list has not loaded yet
 - Follows the service default reasoning level (e.g. GPT-5.6 Luna's `high`) until the user explicitly picks one — the pre-load `'low'` seed never sticks just because the default model also supports it
@@ -121,6 +121,7 @@ return { messagePage, agentState, thread }
    - Delegates xterm/session/reconnect ownership to `useTerminalSession(...)` in `web/src/features/threads/`
    - The hook owns xterm.js + `FitAddon`, terminal SSE attach/reconnect/recovery, keyboard/paste translation, and terminal history replay
    - Delegates terminal overlays, the status bar, and terminal menu rendering to `ThreadTerminalPane` in `web/src/components/workbench/`
+   - Passes `openAddMachine` (from `BudRouteContext`) as the pane's `onAddMachine`, so a Bud with no machine gets an "Add a machine" action on the terminal's "No machine" overlay
    - A thread can hold several terminals. `useThreadTerminals(...)` owns the live list (from the thread row's `terminals`, falling back to the loader's `/open` thread when the thread is outside the loaded list window) and the selection; the route passes `selectedSessionId` to `useTerminalSession({ sessionId })`, so the pane renders and streams one terminal at a time and switching tabs reconnects to the other. With none selected the hook resolves the thread's default (`POST /terminals {ensure_default:true}`) and reports it back (`onTerminalResolved` → `noteTerminal`); a terminal the service no longer has is dropped (`onTerminalGone` → `forgetTerminal`), and selection falls back to the default, then the oldest
    - Open (`POST /terminals` with a fresh `request_key`, limit shown as a pane notice) and close (`DELETE /terminals/:sessionId`, behind a confirm) come from the pane's tab strip
    - `terminal.open` / `terminal.close` / `terminal.list` tool results update the list immediately from their `terminals` payload
@@ -141,7 +142,7 @@ return { messagePage, agentState, thread }
    - Applies `thread.title` patches into the Bud-level thread-summary state so the thread list and workspace top bar update live
    - Shared auth-expiry detection before reconnecting, including reconnect-loop aborts after redirect
    - Relies on `useAgentStream(...)` bootstrap recovery to close native EventSource stale-cursor loops, refetch `/open` and reconcile loaded older message IDs, and reconnect from the refreshed stream cursor
-   - Tracks `/agent/state.environment` and message-send `agent.mode` so offline Bud sends remain successful UI submissions while the composer shows Bud-specific tools are unavailable
+   - Tracks `/agent/state.environment` so sends to a Bud whose machine is offline (or that has none) remain successful UI submissions while the composer shows machine tools are unavailable. The terminal connection is applied to the environment through `applyTerminalMachinePresence` only when the terminal on screen runs on the Bud's default machine
    - Tracks `/agent/state.last_error` on loader bootstrap, normal state refresh, and stream resync so non-cancel runtime failures render in the composer error slot even if the live failed final event was missed
    - Passes the route-owned cancel action into the shared composer so the send button becomes a context-budget-aware stop button during dispatching/streaming agent turns
    - Preserves the local dispatching state if the immediate post-send `/agent/state` refresh races ahead of backend active-turn visibility, so the stop affordance remains available before the first stream token/tool event
@@ -193,10 +194,10 @@ return { messagePage, agentState, thread }
    - The first pass supports Markdown, source/code, and unknown UTF-8 text; binary/image/PDF preview and line scrolling remain follow-ups
 
 9. **Web View**
-   - Delegates proxied-site and thread web-view state to `useWebView(...)`
+   - Delegates proxied-site and thread web-view state to `useWebView(...)`, passing the Bud's default machine (`defaultMachineId` from `BudRouteContext`); with no machine the Web view stays idle
    - Exposes the Web view toolbar button only while that thread has an attached proxy, including during transport errors
    - The Web view tab can create or reuse an owned loopback proxied site for
-     the current Bud
+     the Bud's default machine
    - Existing owned sites can be attached to the thread so multiple threads can
      point at the same local app
    - The pane mints one-time viewer grants and loads the endpoint-host iframe
@@ -270,7 +271,7 @@ contextCompactionNotices: ChatTimelineNotice[]  // failures + legacy-service com
 | `output` | Decode base64, write to xterm (no resize - xterm handles rendering) |
 | `status` | Update terminal state |
 | `ready` | Update readiness indicators |
-| `terminal.bud_offline` / `terminal.bud_online` | Update Bud status from snake_case `bud_id` payloads and trigger recovery |
+| `terminal.machine_offline` / `terminal.machine_online` | Record presence for the machine named by the payload's `machine_id` (`updateMachineStatus`; the status context maps it to Buds) and trigger recovery |
 | `heartbeat` | Track last event time |
 | `history` | Backfill initial output |
 
@@ -280,7 +281,7 @@ contextCompactionNotices: ChatTimelineNotice[]  // failures + legacy-service com
 - SSE close → Start reconnect timer
 - Exponential backoff: 1s, 2s, 4s, ... up to 30s
 - On reconnect: rerun `terminals/:sessionId/ensure`, fetch authoritative session state, backfill history, and only then return to `connected`
-- If the SSE stream remains open but the Bud is offline, the terminal hook keeps polling `terminals/:sessionId/ensure`; if the stream itself closes, reconnect attempts are driven only by the backoff timer
+- If the SSE stream remains open but the machine is offline, the terminal hook keeps polling `terminals/:sessionId/ensure`; if the stream itself closes, reconnect attempts are driven only by the backoff timer
 - Web view recovery watches the terminal connection transition to `connected`
   and only refreshes the Web view REST snapshot when the current active Web view
   was gated by unavailable HTTP proxy transport

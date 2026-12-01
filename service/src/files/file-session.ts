@@ -20,6 +20,8 @@ import {
   type DataPlaneTransportKind,
   type DataPlaneUnavailableCode,
 } from "../transport/data-plane-router.js";
+import type { MachineId } from "../db/schema.js";
+import { threadMayUseMachine } from "../machines/grants.js";
 
 export const FILE_READ_STREAM_TYPE = "file_read";
 export const DEFAULT_FILE_SESSION_TTL_SECONDS = 15 * 60;
@@ -283,9 +285,9 @@ export function normalizeFileSessionPermissions(permissions?: string[]): FileSes
   return normalized;
 }
 
-export function resolveFileTransportStatus(budId: string): FileTransportStatus {
+export function resolveFileTransportStatus(machineId: MachineId): FileTransportStatus {
   const carrier = selectDataPlaneCarrier({
-    budId,
+    machineId,
     streamType: FILE_READ_STREAM_TYPE,
   });
 
@@ -320,7 +322,7 @@ export function resolveFileTransportStatus(budId: string): FileTransportStatus {
 
 export async function createFileSession(args: {
   viewer: Viewer;
-  budId: string;
+  machineId: MachineId;
   body: CreateFileSessionBody;
   transportStatus?: FileTransportStatus;
   initialContentIdentity?: Record<string, unknown>;
@@ -328,7 +330,7 @@ export async function createFileSession(args: {
   const rootKey = normalizeFileRootKey(args.body.root_key);
   const relativePath = normalizeFileRelativePath(args.body.relative_path);
   const permissions = normalizeFileSessionPermissions(args.body.permissions);
-  const transportStatus = args.transportStatus ?? resolveFileTransportStatus(args.budId);
+  const transportStatus = args.transportStatus ?? resolveFileTransportStatus(args.machineId);
   const now = new Date();
   const expiresAt = new Date(now.getTime() + args.body.ttl_seconds * 1000);
   const fileSessionId = `fs_${ulid()}`;
@@ -339,7 +341,7 @@ export async function createFileSession(args: {
       .insert(fileSessionTable)
       .values({
         fileSessionId,
-        budId: args.budId,
+        machineId: args.machineId,
         threadId: args.body.thread_id ?? undefined,
         rootKey,
         relativePath,
@@ -357,7 +359,7 @@ export async function createFileSession(args: {
     await tx.insert(auditEventTable).values({
       auditEventId: `aud_${ulid()}`,
       eventType: "file.session_create",
-      budId: args.budId,
+      machineId: args.machineId,
       userId: args.viewer.userId,
       createdByUserId: args.viewer.userId,
       eventData: {
@@ -394,12 +396,21 @@ export async function getAuthorizedFileSession(
       ),
     )
     .limit(1);
-  return row ?? null;
+  if (!row) {
+    return null;
+  }
+  // A session opened through a thread lives on that thread's grant, rechecked
+  // on every use: one the revocation sweep missed still fails here. A session
+  // the owner opened on the machine directly (no thread) needs no grant.
+  if (row.threadId && !(await threadMayUseMachine(row.threadId, row.machineId))) {
+    return null;
+  }
+  return row;
 }
 
-export async function listAuthorizedFileSessionsForBud(args: {
+export async function listAuthorizedFileSessionsForMachine(args: {
   viewer: Viewer;
-  budId: string;
+  machineId: MachineId;
   limit?: number;
 }): Promise<FileSessionRow[]> {
   return db
@@ -407,7 +418,7 @@ export async function listAuthorizedFileSessionsForBud(args: {
     .from(fileSessionTable)
     .where(
       and(
-        eq(fileSessionTable.budId, args.budId),
+        eq(fileSessionTable.machineId, args.machineId),
         eq(fileSessionTable.createdByUserId, args.viewer.userId),
       ),
     )
@@ -449,7 +460,7 @@ export async function revokeAuthorizedFileSession(args: {
   await db.insert(auditEventTable).values({
     auditEventId: `aud_${ulid()}`,
     eventType: "file.session_revoke",
-    budId: existing.budId,
+    machineId: existing.machineId,
     userId: args.viewer.userId,
     createdByUserId: args.viewer.userId,
     eventData: {
@@ -465,7 +476,7 @@ export async function revokeAuthorizedFileSession(args: {
 export async function getAuthorizedThreadForFileSession(args: {
   viewer: Viewer;
   threadId: string;
-  budId: string;
+  machineId: MachineId;
 }): Promise<typeof threadTable.$inferSelect | null> {
   const [row] = await db
     .select()
@@ -473,12 +484,12 @@ export async function getAuthorizedThreadForFileSession(args: {
     .where(
       and(
         eq(threadTable.threadId, args.threadId),
-        eq(threadTable.budId, args.budId),
         eq(threadTable.createdByUserId, args.viewer.userId),
       ),
     )
     .limit(1);
-  return row ?? null;
+  // Owning the thread and the machine is not enough: the thread's Bud must hold a grant.
+  return row && (await threadMayUseMachine(row.threadId, args.machineId)) ? row : null;
 }
 
 export function serializeFileSession(
@@ -495,7 +506,7 @@ export function serializeFileSession(
 
   return {
     file_session_id: session.fileSessionId,
-    bud_id: session.budId,
+    machine_id: session.machineId,
     thread_id: session.threadId,
     operation_id: session.operationId,
     active_stream_id: session.activeStreamId,

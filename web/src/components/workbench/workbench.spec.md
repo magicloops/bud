@@ -16,15 +16,16 @@ Left sidebar navigation showing connected buds.
 
 **Types**:
 - `BudCapabilities` - Device capabilities (sessions, terminal)
-- `BudProfile` - Bud data (id, label, color, status)
+- `BudProfile` - Bud data (id, label, color, status); status, tags and capabilities are those of the
+  Bud's default machine, filled in by the `/$budId` layout
 
 **Features**:
 - Numbered bud buttons with accent colors
 - Online/offline status indicators (green/orange dots)
-- Real-time status from `BudStatusContext`
+- Real-time status from `BudStatusContext` (keyed by Bud id, derived from the default machine's presence)
 - Theme toggle button (light/dark/system)
 - Global account-settings button beneath the theme toggle
-- "Add bud" placeholder button
+- "+" button (`onCreateBud`): the `/$budId` layout opens `CreateBudDialog`
 
 **Styling**:
 - Background uses the same secondary tint as account settings and the thread list panel.
@@ -279,7 +280,7 @@ Message input form with options.
   starting at the top and moving clockwise, and exposes the context tooltip on
   hover/focus
 - Keeps text entry, model/reasoning controls, and submit available during `waiting_for_user` and `waiting_for_terminal` (a follow-up message supersedes a pending terminal wait); `disabledReason` remains available for other caller-owned disable cases
-- Shows a compact Bud-offline notice when `/agent/state.environment` or the send response reports `bud_offline`; the composer remains usable because the agent can still respond without Bud-specific tools
+- Shows a compact notice when `/agent/state.environment` reports `machine_offline` ("This Bud's machine is offline.") or `no_machine` ("This Bud has no machine yet."); the composer remains usable because the agent can still respond without machine tools
 - Shows sanitized runtime agent failures from `/agent/state.last_error` or failed `final` events in the existing composer error slot, not in the transcript
 - Consumes shared `ModelInfo[]` from `@/lib/models` rather than owning a route-local model type
 
@@ -488,7 +489,7 @@ Presentation component for the thread Web view right-pane mode.
 - uses the hook-owned reload action as an authoritative Web view/site/transport
   refresh, not just a viewer-grant remint, so stale unavailable proxy transport
   can recover after Bud reconnect
-- shows product-visible banners for disabled/expired sites, Bud offline or
+- shows product-visible banners for disabled/expired sites, machine offline or
   unavailable HTTP proxy transport, and WebSocket/HMR unsupported/degraded
   transport while still allowing static HTTP previews when available
 - stays presentation-only: proxied-site creation, thread attachment,
@@ -512,7 +513,10 @@ Terminal presentation component for the existing-thread workspace.
 
 **Purpose**:
 - renders the terminal pane wrapper, optional injected web-view pane,
-  disconnect overlays, truncated-history badge, terminal status bar (incl.
+  disconnect overlays ("Machine offline" for `terminalState` `machine_offline`,
+  "No machine" for `no_machine` with a line saying the Bud has nowhere to open a
+  terminal and, when `onAddMachine` is passed, an "Add a machine" button that
+  starts the add-machine flow for this Bud; else "Reconnecting to terminal…"), truncated-history badge, terminal status bar (incl.
   the contextual Interrupt button next to the command chip, shown only while
   Ctrl+C is meaningful), and terminal options menu (incl. the always-there
   Interrupt escape hatch and the renderer toggle: bytes/xterm ↔ grid beta,

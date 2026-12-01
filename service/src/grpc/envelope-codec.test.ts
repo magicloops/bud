@@ -52,7 +52,7 @@ test("encodes data stream frames as typed gRPC BudEnvelope payloads", () => {
     id: "msg_data_attach",
     ts: 1777132800000,
     ext: {},
-    bud_id: "b_test",
+    machine_id: "b_test",
     device_session_id: "s_test",
     streams: ["terminal_output"],
     max_chunk_bytes: 16384,

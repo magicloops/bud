@@ -29,7 +29,7 @@ function session(overrides: Partial<TerminalSession> = {}): TerminalSession {
   return {
     sessionId: "session-1",
     threadId: "thread-1",
-    budId: "bud-1",
+    machineId: "machine-1",
     instanceId: null,
     handle: "t1",
     isDefault: true,

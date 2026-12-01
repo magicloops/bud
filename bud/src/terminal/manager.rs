@@ -24,7 +24,7 @@ use tracing::{debug, info, warn};
 
 use stem::client::HolderClient;
 use stem::events::Integration;
-use stem::registry::{HolderLauncher, Registry};
+use stem::registry::{HolderLauncher, Registry, Terminated};
 use stem::session::{Session, SessionConfig};
 
 use crate::protocol::{
@@ -1229,6 +1229,14 @@ impl TerminalManager {
         Ok(())
     }
 
+    /// Close a terminal and report whether its holder is provably gone.
+    ///
+    /// The in-memory session map is not the authority: after a daemon restart
+    /// it is empty while detached holders keep running. The holder is found
+    /// through the registry on disk, killed, and seen to exit. The reply is
+    /// `closed` with `info.close_confirmed` only then (or when there was no
+    /// holder to begin with); otherwise `close_failed`, so the service keeps
+    /// the close pending and asks again.
     pub async fn handle_close(&self, frame: TerminalCloseFrame) -> Result<()> {
         if !self.config.enabled {
             return Ok(());
@@ -1241,20 +1249,34 @@ impl TerminalManager {
             if let Err(err) = session.kill().await {
                 warn!(session_id = %session_id, error = %err, "holder kill failed");
             }
-            // Best-effort registry litter cleanup once the holder is gone.
-            let base = self.config.term_base_dir.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                let _ = tokio::task::spawn_blocking(move || {
-                    if let Ok(registry) = Registry::new(base) {
-                        let _ = registry.gc_stale();
-                    }
-                })
-                .await;
-            });
         }
+        let outcome = match Registry::new(self.config.term_base_dir.clone()) {
+            Ok(registry) => registry.terminate(&session_id).await,
+            Err(err) => Err(err),
+        };
+        let status = match &outcome {
+            Ok(terminated) => terminal_status_frame(
+                &session_id,
+                "closed",
+                Some(json!({
+                    "close_confirmed": true,
+                    "holder": match terminated {
+                        Terminated::Killed => "killed",
+                        Terminated::NoHolder => "none",
+                    },
+                })),
+            ),
+            Err(err) => {
+                warn!(session_id = %session_id, error = %err, "terminal close could not be confirmed");
+                terminal_status_frame(
+                    &session_id,
+                    "close_failed",
+                    Some(json!({ "error": err.to_string() })),
+                )
+            }
+        };
         if let Some(sender) = self.sender().await {
-            send_transport_frame(&sender, terminal_status_frame(&session_id, "closed", None))?;
+            send_transport_frame(&sender, status)?;
         }
         info!(
             message_id = %frame.envelope.id,

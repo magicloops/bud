@@ -21,10 +21,11 @@ type BudRailProps = {
   buds: BudProfile[]
   activeBudId: string
   onSelectBud: (id: string) => void
+  onCreateBud: () => void
   onOpenSettings: () => void
 }
 
-export function BudRail({ buds, activeBudId, onSelectBud, onOpenSettings }: BudRailProps) {
+export function BudRail({ buds, activeBudId, onSelectBud, onCreateBud, onOpenSettings }: BudRailProps) {
   const { theme, setTheme } = useTheme()
   const { statuses: budStatuses } = useBudStatus()
 
@@ -74,6 +75,10 @@ export function BudRail({ buds, activeBudId, onSelectBud, onOpenSettings }: BudR
           )
         })}
         <button
+          type="button"
+          onClick={onCreateBud}
+          title="New Bud"
+          aria-label="New Bud"
           className="flex h-11 w-11 items-center justify-center rounded-lg border-2 border-dashed border-black bg-muted/60 text-muted-foreground transition-all hover:-translate-y-0.5"
           style={{ boxShadow: '2px 2px 0px 0px rgba(0,0,0,1)' }}
         >

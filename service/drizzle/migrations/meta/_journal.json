@@ -505,6 +505,27 @@
       "when": 1796102509130,
       "tag": "0071_clumsy_fabian_cortez",
       "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1796112696830,
+      "tag": "0072_fancy_hardball",
+      "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1796115227453,
+      "tag": "0073_illegal_silverclaw",
+      "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1796115663704,
+      "tag": "0074_dark_orphan",
+      "breakpoints": true
     }
   ]
 }

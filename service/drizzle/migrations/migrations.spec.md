@@ -304,13 +304,82 @@ flag publishes a thread-summary hint, since the summary now carries them.
 
 Applied locally as exact SQL (168 live sessions backfilled).
 
+### `0072_fancy_hardball.sql`
+
+Machine and Bud split (agent architecture phase 2a). **Hand-written.** The
+snapshot was generated from `schema.ts`; the SQL Drizzle proposed (drop and
+re-add) was replaced, because it would have lost every device row and every
+thread's parent. A schema pushed from `schema.ts` into an empty database and a
+copy of real data migrated with this file were compared column by column,
+constraint by constraint and index by index: they match.
+
+In order:
+
+1. Owners: a thread with no owner takes its device's owner; unowned devices
+   (dev enrollments) and any thread still unowned are deleted.
+2. Drops the triggers and the function that name the old shape.
+3. `bud` is renamed `machine` and `bud_id` to `machine_id`, so every
+   machine-meaning foreign key follows. Owner becomes NOT NULL; adds
+   `machine_owner_key` and `machine_owner_idx`.
+4. Renames `bud_id` to `machine_id` (and the constraint and index names) in
+   the machine-meaning tables listed in `../../src/db/db.spec.md`.
+5. Adds `machine_id` to `data_access_request` and `browser_session`, copied
+   from `bud_id` while that still holds the machine id.
+6. Creates the new `bud` and a temporary map from `(machine, owner)` to a new
+   Bud id (`bud_<ULID>`, time part from the machine's `created_at`). A machine
+   yields a Bud for its owner; a user with threads on a machine someone else
+   owns gets a Bud of their own with no grant.
+7. Creates `bud_machine` and one default grant per machine-owner Bud.
+8. Drops the composite keys around thread identity, rewrites `bud_id` in
+   `thread` and the nine tables that carry it, and re-adds the keys unchanged
+   (with user triggers disabled so no client hears about it). Thread owner
+   becomes NOT NULL.
+9. Rewrites the target `bud_id` inside `automation.draft`,
+   `automation_revision.definition` and `automation_proposal.definition`.
+   Pending `automation_bootstrap_proposal` rows are marked `stale`: they store
+   a SHA-256 of their frozen JSON that SQL cannot recompute.
+10. Renames the local model id prefix `bud-local:` to `machine-local:` in
+    `thread.model_id`, `agent_invocation.model`, `llm_call.model`,
+    `agent_context_checkpoint.source_model` and the automation JSON.
+11. Drops `machine.display_name` and `machine.accent_color` (now the Bud's
+    `name` and `accent_color`) and the temporary map and function.
+12. Recreates triggers and functions: `retire_machine_browser_claim` (was
+    `retire_bud_browser_claim`); `browser_state_changed` now notifies
+    `machine_id`, resolving it through the session for a hand-off and through
+    the Bud's grants for a thread; `browser_state_machine` (was
+    `browser_state_bud`); `bud_thread_owner_changed` on both `bud` and
+    `machine`.
+13. Message `path_context.bud_id` becomes `path_context.machine_id`.
+14. `agent_invocation.status` `waiting_for_bud` becomes `waiting_for_machine`
+    (check constraint replaced).
+
+Check it with `plan/bud-agent-architecture/phase-2a-post-migration-checks.sql`
+after it runs: every check must report 0. Tested on a copy of the local
+database (4 machines, 198 threads, 594 invocations, 11 automations): all 29
+checks pass and row counts are unchanged.
+
+### `0073_illegal_silverclaw.sql`
+
+Agent architecture phase 2b. Generated, with one hand-written statement:
+drizzle-kit cannot name an existing primary key, so the `DROP CONSTRAINT
+"thread_web_view_pkey"` before the new composite key was filled in by hand.
+Adds `terminal_pending_close`; `bud.default_model_id`,
+`bud.default_reasoning_effort`, `bud.deleted_at`; and re-keys
+`thread_web_view` by `(thread_id, proxied_site_id)` (existing rows already
+satisfy the wider key). Additive otherwise.
+
+### `0074_dark_orphan.sql`
+
+Generated and additive: `device_install_claim.grant_bud_id`, the Bud a claimed
+machine is added to (set null when that Bud's row goes).
+
 ## Subfolder
 
 ### `meta/`
 
 Drizzle Kit metadata tracking migration state. Contains:
 - `_journal.json` - Migration history
-- Snapshot files, one per generated migration; the latest is `0071_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
+- Snapshot files, one per generated migration; the latest is `0074_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
 
 `meta/` is operationally important, not disposable. `drizzle-kit generate` uses the latest snapshot chain as its diff baseline; if `_journal.json` entries exist without matching `*_snapshot.json` files, future migration generation can drift into bogus rename prompts instead of clean SQL diffs.
 

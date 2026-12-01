@@ -4,7 +4,7 @@ const finished = new Set(['succeeded', 'failed', 'canceled', 'expired'])
 
 const lifecycleOrder: Record<string, number> = {
   pending: 0, leased: 1, running: 2, waiting_for_user: 3,
-  waiting_for_bud: 3, waiting_for_model: 3, retry_wait: 3,
+  waiting_for_machine: 3, waiting_for_model: 3, retry_wait: 3,
   succeeded: 4, failed: 4, expired: 4, needs_review: 4, canceled: 5,
 }
 
@@ -53,7 +53,7 @@ function invocationLabel(row: ApiAgentInvocation): string {
     case 'leased': return 'Preparing'
     case 'running': return 'Running'
     case 'retry_wait': return 'Waiting to retry'
-    case 'waiting_for_bud': return 'Waiting for the selected Bud'
+    case 'waiting_for_machine': return 'Waiting for the machine'
     case 'waiting_for_model': return 'Waiting for the selected model'
     case 'waiting_for_user': return 'Waiting for your answer'
     case 'needs_review': return 'Needs review. This thread is paused.'
@@ -80,7 +80,7 @@ export function invocationAllowsLiveActivity(state: ApiAgentState): boolean {
 export function invocationNotice(summary: ReturnType<typeof invocationSummary>, dismissed: ReadonlySet<string>) {
   if (!summary) return null
   const { invocation, label } = summary
-  if (['retry_wait', 'waiting_for_bud', 'waiting_for_model', 'needs_review'].includes(invocation.status)) {
+  if (['retry_wait', 'waiting_for_machine', 'waiting_for_model', 'needs_review'].includes(invocation.status)) {
     return { label, dismissKey: null }
   }
   if (!['failed', 'expired'].includes(invocation.status) || dismissed.has(invocation.invocation_id)) return null

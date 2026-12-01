@@ -7,6 +7,7 @@
  */
 import type { ApiThreadTerminal } from '../../lib/api-types'
 
+/** One live terminal of a thread, from a thread row or a terminal tool result. */
 export type ThreadTerminal = ApiThreadTerminal
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -117,6 +118,7 @@ export const upsertThreadTerminal = (
     label: terminal.label,
     state: terminal.state,
     is_default: terminal.is_default,
+    machine_id: terminal.machine_id,
   }
   const index = terminals.findIndex((entry) => entry.session_id === next.session_id)
   if (index === -1) {
@@ -133,7 +135,7 @@ export const removeThreadTerminal = (
 
 /**
  * The live list from a `terminal.open` / `terminal.close` / `terminal.list`
- * result (`terminals: [{terminal, session_id, label, default, state, cwd}]`).
+ * result (`terminals: [{terminal, session_id, label, default, state, cwd, machine_id}]`).
  * Null when the payload carries no usable list.
  */
 export const terminalsFromToolPayload = (
@@ -148,7 +150,8 @@ export const terminalsFromToolPayload = (
       return null
     }
     const sessionId = nonEmptyString(entry.session_id)
-    if (!sessionId) {
+    const machineId = nonEmptyString(entry.machine_id)
+    if (!sessionId || !machineId) {
       return null
     }
     terminals.push({
@@ -157,6 +160,7 @@ export const terminalsFromToolPayload = (
       label: nonEmptyString(entry.label),
       state: nonEmptyString(entry.state) ?? 'pending',
       is_default: entry.default === true,
+      machine_id: machineId,
     })
   }
   return terminals

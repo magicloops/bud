@@ -53,6 +53,8 @@ export type AgentToolCallDirective =
       tool: "terminal.open";
       cwd?: string;
       label?: string;
+      /** Name of a machine granted to the thread's Bud. Omitted: its default machine. */
+      machine?: string;
       callId: string;
     }
   | {
@@ -255,6 +257,18 @@ export type TerminalListEntry = {
   default: boolean;
   state: string;
   cwd: string | null;
+  /** The machine the terminal runs on. */
+  machine_id: string;
+  /** That machine's name, when the Bud can use more than one. */
+  machine?: string;
+};
+
+/** A machine the thread's Bud can use, as the model sees it in `terminal_list`. */
+export type TerminalMachineEntry = {
+  machine: string;
+  os: string;
+  status: "online" | "offline";
+  default: boolean;
 };
 
 export type ExecutedTerminalManageTool = {
@@ -380,7 +394,7 @@ export type AgentMessageTiming = {
 export type ToolExecutionTiming = AgentMessageTiming;
 
 export type AgentToolErrorCode =
-  | "BUD_DISCONNECTED"
+  | "MACHINE_DISCONNECTED"
   | "TIMEOUT"
   | "EXEC_FAILED"
   | "CANCELED";
@@ -557,6 +571,7 @@ export function buildToolArgs(
       return {
         ...(directive.cwd ? { cwd: directive.cwd } : {}),
         ...(directive.label ? { label: directive.label } : {}),
+        ...(directive.machine ? { machine: directive.machine } : {}),
       };
     case "terminal.close":
       return { terminal: directive.terminal };
@@ -633,17 +648,17 @@ export function normalizeAgentTransportError(
   }
 
   if (
-    normalized === "bud_offline" ||
-    normalized === "bud_disconnected" ||
-    normalized.includes("bud_offline") ||
+    normalized === "machine_offline" ||
+    normalized === "machine_disconnected" ||
+    normalized.includes("machine_offline") ||
     normalized.includes("bud disconnected") ||
-    normalized.includes("bud_disconnected")
+    normalized.includes("machine_disconnected")
   ) {
     return {
-      error: "bud_offline",
-      code: "BUD_DISCONNECTED",
+      error: "machine_offline",
+      code: "MACHINE_DISCONNECTED",
       retryable: true,
-      summary: summaries.BUD_DISCONNECTED ?? "The Bud disconnected before the tool could complete.",
+      summary: summaries.MACHINE_DISCONNECTED ?? "The machine disconnected before the tool could complete.",
     };
   }
 
@@ -678,8 +693,8 @@ export function normalizeAgentTransportError(
   return null;
 }
 
-export function isBudDisconnectedTransportError(error: unknown): boolean {
-  return normalizeAgentTransportError(error)?.code === "BUD_DISCONNECTED";
+export function isMachineDisconnectedTransportError(error: unknown): boolean {
+  return normalizeAgentTransportError(error)?.code === "MACHINE_DISCONNECTED";
 }
 
 export function serializeAgentMessageTiming(

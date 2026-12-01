@@ -701,7 +701,7 @@ pub async fn status(paths: &LifecyclePaths, args: &BudArgs) -> Result<()> {
 
     match load_identity(&paths.identity_file).await? {
         Some(identity) => {
-            println!("identity: `{}` ({})", identity.name, identity.bud_id);
+            println!("identity: `{}` ({})", identity.name, identity.machine_id);
         }
         None => {
             println!("identity: not claimed — run `bud claim` (the claim link prints there)");

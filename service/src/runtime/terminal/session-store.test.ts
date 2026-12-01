@@ -4,6 +4,7 @@ import test from "node:test";
 import { Pool } from "pg";
 import { config } from "../../config.js";
 import { pool as servicePool } from "../../db/client.js";
+import { confirmPendingClose, listPendingCloses, notePendingCloseAttempt } from "./pending-close.js";
 import { MAX_OPEN_TERMINALS_PER_THREAD, TerminalOpenError, TerminalSessionStore } from "./session-store.js";
 
 function createLogger() {
@@ -24,24 +25,41 @@ test("openTerminal: handles, default, cap, request keys and concurrent opens", {
     finally { await admin.end(); await servicePool.end(); }
   });
   await admin.query(`create schema "${isolated}"`);
-  for (const table of ["bud", "thread", "terminal_session"]) {
+  for (const table of ["machine", "bud", "bud_machine", "thread", "terminal_session", "terminal_pending_close"]) {
     await admin.query(`create table "${isolated}"."${table}" (like public."${table}" including all)`);
   }
-  const budId = `bud-${randomUUID()}`;
-  await admin.query(`insert into "${isolated}".bud (bud_id, name, os, arch, created_by_user_id) values ($1, 'Fixture', 'test', 'test', 'owner')`, [budId]);
-  const newThread = async () => {
+  const newMachine = async (owner = "owner") => {
+    const id = `m_${randomUUID()}`;
+    await admin.query(`insert into "${isolated}".machine (machine_id, name, os, arch, created_by_user_id) values ($1, 'Fixture', 'test', 'test', $2)`, [id, owner]);
+    return id;
+  };
+  // A Bud for `owner`, granted `defaultMachine` as its default when one is given.
+  const newBud = async (defaultMachine: string | null, owner = "owner") => {
+    const id = `bud_${randomUUID()}`;
+    await admin.query(`insert into "${isolated}".bud (bud_id, name, created_by_user_id) values ($1, 'Fixture Bud', $2)`, [id, owner]);
+    if (defaultMachine) await grant(id, defaultMachine, true, owner);
+    return id;
+  };
+  const grant = (bud: string, machine: string, isDefault: boolean, owner = "owner") => admin.query(
+    `insert into "${isolated}".bud_machine (bud_id, machine_id, is_default, created_by_user_id) values ($1, $2, $3, $4)`,
+    [bud, machine, isDefault, owner]);
+  const newThread = async (bud = budId) => {
     const threadId = randomUUID();
-    await admin.query(`insert into "${isolated}".thread (thread_id, bud_id, created_by_user_id, tenant_id) values ($1, $2, 'owner', 'fixture-tenant')`, [threadId, budId]);
+    await admin.query(`insert into "${isolated}".thread (thread_id, bud_id, created_by_user_id, tenant_id) values ($1, $2, 'owner', 'fixture-tenant')`, [threadId, bud]);
     return threadId;
   };
+  const machineId = await newMachine();
+  const budId = await newBud(machineId);
 
-  const store = new TerminalSessionStore(createLogger(), { isBudOnline: () => false, sendFrameToBud: () => false } as never);
-  const base = (threadId: string) => ({ threadId, budId, createdByUserId: "owner" });
+  const store = new TerminalSessionStore(createLogger(), { isMachineOnline: () => false, sendFrameToMachine: () => false } as never);
+  // No machine named: every open below lands on the Bud's default machine.
+  const base = (threadId: string) => ({ threadId, createdByUserId: "owner" });
 
   // First use opens t1 as the default; asking again returns it.
   const threadId = await newThread();
   const first = await store.openTerminal({ ...base(threadId), mode: "default" });
   assert.deepEqual([first.created, first.session.handle, first.session.isDefault, first.session.tenantId], [true, "t1", true, "fixture-tenant"]);
+  assert.equal(first.session.machineId, machineId, "with no machine named, the Bud's default machine is used");
   const again = await store.openTerminal({ ...base(threadId), mode: "default" });
   assert.deepEqual([again.created, again.session.sessionId], [false, first.session.sessionId]);
 
@@ -106,4 +124,84 @@ test("openTerminal: handles, default, cap, request keys and concurrent opens", {
   assert.equal((await store.openTerminal({ ...base(capped), mode: "default" })).created, false);
 
   await assert.rejects(store.openTerminal({ ...base(randomUUID()), mode: "default" }), /thread_not_found/);
+
+  const rejectsWith = async (promise: Promise<unknown>, code: string) => {
+    await assert.rejects(promise, (error: unknown) => error instanceof TerminalOpenError && error.code === code);
+  };
+  const sessionCount = async (thread: string) => Number((await admin.query(
+    `select count(*) from "${isolated}".terminal_session where thread_id = $1`, [thread])).rows[0].count);
+
+  // Two granted machines: the default is used unless the other is named.
+  const otherMachine = await newMachine();
+  await grant(budId, otherMachine, false);
+  const twoMachines = await newThread();
+  const onDefault = await store.openTerminal({ ...base(twoMachines), mode: "default" });
+  assert.equal(onDefault.session.machineId, machineId);
+  const onNamed = await store.openTerminal({ ...base(twoMachines), machineId: otherMachine, mode: "explicit" });
+  assert.deepEqual([onNamed.session.machineId, onNamed.session.handle], [otherMachine, "t2"]);
+
+  // Naming a machine the Bud holds no grant to is refused and opens nothing,
+  // whether the machine is the owner's own or somebody else's.
+  const ungranted = await newMachine();
+  const foreign = await newMachine("intruder");
+  const refused = await newThread();
+  await rejectsWith(store.openTerminal({ ...base(refused), machineId: ungranted, mode: "default" }), "machine_not_granted");
+  await rejectsWith(store.openTerminal({ ...base(refused), machineId: ungranted, mode: "explicit" }), "machine_not_granted");
+  await rejectsWith(store.openTerminal({ ...base(refused), machineId: foreign, mode: "explicit" }), "machine_not_granted");
+  assert.equal(await sessionCount(refused), 0);
+  // A grant row pointing at another owner's machine does not hand it out.
+  await grant(budId, foreign, false);
+  await rejectsWith(store.openTerminal({ ...base(refused), machineId: foreign, mode: "explicit" }), "machine_not_granted");
+  assert.equal(await sessionCount(refused), 0);
+
+  // A Bud with no machine granted: nothing to default to.
+  const bare = await newThread(await newBud(null));
+  await rejectsWith(store.openTerminal({ ...base(bare), mode: "default" }), "no_machine");
+  await rejectsWith(store.openTerminal({ ...base(bare), mode: "explicit" }), "no_machine");
+  assert.equal(await sessionCount(bare), 0);
+  // A Bud whose only grant is not marked default has no default machine either.
+  const noDefaultBud = await newBud(null);
+  await grant(noDefaultBud, machineId, false);
+  const noDefault = await newThread(noDefaultBud);
+  await rejectsWith(store.openTerminal({ ...base(noDefault), mode: "default" }), "no_machine");
+  const named = await store.openTerminal({ ...base(noDefault), machineId, mode: "default" });
+  assert.equal(named.session.machineId, machineId);
+
+  // Closing a terminal withdraws access and, in the same transaction, records
+  // that its holder still has to be killed on the machine.
+  const pendingFor = async (session: string) => (await admin.query(
+    `select machine_id, reason from "${isolated}".terminal_pending_close where session_id = $1`, [session])).rows;
+  const owed = await newThread();
+  const closing = await store.openTerminal({ ...base(owed), mode: "default" });
+  assert.deepEqual(await pendingFor(closing.session.sessionId), []);
+  await store.markClosed(closing.session.sessionId, { reason: "grant_removed" });
+  assert.deepEqual(await pendingFor(closing.session.sessionId), [{ machine_id: closing.session.machineId, reason: "grant_removed" }]);
+  assert.equal((await store.getSession(closing.session.sessionId))?.state, "closed");
+
+  // The daemon's answer settles it. A bare `closed` proves nothing; `close_failed` keeps it.
+  assert.equal((await listPendingCloses(closing.session.machineId as never)).some((row) => row.sessionId === closing.session.sessionId), true);
+  await notePendingCloseAttempt(closing.session.machineId as never, closing.session.sessionId, "holder still running");
+  assert.equal((await listPendingCloses(closing.session.machineId as never)).find((row) => row.sessionId === closing.session.sessionId)?.lastError, "holder still running");
+  // Another machine cannot settle it.
+  assert.equal(await confirmPendingClose(otherMachine as never, closing.session.sessionId), false);
+  assert.equal((await pendingFor(closing.session.sessionId)).length, 1);
+  assert.equal(await confirmPendingClose(closing.session.machineId as never, closing.session.sessionId), true);
+  assert.deepEqual(await pendingFor(closing.session.sessionId), []);
+  // Marking the already closed row again does not queue the close a second time.
+  await store.markClosed(closing.session.sessionId, { reason: "again" });
+  assert.deepEqual(await pendingFor(closing.session.sessionId), []);
+
+  // A close the daemon reports with proof that the holder is gone owes nothing.
+  const proven = await store.openTerminal({ ...base(owed), mode: "default" });
+  await store.updateStatus(proven.session.sessionId, { state: "closed", info: { close_confirmed: true } });
+  assert.deepEqual(await pendingFor(proven.session.sessionId), []);
+  // One it merely announces (the shell exited) still does.
+  const announced = await store.openTerminal({ ...base(owed), mode: "default" });
+  await store.updateStatus(announced.session.sessionId, { state: "closed" });
+  assert.equal((await pendingFor(announced.session.sessionId)).length, 1);
+
+  // The pending close outlives the terminal row, its thread and its Bud.
+  await admin.query(`delete from "${isolated}".terminal_session where session_id = $1`, [announced.session.sessionId]);
+  await admin.query(`delete from "${isolated}".thread where thread_id = $1`, [owed]);
+  assert.equal((await pendingFor(announced.session.sessionId)).length, 1);
 });

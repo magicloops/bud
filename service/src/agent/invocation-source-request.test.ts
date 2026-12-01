@@ -38,7 +38,10 @@ test("a request for a data source parks the turn, is settled by the service and 
     await pool.query(`create table "${isolated}"."${tablename}" (like public."${tablename}" including all)`);
   }
   await database.insert(schema.authUserTable).values([owner, other].map(id => ({ id, name: "Fixture", email: `${id}@example.invalid`, emailVerified: false })));
-  await database.insert(schema.budTable).values({ budId: bud, name: "Fixture", os: "test", arch: "test", createdByUserId: owner });
+  const machine = "machine-" + randomUUID();
+  await database.insert(schema.machineTable).values({ machineId: machine, name: "Fixture", os: "test", arch: "test", createdByUserId: owner });
+  await database.insert(schema.budTable).values({ budId: bud, name: "Fixture", originMachineId: machine, createdByUserId: owner });
+  await database.insert(schema.budMachineTable).values({ budId: bud, machineId: machine, isDefault: true, createdByUserId: owner });
   const repo = new InvocationRepository(database);
   const requests = new SourceRequests(database);
   const sources = new DataSources(database);

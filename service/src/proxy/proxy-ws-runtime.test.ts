@@ -6,9 +6,9 @@ import { PROTO_VERSION, config } from "../config.js";
 import {
   ProxyWebSocketRuntimeSession,
   clearProxyWebSocketRuntimeSessionsForTests,
-  closeProxyWebSocketRuntimeSessionsForBud,
+  closeProxyWebSocketRuntimeSessionsForMachine,
   closeProxyWebSocketRuntimeSessionsForSite,
-  countActiveProxyWebSocketRuntimeSessionsForBud,
+  countActiveProxyWebSocketRuntimeSessionsForMachine,
   countActiveProxyWebSocketRuntimeSessionsForSite,
   handleProxyWebSocketClose,
   handleProxyWebSocketOpenResult,
@@ -21,7 +21,7 @@ test("proxy WebSocket runtime forwards browser and daemon text/binary frames", (
   const runtime = new ProxyWebSocketRuntimeSession(
     "st_ws",
     "op_ws",
-    "bud-1",
+    "machine-1",
     "site-1",
     browser as never,
     (frame) => {
@@ -75,7 +75,7 @@ test("proxy WebSocket runtime resolves daemon open results by session id", async
   const runtime = new ProxyWebSocketRuntimeSession(
     "st_open",
     "op_open",
-    "bud-1",
+    "machine-1",
     "site-1",
     browser as never,
     () => true,
@@ -110,7 +110,7 @@ test("proxy WebSocket runtime propagates daemon close and cleans active state", 
   const runtime = new ProxyWebSocketRuntimeSession(
     "st_close",
     "op_close",
-    "bud-1",
+    "machine-1",
     "site-1",
     browser as never,
     () => true,
@@ -146,7 +146,7 @@ test("proxy WebSocket runtime rejects oversized browser frames with typed servic
   const runtime = new ProxyWebSocketRuntimeSession(
     "st_over_limit",
     "op_over_limit",
-    "bud-1",
+    "machine-1",
     "site-1",
     browser as never,
     (frame) => {
@@ -204,14 +204,14 @@ test("proxy WebSocket runtime can close all active sessions for a disconnected B
   });
   clearProxyWebSocketRuntimeSessionsForTests();
 
-  const first = createRuntimeForSite("st_bud_disconnect_1", "site-a", "bud-disconnect");
-  const second = createRuntimeForSite("st_bud_disconnect_2", "site-b", "bud-disconnect");
-  const other = createRuntimeForSite("st_bud_disconnect_other", "site-c", "bud-other");
+  const first = createRuntimeForSite("st_bud_disconnect_1", "site-a", "machine-disconnect");
+  const second = createRuntimeForSite("st_bud_disconnect_2", "site-b", "machine-disconnect");
+  const other = createRuntimeForSite("st_bud_disconnect_other", "site-c", "machine-other");
   registerProxyWebSocketRuntimeSession(first.runtime);
   registerProxyWebSocketRuntimeSession(second.runtime);
   registerProxyWebSocketRuntimeSession(other.runtime);
 
-  const closed = closeProxyWebSocketRuntimeSessionsForBud("bud-disconnect", {
+  const closed = closeProxyWebSocketRuntimeSessionsForMachine("machine-disconnect", {
     reason: "transport_lost",
     closeCode: 1011,
     error: {
@@ -225,16 +225,16 @@ test("proxy WebSocket runtime can close all active sessions for a disconnected B
   assert.equal(first.browser.closed[0]?.code, 1011);
   assert.equal(second.browser.closed[0]?.code, 1011);
   assert.equal(other.browser.closed.length, 0);
-  assert.equal(countActiveProxyWebSocketRuntimeSessionsForBud("bud-disconnect"), 0);
-  assert.equal(countActiveProxyWebSocketRuntimeSessionsForBud("bud-other"), 1);
+  assert.equal(countActiveProxyWebSocketRuntimeSessionsForMachine("machine-disconnect"), 0);
+  assert.equal(countActiveProxyWebSocketRuntimeSessionsForMachine("machine-other"), 1);
 });
 
-function createRuntimeForSite(wsSessionId: string, proxiedSiteId: string, budId = "bud-1") {
+function createRuntimeForSite(wsSessionId: string, proxiedSiteId: string, machineId = "machine-1") {
   const browser = createBrowserSocket();
   const runtime = new ProxyWebSocketRuntimeSession(
     wsSessionId,
     `op_${wsSessionId}`,
-    budId,
+    machineId,
     proxiedSiteId,
     browser as never,
     () => true,

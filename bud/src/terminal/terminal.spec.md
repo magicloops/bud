@@ -117,7 +117,14 @@ Module composition; re-exports `TerminalConfig` and `TerminalManager`.
   open → `settled` immediate; quiet+seen+open → hold with the static clock
   running. Same 4h cap.
 - `handle_input`: raw browser keyboard bytes written verbatim to the PTY.
-- `handle_resize` / `handle_close`: stem resize (+ status with new geometry).
+- `handle_close`: a confirmed close. It drops the in-memory session if there is
+  one, then calls `stem::registry::Registry::terminate`, which finds the holder
+  on disk, kills it and verifies it exited. The reply is `terminal_status`
+  `closed` with `info: { close_confirmed: true, holder: "killed" | "none" }`
+  only then, and `close_failed` with `info.error` otherwise. A daemon that
+  restarted and has never attached to the session still kills its holder. The
+  `hello` capability `terminal_close_confirmed` advertises this.
+- `handle_resize`: stem resize (+ status with new geometry).
   Width SHRINKS are deferred while `SessionFacts::input_pending_at_prompt`
   is set (text/paste/raw input landed on an idle shell prompt and no
   `command_started`/`prompt_ready` followed): readline redisplays a

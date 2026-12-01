@@ -82,6 +82,19 @@ test("atomic creation: race, current-state retry, owner isolation, rollback and 
   assert.equal((await database.select().from(schema.threadTable)).length, 0, "the caller's rollback removes the thread");
   assert.equal((await database.select().from(schema.agentInvocationTable)).length, 0);
 
+  // A thread with no model of its own copies its Bud's default at creation; one with a model keeps it.
+  // A deleted Bud takes no new threads.
+  await assert.rejects(database.transaction(async tx => {
+    await tx.update(schema.budTable).set({ defaultModelId: "fixture-default", defaultReasoningEffort: "high" }).where(eq(schema.budTable.budId, buds[0]));
+    const inherited = await insertThread(tx, { owner: owners[0], budId: buds[0], modelId: null, reasoningEffort: null });
+    assert.deepEqual([inherited.modelId, inherited.reasoningEffort], ["fixture-default", "high"]);
+    const explicit = await insertThread(tx, { owner: owners[0], budId: buds[0], modelId: "chosen", reasoningEffort: "low" });
+    assert.deepEqual([explicit.modelId, explicit.reasoningEffort], ["chosen", "low"]);
+    await tx.update(schema.budTable).set({ deletedAt: new Date() }).where(eq(schema.budTable.budId, buds[0]));
+    await assert.rejects(insertThread(tx, { owner: owners[0], budId: buds[0], modelId: null, reasoningEffort: null }), /bud_not_found/);
+    throw new Error("caller rollback");
+  }), /caller rollback/);
+
   const repo = new ThreadCreationRepository(database);
   const input = { owner: owners[0], budId: buds[0], key: "same-key", fingerprint: creationFingerprint({ text: "Hello" }) };
   const prepared = { title: "Opening", modelId: null, reasoningEffort: null,

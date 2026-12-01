@@ -19,7 +19,7 @@ Thin Bud WebSocket gateway entrypoint.
 Current responsibilities:
 - expose `/ws`
 - install the gateway-scoped debug logger
-- export public tracker/query helpers (`getActiveBudIds()`, `isBudOnline()`, `sendFrameToBud()`) as compatibility wrappers over the composite daemon transport router
+- export public tracker/query helpers (`getActiveMachineIds()`, `isMachineOnline()`, `sendFrameToMachine()`) as compatibility wrappers over the composite daemon transport router
 - construct the extracted `BudConnection` runtime for each accepted socket
 
 ### `bud-connection.ts`
@@ -120,7 +120,7 @@ type ConnectionState =
 
 `ownerUserId`/`currentName` carry the challenge-time bud row into the proof
 step so `hello_proof` stores a **stabilized** display name via
-`resolveConnectedBudName` (`src/bud-name.ts`): the daemon re-sends its raw
+`resolveConnectedMachineName` (`src/machine-name.ts`): the daemon re-sends its raw
 requested name every hello, and a deduped `host-2` must not flip back (same
 logic in the gRPC control gateway).
 
@@ -134,7 +134,7 @@ logic in the gRPC control gateway).
 - timeout and close cleanup now check that the tracker being cleaned up is still the active map entry before deleting the Bud session or emitting offline side effects
 - active transport close/timeout marks in-flight durable operations and streams `unknown`
 - WebSocket close/timeout also finalizes the logical data-plane carrier registered for that socket
-- real offline cleanup still clears caches, clears event buffers, suspends sessions, emits `terminal.bud_offline`, and marks the Bud offline, but only for the active tracker
+- real offline cleanup still clears caches, clears event buffers, suspends sessions, emits `terminal.machine_offline`, and marks the Bud offline, but only for the active tracker
 
 ### `gateway.test.ts`
 
@@ -144,7 +144,7 @@ Standalone Node test coverage for the active-tracker helpers re-exported through
 - replacing the active tracker clears the previous timeout
 - stale cleanup from a superseded tracker is ignored
 - only the currently registered tracker is treated as authoritative
-- `sendFrameToBud(...)` only writes to the authoritative open socket and refuses missing/closed Bud sessions
+- `sendFrameToMachine(...)` only writes to the authoritative open socket and refuses missing/closed Bud sessions
 - sessions without binary-envelope capability are refused rather than receiving JSON text fallback frames
 - capable sessions receive protobuf envelope binary frames through the WebSocket carrier
 - terminal/control binary envelopes use typed protobuf fields rather than nested `frame_json`
@@ -167,9 +167,9 @@ Direct regression coverage for the extracted Bud connection runtime.
 | Function | Purpose |
 |----------|---------|
 | `registerWsGateway(server, ...)` | Setup `/ws` route and construct `BudConnection` instances |
-| `getActiveBudIds()` | List connected bud IDs |
-| `isBudOnline(budId)` | Check if bud is connected |
-| `sendFrameToBud(budId, frame)` | Compatibility wrapper that sends a message to a specific Bud through the composite daemon transport router |
+| `getActiveMachineIds()` | List connected bud IDs |
+| `isMachineOnline(budId)` | Check if bud is connected |
+| `sendFrameToMachine(budId, frame)` | Compatibility wrapper that sends a message to a specific Bud through the composite daemon transport router |
 | `startGatewayDrain(...)` / `clearGatewayDrain()` | Process-local drain controls for refusing new long-lived daemon work during gateway shutdown/deploy |
 | `registerActiveSessionTracker(...)` | Replace the active tracker for a Bud while retiring the superseded timeout |
 | `getActiveSessionTracker(...)` | Check whether a tracker is still the authoritative active entry for a Bud |
@@ -199,7 +199,7 @@ Direct regression coverage for the extracted Bud connection runtime.
    - Bud `hello` frames now include `installation_id`
    - successful challenge auth can mark matching `device_auth_flow` rows as `completed`
    - approved claim secrets are cleared only after the daemon reconnects successfully
-   - `terminal.bud_online` notifications are emitted only after the Bud has been registered and `hello_ack` has been sent, so follow-up `terminal_ensure` calls can route immediately
+   - `terminal.machine_online` notifications are emitted only after the Bud has been registered and `hello_ack` has been sent, so follow-up `terminal_ensure` calls can route immediately
 
 **Important**: Browser-mediated claim bootstrap now happens over HTTP (`/api/device-auth/*`) before `/ws`; `/ws` remains the long-lived daemon transport and challenge-response path.
 
@@ -324,3 +324,25 @@ routing, but it must not contain the daemon-local URL.
 Bud connection registry. Browser state subscribers receive a reauthorized hint
 and read current metadata; registry availability is never inferred from an early
 DB notification alone. This changes no daemon frame or browser authority rule.
+
+## Machine and Bud split (agent architecture phase 2a)
+
+See [the phase 2 plan](/Users/adam/bud/plan/bud-agent-architecture/phase-2-machine-and-bud-split.md), "Implementation notes (slice 2a)".
+
+A connection authenticates a machine. Internally every `budId` here is now a `machineId`
+(trackers, `isMachineOnline`, `sendFrameToMachine`, `getActiveMachineIds`). The wire field was renamed afterwards; see "Wire identity rename" below.
+
+The dev enrollment bypass (`DEV_BUD_TOKEN_BYPASS`) now also needs
+`DEV_BUD_TOKEN_BYPASS_OWNER`, the user who owns machines enrolled that way, because a
+machine must have an owner. It creates the machine and a Bud with a default grant to it.
+
+## Wire identity rename (agent architecture phase 2c)
+
+The machine's id is `machine_id` on the wire. `HelloSchema`, `HelloProofSchema`,
+`ReconnectReportSchema` (`ws/protocol.ts`) and the gRPC `data_attach` schema accept the
+previous name `bud_id` as the same field (`acceptLegacyMachineId`), on every frame that
+carries the id and on both transports. `hello_ack`, `data_attach_ack` and the device-auth
+poll response carry both names (`machineIdentity`) so a daemon on either side of the rename
+reads its own. The typed envelope codec (`proto/wire.ts`) keeps the field numbers. Remove the
+old name once every daemon has upgraded. `protocol.test.ts` covers both names per frame.
+The capability `terminal_close_confirmed` is parsed and stored with the machine.

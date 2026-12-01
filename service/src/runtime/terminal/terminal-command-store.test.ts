@@ -79,7 +79,7 @@ function createSession(): TerminalSession {
   return {
     sessionId: "sess_test",
     threadId: "thread-1",
-    budId: "bud-1",
+    machineId: "machine-1",
     instanceId: null,
     handle: "t1",
     isDefault: true,
@@ -121,7 +121,7 @@ test("command_started then command_finished produces a complete owner-stamped ro
   assert.ok(row);
   assert.equal(row.terminalSessionId, "sess_test");
   assert.equal(row.threadId, "thread-1");
-  assert.equal(row.budId, "bud-1");
+  assert.equal(row.machineId, "machine-1");
   assert.equal(row.createdByUserId, "user-1");
   assert.equal(row.tenantId, "tenant-1");
   assert.equal(row.commandStartedAt.getTime(), 1_700_000_000_000);

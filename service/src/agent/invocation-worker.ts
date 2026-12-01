@@ -10,7 +10,7 @@ type Repository = Partial<Pick<InvocationRepository, "parkBrowserHandoff" | "par
     | "claim" | "recoverExpired" | "expireQueued" | "heartbeat" | "start" | "defer" | "recordAction" | "completeAction"
     | "parkQuestion" | "parkAppDataRequest" | "parkAutomationProposal" | "parkBootstrapProposal"
     | "prepareQuestionContinuation" | "finish">;
-export type InvocationPreflight = "ready" | "waiting_for_bud" | "waiting_for_model" | "retry_wait";
+export type InvocationPreflight = "ready" | "waiting_for_machine" | "waiting_for_model" | "retry_wait";
 export interface InvocationExecutor {
   preflight(invocation: Invocation): Promise<InvocationPreflight>;
   execute(invocation: Invocation, signal: AbortSignal, hooks: AgentExecutionHooks): Promise<AgentTurnOutcome>;

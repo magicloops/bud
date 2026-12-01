@@ -1,4 +1,6 @@
-import { Link, createFileRoute, redirect } from '@tanstack/react-router'
+import { Link, createFileRoute, redirect, useNavigate } from '@tanstack/react-router'
+import { useState } from 'react'
+import { CreateBudDialog } from '@/components/create-bud-dialog'
 import { useAuthSession } from '@/contexts/auth-session-context'
 import {
   apiFetchJson,
@@ -27,48 +29,54 @@ export const Route = createFileRoute('/')({
 
 function NoBudsView() {
   const { currentUser } = useAuthSession()
+  const navigate = useNavigate()
+  const [creating, setCreating] = useState(false)
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background p-6 text-foreground">
-      <div className="w-full max-w-3xl rounded-[2rem] border-4 border-black bg-[var(--background)] p-8 shadow-[12px_12px_0px_rgba(0,0,0,1)]">
-        <div className="space-y-4">
-          <p className="inline-flex rounded-full border-2 border-black bg-[var(--bud-accent-soft)] px-3 py-1 font-mono text-xs uppercase tracking-[0.25em] text-black">
-            Signed In
+      <div className="w-full max-w-2xl rounded-[2rem] border-4 border-black bg-[var(--background)] p-8 shadow-[12px_12px_0px_rgba(0,0,0,1)]">
+        <div className="space-y-2">
+          <h1 className="text-4xl font-black tracking-tight">Create your first Bud</h1>
+          <p className="max-w-xl text-sm text-muted-foreground">
+            A Bud is an agent you talk to. Your account has none yet. A Bud can chat on its own; add a machine to it
+            when you want it to run terminals, open files or show web views.
           </p>
-          <div className="space-y-2">
-            <h1 className="text-4xl font-black tracking-tight">Your account is ready. No Buds are enrolled yet.</h1>
-            <p className="max-w-2xl text-sm text-muted-foreground">
-              {currentUser
-                ? `Signed in as @${currentUser.profile.username} (${currentUser.user.email}). Once you enroll your first Bud, it will appear here automatically.`
-                : 'Once you enroll your first Bud, it will appear here automatically.'}
+          {currentUser && (
+            <p className="text-xs text-muted-foreground">
+              Signed in as @{currentUser.profile.username} ({currentUser.user.email}).
             </p>
-          </div>
-        </div>
-
-        <div className="mt-8 grid gap-4 md:grid-cols-2">
-          <div className="rounded-2xl border-4 border-black bg-card p-5 shadow-[6px_6px_0px_rgba(0,0,0,1)]">
-            <p className="font-mono text-xs uppercase tracking-[0.2em] text-muted-foreground">What just happened</p>
-            <p className="mt-3 text-sm leading-6">
-              Browser auth is working and your session is active. This screen is the authenticated empty state, not the old anonymous fallback.
-            </p>
-          </div>
-          <div className="rounded-2xl border-4 border-black bg-[var(--bud-accent-soft)] p-5 shadow-[6px_6px_0px_rgba(0,0,0,1)]">
-            <p className="font-mono text-xs uppercase tracking-[0.2em] text-black/70">Next step</p>
-            <p className="mt-3 text-sm leading-6 text-black">
-              Enroll a Bud device or continue into the upcoming claim flow. Once a Bud exists for your account, the app will route you into its workspace.
-            </p>
-          </div>
+          )}
         </div>
 
         <div className="mt-6 flex flex-wrap gap-3">
+          <button
+            type="button"
+            onClick={() => setCreating(true)}
+            className="inline-flex rounded-xl border-4 border-black bg-[var(--bud-accent-soft)] px-4 py-3 font-mono text-sm font-semibold uppercase tracking-wide text-black shadow-[4px_4px_0px_rgba(0,0,0,1)] transition hover:-translate-y-0.5"
+          >
+            Create your first Bud
+          </button>
+          <Link
+            to="/machines"
+            className="inline-flex rounded-xl border-4 border-black bg-card px-4 py-3 font-mono text-sm font-semibold uppercase tracking-wide shadow-[4px_4px_0px_rgba(0,0,0,1)] transition hover:-translate-y-0.5"
+          >
+            Machines
+          </Link>
           <Link
             to="/settings"
             className="inline-flex rounded-xl border-4 border-black bg-card px-4 py-3 font-mono text-sm font-semibold uppercase tracking-wide shadow-[4px_4px_0px_rgba(0,0,0,1)] transition hover:-translate-y-0.5"
           >
-            Open settings
+            Account settings
           </Link>
         </div>
       </div>
+
+      {creating && (
+        <CreateBudDialog
+          onClose={() => setCreating(false)}
+          onCreated={(bud) => void navigate({ to: '/$budId', params: { budId: bud.bud_id } })}
+        />
+      )}
     </div>
   )
 }

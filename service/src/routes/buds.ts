@@ -1,63 +1,156 @@
 import type { FastifyInstance } from "fastify";
-import { asc, desc, eq, isNull, and } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "../db/client.js";
-import { budTable, terminalSessionTable, threadTable } from "../db/schema.js";
+import { asMachineId, budMachineTable, budTable, machineTable } from "../db/schema.js";
 import { isValidBudAccentColor, withFallbackAccentColors } from "../bud-accent.js";
-import { BUD_NAME_MAX_LENGTH } from "../bud-name.js";
-import { isBudOnline } from "../ws/gateway.js";
+import { BUD_NAME_MAX_LENGTH, FIRST_BUD_NAME, createBud } from "../buds/repository.js";
+import { getAuthorizedBud, getAuthorizedMachine, requireViewer, type Viewer } from "../auth/session.js";
+import { config } from "../config.js";
+import { resolveEffectiveModelSelection } from "../llm/index.js";
+import { deleteBud, removeGrant, resetRevokedStreams, type RevocationEffects } from "../machines/revocation.js";
 import type { TerminalSessionManager } from "../runtime/terminal-session-manager.js";
-import { getAuthorizedBud, requireViewer } from "../auth/session.js";
+import { sendLocalModelAvailabilityError, sendModelSelectionError } from "./threads/shared.js";
+import { serializeMachine } from "./machines.js";
 
 type BudRow = typeof budTable.$inferSelect;
+type MachineRow = typeof machineTable.$inferSelect;
+type BudMachine = MachineRow & { isDefault: boolean };
 
-function normalizeCapabilities(raw: unknown): Record<string, unknown> {
-  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-    return raw as Record<string, unknown>;
-  }
-  if (Array.isArray(raw)) {
-    return { legacy: raw };
-  }
-  return {};
-}
+// A Bud's presentation. The accent must be an in-range `oklch(L C H)` string
+// (palette entries or the web's hue picker): the web derives muted/soft
+// variants by scaling chroma, so arbitrary CSS colors would flatten the theme,
+// and the lightness range keeps black text legible on the tinted chips.
+const accentColor = z.string().refine(isValidBudAccentColor, "accent_color must be an in-range oklch(L C H) color");
+// `default_model: null` clears the Bud's default, so new threads use the service default.
+const defaultModel = { default_model: z.string().min(1).max(256).nullable().optional(), default_reasoning_effort: z.string().min(1).max(32).nullable().optional() };
 
-// User-editable presentation fields. `name` is daemon-driven (re-resolved on
-// every hello), so a rename lands on `display_name`; null/empty resets it.
-// Accent must be an in-range `oklch(L C H)` string (palette entries or the
-// web's hue picker): the web derives muted/soft variants by scaling chroma,
-// so arbitrary CSS colors would flatten the theme, and the lightness range
-// keeps black text legible on the tinted chips.
 const UpdateBudBodySchema = z
   .object({
-    display_name: z.string().trim().max(BUD_NAME_MAX_LENGTH).nullable().optional(),
-    accent_color: z
-      .string()
-      .refine(isValidBudAccentColor, "accent_color must be an in-range oklch(L C H) color")
-      .optional(),
+    name: z.string().trim().min(1).max(BUD_NAME_MAX_LENGTH).optional(),
+    accent_color: accentColor.optional(),
+    ...defaultModel,
   })
   .strict();
 
-function serializeBud(bud: BudRow) {
+const CreateBudBodySchema = z
+  .object({
+    name: z.string().trim().min(1).max(BUD_NAME_MAX_LENGTH).optional(),
+    accent_color: accentColor.optional(),
+    // A machine to grant at creation, as the Bud's default. Omitted: a Bud with no machine.
+    machine_id: z.string().min(1).optional(),
+    ...defaultModel,
+  })
+  .strict();
+
+const GrantBodySchema = z.object({ is_default: z.boolean().optional() }).strict();
+
+/**
+ * A Bud is the agent. Device facts (OS, status, capabilities) belong to the
+ * machines it has been granted; `default_machine_id` names the one its tools
+ * use when a call names none, and is null for a Bud with no machine.
+ */
+function serializeBud(bud: BudRow, machines: BudMachine[]) {
   return {
     bud_id: bud.budId,
     name: bud.name,
-    display_name: bud.displayName ?? bud.name,
-    os: bud.os,
-    arch: bud.arch,
-    version: bud.version,
     accent_color: bud.accentColor,
-    tags: bud.tags ?? [],
-    capabilities: normalizeCapabilities(bud.capabilities),
-    status: bud.status,
-    last_seen_at: bud.lastSeenAt,
-    created_at: bud.createdAt
+    // What a new thread on this Bud starts with; null means the service default.
+    default_model: bud.defaultModelId,
+    default_reasoning_effort: bud.defaultReasoningEffort,
+    created_at: bud.createdAt,
+    default_machine_id: machines.find((machine) => machine.isDefault)?.machineId ?? null,
+    machines: machines.map((machine) => ({ ...serializeMachine(machine), is_default: machine.isDefault })),
   };
+}
+
+/** Granted machines for a set of the owner's Buds, default first. Owner-filtered in SQL. */
+async function loadBudMachines(owner: string, budIds: BudRow["budId"][]): Promise<Map<string, BudMachine[]>> {
+  const byBud = new Map<string, BudMachine[]>();
+  if (budIds.length === 0) {
+    return byBud;
+  }
+  const rows = await db
+    .select({ budId: budMachineTable.budId, isDefault: budMachineTable.isDefault, machine: machineTable })
+    .from(budMachineTable)
+    .innerJoin(machineTable, and(eq(machineTable.machineId, budMachineTable.machineId), eq(machineTable.createdByUserId, owner)))
+    .where(and(eq(budMachineTable.createdByUserId, owner), inArray(budMachineTable.budId, budIds)))
+    .orderBy(asc(budMachineTable.createdAt), asc(budMachineTable.machineId));
+  for (const row of rows) {
+    const list = byBud.get(row.budId) ?? [];
+    list.push({ ...row.machine, isDefault: row.isDefault });
+    byBud.set(row.budId, list);
+  }
+  for (const list of byBud.values()) {
+    list.sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
+  }
+  return byBud;
+}
+
+/** One Bud in the API shape, with the same accent resolution as the list. */
+async function loadSerializedBud(viewer: Viewer, budId: BudRow["budId"]) {
+  const owned = await db
+    .select()
+    .from(budTable)
+    .where(and(eq(budTable.createdByUserId, viewer.userId), isNull(budTable.deletedAt)))
+    .orderBy(asc(budTable.createdAt), asc(budTable.budId));
+  const bud = withFallbackAccentColors(owned).find((candidate) => candidate.budId === budId);
+  if (!bud) {
+    return null;
+  }
+  const machines = await loadBudMachines(viewer.userId, [budId]);
+  return serializeBud(bud, machines.get(budId) ?? []);
 }
 
 export async function registerBudRoutes(
   server: FastifyInstance,
-  terminalSessionManager: TerminalSessionManager
+  terminalSessionManager: Pick<TerminalSessionManager, "afterSessionsClosed">,
 ): Promise<void> {
+  /** The half of a revocation that is not database state. Runs after commit. */
+  const finishRevocation = async (effects: RevocationEffects, reason: string) => {
+    resetRevokedStreams(effects, reason);
+    await terminalSessionManager.afterSessionsClosed(effects.terminals, reason);
+  };
+
+  /**
+   * Validate a default model the way a thread's model preference is validated.
+   * Returns the columns to write, or null after replying with the error.
+   */
+  const resolveDefaultModel = async (
+    reply: Parameters<typeof sendModelSelectionError>[0],
+    body: { default_model?: string | null; default_reasoning_effort?: string | null },
+    budId: BudRow["budId"] | null,
+    invalid: "invalid_bud" | "invalid_bud_update" = "invalid_bud_update",
+  ): Promise<{ defaultModelId?: string | null; defaultReasoningEffort?: string | null } | null> => {
+    if (body.default_model === undefined && body.default_reasoning_effort === undefined) {
+      return {};
+    }
+    if (body.default_model === null) {
+      return { defaultModelId: null, defaultReasoningEffort: null };
+    }
+    if (body.default_model === undefined) {
+      reply.code(400).send({ error: invalid, message: "default_reasoning_effort needs default_model" });
+      return null;
+    }
+    try {
+      const selection = resolveEffectiveModelSelection({
+        requestedModel: body.default_model,
+        requestedReasoning: body.default_reasoning_effort ?? null,
+        serviceDefaultModel: config.defaultModel,
+      });
+      // A machine-local model must be served by a machine this Bud can use.
+      if (budId && await sendLocalModelAvailabilityError(reply, { budId, model: selection.model })) {
+        return null;
+      }
+      return { defaultModelId: selection.model, defaultReasoningEffort: selection.reasoningEffort };
+    } catch (error) {
+      if (sendModelSelectionError(reply, error)) {
+        return null;
+      }
+      throw error;
+    }
+  };
+
   server.get("/api/buds", async (request, reply) => {
     const viewer = await requireViewer(request, reply);
     if (!viewer) {
@@ -67,18 +160,18 @@ export async function registerBudRoutes(
     const buds = await db
       .select()
       .from(budTable)
-      .where(eq(budTable.createdByUserId, viewer.userId))
-      // Creation order, which never changes: last_seen_at moves with every
-      // heartbeat and made the bud rail reshuffle on each refetch. This also
-      // lines rail position up with the positional accent fallback below.
+      .where(and(eq(budTable.createdByUserId, viewer.userId), isNull(budTable.deletedAt)))
+      // Creation order, which never changes, so the rail does not reshuffle.
+      // It also lines rail position up with the positional accent fallback.
       .orderBy(asc(budTable.createdAt), asc(budTable.budId));
+    const machines = await loadBudMachines(viewer.userId, buds.map((bud) => bud.budId));
 
-    // Rows claimed before colors were persisted are NULL; resolve them
+    // Rows created before colors were persisted are NULL; resolve them
     // positionally by creation order so the wire value is never NULL.
-    return withFallbackAccentColors(buds).map(serializeBud);
+    return withFallbackAccentColors(buds).map((bud) => serializeBud(bud, machines.get(bud.budId) ?? []));
   });
 
-  // PATCH /api/buds/:budId - Update user-facing presentation (display name, accent)
+  // PATCH /api/buds/:budId - Update the Bud's presentation (name, accent)
   server.patch("/api/buds/:budId", async (request, reply) => {
     const viewer = await requireViewer(request, reply);
     if (!viewer) {
@@ -91,128 +184,158 @@ export async function registerBudRoutes(
       return reply.status(400).send({ error: "invalid_bud_update" });
     }
 
-    const patch: { displayName?: string | null; accentColor?: string } = {};
-    if (parsed.data.display_name !== undefined) {
-      patch.displayName = parsed.data.display_name ? parsed.data.display_name : null;
+    const patch: { name?: string; accentColor?: string; defaultModelId?: string | null; defaultReasoningEffort?: string | null } = {};
+    if (parsed.data.name !== undefined) {
+      patch.name = parsed.data.name;
     }
     if (parsed.data.accent_color !== undefined) {
       patch.accentColor = parsed.data.accent_color;
     }
-    if (Object.keys(patch).length === 0) {
+    const wantsModel = parsed.data.default_model !== undefined || parsed.data.default_reasoning_effort !== undefined;
+    if (Object.keys(patch).length === 0 && !wantsModel) {
       return reply.status(400).send({ error: "invalid_bud_update" });
     }
 
-    if (!(await getAuthorizedBud(viewer, budId))) {
+    const bud = await getAuthorizedBud(viewer, budId);
+    if (!bud) {
       return reply.status(404).send({ error: "bud_not_found" });
     }
+    const model = await resolveDefaultModel(reply, parsed.data, bud.budId);
+    if (!model) {
+      return;
+    }
+    Object.assign(patch, model);
 
     const [updated] = await db
       .update(budTable)
       .set(patch)
-      .where(eq(budTable.budId, budId))
+      .where(and(eq(budTable.budId, bud.budId), eq(budTable.createdByUserId, viewer.userId)))
       .returning();
     if (!updated) {
       return reply.status(404).send({ error: "bud_not_found" });
     }
 
-    return serializeBud(updated);
+    return loadSerializedBud(viewer, updated.budId);
   });
 
-  // GET /api/buds/:budId/sessions - List active terminal sessions on Bud with thread info
-  server.get("/api/buds/:budId/sessions", async (request, reply) => {
+  // POST /api/buds - Create a Bud, optionally with one machine as its default
+  server.post("/api/buds", async (request, reply) => {
     const viewer = await requireViewer(request, reply);
     if (!viewer) {
       return;
     }
-
-    const { budId } = request.params as { budId: string };
-
-    if (!(await getAuthorizedBud(viewer, budId))) {
-      return reply.status(404).send({ error: "bud_not_found" });
+    const parsed = CreateBudBodySchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.status(400).send({ error: "invalid_bud" });
+    }
+    const machineId = parsed.data.machine_id ? asMachineId(parsed.data.machine_id) : null;
+    if (machineId && !(await getAuthorizedMachine(viewer, machineId))) {
+      return reply.status(404).send({ error: "machine_not_found" });
+    }
+    // The Bud does not exist yet, so a machine-local default cannot be checked
+    // against its grants here; preflight checks it when a turn runs.
+    const model = await resolveDefaultModel(reply, parsed.data, null, "invalid_bud");
+    if (!model) {
+      return;
     }
 
-    // Get sessions with thread info via LEFT JOIN
-    const sessions = await db
-      .select({
-        session_id: terminalSessionTable.sessionId,
-        handle: terminalSessionTable.handle,
-        label: terminalSessionTable.label,
-        is_default: terminalSessionTable.isDefault,
-        state: terminalSessionTable.state,
-        thread_id: terminalSessionTable.threadId,
-        thread_title: threadTable.title,
-        thread_deleted_at: threadTable.deletedAt,
-        created_at: terminalSessionTable.createdAt,
-        started_at: terminalSessionTable.startedAt,
-        last_activity_at: terminalSessionTable.lastActivityAt,
-        output_bytes: terminalSessionTable.outputLogBytes,
-        total_output_bytes: terminalSessionTable.totalOutputBytes
-      })
-      .from(terminalSessionTable)
-      .leftJoin(threadTable, eq(terminalSessionTable.threadId, threadTable.threadId))
-      .where(
-        and(
-          eq(terminalSessionTable.budId, budId),
-          eq(terminalSessionTable.createdByUserId, viewer.userId),
-          isNull(terminalSessionTable.closedAt)
-        )
-      )
-      .orderBy(desc(terminalSessionTable.lastActivityAt));
-
-    const budOnline = isBudOnline(budId);
-
-    return {
-      sessions: sessions.map((s) => ({
-        session_id: s.session_id,
-        // A thread can hold several terminals; the handle tells them apart.
-        handle: s.handle,
-        label: s.label,
-        is_default: s.is_default,
-        state: s.state,
-        thread_id: s.thread_id,
-        thread_title: s.thread_title,
-        thread_deleted: s.thread_deleted_at !== null,
-        created_at: s.created_at?.toISOString() ?? null,
-        started_at: s.started_at?.toISOString() ?? null,
-        last_activity_at: s.last_activity_at?.toISOString() ?? null,
-        output_bytes: s.output_bytes ?? 0,
-        total_output_bytes: s.total_output_bytes ?? 0
-      })),
-      bud_online: budOnline
-    };
+    const created = await db.transaction(async (tx) => {
+      const bud = await createBud(tx, {
+        owner: viewer.userId,
+        name: parsed.data.name ?? FIRST_BUD_NAME,
+        accentColor: parsed.data.accent_color,
+        machineId,
+      });
+      if (model.defaultModelId !== undefined) {
+        await tx.update(budTable).set(model).where(eq(budTable.budId, bud.budId));
+      }
+      return bud;
+    });
+    return reply.status(201).send(await loadSerializedBud(viewer, created.budId));
   });
 
-  // DELETE /api/buds/:budId/sessions/:sessionId - Close a session
-  server.delete("/api/buds/:budId/sessions/:sessionId", async (request, reply) => {
+  // DELETE /api/buds/:budId - Delete a Bud and its threads; machines are untouched
+  server.delete("/api/buds/:budId", async (request, reply) => {
     const viewer = await requireViewer(request, reply);
     if (!viewer) {
       return;
     }
-
-    const { budId, sessionId } = request.params as { budId: string; sessionId: string };
-    if (!(await getAuthorizedBud(viewer, budId))) {
+    const bud = await getAuthorizedBud(viewer, (request.params as { budId: string }).budId);
+    if (!bud) {
       return reply.status(404).send({ error: "bud_not_found" });
     }
-
-    // Verify session exists and belongs to this bud
-    const session = await terminalSessionManager.getSession(sessionId);
-    if (!session || session.budId !== budId) {
-      return reply.status(404).send({ error: "session_not_found" });
+    const effects = await db.transaction((tx) => deleteBud(tx, { owner: viewer.userId, budId: bud.budId }));
+    if (!effects) {
+      return reply.status(404).send({ error: "bud_not_found" });
     }
-    if (session.state === "closed") {
-      return reply.status(409).send({ error: "session_already_closed" });
+    await finishRevocation(effects, "bud_deleted");
+    return { ok: true, bud_id: bud.budId, threads_deleted: effects.threads.length };
+  });
+
+  // PUT /api/buds/:budId/machines/:machineId - Grant a machine to a Bud, or change which is its default
+  server.put("/api/buds/:budId/machines/:machineId", async (request, reply) => {
+    const viewer = await requireViewer(request, reply);
+    if (!viewer) {
+      return;
+    }
+    const params = request.params as { budId: string; machineId: string };
+    const parsed = GrantBodySchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.status(400).send({ error: "invalid_grant" });
+    }
+    // Both must be the viewer's own. The grant's foreign keys enforce the same.
+    const bud = await getAuthorizedBud(viewer, params.budId);
+    if (!bud) {
+      return reply.status(404).send({ error: "bud_not_found" });
+    }
+    const machine = await getAuthorizedMachine(viewer, params.machineId);
+    if (!machine) {
+      return reply.status(404).send({ error: "machine_not_found" });
     }
 
-    // Check if bud is online
-    const budOnline = isBudOnline(budId);
+    await db.transaction(async (tx) => {
+      // Lock the Bud: its default is decided from its other grants.
+      await tx.select({ budId: budTable.budId }).from(budTable).where(eq(budTable.budId, bud.budId)).for("update");
+      const grants = await tx.select({ machineId: budMachineTable.machineId, isDefault: budMachineTable.isDefault })
+        .from(budMachineTable).where(eq(budMachineTable.budId, bud.budId));
+      const existing = grants.find((grant) => grant.machineId === machine.machineId);
+      // A Bud's first machine is its default. After that, only when asked.
+      const makeDefault = parsed.data.is_default ?? (existing?.isDefault ?? !grants.some((grant) => grant.isDefault));
+      if (makeDefault) {
+        await tx.update(budMachineTable).set({ isDefault: false })
+          .where(and(eq(budMachineTable.budId, bud.budId), eq(budMachineTable.isDefault, true)));
+      } else if (existing?.isDefault) {
+        // The default is changed by naming a new one, not by unsetting it.
+        return;
+      }
+      if (existing) {
+        await tx.update(budMachineTable).set({ isDefault: makeDefault })
+          .where(and(eq(budMachineTable.budId, bud.budId), eq(budMachineTable.machineId, machine.machineId)));
+      } else {
+        await tx.insert(budMachineTable).values({ budId: bud.budId, machineId: machine.machineId, isDefault: makeDefault,
+          tenantId: bud.tenantId, createdByUserId: viewer.userId });
+      }
+    });
+    return loadSerializedBud(viewer, bud.budId);
+  });
 
-    // Close the session
-    await terminalSessionManager.closeSession(sessionId, "user_requested");
-
-    return {
-      ok: true,
-      session_id: sessionId,
-      closed_on_bud: budOnline
-    };
+  // DELETE /api/buds/:budId/machines/:machineId - Remove a grant and everything the Bud's threads hold on the machine
+  server.delete("/api/buds/:budId/machines/:machineId", async (request, reply) => {
+    const viewer = await requireViewer(request, reply);
+    if (!viewer) {
+      return;
+    }
+    const params = request.params as { budId: string; machineId: string };
+    const bud = await getAuthorizedBud(viewer, params.budId);
+    if (!bud) {
+      return reply.status(404).send({ error: "bud_not_found" });
+    }
+    const effects = await db.transaction((tx) => removeGrant(tx, {
+      owner: viewer.userId, budId: bud.budId, machineId: asMachineId(params.machineId) }));
+    if (!effects) {
+      return reply.status(404).send({ error: "grant_not_found" });
+    }
+    await finishRevocation(effects, "grant_removed");
+    return loadSerializedBud(viewer, bud.budId);
   });
 }

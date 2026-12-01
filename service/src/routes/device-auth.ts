@@ -1,14 +1,14 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { ulid } from "ulid";
 import { z } from "zod";
 import { requireViewer } from "../auth/session.js";
-import { assignBudAccentColor } from "../bud-accent.js";
-import { pickBudName } from "../bud-name.js";
+import { grantMachine } from "../buds/repository.js";
+import { pickMachineName } from "../machine-name.js";
 import { config } from "../config.js";
 import { db } from "../db/client.js";
-import { budTable, deviceAuthFlowTable, deviceInstallClaimTable } from "../db/schema.js";
+import { asBudId, asMachineId, budMachineTable, machineTable, deviceAuthFlowTable, deviceInstallClaimTable } from "../db/schema.js";
 import { hashDeviceInstallClaimToken } from "./device-install-claims.js";
 
 const DEVICE_AUTH_FLOW_TTL_MS = 15 * 60 * 1000;
@@ -67,7 +67,7 @@ function serializePublicFlow(flow: DeviceAuthFlowRow) {
     expires_at: flow.expiresAt.toISOString(),
     approved_at: flow.approvedAt?.toISOString() ?? null,
     completed_at: flow.completedAt?.toISOString() ?? null,
-    approved_bud_id: flow.budId ?? null,
+    approved_machine_id: flow.machineId ?? null,
     error_code: flow.errorCode ?? null,
     device: {
       name: flow.requestedName,
@@ -94,7 +94,7 @@ async function approveDeviceAuthFlowForUser(
       errorCode: flow.errorCode ?? "device_claim_rejected"
     };
   }
-  if ((status === "approved" || status === "completed") && flow.budId) {
+  if ((status === "approved" || status === "completed") && flow.machineId) {
     if (flow.approvedByUserId && flow.approvedByUserId !== ownerUserId) {
       return {
         kind: "conflict" as const,
@@ -103,15 +103,15 @@ async function approveDeviceAuthFlowForUser(
     }
     return {
       kind: "approved" as const,
-      budId: flow.budId
+      machineId: flow.machineId
     };
   }
 
-  const existingBud = await tx.query.budTable.findFirst({
-    where: eq(budTable.installationId, flow.installationId)
+  const existingMachine = await tx.query.machineTable.findFirst({
+    where: eq(machineTable.installationId, flow.installationId)
   });
 
-  if (existingBud?.createdByUserId && existingBud.createdByUserId !== ownerUserId) {
+  if (existingMachine?.createdByUserId && existingMachine.createdByUserId !== ownerUserId) {
     await tx
       .update(deviceAuthFlowTable)
       .set({
@@ -126,35 +126,25 @@ async function approveDeviceAuthFlowForUser(
     };
   }
 
-  const budId = existingBud?.budId ?? `b_${ulid()}`;
+  // Machines claimed before the Bud/machine split keep their `b_` ids.
+  const machineId = existingMachine?.machineId ?? asMachineId(`m_${ulid()}`);
   const deviceSecret = randomBytes(32).toString("base64url");
   const nextExpiry = new Date(now.getTime() + DEVICE_AUTH_POST_APPROVAL_TTL_MS);
 
-  // Resolve the requested display name against the owner's other Buds:
-  // "host" stays "host", a second machine with the same hostname becomes
-  // "host-2" (stable across re-claims — see pickBudName).
-  const effectiveOwner = existingBud?.createdByUserId ?? ownerUserId;
-  const ownedBuds = await tx
-    .select({
-      budId: budTable.budId,
-      name: budTable.name,
-      accentColor: budTable.accentColor,
-      createdAt: budTable.createdAt,
-    })
-    .from(budTable)
-    .where(eq(budTable.createdByUserId, effectiveOwner));
-  const otherBuds = ownedBuds.filter((bud) => bud.budId !== budId);
-  const takenNames = otherBuds.map((bud) => bud.name);
-  const resolvedName = pickBudName(flow.requestedName, takenNames, existingBud?.name ?? null);
-  // Accent colors are persisted here so they are stable across list ordering
-  // and clients. A re-claim keeps whatever color the Bud already has (possibly
-  // user-chosen); a first claim takes the next free palette color in creation
-  // order (first Bud pink, second orange, …).
-  const accentColor = existingBud?.accentColor ?? assignBudAccentColor(otherBuds);
+  // Resolve the requested name against the owner's other machines: "host"
+  // stays "host", a second machine with the same hostname becomes "host-2"
+  // (stable across re-claims — see pickMachineName).
+  const effectiveOwner = existingMachine?.createdByUserId ?? ownerUserId;
+  const ownedMachines = await tx
+    .select({ machineId: machineTable.machineId, name: machineTable.name })
+    .from(machineTable)
+    .where(eq(machineTable.createdByUserId, effectiveOwner));
+  const takenNames = ownedMachines.filter((machine) => machine.machineId !== machineId).map((machine) => machine.name);
+  const resolvedName = pickMachineName(flow.requestedName, takenNames, existingMachine?.name ?? null);
 
-  if (existingBud) {
+  if (existingMachine) {
     await tx
-      .update(budTable)
+      .update(machineTable)
       .set({
         installationId: flow.installationId,
         name: resolvedName,
@@ -162,33 +152,32 @@ async function approveDeviceAuthFlowForUser(
         arch: flow.requestedArch,
         version: flow.requestedVersion,
         capabilities: flow.requestedCapabilities,
-        accentColor,
         deviceSecret,
-        createdByUserId: existingBud.createdByUserId ?? ownerUserId
       })
-      .where(eq(budTable.budId, budId));
+      .where(eq(machineTable.machineId, machineId));
   } else {
-    await tx.insert(budTable).values({
-      budId,
+    await tx.insert(machineTable).values({
+      machineId,
       installationId: flow.installationId,
       name: resolvedName,
       os: flow.requestedOs,
       arch: flow.requestedArch,
       version: flow.requestedVersion,
       capabilities: flow.requestedCapabilities,
-      accentColor,
       status: "offline",
       deviceSecret,
       createdByUserId: ownerUserId
     });
   }
+  // A machine belongs to the account: claiming one creates no Bud. The
+  // callers grant it to a Bud when the claim names one of the owner's.
 
   await tx
     .update(deviceAuthFlowTable)
     .set({
       status: "approved",
       approvedByUserId: ownerUserId,
-      budId,
+      machineId,
       issuedDeviceSecret: deviceSecret,
       approvedAt: now,
       expiresAt: nextExpiry,
@@ -198,7 +187,7 @@ async function approveDeviceAuthFlowForUser(
 
   return {
     kind: "approved" as const,
-    budId
+    machineId
   };
 }
 
@@ -248,7 +237,7 @@ export async function registerDeviceAuthRoutes(server: FastifyInstance): Promise
           ...flowValues,
           status: "pending",
           approvedByUserId: null,
-          budId: null,
+          machineId: null,
           issuedDeviceSecret: null,
           errorCode: null,
           lastPolledAt: null,
@@ -266,18 +255,25 @@ export async function registerDeviceAuthRoutes(server: FastifyInstance): Promise
         if (approval.kind !== "approved") {
           return approval;
         }
+        // The user who made the install command chose a Bud for the machine.
+        // If that Bud is gone by now, the claim stops naming it, so a client
+        // reading the redeemed claim is not told the machine was added to it.
+        const granted = installClaim.grantBudId
+          ? await grantMachine(tx, { owner: installClaim.createdByUserId, budId: installClaim.grantBudId, machineId: approval.machineId })
+          : false;
 
         await tx
           .update(deviceInstallClaimTable)
           .set({
             redeemedAt: now,
-            redeemedBudId: approval.budId,
+            redeemedMachineId: approval.machineId,
             redeemedInstallationId: body.installation_id,
             redeemedUserAgent:
               typeof request.headers["user-agent"] === "string"
                 ? request.headers["user-agent"]
                 : null,
             redeemedIp: request.ip ?? null,
+            grantBudId: granted ? installClaim.grantBudId : null,
             updatedAt: now,
           })
           .where(eq(deviceInstallClaimTable.installClaimId, installClaim.installClaimId));
@@ -337,10 +333,13 @@ export async function registerDeviceAuthRoutes(server: FastifyInstance): Promise
       };
     }
 
-    if ((status === "approved" || status === "completed") && flow.budId && flow.issuedDeviceSecret) {
+    if ((status === "approved" || status === "completed") && flow.machineId && flow.issuedDeviceSecret) {
       return {
         status: "approved",
-        bud_id: flow.budId,
+        // The daemon reads `machine_id`; one from before the rename reads
+        // `bud_id`. Send both until every daemon has upgraded.
+        machine_id: flow.machineId,
+        bud_id: flow.machineId,
         device_secret: flow.issuedDeviceSecret,
         expires_at: flow.expiresAt.toISOString()
       };
@@ -349,7 +348,8 @@ export async function registerDeviceAuthRoutes(server: FastifyInstance): Promise
     if (status === "completed") {
       return {
         status,
-        bud_id: flow.budId ?? null,
+        machine_id: flow.machineId ?? null,
+        bud_id: flow.machineId ?? null,
         expires_at: flow.expiresAt.toISOString()
       };
     }
@@ -388,6 +388,7 @@ export async function registerDeviceAuthRoutes(server: FastifyInstance): Promise
     }
 
     const params = DeviceAuthFlowParamsSchema.parse(request.params);
+    const body = z.object({ bud_id: z.string().min(1).optional() }).strict().parse(request.body ?? {});
 
     const result = await db.transaction(async (tx) => {
       const flow = await tx.query.deviceAuthFlowTable.findFirst({
@@ -398,7 +399,13 @@ export async function registerDeviceAuthRoutes(server: FastifyInstance): Promise
         return { kind: "not_found" as const };
       }
 
-      return approveDeviceAuthFlowForUser(tx, flow, viewer.userId);
+      const approval = await approveDeviceAuthFlowForUser(tx, flow, viewer.userId);
+      // Optional: add the machine to one of the viewer's Buds in the same step.
+      // `grantMachine` checks the Bud is the viewer's; another user's is ignored.
+      const granted = approval.kind === "approved" && body.bud_id
+        ? await grantMachine(tx, { owner: viewer.userId, budId: asBudId(body.bud_id), machineId: approval.machineId })
+        : false;
+      return { ...approval, grantedBudId: granted ? asBudId(body.bud_id!) : null };
     });
 
     if (result.kind === "not_found") {
@@ -411,9 +418,15 @@ export async function registerDeviceAuthRoutes(server: FastifyInstance): Promise
       return reply.status(409).send({ error: result.errorCode });
     }
 
+    // The claim page lands on the Bud the viewer chose, when it got the
+    // machine; otherwise on any Bud that can use it, when there is one.
+    const [grant] = await db.select({ budId: budMachineTable.budId }).from(budMachineTable)
+      .where(and(eq(budMachineTable.machineId, result.machineId), eq(budMachineTable.createdByUserId, viewer.userId)))
+      .orderBy(asc(budMachineTable.createdAt), asc(budMachineTable.budId)).limit(1);
     return {
       status: "approved",
-      bud_id: result.budId
+      machine_id: result.machineId,
+      bud_id: result.grantedBudId ?? grant?.budId ?? null
     };
   });
 }

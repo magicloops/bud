@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import { receiveBrowserResult } from "../browser/transport.js";
-import { resolveConnectedBudName } from "../bud-name.js";
+import { resolveConnectedMachineName } from "../machine-name.js";
 import { registerBudLocalModelsFromCapabilities } from "../llm/local-llm-capabilities.js";
 import { createHmac, randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
@@ -11,7 +11,7 @@ import type WebSocket from "ws";
 import { z } from "zod";
 import { PROTO_VERSION, config } from "../config.js";
 import { db } from "../db/client.js";
-import { budTable, deviceAuthFlowTable } from "../db/schema.js";
+import { asMachineId, machineTable, deviceAuthFlowTable } from "../db/schema.js";
 import { handleFileOpenResult as handleFileOpenRuntimeResult } from "../files/file-runtime.js";
 import { handleFileResolveResult as handleFileResolveRuntimeResult } from "../files/file-resolve.js";
 import {
@@ -32,13 +32,13 @@ import { isTerminalIntegration, isTerminalMode } from "../terminal/types.js";
 import {
   finalizeDataPlaneSessionTracker,
   finalizeDataPlaneSessionsForControlTracker,
-  getActiveDataPlaneSessionForBud,
+  getActiveDataPlaneSessionForMachine,
   handleDataPlaneStreamFrame as handleRuntimeDataPlaneStreamFrame,
   registerActiveDataPlaneSessionTracker,
   type DataPlaneSessionTracker,
 } from "../transport/data-plane-router.js";
 import { logGatewayDebug } from "./debug.js";
-import {
+import { machineIdentity,
   EnvelopeSchema,
   ErrorFrameSchema,
   HelloProofSchema,
@@ -52,7 +52,7 @@ import {
   TerminalSendResultSchema,
   TerminalStatusSchema,
 } from "./protocol.js";
-import type { ConnectionState, HelloFrame, HelloWithBudId } from "./protocol.js";
+import type { ConnectionState, HelloFrame, HelloWithMachineId } from "./protocol.js";
 import {
   SessionTracker,
   clearTrackerTimeout,
@@ -61,6 +61,8 @@ import {
   registerActiveSessionTracker,
   sessions,
 } from "./session-trackers.js";
+import type { MachineId } from "../db/schema.js";
+import { createBud } from "../buds/repository.js";
 
 export class BudConnection {
   private state: ConnectionState = { kind: "awaiting_hello" };
@@ -266,7 +268,7 @@ export class BudConnection {
       return;
     }
 
-    await this.terminalSessionManager.handleTerminalStatus(this.state.budId, result.data.session_id, {
+    await this.terminalSessionManager.handleTerminalStatus(this.state.machineId, result.data.session_id, {
       state: result.data.state,
       info: result.data.info
     });
@@ -290,14 +292,14 @@ export class BudConnection {
     this.server.log.info(
       {
         sessionId: result.data.session_id,
-        budId: this.state.budId,
+        machineId: this.state.machineId,
         byte_offset: result.data.byte_offset,
         component: "ws_gateway"
       },
       "terminal_output frame received from bud"
     );
 
-    await this.terminalSessionManager.handleTerminalOutput(this.state.budId, result.data.session_id, {
+    await this.terminalSessionManager.handleTerminalOutput(this.state.machineId, result.data.session_id, {
       data: result.data.data,
       byte_offset: result.data.byte_offset
     });
@@ -313,7 +315,7 @@ export class BudConnection {
       return;
     }
 
-    await this.terminalSessionManager.handleTerminalEvent(this.state.budId, result.data.session_id, {
+    await this.terminalSessionManager.handleTerminalEvent(this.state.machineId, result.data.session_id, {
       event: result.data.event,
       data: result.data.data,
       ts: result.data.ts,
@@ -331,7 +333,7 @@ export class BudConnection {
     }
 
     const { proto: _proto, type: _type, id: _id, ts: _ts, ext: _ext, session_id, ...grid } = result.data;
-    await this.terminalSessionManager.handleTerminalGrid(this.state.budId, session_id, grid);
+    await this.terminalSessionManager.handleTerminalGrid(this.state.machineId, session_id, grid);
   }
 
   private async handleTerminalObserveResult(raw: unknown) {
@@ -344,7 +346,7 @@ export class BudConnection {
       return;
     }
 
-    await this.terminalSessionManager.handleObserveResult(this.state.budId, result.data.session_id, {
+    await this.terminalSessionManager.handleObserveResult(this.state.machineId, result.data.session_id, {
       requestId: result.data.request_id,
       view: result.data.view,
       output: result.data.output,
@@ -374,7 +376,7 @@ export class BudConnection {
       return;
     }
 
-    await this.terminalSessionManager.handleSendResult(this.state.budId, result.data.session_id, {
+    await this.terminalSessionManager.handleSendResult(this.state.machineId, result.data.session_id, {
       requestId: result.data.request_id,
       dispatched: result.data.dispatched,
       outcome: result.data.outcome ?? null,
@@ -404,11 +406,11 @@ export class BudConnection {
       await this.handleEnrollmentHello(frame);
       return;
     }
-    if (frame.bud_id) {
-      await this.issueChallenge(frame as HelloWithBudId);
+    if (frame.machine_id) {
+      await this.issueChallenge(frame as HelloWithMachineId);
       return;
     }
-    await this.sendError("AUTH_FAILED", "hello requires token or bud_id");
+    await this.sendError("AUTH_FAILED", "hello requires token or machine_id");
     this.socket.close();
   }
 
@@ -421,22 +423,27 @@ export class BudConnection {
     const bypassToken =
       config.devTokenBypass && frame.token === config.devTokenBypass ? config.devTokenBypass : null;
 
-    if (!bypassToken) {
-      await this.sendError("AUTH_FAILED", "Enrollment tokens are disabled; use device claim");
+    // Every machine has an owner. The dev bypass enrolls on behalf of the
+    // configured user; without one there is nobody to own the machine.
+    const owner = config.devTokenBypassOwner;
+    if (!bypassToken || !owner) {
+      await this.sendError("AUTH_FAILED", bypassToken
+        ? "DEV_BUD_TOKEN_BYPASS_OWNER must name the user who owns dev-enrolled machines"
+        : "Enrollment tokens are disabled; use device claim");
       this.socket.close();
       return;
     }
 
-    const budId = `b_${ulid()}`;
+    const machineId = asMachineId(`m_${ulid()}`);
     const deviceSecret = randomBytes(32).toString("base64url");
     const sessionId = `s_${ulid()}`;
     const now = new Date();
 
     await db.transaction(async (tx) => {
       await tx
-        .insert(budTable)
+        .insert(machineTable)
         .values({
-          budId,
+          machineId,
           installationId: frame.installation_id,
           name: frame.name,
           os: frame.os,
@@ -445,10 +452,11 @@ export class BudConnection {
           status: "online",
           lastSeenAt: now,
           deviceSecret,
+          createdByUserId: owner,
           capabilities: frame.capabilities
         })
         .onConflictDoUpdate({
-          target: budTable.budId,
+          target: machineTable.machineId,
           set: {
             installationId: frame.installation_id,
             name: frame.name,
@@ -460,40 +468,41 @@ export class BudConnection {
             capabilities: frame.capabilities
           }
         });
-
+      await createBud(tx, { owner, name: frame.name, machineId });
     });
 
     if (bypassToken) {
-      this.server.log.warn({ budId }, "Dev token bypass used for enrollment");
+      this.server.log.warn({ machineId }, "Dev token bypass used for enrollment");
     }
-    this.server.log.info({ budId }, "Bud enrolled");
+    this.server.log.info({ machineId }, "Bud enrolled");
 
     this.state = {
       kind: "connected",
-      budId,
+      machineId,
       sessionId,
       hello: frame
     };
-    await this.registerSession(budId, sessionId, frame);
+    await this.registerSession(machineId, sessionId, frame);
     await this.sendFrame(
       "hello_ack",
       {
         session_id: sessionId,
-        bud_id: budId,
+        // Both names until every daemon reads `machine_id`.
+        ...machineIdentity(machineId),
         device_secret: deviceSecret,
         heartbeat_sec: config.heartbeatSec
       },
       { useEnvelopeBinary: helloSupportsEnvelopeBinary(frame) },
     );
-    await this.terminalSessionManager.emitBudOnlineForSessions(budId);
+    await this.terminalSessionManager.emitMachineOnlineForSessions(machineId);
   }
 
-  private async issueChallenge(frame: HelloWithBudId) {
-    const bud = await db.query.budTable.findFirst({
-      where: eq(budTable.budId, frame.bud_id)
+  private async issueChallenge(frame: HelloWithMachineId) {
+    const bud = await db.query.machineTable.findFirst({
+      where: eq(machineTable.machineId, asMachineId(frame.machine_id))
     });
     if (!bud || !bud.deviceSecret) {
-      await this.sendError("AUTH_FAILED", "Unknown bud_id");
+      await this.sendError("AUTH_FAILED", "Unknown machine_id");
       this.socket.close();
       return;
     }
@@ -506,11 +515,11 @@ export class BudConnection {
     const nonce = randomBytes(32).toString("base64url");
     this.state = {
       kind: "awaiting_proof",
-      budId: bud.budId,
+      machineId: bud.machineId,
       deviceSecret: bud.deviceSecret,
       nonce,
       hello: frame,
-      ownerUserId: bud.createdByUserId ?? null,
+      ownerUserId: bud.createdByUserId,
       currentName: bud.name ?? null
     };
     await this.sendFrame("hello_challenge", { nonce });
@@ -528,7 +537,7 @@ export class BudConnection {
       this.socket.close();
       return;
     }
-    const { budId, deviceSecret, nonce, hello, ownerUserId, currentName } = this.state;
+    const { machineId, deviceSecret, nonce, hello, ownerUserId, currentName } = this.state;
     const computed = createHmac("sha256", deviceSecret).update(nonce).digest("base64url");
     if (computed !== result.data.hmac) {
       await this.sendError("AUTH_FAILED", "Invalid proof");
@@ -540,11 +549,11 @@ export class BudConnection {
     // stabilize against the owner's other Buds so a deduped name like
     // "host-2" survives reconnects, while an explicit rename via
     // BUD_DEVICE_NAME still re-resolves fresh.
-    const resolvedName = await resolveConnectedBudName(budId, hello.name, ownerUserId, currentName);
+    const resolvedName = await resolveConnectedMachineName(machineId, hello.name, ownerUserId, currentName);
 
     const sessionId = `s_${ulid()}`;
     await db
-      .update(budTable)
+      .update(machineTable)
       .set({
         installationId: hello.installation_id ?? undefined,
         status: "online",
@@ -555,7 +564,7 @@ export class BudConnection {
         version: hello.version,
         capabilities: hello.capabilities
       })
-      .where(eq(budTable.budId, budId));
+      .where(eq(machineTable.machineId, machineId));
 
     if (hello.installation_id) {
       await db
@@ -568,7 +577,7 @@ export class BudConnection {
         .where(
           and(
             eq(deviceAuthFlowTable.installationId, hello.installation_id),
-            eq(deviceAuthFlowTable.budId, budId),
+            eq(deviceAuthFlowTable.machineId, machineId),
             eq(deviceAuthFlowTable.status, "approved")
           )
         );
@@ -576,17 +585,18 @@ export class BudConnection {
 
     this.state = {
       kind: "connected",
-      budId,
+      machineId,
       sessionId,
       hello
     };
-    await this.registerSession(budId, sessionId, hello);
+    await this.registerSession(machineId, sessionId, hello);
     await this.sendFrame("hello_ack", {
       session_id: sessionId,
-      bud_id: budId,
+      // Both names until every daemon reads `machine_id`.
+        ...machineIdentity(machineId),
       heartbeat_sec: config.heartbeatSec
     });
-    await this.terminalSessionManager.emitBudOnlineForSessions(budId);
+    await this.terminalSessionManager.emitMachineOnlineForSessions(machineId);
   }
 
   private async handleHeartbeat(ts: number) {
@@ -600,7 +610,7 @@ export class BudConnection {
       this.scheduleTimeout(tracker);
     } else {
       this.server.log.info(
-        { budId: this.state.budId, sessionId: this.state.sessionId },
+        { machineId: this.state.machineId, sessionId: this.state.sessionId },
         "Ignoring heartbeat for superseded bud session"
       );
       return;
@@ -608,9 +618,9 @@ export class BudConnection {
     if (now - this.lastPresenceWrite > 5_000) {
       this.lastPresenceWrite = now;
       await db
-        .update(budTable)
+        .update(machineTable)
         .set({ lastSeenAt: new Date() })
-        .where(eq(budTable.budId, this.state.budId));
+        .where(eq(machineTable.machineId, this.state.machineId));
       await this.daemonStateStore.recordHeartbeat({
         deviceSessionId: tracker.deviceSessionId,
         transportSessionId: tracker.transportSessionId,
@@ -627,17 +637,17 @@ export class BudConnection {
       logGatewayDebug({ error: result.error.message }, "Invalid reconnect_report frame");
       return;
     }
-    if (result.data.bud_id !== this.state.budId) {
+    if (result.data.machine_id !== this.state.machineId) {
       this.server.log.warn(
-        { expectedBudId: this.state.budId, reportedBudId: result.data.bud_id },
-        "Ignoring reconnect_report with mismatched bud_id",
+        { expectedMachineId: this.state.machineId, reportedMachineId: result.data.machine_id },
+        "Ignoring reconnect_report with mismatched machine_id",
       );
       return;
     }
 
     const tracker = this.getCurrentTracker();
     const decision = await this.daemonStateStore.reconcileReconnectReport({
-      budId: this.state.budId,
+      machineId: this.state.machineId,
       deviceSessionId: result.data.device_session_id ?? tracker?.deviceSessionId ?? this.state.sessionId,
       transportSessionId: tracker?.transportSessionId ?? null,
       operations: result.data.operations,
@@ -660,20 +670,20 @@ export class BudConnection {
     const tracker = this.getCurrentTracker();
     if (!tracker || !tracker.supportsStreamFrames) {
       this.server.log.warn(
-        { budId: this.state.budId, component: "ws_gateway" },
+        { machineId: this.state.machineId, component: "ws_gateway" },
         "Ignoring WebSocket stream frame from session without stream-frame support",
       );
       return;
     }
-    const dataTracker = getActiveDataPlaneSessionForBud({
-      budId: this.state.budId,
+    const dataTracker = getActiveDataPlaneSessionForMachine({
+      machineId: this.state.machineId,
       deviceSessionId: tracker.deviceSessionId ?? this.state.sessionId,
       transportKind: "websocket",
       includeDraining: true,
     });
     if (!dataTracker) {
       this.server.log.warn(
-        { budId: this.state.budId, component: "ws_gateway" },
+        { machineId: this.state.machineId, component: "ws_gateway" },
         "Ignoring WebSocket stream frame without active data-plane tracker",
       );
       return;
@@ -828,22 +838,22 @@ export class BudConnection {
     );
   }
 
-  private async registerSession(budId: string, sessionId: string, hello: HelloFrame) {
+  private async registerSession(machineId: MachineId, sessionId: string, hello: HelloFrame) {
     const deviceSession = await this.daemonStateStore.registerDeviceSession({
       deviceSessionId: sessionId,
-      budId,
+      machineId,
       capabilities: hello.capabilities,
     });
     // Refresh the dynamic model catalog from the advertised local-LLM
     // servers (generic bud-local models resolve like catalog models).
-    registerBudLocalModelsFromCapabilities(budId, hello.capabilities);
+    registerBudLocalModelsFromCapabilities(machineId, hello.capabilities);
     const transportSession = await this.daemonStateStore.registerTransportSession({
-      budId,
+      machineId,
       deviceSessionId: deviceSession.deviceSessionId,
       transportKind: "websocket",
     });
     const tracker: SessionTracker = {
-      budId,
+      machineId,
       sessionId,
       browserCapability: hello.capabilities.browser,
       deviceSessionId: deviceSession.deviceSessionId,
@@ -861,7 +871,7 @@ export class BudConnection {
     if (tracker.supportsEnvelopeBinary && tracker.supportsStreamFrames && tracker.streamFamilies?.size) {
       let dataTracker: DataPlaneSessionTracker;
       dataTracker = {
-        budId,
+        machineId,
         deviceSessionId: deviceSession.deviceSessionId,
         controlTransportSessionId: transportSession.transportSessionId,
         transportSessionId: transportSession.transportSessionId,
@@ -880,7 +890,7 @@ export class BudConnection {
         sendFrame: (frame) => this.sendWebSocketDataPlaneFrame(tracker, frame),
         isActive: () =>
           tracker.socket.readyState === tracker.socket.OPEN &&
-          getActiveSessionTracker(sessions, budId, tracker) === tracker,
+          getActiveSessionTracker(sessions, machineId, tracker) === tracker,
       };
       const previousDataTracker = registerActiveDataPlaneSessionTracker(dataTracker);
       if (previousDataTracker && previousDataTracker !== dataTracker) {
@@ -895,7 +905,7 @@ export class BudConnection {
     }
     this.server.log.info(
       {
-        budId,
+        machineId,
         sessionId,
         replacedSessionId: previous?.sessionId ?? null,
         supportsStreamFrames: tracker.supportsStreamFrames ?? false,
@@ -908,7 +918,7 @@ export class BudConnection {
       void this.closeTrackerTransport(previous, "superseded", { markUnknown: false });
       this.server.log.warn(
         {
-          budId,
+          machineId,
           sessionId,
           replacedSessionId: previous.sessionId
         },
@@ -933,17 +943,17 @@ export class BudConnection {
     const deleted = deleteSessionTrackerIfCurrent(sessions, tracker);
     if (!deleted) {
       this.server.log.info(
-        { budId: tracker.budId, sessionId: tracker.sessionId },
+        { machineId: tracker.machineId, sessionId: tracker.sessionId },
         "Ignoring timeout for superseded bud session"
       );
       return;
     }
     this.server.log.warn(
-      { budId: tracker.budId, sessionId: tracker.sessionId },
+      { machineId: tracker.machineId, sessionId: tracker.sessionId },
       "Active bud session heartbeat timed out"
     );
     await this.closeTrackerTransport(tracker, "heartbeat_timeout");
-    await this.handleOfflineTransition(tracker.budId);
+    await this.handleOfflineTransition(tracker.machineId);
     try {
       tracker.socket.close();
     } catch {
@@ -958,16 +968,16 @@ export class BudConnection {
         clearTrackerTimeout(this.tracker);
         await this.closeTrackerTransport(this.tracker, "superseded", { markUnknown: false });
         this.server.log.info(
-          { budId: this.state.budId, sessionId: this.state.sessionId },
+          { machineId: this.state.machineId, sessionId: this.state.sessionId },
           "Ignoring close for superseded bud session"
         );
       } else {
         this.server.log.info(
-          { budId: this.state.budId, sessionId: this.state.sessionId },
+          { machineId: this.state.machineId, sessionId: this.state.sessionId },
           "Active bud session closed"
         );
         await this.closeTrackerTransport(this.tracker, "socket_closed");
-        await this.handleOfflineTransition(this.state.budId);
+        await this.handleOfflineTransition(this.state.machineId);
       }
     }
     this.tracker = null;
@@ -978,16 +988,16 @@ export class BudConnection {
     if (this.state.kind !== "connected") {
       return null;
     }
-    return getActiveSessionTracker(sessions, this.state.budId, this.tracker);
+    return getActiveSessionTracker(sessions, this.state.machineId, this.tracker);
   }
 
-  private async handleOfflineTransition(budId: string) {
-    await this.terminalSessionManager.rejectPendingRequestsForBud(budId, "bud_offline");
-    await this.terminalSessionManager.clearCachesForBud(budId);
-    await this.terminalSessionManager.clearEventBuffersForBud(budId);
-    await this.terminalSessionManager.suspendSessionsForBud(budId);
-    await this.terminalSessionManager.emitBudOfflineForSessions(budId);
-    await markBudOffline(budId, this.server);
+  private async handleOfflineTransition(machineId: MachineId) {
+    await this.terminalSessionManager.rejectPendingRequestsForMachine(machineId, "machine_offline");
+    await this.terminalSessionManager.clearCachesForMachine(machineId);
+    await this.terminalSessionManager.clearEventBuffersForMachine(machineId);
+    await this.terminalSessionManager.suspendSessionsForMachine(machineId);
+    await this.terminalSessionManager.emitMachineOfflineForSessions(machineId);
+    await markMachineOffline(machineId, this.server);
   }
 
   private async noteDataPlaneActivity(tracker: DataPlaneSessionTracker): Promise<void> {
@@ -1140,12 +1150,12 @@ function webSocketProtocolViolationFromError(err: unknown): WebSocketProtocolVio
   return new WebSocketProtocolViolation("PROTO_VERSION_MISMATCH", message);
 }
 
-async function markBudOffline(budId: string, server: FastifyInstance) {
+async function markMachineOffline(machineId: MachineId, server: FastifyInstance) {
   await db
-    .update(budTable)
+    .update(machineTable)
     .set({ status: "offline", lastSeenAt: new Date() })
-    .where(eq(budTable.budId, budId));
-  server.log.info({ budId }, "Bud marked offline");
+    .where(eq(machineTable.machineId, machineId));
+  server.log.info({ machineId }, "Bud marked offline");
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

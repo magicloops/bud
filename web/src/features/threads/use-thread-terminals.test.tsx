@@ -13,7 +13,7 @@ const { useThreadTerminals } = await import('./use-thread-terminals')
 import type { ThreadTerminal } from './thread-terminals'
 
 const terminal = (handle: string, extra: Partial<ThreadTerminal> = {}): ThreadTerminal => ({
-  session_id: `sess_${handle}`, handle, label: null, state: 'ready', is_default: false, ...extra,
+  session_id: `sess_${handle}`, handle, label: null, state: 'ready', is_default: false, machine_id: 'machine', ...extra,
 })
 const t1 = terminal('t1', { is_default: true })
 const t2 = terminal('t2')
@@ -90,10 +90,11 @@ test('a tool pending at open selects the terminal it names; tool calls follow by
 test('terminal.open results extend the list before the feed does, so a following call can be shown', async () => fixture(async f => {
   await f.render([t1])
   await act(async () => f.hook.applyToolPayload({ tool: 'terminal.open', kind: 'terminals', ok: true, terminals: [
-    { terminal: 't1', session_id: 'sess_t1', label: null, default: true, state: 'ready', cwd: null },
-    { terminal: 't2', session_id: 'sess_t2', label: 'dev', default: false, state: 'pending', cwd: null },
+    { terminal: 't1', session_id: 'sess_t1', label: null, default: true, state: 'ready', cwd: null, machine_id: 'machine' },
+    { terminal: 't2', session_id: 'sess_t2', label: 'dev', default: false, state: 'pending', cwd: null, machine_id: 'other' },
   ] }))
   assert.deepEqual(f.hook.terminals.map(entry => entry.handle), ['t1', 't2'])
+  assert.deepEqual(f.hook.terminals.map(entry => entry.machine_id), ['machine', 'other'])
   await act(async () => f.hook.followTool({ sessionId: null, handle: 't2' }))
   assert.equal(f.hook.selectedSessionId, 'sess_t2')
 }))
@@ -103,7 +104,7 @@ test('opening posts a fresh request key, selects the new terminal, and reuses th
   let fail = true
   f.setResponse(() => {
     if (fail) throw new TypeError('network down')
-    return Response.json({ ...t2, thread_id: 'thread', bud_id: 'bud', cwd: null, cols: 80, rows: 24, created: true }, { status: 201 })
+    return Response.json({ ...t2, thread_id: 'thread', cwd: null, cols: 80, rows: 24, created: true }, { status: 201 })
   })
   await act(async () => { await f.hook.openTerminal() })
   assert.match(f.hook.notice ?? '', /Could not open a terminal/)
@@ -132,6 +133,17 @@ test('the terminal limit is reported and changes nothing', async () => fixture(a
   assert.equal(f.hook.opening, false)
   await act(async () => f.hook.dismissNotice())
   assert.equal(f.hook.notice, null)
+}))
+
+test('a Bud with no machine cannot open a terminal', async () => fixture(async f => {
+  await f.render([])
+  f.setResponse(() => Response.json({ error: 'no_machine' }, { status: 409 }))
+  await act(async () => { await f.hook.openTerminal() })
+  assert.equal(f.hook.notice, 'This Bud has no machine yet.')
+  assert.equal(f.hook.terminals.length, 0)
+  f.setResponse(() => Response.json({ error: 'machine_not_granted' }, { status: 409 }))
+  await act(async () => { await f.hook.openTerminal() })
+  assert.equal(f.hook.notice, 'This Bud cannot use that machine.')
 }))
 
 test('closing deletes that session and falls back; a failed close keeps it', async () => fixture(async f => {

@@ -16,7 +16,8 @@ import { db } from "../db/client.js";
 import { generateMessageClientId } from "../db/message-client-id.js";
 import { recordThreadMessageMetadata } from "../db/thread-metadata.js";
 import type { SerializedCompactionMessage } from "./compaction-message.js";
-import { budTable, messageTable, threadTable } from "../db/schema.js";
+import { messageTable, threadTable, type BudId, type MachineId } from "../db/schema.js";
+import { listGrantedMachines } from "../machines/grants.js";
 import type {
   TerminalPathContext,
   TerminalSession,
@@ -54,7 +55,7 @@ import {
 	  type ExecutedAgentTool,
 	  type ExecutedTerminalTool,
 	  type UserQuestionToolCallDirective,
-	  isBudDisconnectedTransportError,
+	  isMachineDisconnectedTransportError,
 	  isTerminalToolDirective,
 	  isTerminalManageToolDirective,
 	  isUserQuestionToolDirective,
@@ -217,7 +218,7 @@ export class AgentService {
 	        try {
 	          session = await this.getOrCreateSession(threadId, ownerUserId);
 	        } catch (err) {
-	          if (!isBudDisconnectedTransportError(err)) {
+	          if (!isMachineDisconnectedTransportError(err)) {
 	            throw err;
 	          }
 	          environment = await this.getEnvironmentForThread(threadId);
@@ -268,7 +269,7 @@ export class AgentService {
 
   async getContextTools(environment: AgentEnvironmentSnapshot, threadId: string, ownerUserId: string | null,
     hooks?: AgentExecutionHooks): Promise<CanonicalTool[]> {
-    const context: BrowserAgentContext = { threadId, turnId: "", budId: environment.bud_id, ownerUserId: ownerUserId ?? "", signal: new AbortController().signal, invocation: hooks?.invocation };
+    const context: BrowserAgentContext = { threadId, turnId: "", budId: environment.bud_id, machineId: environment.machine_id, ownerUserId: ownerUserId ?? "", signal: new AbortController().signal, invocation: hooks?.invocation };
     const durable = Boolean(this.durableInvocations);
     const browserEligible = hooks ? Boolean(hooks.invocation) : durable;
     const browser = Boolean(browserEligible && this.browserToolExecutor && ownerUserId && environment.mode === "normal" &&
@@ -314,23 +315,18 @@ export class AgentService {
 	    return this.getEnvironmentForBud(thread.budId);
 	  }
 
-	  async getEnvironmentForBud(budId: string): Promise<AgentEnvironmentSnapshot> {
-	    const bud = await db.query.budTable.findFirst({
-	      where: eq(budTable.budId, budId),
-	      columns: {
-	        budId: true,
-	        status: true,
-	        lastSeenAt: true,
-	      },
-	    });
+	  async getEnvironmentForBud(budId: BudId): Promise<AgentEnvironmentSnapshot> {
+	    const machines = await listGrantedMachines(budId);
 	    const manager = this.terminalSessionManager as {
-	      isBudOnline?: (budId: string) => boolean;
+	      isMachineOnline?: (machineId: MachineId) => boolean;
 	    };
-	    const online = manager.isBudOnline?.(budId) ?? bud?.status === "online";
 	    return buildAgentEnvironmentSnapshot({
 	      budId,
-	      online,
-	      lastSeenAt: bud?.lastSeenAt ?? null,
+	      machines: machines.map(machine => ({
+	        machineId: machine.machineId, name: machine.name, os: machine.os, isDefault: machine.isDefault,
+	        online: manager.isMachineOnline?.(machine.machineId) ?? machine.status === "online",
+	        lastSeenAt: machine.lastSeenAt,
+	      })),
 	    });
 	  }
 
@@ -553,7 +549,7 @@ export class AgentService {
     let reconstruction = loadedConversation.reconstruction;
     const compactedBoundaryKeys = new Set<string>();
     const browserContext = (): BrowserAgentContext => ({ threadId, turnId,
-      budId: environment.bud_id, ownerUserId: ownerUserId ?? "", signal: controller.signal,
+      budId: environment.bud_id, machineId: environment.machine_id, ownerUserId: ownerUserId ?? "", signal: controller.signal,
       invocation: args.executionHooks?.invocation });
     const browserHandoffAvailable = async () => Boolean(this.browserToolExecutor && ownerUserId &&
       environment.mode === "normal" &&
@@ -594,7 +590,7 @@ export class AgentService {
       await args.executionHooks?.checkpoint();
       const preTurnCompaction = await this.compactConversationIfNeeded({
 	        threadId,
-	        budId: environment.bud_id,
+	        machineId: environment.machine_id,
 	        turnId,
 	        sessionId: currentSessionId,
         model,
@@ -660,7 +656,7 @@ export class AgentService {
 	          modelTools,
 	          {
 	            threadId,
-	            budId: environment.bud_id,
+	            machineId: environment.machine_id,
 	            ownerUserId: ownerUserId ?? null,
 	          },
 	          { llmCallId },
@@ -675,7 +671,7 @@ export class AgentService {
           await args.executionHooks?.checkpoint();
           const retryCompaction = await this.compactConversationIfNeeded({
 	            threadId,
-	            budId: environment.bud_id,
+	            machineId: environment.machine_id,
 	            turnId,
 	            sessionId: currentSessionId,
 	            model,
@@ -712,7 +708,7 @@ export class AgentService {
 	            modelTools,
 	            {
 	              threadId,
-	              budId: environment.bud_id,
+	              machineId: environment.machine_id,
 	              ownerUserId: ownerUserId ?? null,
 	            },
 	            { llmCallId },
@@ -969,13 +965,10 @@ export class AgentService {
               return { status: "waiting_for_user" };
             }
             if (isTerminalToolDirective(effectiveToolCall)) {
-              execution = await this.toolExecutor.execute(threadId, effectiveToolCall);
+              execution = await this.toolExecutor.execute(threadId, effectiveToolCall, { machines: environment.machines });
               shouldRefreshContext = effectiveToolCall.tool !== "terminal.observe";
             } else if (isTerminalManageToolDirective(effectiveToolCall)) {
-              execution = await this.toolExecutor.executeManage(threadId, effectiveToolCall, {
-                budId: (await this.fetchBudForThread(threadId)).budId,
-                ownerUserId,
-              });
+              execution = await this.toolExecutor.executeManage(threadId, effectiveToolCall, { ownerUserId, machines: environment.machines });
             } else if (isBrowserToolDirective(effectiveToolCall)) {
               if (!this.browserToolExecutor) throw new Error("browser_unavailable");
               try {
@@ -1157,7 +1150,7 @@ export class AgentService {
 	          await args.executionHooks?.checkpoint();
           const midTurnCompaction = await this.compactConversationIfNeeded({
 	            threadId,
-	            budId: environment.bud_id,
+	            machineId: environment.machine_id,
 	            turnId,
 	            sessionId: currentSessionId,
             model,
@@ -1273,18 +1266,6 @@ export class AgentService {
     }
   }
 
-	  private async fetchBudForThread(threadId: string): Promise<{ budId: string }> {
-	    const thread = await db.query.threadTable.findFirst({
-      where: eq(threadTable.threadId, threadId),
-      columns: { budId: true },
-    });
-    if (!thread) {
-      throw new Error("thread not found");
-    }
-	    this.logger.info({ threadId, budId: thread.budId }, "Resolved budId for thread");
-	    return { budId: thread.budId };
-	  }
-
 	  private async refreshEnvironmentForProviderStep(args: {
 	    threadId: string;
 	    ownerUserId?: string | null;
@@ -1298,7 +1279,7 @@ export class AgentService {
 	        const session = await this.getOrCreateSession(args.threadId, args.ownerUserId);
 	        sessionId = session.sessionId;
 	      } catch (err) {
-	        if (!isBudDisconnectedTransportError(err)) {
+	        if (!isMachineDisconnectedTransportError(err)) {
 	          throw err;
 	        }
 	        environment = await this.getEnvironmentForThread(args.threadId);
@@ -1311,7 +1292,7 @@ export class AgentService {
 
 	  private async compactConversationIfNeeded(args: {
 	    threadId: string;
-	    budId: string;
+	    machineId: MachineId | null;
 	    turnId: string;
 	    sessionId: string | null;
     model: string;
@@ -1439,7 +1420,7 @@ export class AgentService {
     try {
       compaction = await this.contextCompactor.compact({
         threadId: args.threadId,
-        budId: args.budId,
+        machineId: args.machineId,
         turnId: args.turnId,
         phase: args.phase,
         trigger,
@@ -1552,10 +1533,9 @@ export class AgentService {
     }
 
     if (!session) {
-      const bud = await this.fetchBudForThread(threadId);
+      // No machine is named: the store opens it on the default machine of the thread's Bud.
       const ensured = await this.terminalSessionManager.openTerminal({
         threadId,
-        budId: bud.budId,
         createdByUserId: ownerUserId,
         mode: "default",
       });
@@ -1563,7 +1543,7 @@ export class AgentService {
 
       if (ensured.created) {
         this.logger.info(
-          { threadId, sessionId: session.sessionId, budId: bud.budId, component: "agent" },
+          { threadId, sessionId: session.sessionId, machineId: session.machineId, component: "agent" },
           "Created new terminal session for thread",
         );
       }

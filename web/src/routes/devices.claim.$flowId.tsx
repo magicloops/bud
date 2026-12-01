@@ -1,5 +1,5 @@
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useAuthSession } from '@/contexts/auth-session-context'
 import {
   apiFetchJson,
@@ -7,7 +7,8 @@ import {
   getCurrentAppPath,
   isApiError,
 } from '@/lib/api'
-import type { ApiDeviceAuthApproval, ApiDeviceAuthFlow } from '@/lib/api-types'
+import type { ApiBud, ApiDeviceAuthApproval, ApiDeviceAuthFlow } from '@/lib/api-types'
+import { listBuds } from '@/lib/buds-api'
 import {
   buildClaimErrorCallbackUrl,
   buildClaimSuccessCallbackUrl,
@@ -55,7 +56,7 @@ function getClaimErrorDetails(error: unknown): ClaimErrorDetails {
     if (code === 'device_auth_flow_not_found') {
       return {
         code,
-        description: 'This Bud claim link is invalid or no longer exists.',
+        description: 'This claim link is invalid or no longer exists.',
       }
     }
 
@@ -85,7 +86,7 @@ function getClaimErrorDetails(error: unknown): ClaimErrorDetails {
 
   return {
     code: null,
-    description: error instanceof Error ? error.message : 'Failed to load device claim',
+    description: error instanceof Error ? error.message : 'Could not load this claim.',
   }
 }
 
@@ -94,10 +95,19 @@ function DeviceClaimView() {
   const navigate = useNavigate()
   const { currentUser } = useAuthSession()
   const [flow, setFlow] = useState<ApiDeviceAuthFlow | null>(null)
+  // The flow names the claimed machine. `bud_id` is the Bud to open afterwards:
+  // the one chosen here, else one that already uses the machine.
+  const [approval, setApproval] = useState<ApiDeviceAuthApproval | null>(null)
+  // The viewer's Buds, for choosing one to add the machine to. null while loading.
+  const [buds, setBuds] = useState<ApiBud[] | null>(null)
+  const [budsError, setBudsError] = useState(false)
+  // '' is "no Bud": the machine is added to the account only.
+  const [selectedBudId, setSelectedBudId] = useState('')
   const [pending, setPending] = useState(true)
   const [approving, setApproving] = useState(false)
-  const [approvalAttempted, setApprovalAttempted] = useState(false)
   const [routeError, setRouteError] = useState<ClaimErrorDetails | null>(null)
+  // Kept apart from load errors, which every successful poll clears.
+  const [approvalError, setApprovalError] = useState<ClaimErrorDetails | null>(null)
 
   const currentClaimPath = getCurrentAppPath()
   const loginHref =
@@ -127,14 +137,15 @@ function DeviceClaimView() {
 
     return null
   }, [flow])
-  const error = routeError ?? flowStatusError
+  const error = routeError ?? approvalError ?? flowStatusError
 
   useEffect(() => {
     let cancelled = false
 
     const loadFlow = async () => {
       setPending(true)
-      setApprovalAttempted(false)
+      setApproval(null)
+      setApprovalError(null)
       setApproving(false)
       setRouteError(null)
       try {
@@ -159,6 +170,30 @@ function DeviceClaimView() {
       cancelled = true
     }
   }, [flowId])
+
+  const signedIn = Boolean(currentUser)
+  useEffect(() => {
+    if (!signedIn) {
+      return
+    }
+    let cancelled = false
+    listBuds({ redirectOnUnauthorized: false })
+      .then((rows) => {
+        if (cancelled) return
+        setBuds(rows)
+        // With one Bud it is the obvious choice; with several, none is assumed.
+        setSelectedBudId(rows.length === 1 ? rows[0].bud_id : '')
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setBuds([])
+          setBudsError(true)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [signedIn])
 
   useEffect(() => {
     if (!currentUser || !flow || (flow.status !== 'pending' && flow.status !== 'approved')) {
@@ -218,62 +253,73 @@ function DeviceClaimView() {
     }
   }, [currentUser, flow, loginHref, pending])
 
-  useEffect(() => {
-    if (!flow || flow.status !== 'pending' || !currentUser || approving || approvalAttempted) {
-      return
-    }
+  const flowStatus = flow?.status
+  const flowIdRef = useRef(flowId)
+  flowIdRef.current = flowId
+  const approvalRequestedForRef = useRef<string | null>(null)
 
-    let cancelled = false
-
-    const approve = async () => {
-      setApproving(true)
-      setApprovalAttempted(true)
-      setRouteError(null)
-      try {
-        const result = await apiFetchJson<ApiDeviceAuthApproval>(
-          `/api/device-auth/flows/${flowId}/approve`,
-          {
-            method: 'POST',
-          },
+  /** Approves the flow, adding the machine to `grantBudId` when one is given. */
+  const approve = useCallback(async (grantBudId: string | null) => {
+    approvalRequestedForRef.current = flowId
+    const current = () => flowIdRef.current === flowId
+    setApproving(true)
+    setApprovalError(null)
+    try {
+      const result = await apiFetchJson<ApiDeviceAuthApproval>(
+        `/api/device-auth/flows/${flowId}/approve`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(grantBudId ? { bud_id: grantBudId } : {}),
+        },
+      )
+      if (current()) {
+        // The response names a Bud that uses the machine, which for a machine
+        // claimed again can be an older one than the Bud just chosen.
+        setApproval({ ...result, bud_id: grantBudId ?? result.bud_id })
+        setFlow((currentFlow) =>
+          currentFlow
+            && currentFlow.status !== 'completed'
+            && currentFlow.status !== 'rejected'
+            && currentFlow.status !== 'expired'
+            ? {
+                ...currentFlow,
+                status: 'approved',
+                approved_at: currentFlow.approved_at ?? new Date().toISOString(),
+                approved_machine_id: result.machine_id,
+                error_code: null,
+              }
+            : currentFlow,
         )
-        if (!cancelled) {
-          setFlow((currentFlow) =>
-            currentFlow
-              && currentFlow.status !== 'completed'
-              && currentFlow.status !== 'rejected'
-              && currentFlow.status !== 'expired'
-              ? {
-                  ...currentFlow,
-                  status: 'approved',
-                  approved_at: currentFlow.approved_at ?? new Date().toISOString(),
-                  approved_bud_id: result.bud_id,
-                  error_code: null,
-                }
-              : currentFlow,
-          )
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setRouteError(getClaimErrorDetails(err))
-        }
-      } finally {
-        if (!cancelled) {
-          setApproving(false)
-        }
+      }
+    } catch (err) {
+      if (current()) {
+        approvalRequestedForRef.current = null
+        setApprovalError(getClaimErrorDetails(err))
+      }
+    } finally {
+      if (current()) {
+        setApproving(false)
       }
     }
+  }, [flowId])
 
-    void approve()
-
-    return () => {
-      cancelled = true
+  // A pending flow waits for the viewer to choose a Bud and approve. A page
+  // opened on a flow that is already approved asks again (approval is
+  // idempotent for the approving user) to learn where to go; one request per flow.
+  const alreadyApproved = signedIn && (flowStatus === 'approved' || flowStatus === 'completed')
+  useEffect(() => {
+    if (!alreadyApproved || approvalRequestedForRef.current === flowId) {
+      return
     }
-  }, [approvalAttempted, approving, currentUser, flow, flowId])
+    void approve(null)
+  }, [alreadyApproved, approve, flowId])
 
+  const approvedBudId = approval?.bud_id ?? null
   useEffect(() => {
     if (
-      !flow?.approved_bud_id
-      || (flow.status !== 'approved' && flow.status !== 'completed')
+      !approval
+      || (flowStatus !== 'approved' && flowStatus !== 'completed')
       || typeof window === 'undefined'
     ) {
       return
@@ -291,7 +337,7 @@ function DeviceClaimView() {
         window.location.replace(
           buildClaimSuccessCallbackUrl(successCallbackUrl, {
             flowId,
-            budId: flow.approved_bud_id as string,
+            budId: approvedBudId,
           }),
         )
       }, AUTO_REDIRECT_DELAY_MS)
@@ -308,16 +354,16 @@ function DeviceClaimView() {
 
     const timeoutId = window.setTimeout(() => {
       window.sessionStorage.setItem(storageKey, '1')
-      void navigate({
-        to: '/$budId',
-        params: { budId: flow.approved_bud_id as string },
-      })
+      // No Bud uses the machine yet: show it among the account's machines.
+      void (approvedBudId
+        ? navigate({ to: '/$budId', params: { budId: approvedBudId } })
+        : navigate({ to: '/machines' }))
     }, AUTO_REDIRECT_DELAY_MS)
 
     return () => {
       window.clearTimeout(timeoutId)
     }
-  }, [flow, flowId, mobileHandoff.isActive, mobileHandoff.successCallbackUrl, navigate])
+  }, [approval, approvedBudId, flowId, flowStatus, mobileHandoff.isActive, mobileHandoff.successCallbackUrl, navigate])
 
   useEffect(() => {
     if (
@@ -357,17 +403,17 @@ function DeviceClaimView() {
       <div className="w-full max-w-xl rounded-[2rem] border-4 border-black bg-[var(--background)] p-8 shadow-[12px_12px_0px_rgba(0,0,0,1)]">
         <div className="space-y-3">
           <p className="inline-flex rounded-full border-2 border-black bg-[var(--bud-accent-soft)] px-3 py-1 font-mono text-xs uppercase tracking-[0.25em] text-black">
-            Device Claim
+            Machine Claim
           </p>
-          <h1 className="text-4xl font-black tracking-tight">Approve this Bud device</h1>
+          <h1 className="text-4xl font-black tracking-tight">Add this machine to your account</h1>
           <p className="max-w-lg text-sm text-muted-foreground">
             {currentUser
               ? mobileHandoff.isActive
-                ? 'Your session is active. Bud will claim this device automatically, then return you to the app.'
-                : 'Your session is active. Bud will claim this device automatically and deliver its credential directly to the daemon.'
+                ? 'Approving adds this machine to your account and lets its daemon connect. You return to the app afterwards.'
+                : 'Approving adds this machine to your account and lets its daemon connect. Only approve a machine you started setting up yourself.'
               : mobileHandoff.isActive
-                ? 'You need to sign in before Bud can finish this device claim. You will return here automatically after login, then back to the app after approval.'
-                : 'You need to sign in before Bud can finish this device claim. You will return here automatically after login.'}
+                ? 'Sign in to approve this machine. You will return here after signing in, then back to the app after approval.'
+                : 'Sign in to approve this machine. You will return here after signing in.'}
           </p>
         </div>
 
@@ -377,7 +423,7 @@ function DeviceClaimView() {
           {!pending && flow && (
             <div className="space-y-4">
               <div>
-                <p className="font-mono text-xs uppercase tracking-[0.2em] text-muted-foreground">Device</p>
+                <p className="font-mono text-xs uppercase tracking-[0.2em] text-muted-foreground">Machine</p>
                 <p className="mt-2 text-2xl font-black">{flow.device.name}</p>
                 <p className="mt-1 text-sm text-muted-foreground">
                   {flow.device.os} / {flow.device.arch}
@@ -388,14 +434,46 @@ function DeviceClaimView() {
               <div className="rounded-2xl border-3 border-dashed border-black/70 bg-background/70 p-4">
                 <p className="font-mono text-xs uppercase tracking-[0.2em] text-muted-foreground">Status</p>
                 <p className="mt-2 text-sm font-semibold">
-                  {flow.status === 'pending' && (currentUser ? (approving ? 'Approving device...' : 'Finalizing device claim...') : 'Redirecting to sign-in...')}
-                  {flow.status === 'approved' && 'Device approved. Opening Bud...'}
-                  {flow.status === 'completed' && 'Device is connected. Opening Bud...'}
+                  {flow.status === 'pending' && (currentUser ? (approving ? 'Approving machine...' : 'Waiting for your approval.') : 'Redirecting to sign-in...')}
+                  {flow.status === 'approved' && (!approval ? 'Machine approved.' : approvedBudId ? 'Machine approved. Opening its Bud...' : 'Machine approved. No Bud uses it yet. Opening your machines...')}
+                  {flow.status === 'completed' && (!approval ? 'Machine is connected.' : approvedBudId ? 'Machine is connected. Opening its Bud...' : 'Machine is connected. No Bud uses it yet. Opening your machines...')}
                   {flow.status === 'expired' && 'This claim link has expired.'}
                   {flow.status === 'rejected' && 'This claim could not be approved.'}
                 </p>
                 <p className="mt-2 text-xs text-muted-foreground">Expires at {flow.expires_at}</p>
               </div>
+
+              {currentUser && flow.status === 'pending' && (
+                <div className="space-y-3">
+                  <label className="block">
+                    <span className="font-mono text-xs uppercase tracking-[0.2em] text-muted-foreground">Add to Bud</span>
+                    <select
+                      value={selectedBudId}
+                      onChange={(event) => setSelectedBudId(event.target.value)}
+                      disabled={buds === null || approving}
+                      className="mt-2 w-full rounded-xl border-3 border-black bg-background px-3 py-2 text-sm"
+                    >
+                      <option value="">No Bud (account only)</option>
+                      {buds?.map((bud) => <option key={bud.bud_id} value={bud.bud_id}>{bud.name}</option>)}
+                    </select>
+                  </label>
+                  <p className="text-xs text-muted-foreground">
+                    {budsError
+                      ? 'Could not load your Buds. You can approve the machine now and add it to a Bud from the Machines page.'
+                      : selectedBudId
+                        ? 'That Bud will be able to open terminals, files and web views on this machine.'
+                        : 'The machine joins your account. No Bud can use it until you add it to one from the Machines page.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void approve(selectedBudId || null)}
+                    disabled={buds === null || approving}
+                    className="inline-flex rounded-2xl border-4 border-black bg-[var(--bud-accent-soft)] px-5 py-3 font-semibold text-black shadow-[6px_6px_0px_rgba(0,0,0,1)] disabled:opacity-50"
+                  >
+                    {approving ? 'Approving…' : 'Approve machine'}
+                  </button>
+                </div>
+              )}
 
               {!currentUser && flow.status === 'pending' && (
                 <a
@@ -406,20 +484,22 @@ function DeviceClaimView() {
                 </a>
               )}
 
-              {(flow.status === 'approved' || flow.status === 'completed') && flow.approved_bud_id && (
+              {(flow.status === 'approved' || flow.status === 'completed') && approval && (
                 <div className="flex flex-wrap gap-3">
+                  {approvedBudId && (
+                    <Link
+                      to="/$budId"
+                      params={{ budId: approvedBudId }}
+                      className="inline-flex rounded-2xl border-4 border-black bg-[var(--bud-accent-soft)] px-5 py-3 font-semibold shadow-[6px_6px_0px_rgba(0,0,0,1)]"
+                    >
+                      Open Bud
+                    </Link>
+                  )}
                   <Link
-                    to="/$budId"
-                    params={{ budId: flow.approved_bud_id }}
-                    className="inline-flex rounded-2xl border-4 border-black bg-[var(--bud-accent-soft)] px-5 py-3 font-semibold shadow-[6px_6px_0px_rgba(0,0,0,1)]"
-                  >
-                    Open Bud
-                  </Link>
-                  <Link
-                    to="/"
+                    to="/machines"
                     className="inline-flex rounded-2xl border-4 border-black bg-background px-5 py-3 font-semibold shadow-[6px_6px_0px_rgba(0,0,0,1)]"
                   >
-                    Back to app
+                    Machines
                   </Link>
                 </div>
               )}

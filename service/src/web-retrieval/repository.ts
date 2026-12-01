@@ -4,10 +4,11 @@ import { db, type Database } from "../db/client.js";
 import { threadTable, budTable, agentInvocationTable, agentInvocationActionTable,
   webRetrievalArtifactTable as artifacts, webRetrievalRequestTable as requests } from "../db/schema.js";
 import { RetrievalError, type RetrievalContext } from "./contracts.js";
+import type { BudId } from "../db/schema.js";
 
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type Connection = Database | Tx;
-export type Authority = { budId: string; tenantId: string | null; binding: string };
+export type Authority = { budId: BudId; tenantId: string | null; binding: string };
 export type Artifact = typeof artifacts.$inferSelect;
 export class RetrievalRepository {
   constructor(private readonly database: Database = db) {}

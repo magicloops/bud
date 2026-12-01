@@ -7,7 +7,8 @@ import { Button } from '@/components/ui/button'
 import type { MutationStatusTone } from '@/components/ui/mutation-status'
 import { apiFetch, readResponseErrorMessage } from '@/lib/transport'
 import type { ReasoningLevel } from '@/lib/models'
-import { summarizeThreadTerminals, type ThreadTerminal } from '@/features/threads/thread-terminals'
+import { summarizeThreadTerminals } from '@/features/threads/thread-terminals'
+import type { ApiThreadTerminal } from '@/lib/api-types'
 
 export type ThreadSummary = {
   thread_id: string
@@ -21,7 +22,7 @@ export type ThreadSummary = {
   pinned?: boolean
   archived?: boolean
   /** Live terminals, oldest first (a thread can hold several). */
-  terminals?: ThreadTerminal[]
+  terminals?: ApiThreadTerminal[]
   // Persisted model selection
   model?: string | null
   reasoning_effort?: ReasoningLevel | null

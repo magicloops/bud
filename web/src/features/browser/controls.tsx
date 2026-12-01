@@ -10,7 +10,7 @@ type Panel = "options" | "pages" | "window" | "settings";
 
 /** Presentation only. The mounted viewer retains all authority and input state. */
 export function BrowserControls(props: {
-  sessionId: string; budId?: string; threadId?: string; stateFeed: BrowserStateFeed;
+  sessionId: string; budId?: string; machineId?: string; threadId?: string; stateFeed: BrowserStateFeed;
   mobile: boolean; embedded: boolean; active: boolean; owns: boolean; busy: boolean;
   canTake: boolean; canSelect: boolean; canFit: boolean; fitSupported: boolean; canShow: boolean;
   status: string; targets: { target_id: string; origin: string }[]; selectedTarget: string;
@@ -89,7 +89,7 @@ export function BrowserControls(props: {
         </button>}
         {props.embedded && !props.mobile && <a className={row} href={`/browser/${encodeURIComponent(props.sessionId)}`} target="_blank" rel="noopener noreferrer" onClick={close}><ExternalLink size={16} aria-hidden="true" />Open in new tab</a>}
         {!props.mobile && props.canShow && <button type="button" className={row} onClick={() => setPanel("window")}>Show on Bud’s machine…</button>}
-        {!props.mobile && props.budId && <button type="button" className={row} onClick={() => setPanel("settings")}>Browser settings…</button>}
+        {!props.mobile && props.machineId && <button type="button" className={row} onClick={() => setPanel("settings")}>Browser settings…</button>}
         {props.mobile && <details className="px-3 py-2 text-xs text-muted-foreground"><summary className="cursor-pointer py-2">Interaction support</summary><p>Page clicks, scrolling and typing are supported. File uploads, passkeys and operating-system password dialogs are not supported yet.</p></details>}
       </>}
       {panel === "pages" && props.owns && props.targets.map(target => <button key={target.target_id} type="button" className={row}
@@ -101,13 +101,13 @@ export function BrowserControls(props: {
         {props.owns && <button type="button" className={row} disabled={props.busy} onClick={() => act(props.onHide)}>Hide browser window</button>}
         <p className="px-3 py-2 text-xs text-muted-foreground">Hide keeps your control while this view stays active. Use Return to agent when finished.</p>
       </>}
-      {open && panel === "settings" && !props.mobile && props.budId && <>
+      {open && panel === "settings" && !props.mobile && props.machineId && <>
         {confirmClose ? <div className="space-y-2 px-3 py-2">
           <p className="text-sm">Close this thread’s browser tabs and discard its REPL memory? Other threads and saved sign-ins stay intact.</p>
           <button type="button" className={`${button} text-destructive hover:bg-secondary`} disabled={props.busy} onClick={() => act(props.onCloseTabs)}>Close tabs</button>
           <button type="button" className={button} onClick={() => setConfirmClose(false)}>Cancel</button>
         </div> : <button type="button" className={`${row} text-destructive`} disabled={props.busy} onClick={() => setConfirmClose(true)}>Close this thread’s browser tabs…</button>}
-        <BrowserLifecycle budId={props.budId} stateFeed={props.stateFeed} />
+        <BrowserLifecycle machineId={props.machineId} stateFeed={props.stateFeed} />
         <details className="px-3 py-2 text-xs text-muted-foreground"><summary className="cursor-pointer py-2">Interaction support</summary><p>Page clicks, scrolling and typing are supported. File uploads, passkeys and operating-system password dialogs are not supported yet.</p></details>
       </>}
     </section>

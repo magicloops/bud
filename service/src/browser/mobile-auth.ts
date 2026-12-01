@@ -36,7 +36,8 @@ export class BrowserMobileAuth {
       join bud b on b.bud_id=v.bud_id
       where v.token_hash=$1 and v.expires_at>now() and v.absolute_expires_at>now()
       and s.closed_at is null and s.created_by_user_id=v.created_by_user_id
-      and t.created_by_user_id=v.created_by_user_id and b.created_by_user_id=v.created_by_user_id`, [hashSecret(token)])).rows[0] ?? null;
+      and t.created_by_user_id=v.created_by_user_id and b.created_by_user_id=v.created_by_user_id
+      and exists (select 1 from bud_machine g where g.bud_id=s.bud_id and g.machine_id=s.machine_id)`, [hashSecret(token)])).rows[0] ?? null;
   }
   async refresh(owner: string, id: string, grant: string) {
     // Native possession proof is separate from the cookie and never reaches JS.

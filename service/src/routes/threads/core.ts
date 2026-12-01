@@ -5,7 +5,6 @@ import { config } from "../../config.js";
 import { db } from "../../db/client.js";
 import { threadTable } from "../../db/schema.js";
 import { getAuthorizedBud, requireViewer } from "../../auth/session.js";
-import { getActiveBudIds } from "../../ws/gateway.js";
 import type { TerminalSessionManager } from "../../runtime/terminal-session-manager.js";
 import {
   CreateThreadSchema,
@@ -80,7 +79,7 @@ export async function registerThreadCoreRoutes(
       const opening = body.opening_message;
       try {
         const result = await new ThreadCreationRepository().create({ owner: viewer.userId,
-          budId: body.bud_id, key: body.creation_key!, fingerprint: creationFingerprint(body) }, async () => {
+          budId: body.bud_id, key: body.creation_key!, fingerprint: creationFingerprint(body) }, async (bud) => {
           const initial = resolveEffectiveModelSelection({
             requestedModel: Object.hasOwn(body, "model") ? body.model : undefined,
             requestedReasoning: body.reasoning_effort ?? null, serviceDefaultModel: config.defaultModel,
@@ -88,8 +87,9 @@ export async function registerThreadCoreRoutes(
           const selection = resolveEffectiveModelSelection({
             requestedModel: Object.hasOwn(opening, "model") ? opening.model : undefined,
             requestedReasoning: opening.reasoning_effort ?? null,
-            threadModel: initial.source === "explicit_request" ? initial.model : null,
-            threadReasoning: initial.source === "explicit_request" ? initial.reasoningEffort : null,
+            // With no model named for the thread, its first turn uses the Bud's default.
+            threadModel: initial.source === "explicit_request" ? initial.model : bud.defaultModelId,
+            threadReasoning: initial.source === "explicit_request" ? initial.reasoningEffort : bud.defaultReasoningEffort,
             serviceDefaultModel: config.defaultModel, allowRetiredFallback: true,
           });
           if (await sendLocalModelAvailabilityError(reply, { budId: body.bud_id, model: selection.model })) return null;
@@ -115,8 +115,8 @@ export async function registerThreadCoreRoutes(
         return reply.code(result.duplicate ? 200 : 201).send({ thread_id: result.thread.threadId,
           thread: serializeThread(result.thread), message: serializeMessage(result.message),
           invocation: serializeInvocation(result.invocation),
-          agent: { started: false, queued: ["pending", "retry_wait", "waiting_for_bud", "waiting_for_model"].includes(result.invocation.status),
-            mode: environment.mode, bud_status: environment.bud_status } });
+          agent: { started: false, queued: ["pending", "retry_wait", "waiting_for_machine", "waiting_for_model"].includes(result.invocation.status),
+            mode: environment.mode, machine_status: environment.machine_status } });
       } catch (error) {
         if (sendModelSelectionError(reply, error)) return;
         if (error instanceof InvocationError) return reply.code(
@@ -223,20 +223,10 @@ export async function registerThreadCoreRoutes(
       return;
     }
 
-    const { thread } = access;
-    const sessions = await terminalSessionManager.listSessionsForThread(params.threadId);
-    if (sessions.length > 0) {
-      const activeBuds = getActiveBudIds();
-      if (!activeBuds.includes(thread.budId)) {
-        return reply.code(409).send({
-          error: "session_active_bud_offline",
-          message:
-            "Cannot delete thread: terminal session is active but Bud is offline. Wait for Bud to reconnect or try again later."
-        });
-      }
-
-      await terminalSessionManager.closeSessionsForThread(params.threadId, "thread_deleted");
-    }
+    // Closing withdraws access now and queues the close for each terminal's
+    // machine. One that is offline receives it when it reconnects, so a
+    // thread can always be deleted.
+    await terminalSessionManager.closeSessionsForThread(params.threadId, "thread_deleted");
 
     await db
       .update(threadTable)

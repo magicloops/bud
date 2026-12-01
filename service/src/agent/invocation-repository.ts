@@ -245,7 +245,7 @@ export class InvocationRepository {
         .innerJoin(threadTable, eq(threadTable.threadId, inv.threadId))
         .innerJoin(budTable, eq(budTable.budId, inv.budId))
         .where(and(
-          sql`(${inv.status} in ('pending','retry_wait','waiting_for_bud','waiting_for_model') or
+          sql`(${inv.status} in ('pending','retry_wait','waiting_for_machine','waiting_for_model') or
             (${inv.status} = 'waiting_for_user' and (exists (
               select 1 from agent_invocation_action a join agent_question_request q
                 on q.question_request_id = a.evidence->>'question_request_id'
@@ -310,7 +310,7 @@ export class InvocationRepository {
           and not exists (select 1 from agent_invocation_action a where a.invocation_id = agent_invocation.id and a.status = 'waiting_for_user')` })
         .from(inv).where(eq(inv.id, candidate.id));
       const current = selected?.invocation;
-      if (!current || current.cancelRequestedAt || !["pending", "retry_wait", "waiting_for_bud", "waiting_for_model", "waiting_for_user"].includes(current.status)) return null;
+      if (!current || current.cancelRequestedAt || !["pending", "retry_wait", "waiting_for_machine", "waiting_for_model", "waiting_for_user"].includes(current.status)) return null;
       // Private browser authority is enforced at browser dispatch, not chat claim.
       const [active] = await tx.select({ id: inv.id }).from(inv).where(and(eq(inv.threadId, current.threadId),
         sql`${inv.id} <> ${current.id}`,
@@ -429,7 +429,7 @@ export class InvocationRepository {
     return Boolean(wait);
   }
 
-  async defer(lease: InvocationLease, status: "waiting_for_bud" | "waiting_for_model" | "retry_wait", delaySeconds = 15) {
+  async defer(lease: InvocationLease, status: "waiting_for_machine" | "waiting_for_model" | "retry_wait", delaySeconds = 15) {
     if (!Number.isInteger(delaySeconds) || delaySeconds < 1 || delaySeconds > 300) throw new InvocationError("invalid_retry_delay");
     return invocationTimingTransaction(this.database, async tx => {
       recordInvocationChange(tx, lease.id);
@@ -887,7 +887,7 @@ export class InvocationRepository {
   async expireQueued(ownerFilter?: string) {
     return invocationTimingTransaction(this.database, async tx => {
       const rows = await tx.select({ id: inv.id }).from(inv).where(and(
-        sql`${inv.status} in ('pending','retry_wait','waiting_for_bud','waiting_for_model')`,
+        sql`${inv.status} in ('pending','retry_wait','waiting_for_machine','waiting_for_model')`,
         sql`${inv.latestStartAt} <= clock_timestamp()`,
         sql`not exists (select 1 from agent_invocation_action a where a.invocation_id = agent_invocation.id and a.status = 'waiting_for_user')`,
         ownerFilter ? eq(inv.createdByUserId, ownerFilter) : undefined,
@@ -904,7 +904,7 @@ export class InvocationRepository {
   async recoverExpired(ownerFilter?: string) {
     return invocationTimingTransaction(this.database, async tx => {
       const ended = await tx.select({id:inv.id}).from(inv).where(and(
-        sql`${inv.status} in ('waiting_for_user','waiting_for_bud','waiting_for_model','retry_wait')`,
+        sql`${inv.status} in ('waiting_for_user','waiting_for_machine','waiting_for_model','retry_wait')`,
         sql`exists (select 1 from agent_invocation_action a where a.invocation_id=agent_invocation.id
           and a.status='waiting_for_user' and a.evidence ? 'browser_handoff_id')`,
         ownerFilter ? eq(inv.createdByUserId,ownerFilter) : undefined,

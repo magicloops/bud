@@ -442,3 +442,20 @@ npx tsx src/scripts/apply-missing-migrations.ts
 ---
 
 *Referenced by: [../src.spec.md](../src.spec.md)*
+
+## Smoke scripts and seed after the Bud/machine split
+
+- The smoke scripts enroll through the dev bypass, which now needs an owner
+  (`DEV_BUD_TOKEN_BYPASS_OWNER`, set by each script to its smoke user) and creates a machine
+  plus a Bud with a default grant. Threads are created on that Bud.
+- Each spawned daemon gets its own `BUD_BASE_DIR`, because the installed daemon holds the lock
+  on the default one. On macOS run them with a short `TMPDIR` (for example `TMPDIR=/tmp`):
+  the holder's socket path must fit in 104 bytes.
+- `SMOKE_BUD_BINARY` runs another daemon build, such as the installed release, to check a
+  mixed-version pair.
+- `pnpm smoke:ws-terminal:offline-close` (`SMOKE_WS_TERMINAL_MODE=offline-close`): closes a
+  terminal while the daemon is down, starts a fresh daemon, and checks on the machine that
+  the holder was killed, the session directory removed and the pending close cleared, while
+  a second terminal keeps working with contiguous output offsets.
+- `seed.ts` needs `SEED_OWNER_USER_ID` (or `DEV_BUD_TOKEN_BYPASS_OWNER`) and uses
+  `SEED_MACHINE_*` variables.

@@ -32,7 +32,7 @@ test("deletion is owner-bound, atomic, retryable and terminal while retaining hi
   for (const table of ["automation", "automation_revision", "automation_delivery", "automation_bootstrap",
     "automation_bootstrap_group", "automation_bootstrap_member", "automation_proposal", "automation_bootstrap_proposal",
     "agent_invocation", "agent_invocation_action", "agent_question_request", "data_access_request", "data_source_request", "data_owner_state",
-    "bud", "thread", "message", "agent_data_grant", "agent_data_grant_history", "data_access_log", "data_domain_event", "contact_revision", "contact",
+    "machine", "bud", "bud_machine", "thread", "message", "agent_data_grant", "agent_data_grant_history", "data_access_log", "data_domain_event", "contact_revision", "contact",
     "contact_source", "data_collection_epoch", "data_installation", "browser_handoff"]) {
     await admin.query(`create table "${namespace}"."${table}" (like public."${table}" including all)`);
   }
@@ -45,7 +45,10 @@ test("deletion is owner-bound, atomic, retryable and terminal while retaining hi
     target: { mode: "new_thread" }, data_access: { scopes: ["contacts.read"], history_days: 30 },
     latest_start_seconds: 86400, max_invocations_per_day: 5 };
   await db.insert(s.dataOwnerStateTable).values([{ createdByUserId: owner }, { createdByUserId: other }]);
-  await db.insert(s.budTable).values({ budId: "bud", name: "Fixture", os: "test", arch: "test", createdByUserId: owner });
+  // The device, the agent Bud, and the grant that makes the device the Bud's default machine.
+  await db.insert(s.machineTable).values({ machineId: "machine", name: "Fixture", os: "test", arch: "test", createdByUserId: owner });
+  await db.insert(s.budTable).values({ budId: "bud", name: "Fixture", createdByUserId: owner });
+  await db.insert(s.budMachineTable).values({ budId: "bud", machineId: "machine", isDefault: true, createdByUserId: owner });
   await db.insert(s.automationTable).values([
     { id: "rule", state: "enabled", version: 1, activeRevision: 1, draft: definition, createdByUserId: owner, updatedByUserId: owner },
     { id: "other-rule", state: "enabled", version: 1, activeRevision: 1, draft: definition, createdByUserId: other, updatedByUserId: other },

@@ -664,7 +664,7 @@ test("bud offline before session resolution returns a retryable structured resul
     false,
     false,
     async () => {
-      throw new Error("bud_offline");
+      throw new Error("machine_offline");
     },
   );
 
@@ -676,14 +676,14 @@ test("bud offline before session resolution returns a retryable structured resul
   });
 
   assert.equal(execution.result.kind, "interaction_ack");
-  assert.equal(execution.result.error, "bud_offline");
-  assert.equal(execution.result.errorCode, "BUD_DISCONNECTED");
+  assert.equal(execution.result.error, "machine_offline");
+  assert.equal(execution.result.errorCode, "MACHINE_DISCONNECTED");
   assert.equal(execution.result.retryable, true);
   assert.equal(execution.payload.ok, false);
-  assert.equal(execution.payload.code, "BUD_DISCONNECTED");
+  assert.equal(execution.payload.code, "MACHINE_DISCONNECTED");
   assert.equal(
     execution.summary,
-    "The Bud disconnected before terminal input could be confirmed.",
+    "The machine disconnected before terminal input could be confirmed.",
   );
 });
 
@@ -693,7 +693,7 @@ test("bud disconnect during terminal.send returns a retryable structured result"
       return { mode: "shell", integration: null, cwd: null };
     },
     async sendInteraction() {
-      throw new Error("bud_disconnected");
+      throw new Error("machine_disconnected");
     },
   });
 
@@ -706,13 +706,13 @@ test("bud disconnect during terminal.send returns a retryable structured result"
 
   assert.equal(execution.result.kind, "interaction_ack");
   assert.equal(execution.result.dispatched, false);
-  assert.equal(execution.result.error, "bud_offline");
-  assert.equal(execution.result.errorCode, "BUD_DISCONNECTED");
+  assert.equal(execution.result.error, "machine_offline");
+  assert.equal(execution.result.errorCode, "MACHINE_DISCONNECTED");
   assert.equal(execution.result.retryable, true);
   assert.equal(execution.payload.ok, false);
   assert.equal(
     execution.summary,
-    "The Bud disconnected before terminal input could be confirmed.",
+    "The machine disconnected before terminal input could be confirmed.",
   );
 });
 
@@ -1388,7 +1388,7 @@ test("legacy daemons: text into a known-open program is dispatched as settled di
 });
 
 function terminalRow(handle: string, overrides: Record<string, unknown> = {}) {
-  return { sessionId: `sess_${handle}`, handle, isDefault: handle === "t1", label: null, state: "ready", cwd: `/repo/${handle}`, ...overrides };
+  return { sessionId: `sess_${handle}`, handle, isDefault: handle === "t1", label: null, state: "ready", cwd: `/repo/${handle}`, machineId: "machine_test", ...overrides };
 }
 
 test("a call that names a terminal runs there, and every result says which terminal it came from", async () => {
@@ -1463,7 +1463,7 @@ test("terminal_open, terminal_list and terminal_close manage the thread's termin
       return { session: row, created: true };
     },
     async ensureSession() {
-      return ensureOk ? { ok: true, resumed: false } : { ok: false, resumed: false, error: "bud_offline" };
+      return ensureOk ? { ok: true, resumed: false } : { ok: false, resumed: false, error: "machine_offline" };
     },
     async closeSession(sessionId: string) {
       closed.push(sessionId);
@@ -1471,13 +1471,14 @@ test("terminal_open, terminal_list and terminal_close manage the thread's termin
     },
   };
   const executor = createExecutor(manager);
-  const context = { budId: "bud-1", ownerUserId: "user-1" };
+  const context = { ownerUserId: "user-1" };
 
   const opened = await executor.executeManage("thread_test", { type: "tool_call", tool: "terminal.open", cwd: "/srv/app", label: "dev server", callId: "call_open" }, context);
-  assert.deepEqual(opens[0], { threadId: "thread_test", budId: "bud-1", createdByUserId: "user-1", mode: "explicit",
+  assert.deepEqual(opens[0], { threadId: "thread_test", machineId: undefined, createdByUserId: "user-1", mode: "explicit",
     cwd: "/srv/app", label: "dev server", requestKey: "tool:call_open" });
   assert.equal(opened.result.ok, true);
-  assert.deepEqual(opened.payload.opened, { terminal: "t2", session_id: "sess_t2", label: "dev server", default: false, state: "ready", cwd: "/srv/app" });
+  assert.deepEqual(opened.payload.opened, { terminal: "t2", session_id: "sess_t2", label: "dev server", default: false, state: "ready", cwd: "/srv/app", machine_id: "machine_test" });
+  assert.equal("machines" in opened.payload, false, "one machine: nothing to choose between");
   assert.deepEqual((opened.payload.terminals as Array<{ terminal: string }>).map((row) => row.terminal), ["t1", "t2"]);
   // The call's own arguments stay at the top level for replay.
   assert.deepEqual([opened.payload.cwd, opened.payload.label], ["/srv/app", "dev server"]);
@@ -1502,6 +1503,61 @@ test("terminal_open, terminal_list and terminal_close manage the thread's termin
   ensureOk = false;
   const failed = await executor.executeManage("thread_test", { type: "tool_call", tool: "terminal.open", callId: "call_offline" }, context);
   assert.equal(failed.result.ok, false);
-  assert.match(String(failed.payload.error), /could not be started \(bud_offline\), so it was not opened/);
+  assert.match(String(failed.payload.error), /could not be started \(machine_offline\), so it was not opened/);
   assert.deepEqual(live.map((row) => row.handle), ["t1"]);
+});
+
+test("terminal_open can name one of the Bud's machines, and results name the machine when there are several", async () => {
+  const machines = [
+    { machine_id: "m-laptop", name: "laptop", os: "macos", status: "online", is_default: true, last_seen_at: null },
+    { machine_id: "m-server", name: "server", os: "linux", status: "online", is_default: false, last_seen_at: null },
+  ] as never;
+  let live = [terminalRow("t1", { machineId: "m-laptop" })];
+  const opens: Array<Record<string, unknown>> = [];
+  const manager = {
+    getSessionContext() { return { mode: "shell", integration: "osc133", cwd: "/repo" }; },
+    async observeTerminal() { return { view: "screen", output: "$ ", linesCaptured: 1 }; },
+    async getSession(sessionId: string) { return live.find((row) => row.sessionId === sessionId) ?? null; },
+    async listSessionsForThread() { return live; },
+    async openTerminal(input: Record<string, unknown>) {
+      opens.push(input);
+      const row = terminalRow("t2", { machineId: input.machineId ?? "m-laptop" });
+      live = [...live, row];
+      return { session: row, created: true };
+    },
+    async ensureSession() { return { ok: true, resumed: false }; },
+    async getLatestCommandForSession() { return null; },
+  };
+  const executor = new TerminalToolExecutor(manager as never, createLogger() as never, false, false,
+    async (_threadId, terminal) => live.find((row) => row.handle === (terminal ?? "t1")) as never);
+  const context = { ownerUserId: "user-1", machines };
+
+  // Named by its name, case-insensitively: the machine id is what reaches the store.
+  const opened = await executor.executeManage("thread_test", { type: "tool_call", tool: "terminal.open", machine: "Server", callId: "call_open" }, context);
+  assert.equal(opened.result.ok, true);
+  assert.equal(opens[0].machineId, "m-server");
+  assert.equal(opened.payload.machine, "Server", "the call's own argument stays at the top level for replay");
+  assert.deepEqual((opened.payload.opened as { machine?: string; machine_id: string }).machine, "server");
+
+  // A name the Bud does not have is a normal tool error listing its machines; nothing is opened.
+  const unknown = await executor.executeManage("thread_test", { type: "tool_call", tool: "terminal.open", machine: "desktop", callId: "call_bad" }, context);
+  assert.equal(unknown.result.ok, false);
+  assert.match(String(unknown.payload.error), /no machine named "desktop".*laptop, server/);
+  assert.equal(opens.length, 1);
+
+  // terminal_list says which machines there are and where each terminal runs.
+  const listed = await executor.executeManage("thread_test", { type: "tool_call", tool: "terminal.list", callId: "call_list" }, context);
+  assert.deepEqual(listed.payload.machines, [
+    { machine: "laptop", os: "macos", status: "online", default: true },
+    { machine: "server", os: "linux", status: "online", default: false },
+  ]);
+  assert.deepEqual((listed.payload.terminals as Array<{ terminal: string; machine?: string }>).map((row) => [row.terminal, row.machine]),
+    [["t1", "laptop"], ["t2", "server"]]);
+
+  // A terminal call on a Bud with several machines names the machine it ran on.
+  const observed = await executor.execute("thread_test", { type: "tool_call", tool: "terminal.observe", terminal: "t2", callId: "call_obs" }, { machines });
+  assert.equal(observed.payload.machine, "server");
+  // With one machine nothing is added, so a single-machine thread reads as before.
+  const single = await executor.execute("thread_test", { type: "tool_call", tool: "terminal.observe", callId: "call_obs2" }, { machines: [machines[0]] as never });
+  assert.equal("machine" in single.payload, false);
 });

@@ -171,6 +171,8 @@ Current deployment guidance still favors leaving `VITE_API_BASE_URL` unset in br
 - `/auth/mobile` hosted OAuth login route for native/mobile authorization requests
 - `/auth/mobile/consent` hosted consent route for forced/non-trusted OAuth flows
 - `/settings` route for profile management and provider linking
+- `/machines` route for the account's machines: which Buds use each, adding one (a one-time install command), adding one to a Bud, removing one from the account
+- Buds are created from the rail's "+" and managed in the Bud settings modal (name, accent, default model, machines, delete)
 - Root app shell resolves `/api/me` before rendering authenticated state
 - Shared credential-aware `fetch` helper for cookie auth
 - Shared auth-aware `EventSource` creation for SSE streams

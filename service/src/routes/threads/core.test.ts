@@ -8,6 +8,8 @@ import { providerRegistry } from "../../llm/index.js";
 import { registerThreadCoreRoutes } from "./core.js";
 import { ThreadCreationRepository } from "./creation-repository.js";
 import { InvocationError } from "../../agent/invocation-repository.js";
+import { daemonTransportRouter } from "../../transport/composite-daemon-router.js";
+import { sendLocalModelAvailabilityError } from "./shared.js";
 
 type RouteHandler = (request: Record<string, unknown>, reply: TestReply) => Promise<unknown> | unknown;
 
@@ -21,6 +23,8 @@ test("combined creation authorizes before admission and returns current retry st
   mock.method(auth.api, "getSession", async () => owner ? { user: { id: owner }, session: { id: "session", expiresAt: new Date(Date.now() + 60000) } } as never : null);
   mock.method(db.query.budTable, "findFirst", async () => budOwned ? { budId: "bud", createdByUserId: owner } as never : undefined);
   mock.method(providerRegistry, "getProviderForModel", () => ({ name: "openai" }) as never);
+  // The model-availability check reads the Bud's granted machines; a cloud model needs none.
+  mockGrantedMachines([]);
   mock.method(ThreadCreationRepository.prototype, "create", async (
     input: Parameters<ThreadCreationRepository["create"]>[0],
     prepare: Parameters<ThreadCreationRepository["create"]>[1],
@@ -28,7 +32,7 @@ test("combined creation authorizes before admission and returns current retry st
     admitted++;
     assert.equal(input.owner, "owner");
     if (conflict) throw new InvocationError("creation_key_conflict");
-    const prepared = await prepare();
+    const prepared = await prepare({ defaultModelId: null, defaultReasoningEffort: null });
     assert.equal(prepared!.admission.model, "gpt-5.6-sol");
     assert.equal(prepared!.admission.metadata?.preferred_cwd, "/workspace");
     assert.deepEqual(prepared!.admission.metadata?.browser_viewport, { width: 390, height: 700 });
@@ -38,7 +42,7 @@ test("combined creation authorizes before admission and returns current retry st
     } as never;
   });
   await registerThreadCoreRoutes(server, {} as never, {
-    durableInvocations: {}, getEnvironmentForBud: async () => ({ mode: "normal", bud_status: "online" }),
+    durableInvocations: {}, getEnvironmentForBud: async () => ({ mode: "normal", machine_status: "online" }),
   } as never);
   const handler = server.routes.get("POST /api/threads")!;
   const request = { headers: {}, body: { bud_id: "bud", creation_key: "key", model: "gpt-5.6-sol",
@@ -302,6 +306,8 @@ test("PATCH /api/threads/:threadId/model-preference persists resolved thread mod
   }) as never);
   mock.method(db.query.threadTable, "findFirst", async () => thread as never);
   mock.method(providerRegistry, "getProviderForModel", () => ({ name: "openai" }) as never);
+  // The model-availability check reads the Bud's granted machines; a cloud model needs none.
+  mockGrantedMachines([]);
   mock.method(db, "update", () => ({
     set(values: Record<string, unknown>) {
       updateValues = values;
@@ -404,7 +410,7 @@ test("PATCH /api/threads/:threadId/model-preference rejects missing model", asyn
   assert.equal(updateCalled, false);
 });
 
-test("PATCH /api/threads/:threadId/model-preference rejects unavailable Bud-local ds4", async (t) => {
+test("PATCH /api/threads/:threadId/model-preference rejects unavailable machine-local ds4", async (t) => {
   t.after(() => {
     mock.restoreAll();
   });
@@ -456,7 +462,8 @@ test("PATCH /api/threads/:threadId/model-preference rejects unavailable Bud-loca
     },
   }) as never);
   mock.method(db.query.threadTable, "findFirst", async () => thread as never);
-  mock.method(db.query.budTable, "findFirst", async () => null);
+  // The thread's Bud has a default machine, but it is offline.
+  mockGrantedMachines([{ machineId: "machine-1", status: "offline", isDefault: true, capabilities: DS4_CAPABILITIES }]);
   mock.method(providerRegistry, "getProviderForModel", () => ({ name: "ds4" }) as never);
 
   let updateCalled = false;
@@ -474,9 +481,136 @@ test("PATCH /api/threads/:threadId/model-preference rejects unavailable Bud-loca
   assert.equal(response.statusCode, 424);
   assert.deepEqual(response.payload, {
     error: "local_model_unavailable",
-    message: "Bud-local ds4 is not available for this Bud",
+    message: "Machine-local ds4 is not available for this Bud",
     model: "ds4-deepseek-v4-flash",
     bud_id: "bud-1",
   });
   assert.equal(updateCalled, false);
+});
+
+type GrantedMachineFixture = { machineId: string; status: string; isDefault: boolean; capabilities: unknown };
+
+/** What `listGrantedMachines` reads for the thread's Bud; nothing reaches a real database. */
+function mockGrantedMachines(machines: GrantedMachineFixture[]) {
+  return mock.method(db, "select", () => {
+    const chain = {
+      from: () => chain, innerJoin: () => chain, where: () => chain,
+      orderBy: async () => machines.map(({ isDefault, ...machine }) => ({ machine, isDefault })),
+    };
+    return chain as never;
+  });
+}
+
+const DS4_CAPABILITIES = {
+  llm: {
+    local_api: true,
+    servers: [{
+      id: "ds4", provider: "ds4", compatibility: ["openai_responses"], request_mode: "ds4_openai_responses",
+      generation_path: "/v1/responses", models: [{ id: "deepseek-v4-flash" }], concurrency: 1, healthy: true,
+    }],
+  },
+};
+
+const GENERIC_CAPABILITIES = {
+  llm: {
+    local_api: true,
+    servers: [{
+      id: "local", provider: "bud_local", compatibility: ["openai_chat_completions"], request_mode: "openai_chat_completions",
+      generation_path: "/v1/chat/completions", models: [{ id: "qwen:7b" }], healthy: true,
+    }],
+  },
+};
+
+test("local model availability follows the Bud's granted machines", async (t) => {
+  t.after(() => {
+    mock.restoreAll();
+  });
+  const previousDirectBaseUrl = config.ds4DirectBaseUrl;
+  config.ds4DirectBaseUrl = null;
+  t.after(() => {
+    config.ds4DirectBaseUrl = previousDirectBaseUrl;
+  });
+  const check = async (machines: GrantedMachineFixture[], model: string) => {
+    mock.restoreAll();
+    mockGrantedMachines(machines);
+    const reply = new TestReply();
+    const refused = await sendLocalModelAvailabilityError(reply as never, { budId: "bud-1", model });
+    return { refused, statusCode: reply.statusCode, payload: reply.payload as Record<string, unknown> | undefined };
+  };
+  const online = (machineId: string, isDefault: boolean, capabilities: unknown): GrantedMachineFixture =>
+    ({ machineId, status: "online", isDefault, capabilities });
+
+  // ds4 runs on the default machine: a Bud with no machine, or with ds4 only on another machine, cannot use it.
+  const ds4 = "ds4-deepseek-v4-flash";
+  assert.equal((await check([], ds4)).statusCode, 424);
+  assert.equal((await check([online("machine-1", true, {}), online("machine-2", false, DS4_CAPABILITIES)], ds4)).statusCode, 424);
+  assert.deepEqual(await check([online("machine-1", true, DS4_CAPABILITIES)], ds4),
+    { refused: false, statusCode: 200, payload: undefined });
+
+  // A machine-local id names its machine. One the Bud has not been granted is refused outright,
+  // without revealing whether that machine exists or is serving the model.
+  const local = "machine-local:machine-2:qwen:7b";
+  assert.deepEqual(await check([online("machine-1", true, GENERIC_CAPABILITIES)], local), {
+    refused: true, statusCode: 424,
+    payload: { error: "local_model_unavailable", message: "This local model is served by a machine this Bud cannot use",
+      model: local, bud_id: "bud-1" },
+  });
+  // Granted but offline, or online without the model: unavailable, naming the machine.
+  for (const machine of [
+    { machineId: "machine-2", status: "offline", isDefault: false, capabilities: GENERIC_CAPABILITIES },
+    online("machine-2", false, {}),
+  ]) {
+    const result = await check([online("machine-1", true, GENERIC_CAPABILITIES), machine], local);
+    assert.deepEqual([result.refused, result.statusCode, result.payload?.error, result.payload?.machine_id],
+      [true, 424, "local_model_unavailable", "machine-2"]);
+  }
+  // Granted, online and serving it: allowed even though it is not the default machine.
+  assert.deepEqual(await check([online("machine-1", true, {}), online("machine-2", false, GENERIC_CAPABILITIES)], local),
+    { refused: false, statusCode: 200, payload: undefined });
+});
+
+test("DELETE /api/threads/:threadId requires every terminal's machine to be connected", async (t) => {
+  t.after(() => {
+    mock.restoreAll();
+  });
+  const threadId = "11111111-1111-4111-8111-111111111111";
+  mock.method(auth.api, "getSession", async () => ({
+    user: { id: "user-1", email: "test@example.com", emailVerified: true, name: "Test User", image: null },
+    session: { id: "session-1", expiresAt: new Date("2026-04-21T21:00:00.000Z") },
+  }) as never);
+  let owned = true;
+  mock.method(db.query.threadTable, "findFirst", async () =>
+    owned ? { threadId, budId: "bud-1", createdByUserId: "user-1", deletedAt: null } as never : undefined);
+  mock.method(daemonTransportRouter, "getActiveMachineIds", () => []);
+  const deleted: Array<Record<string, unknown>> = [];
+  mock.method(db, "update", () => ({
+    set(values: Record<string, unknown>) {
+      deleted.push(values);
+      return { where: async () => undefined };
+    },
+  }) as never);
+
+  const closed: Array<[string, string]> = [];
+  const server = createServer();
+  await registerThreadCoreRoutes(server, {
+    closeSessionsForThread: async (thread: string, reason: string) => { closed.push([thread, reason]); },
+  } as never);
+  const handler = server.routes.get("DELETE /api/threads/:threadId");
+  assert.ok(handler);
+  const request = { params: { threadId }, headers: {} };
+
+  // A second user gets 404 before any terminal is touched.
+  owned = false;
+  assert.equal((await invokeRoute(handler, request)).statusCode, 404);
+  assert.deepEqual([closed, deleted], [[], []]);
+  owned = true;
+
+  // No machine is connected. The delete still goes through: closing a
+  // terminal queues the close for its machine, which gets it on reconnect.
+  const response = await invokeRoute(handler, request);
+  assert.equal(response.statusCode, 200);
+  assert.equal((response.payload as { ok: boolean }).ok, true);
+  assert.deepEqual(closed, [[threadId, "thread_deleted"]]);
+  assert.equal(deleted.length, 1);
+  assert.ok(deleted[0]?.deletedAt instanceof Date);
 });

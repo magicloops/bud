@@ -876,3 +876,11 @@ accepts.
 - Tests: `diagnostics.test.ts` (parser, the phone's fixture `fixtures/diagnostics-upload-v1.jsonl`,
   budget, routes, storage, report).
 
+## Machine and Bud split (agent architecture phase 2a)
+
+An automation definition's `bud_id` is the agent Bud. The split migration rewrote it in
+`automation.draft`, `automation_revision.definition` and `automation_proposal.definition`
+and marked pending bootstrap proposals stale. A machine-local model in a definition is
+valid when its machine is granted to the definition's Bud. An app data request stores the
+site's `machine_id` and stays valid only while that machine is granted to the request's
+Bud (`AppKeys.siteMachine`), so removing a grant also stops the keys issued through it.
