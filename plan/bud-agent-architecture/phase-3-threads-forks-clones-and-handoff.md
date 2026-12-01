@@ -111,8 +111,15 @@ A thread started by an agent is a normal thread with an origin and
    - Self and cycles. Waiting on an invocation of the calling thread is a
      tool error. Before parking, follow the chain of waits from the target; if
      it leads back to the caller, refuse with a tool error naming the cycle.
-     The check runs inside the registration transaction, so two threads
-     registering waits on each other cannot both succeed.
+   - Serialized registration. The target-row lock above does not make the
+     cycle check safe: when A waits on B while B waits on A, the two
+     registrations lock different targets, and each can read the wait table
+     before the other's edge is visible. So every wait registration first
+     takes a transaction-scoped advisory lock keyed by the owner, then walks
+     the chain and inserts the edge under it. All threads in a chain share an
+     owner, so one lock per owner covers every possible cycle. The
+     target-row lock stays, for the completion race only. Lock order is
+     always owner lock, then target row.
    - Stop on the waiting thread removes the wait row. A follow-up from the
      user to a parked thread supersedes the wait under the existing
      supersession rules; the target keeps running (task 10).
@@ -174,7 +181,10 @@ A thread started by an agent is a normal thread with an origin and
   is parked, then the child finishes, and the parent resumes; the child
   finishes during the restart; the child starts a second turn after the
   awaited one and the wait still resolves on the first; a self-wait and a
-  two-thread cycle are refused; Stop cascades and a follow-up does not; a message to a
+  two-thread cycle are refused; two registrations that would form a cycle,
+  run on two database connections and held at a barrier immediately before
+  the cycle check, end with exactly one refused (a sequential cycle test
+  passes without the owner lock, so it does not count); Stop cascades and a follow-up does not; a message to a
   busy thread arrives at the next turn boundary.
 - Live: a fork's first request reports cached input tokens on each provider.
 - Auth: a thread cannot start, message or wait on another user's thread or

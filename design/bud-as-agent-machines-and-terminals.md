@@ -530,7 +530,11 @@ These are small, and each one will otherwise be rediscovered mid-change.
   `service/src/routes/threads/core.ts:153-162` sets no `tenant_id`, unlike the
   creation repository. A legacy non-durable message path also remains in
   `service/src/routes/threads/messages.ts:197-291`. *(audit; the plain insert's
-  ownership check was not confirmed)*
+  ownership check was not confirmed)* Automation admission
+  (`service/src/personal-data/automation-admission.ts:128`) and contact-bootstrap
+  admission (`service/src/personal-data/bootstrap-admission.ts:87`) also insert
+  threads directly, inside their own transactions and without `tenant_id`.
+  Phase 0 moves all of them onto one transaction-aware creation operation.
 - `docs/proto.md:2416-2419` shows `session_id` on `terminal.output` and
   `terminal.status`; the emitters do not send it. *(audit)*
 - `capabilities.max_concurrency: 1` is hard-coded in the daemon and enforced

@@ -108,7 +108,22 @@ After this slice every Bud has exactly one machine, as today.
    user still owns it after one Bud loses its grant, and today's file-session
    lookup checks only the session id and the viewer
    (`service/src/files/file-session.ts:383-398`).
-   - Terminals: closed.
+   - Terminals: access is denied at once (the session is marked closed and
+     every route and tool refuses it), and the close is made durable. Today
+     `closeSession` sends `terminal_close`, ignores whether it was delivered,
+     and marks the row closed
+     (`service/src/runtime/terminal-session-manager.ts:231-249`). With the
+     machine offline that leaves the detached holder and its processes
+     running behind a row that says closed.
+     - Record a pending close keyed by machine id and session id whenever a
+       close is not confirmed by the daemon. This applies to every close
+       path, not only revocation.
+     - On each reconnect, after the reconnect report, resend
+       `terminal_close` for that machine's pending closes. Clear a pending
+       close only when the daemon confirms the holder is gone, or its report
+       no longer lists the session.
+     - Pending closes are keyed by machine, not by owner or Bud, so they
+       survive the Bud being deleted and the machine being re-claimed.
    - File sessions created through one of the Bud's threads: marked revoked
      with a `grant_removed` reason; an attached stream is ended with an
      explicit error, not left to drain.
@@ -141,6 +156,27 @@ After this slice every Bud has exactly one machine, as today.
 11. Automations: "new thread" mode means a new thread on the target Bud;
     admission is capped per Bud. Stored target ids were already rewritten in
     slice 2a.
+    - Preflight today defers every automation to `waiting_for_bud` when the
+      environment is not normal, before it looks at the model
+      (`service/src/agent/invocation-executor.ts:41`). Applied unchanged to a
+      Bud with no machine, an automation would wait until it expired.
+    - New rule, by what the automation depends on:
+      - Bud has no granted machine: run. There is nothing to wait for; the
+        turn gets the same "no machine" environment as a human chat.
+      - Selected model is local to a machine: wait for the model
+        (`waiting_for_model`) until that machine is granted, online and
+        serving it. This check comes first and does not depend on the
+        default machine.
+      - Bud has granted machines and none is online: wait until one is back
+        online, as today (the status is renamed for machines). Whether a
+        turn uses the terminal is decided by the agent while it responds, so
+        preflight cannot know in advance that an automation is service-only.
+    - <!-- SPEC:TODO --> Known gap: a service-only automation (one that only
+      needs service-side data) could run while its Bud's machines are
+      offline, but it waits with the rest. Closing this needs a way to know
+      the dependency before the turn, such as a declaration on the
+      automation or running the turn and parking only when a terminal tool
+      is first called.
 12. Machine presence moves to the owner-scoped feed; remove it from the
     terminal stream.
 13. File open from history. This ships here, not in 2c, because this slice
@@ -231,12 +267,23 @@ After this slice every Bud has exactly one machine, as today.
   file at the same path), open the link: it opens A's file. Repeat with a
   message stamped before phase 1. Remove A's grant: the link reports
   unavailable.
+- Automation preflight: on a Bud with no machine, a cloud-model automation
+  that only reads service-side personal data runs to completion; one whose
+  selected local model's machine is offline or not granted waits for the
+  model and runs once it is available; on a Bud whose only machine is
+  offline, an automation waits and runs on reconnect.
 - Revocation: one user, Buds A and B, both granted machine M, each with an
   open file session (one with an attached stream), a proxy session and a
   browser session. Remove A's grant. A's existing file URL fails, A's stream
   ends with an error, A's proxy and browser sessions are closed; all of B's
   keep working. A second-user 404 test does not cover this, since the viewer
   owns everything involved.
+- Offline revocation, a release gate for 2b: same setup, each Bud with a
+  terminal running a long-lived process on M. Disconnect M, then remove A's
+  grant. A's terminal is refused at once. Reconnect M and inspect the holders
+  on the machine itself: A's holder and its process are gone, B's terminal
+  still works with correct byte offsets, and A's pending close is cleared.
+  Restart the service between revocation and reconnect and repeat.
 - Unit: grant helper; default-machine resolution; environment snapshot with
   zero, one and two machines.
 - Integration: first-run flow end to end; a Bud with terminals on two
@@ -260,7 +307,7 @@ After this slice every Bud has exactly one machine, as today.
    afterwards. No cutover window is planned; a short broken period during the
    deploy is acceptable. Daemons need no change in this slice.
 2. 2b: service and web together. No daemon release; file-history routing and
-   revocation are service-side.
+   revocation are service-side. The offline revocation test must pass first.
 3. 2c: service accepting both wire fields, then a daemon release, then remove
    the old field.
 

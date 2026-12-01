@@ -38,9 +38,27 @@ re-confirmed in code before changing anything.
    and the legacy non-durable message path in
    `service/src/routes/threads/messages.ts` are still reachable, given that
    durable mode is described as always on.
-2. If unreachable, delete them. If reachable, route them through
-   `ThreadCreationRepository.create` so `tenant_id` and owner are stamped one
-   way. Phases 2 and 3 build every creation flow on that repository.
+2. If unreachable, delete them. If reachable, route them through the
+   creation operation in task 3.
+3. Extract a transaction-aware creation operation from
+   `ThreadCreationRepository.create`
+   (`service/src/routes/threads/creation-repository.ts:58`): it takes the
+   caller's transaction and an explicit origin, inserts the thread, and stamps
+   owner and `tenant_id` from the Bud. It opens no transaction of its own and
+   admits nothing. `create` becomes a caller of it: it keeps its own
+   transaction, receipt and `origin: "human"` admission.
+4. Two live paths insert threads directly today, each inside a transaction
+   that also admits the invocation and updates delivery state:
+   - scheduled and event automation admission
+     (`service/src/personal-data/automation-admission.ts:128`)
+   - contact-bootstrap admission
+     (`service/src/personal-data/bootstrap-admission.ts:87`)
+
+   Neither stamps `tenant_id`. Move both onto the task 3 operation, passing
+   their existing transaction and keeping their automation origin. They must
+   not call the public `create`: it would open a second transaction, stamp
+   `origin: "human"`, and leave a thread behind if the admission rolled back.
+5. Phases 2 and 3 build every creation flow on the task 3 operation.
 
 ### Slice 0c: vestiges
 
@@ -69,7 +87,8 @@ re-confirmed in code before changing anything.
 
 - [ ] `AGENTS.md`, `docs/proto.md`
 - [ ] `service/src/db/db.spec.md`, `service/drizzle/migrations/migrations.spec.md`
-- [ ] `service/src/routes/threads/threads.spec.md`
+- [ ] `service/src/routes/threads/threads.spec.md`,
+      `service/src/personal-data/personal-data.spec.md`
 - [ ] `bud/src/src.spec.md`, `service/src/ws/ws.spec.md` (slice 0c)
 
 ## Impacted contracts
@@ -83,8 +102,11 @@ re-confirmed in code before changing anything.
 ## Test plan
 
 - Existing suites pass.
-- Thread creation: one test that both the UI path and the automation path
-  produce rows with identical stamping.
+- Thread creation, for each of the UI path, automation admission and
+  bootstrap admission: the thread inherits `tenant_id` and owner from its
+  Bud; the admitted invocation keeps its origin (`human` for the UI,
+  automation for the other two); a failure injected after the thread insert
+  and before commit leaves no thread row.
 
 ## Rollout
 
@@ -94,6 +116,7 @@ re-confirmed in code before changing anything.
 ## Acceptance
 
 - [ ] AGENTS.md §4.3 matches `tool-definitions.ts`.
-- [ ] One code path creates threads.
+- [ ] One operation inserts thread rows; no other `insert` into `thread`
+      remains outside scripts and tests.
 - [ ] `max_concurrency` and the unused journal read are gone.
 - [ ] A `debug/` note records whether each provider's cache is hit today.
