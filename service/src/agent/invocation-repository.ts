@@ -1,3 +1,4 @@
+import { attachInvocationReview } from "./invocation-view.js";
 import { beginWorkTiming, settleWorkTiming, invalidateWorkTiming, settledTurnTiming, recordSettledTiming, recordInvocationChange, invocationTimingTransaction } from "./invocation-timing.js";
 import { browserHandoffTable as browserHandoff, browserSessionTable as browserSession, browserResourceTable as browserResource } from "../db/schema.js";
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -76,8 +77,8 @@ export class InvocationRepository {
   }
 
   async listForThread(owner: string, threadId: string) {
-    return this.database.select().from(inv).where(and(eq(inv.createdByUserId, owner), eq(inv.threadId, threadId)))
-      .orderBy(desc(inv.reservesThread), desc(inv.createdAt), desc(inv.id)).limit(50);
+    return attachInvocationReview(this.database, await this.database.select().from(inv).where(and(eq(inv.createdByUserId, owner), eq(inv.threadId, threadId)))
+      .orderBy(desc(inv.reservesThread), desc(inv.createdAt), desc(inv.id)).limit(50));
   }
 
   async pendingQuestionsForThread(owner: string, threadId: string) {
@@ -410,6 +411,16 @@ export class InvocationRepository {
         .where(and(eq(messageTable.messageId, row.inputMessageId), eq(messageTable.createdByUserId, row.createdByUserId)));
       await tx.update(inv).set({ ...beginWorkTiming(), status: "running", updatedAt: sql`clock_timestamp()` }).where(eq(inv.id, lease.id));
     });
+  }
+
+  /** Anything a started turn leaves behind: a tool intent, a provider call or a transcript row. */
+  private async hasRecordedWork(tx: Transaction, row: Invocation) {
+    const result = await tx.execute<{ recorded: boolean }>(sql`select (
+      exists (select 1 from agent_invocation_action a where a.invocation_id = ${row.id})
+      or exists (select 1 from llm_call c where c.thread_id = ${row.threadId}::uuid and c.turn_id = ${row.turnId})
+      or exists (select 1 from message m where m.thread_id = ${row.threadId}::uuid and m.metadata->>'turn_id' = ${row.turnId})
+    ) as recorded`);
+    return result.rows[0]?.recorded !== false;
   }
 
   private async hasBrowserWait(tx: Transaction, invocationId: string) {
@@ -922,13 +933,22 @@ export class InvocationRepository {
         if(row.cancelRequestedAt || row.status==='running')await tx.update(browserHandoff)
           .set({status:'canceled',resolvedAt:sql`clock_timestamp()`})
           .where(and(eq(browserHandoff.invocationId,row.id),eq(browserHandoff.status,'pending')));
+        // A run that lost its lease before any model call, message or tool
+        // intent has nothing to review: replaying it repeats no effect. It is
+        // replayed once, keeping its place in the thread; a second loss in a
+        // row goes to review, so a run that kills its worker cannot loop.
+        const untouched = row.status === "running" && !row.cancelRequestedAt
+          && row.outcomeCode !== "untouched_lease_expired" && !await this.hasRecordedWork(tx, row);
         const [timed] = await tx.update(inv).set({
           ...(row.status === "running" ? invalidateWorkTiming() : settleWorkTiming()),
           reservesThread: !row.cancelRequestedAt && (row.status === "running" || Boolean(continuation) && !await this.hasBrowserWait(tx,row.id)),
-          status: row.cancelRequestedAt ? "canceled" : row.status === "leased" ? "retry_wait" : "needs_review",
-          outcomeCode: row.cancelRequestedAt ? "user_canceled" : row.status === "leased" ? "preflight_lease_expired" : "execution_lease_expired",
+          status: row.cancelRequestedAt ? "canceled" : row.status === "leased" || untouched ? "retry_wait" : "needs_review",
+          outcomeCode: row.cancelRequestedAt ? "user_canceled" : row.status === "leased" ? "preflight_lease_expired"
+            : untouched ? "untouched_lease_expired" : "execution_lease_expired",
           fence: sql`${inv.fence} + 1`, workerId: null, leaseExpiresAt: null,
-          nextAttemptAt: sql`clock_timestamp()`, updatedAt: sql`clock_timestamp()` }).where(eq(inv.id, row.id)).returning();
+          // The delay lets a stalled executor in this process observe its lost fence first.
+          nextAttemptAt: untouched ? sql`clock_timestamp() + interval '15 seconds'` : sql`clock_timestamp()`,
+          updatedAt: sql`clock_timestamp()` }).where(eq(inv.id, row.id)).returning();
         recordSettledTiming(tx, timed);
       }
       return rows.length;

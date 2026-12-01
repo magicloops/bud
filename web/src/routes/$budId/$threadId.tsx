@@ -44,7 +44,7 @@ import {
   type ToolTerminalTarget,
 } from '@/features/threads/thread-terminals'
 import { THREAD_MESSAGE_PAGE_LIMIT, useThreadMessages } from '@/features/threads/use-thread-messages'
-import { invocationSummary, invocationAllowsLiveActivity, mergeInvocationEvent } from '@/features/threads/invocation-state'
+import { invocationSummary, invocationAllowsLiveActivity, mergeInvocationEvent, invocationNotice, invocationReviewPrompt, readDismissedInvocationNotices, dismissInvocationNotice } from '@/features/threads/invocation-state'
 import { submitQuestionResponseFlow, type QuestionResponseContinuation } from '@/features/threads/question-response-submit'
 import {
   getStatusFromAgentState,
@@ -136,6 +136,9 @@ function ThreadViewContent() {
   durableStateRef.current = durableState
   const durableSummary = invocationSummary(durableState)
   const reviewedInvocation = durableSummary?.invocation.status === 'needs_review' ? durableSummary.invocation : null
+  const reviewPrompt = reviewedInvocation ? invocationReviewPrompt(reviewedInvocation) : null
+  const [dismissedNotices, setDismissedNotices] = useState(readDismissedInvocationNotices)
+  const durableNotice = invocationNotice(durableSummary, dismissedNotices)
   const reviewKey = reviewedInvocation ? `${threadId}:${reviewedInvocation.invocation_id}:${reviewedInvocation.updated_at}` : null
   const [reviewSubmitting, setReviewSubmitting] = useState(false)
   const [reviewError, setReviewError] = useState<string | null>(null)
@@ -1127,16 +1130,22 @@ function ThreadViewContent() {
             } as CSSProperties
           }
         >
-          {durableSummary && ['retry_wait', 'waiting_for_bud', 'waiting_for_model', 'needs_review', 'failed', 'expired'].includes(durableSummary.invocation.status) && (
+          {durableNotice && (
             <div className="flex items-center justify-between gap-3 border-b px-4 py-2 text-sm" role="status">
-              <span>{durableSummary.label}</span>
+              <span>{durableNotice.label}</span>
+              {durableNotice.dismissKey && (
+                <button type="button" className="underline" onClick={() => {
+                  const key = durableNotice.dismissKey
+                  setDismissedNotices(current => dismissInvocationNotice(current, key))
+                }}>Dismiss</button>
+              )}
             </div>
           )}
           {initialThread.model_warning && explicitSelectionThreadRef.current !== threadId && <p role="status" className="px-4 py-2 text-sm text-amber-700">{initialThread.model_warning}</p>}
-          {reviewedInvocation && (
+          {reviewedInvocation && reviewPrompt && (
             <form onSubmit={abandonReviewedInvocation} className="space-y-3 border-b px-4 py-3 text-sm" aria-label="Review interrupted run">
-              <p>This run was interrupted. Stop run keeps its history and lets queued work proceed. Terminal commands may still be running; stopping the run does not undo their effects.</p>
-              <button type="button" className="underline" onClick={() => setViewMode('terminal')}>Open terminal</button>
+              <p>{reviewPrompt.text}</p>
+              {reviewPrompt.offerTerminal && <button type="button" className="underline" onClick={() => setViewMode('terminal')}>Open terminal</button>}
               <button type="submit" className="rounded border px-3 py-1 disabled:opacity-50"
                 disabled={reviewSubmitting}>
                 {reviewSubmitting ? 'Stopping…' : 'Stop run'}

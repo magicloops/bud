@@ -109,14 +109,42 @@ test("durable admission: atomic inputs, concurrency, stale fences and ambiguous 
   assert.ok(retry.fence > first.fence);
   await assert.rejects(repo.start(first), /lease_lost/);
   await repo.start(retry);
-  await repo.recordAction(retry, "call-one", "terminal.send");
-  await assert.rejects(repo.recordAction(retry, "call-one", "terminal.send"), /action_already_recorded/);
-  await database.update(schema.agentInvocationTable).set({ leaseExpiresAt: sql`clock_timestamp() - interval '1 second'` }).where(eq(schema.agentInvocationTable.id, retry.id));
+  // Lost before any model call, message or tool intent: replayed once, keeping its place.
+  const expire = (id: string) => database.update(schema.agentInvocationTable)
+    .set({ leaseExpiresAt: sql`clock_timestamp() - interval '1 second'` }).where(eq(schema.agentInvocationTable.id, id));
+  const stored = async (id: string) => (await database.select().from(schema.agentInvocationTable).where(eq(schema.agentInvocationTable.id, id)))[0];
+  await expire(retry.id);
   assert.equal(await repo.recoverExpired(owners[0]), 1);
-  await assert.rejects(repo.completeAction(retry, "call-one", { command_id: "unknown" }), /lease_lost/);
-  assert.equal(await repo.claim("worker-d", owners[0]), null, "needs_review must retain thread reservation");
-  const [review] = await database.select().from(schema.agentInvocationTable).where(eq(schema.agentInvocationTable.id, retry.id));
+  let untouched = await stored(retry.id);
+  assert.deepEqual([untouched.status, untouched.outcomeCode, untouched.reservesThread], ["retry_wait", "untouched_lease_expired", true]);
+  assert.equal(await repo.claim("worker-early", owners[0]), null, "the replay waits out a stalled executor");
+  await database.update(schema.agentInvocationTable).set({ nextAttemptAt: sql`clock_timestamp()` }).where(eq(schema.agentInvocationTable.id, retry.id));
+  const second = await repo.claim("worker-d", owners[0]);
+  assert.equal(second?.id, retry.id, "the replay runs before the input queued behind it");
+  await repo.start(second!);
+  // A second untouched loss in a row is not replayed again.
+  await expire(retry.id);
+  await repo.recoverExpired(owners[0]);
+  untouched = await stored(retry.id);
+  assert.deepEqual([untouched.status, untouched.outcomeCode, untouched.reservesThread], ["needs_review", "execution_lease_expired", true]);
+  assert.deepEqual((await repo.listForThread(owners[0], threads[0])).find(row => row.id === retry.id)?.review, { action_count: 0, used_terminal: false });
+  const released = await repo.abandonReviewed(owners[0], threads[0], retry.id, untouched.updatedAt.toISOString());
+  assert.equal(released.status, "canceled");
+
+  // Once a tool intent exists the outcome is unknown: review, never replay.
+  await repo.admit({ ...input, idempotencyKey: "human-three", clientId: generateMessageClientId() });
+  const acted = await repo.claim("worker-e", owners[0]);
+  assert.ok(acted);
+  await repo.start(acted);
+  await repo.recordAction(acted, "call-one", "terminal.send");
+  await assert.rejects(repo.recordAction(acted, "call-one", "terminal.send"), /action_already_recorded/);
+  await expire(acted.id);
+  assert.equal(await repo.recoverExpired(owners[0]), 1);
+  await assert.rejects(repo.completeAction(acted, "call-one", { command_id: "unknown" }), /lease_lost/);
+  assert.equal(await repo.claim("worker-f", owners[0]), null, "needs_review must retain thread reservation");
+  const review = await stored(acted.id);
   assert.equal(review.status, "needs_review");
+  assert.deepEqual((await repo.listForThread(owners[0], threads[0])).find(row => row.id === acted.id)?.review, { action_count: 1, used_terminal: true });
 
   // A separate thread can proceed; completed work is never reclaimed.
   await repo.admit({ ...input, owner: owners[1], threadId: threads[1], clientId: generateMessageClientId() });

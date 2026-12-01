@@ -210,6 +210,8 @@ test("durable execution timing excludes waits, survives recovery and publishes a
       await elapsed(lease.id, 2);
       await repo.invalidateInterruptedTiming();
       assert.ok((await row(lease.id)).workStartedAt);
+      // A recorded tool intent makes the outcome unknown; an untouched run would be replayed.
+      await repo.recordAction(lease, "call", "terminal.send");
       await db.update(inv).set({ leaseExpiresAt: new Date(0) }).where(eq(inv.id, lease.id));
       await repo.recoverExpired(owner);
       const interrupted = await row(lease.id);

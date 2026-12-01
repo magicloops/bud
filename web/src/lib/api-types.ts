@@ -456,6 +456,8 @@ export type ApiAgentInvocation = {
   cancel_requested_at: string | null
   created_at: string
   updated_at: string
+  /** Present on `needs_review` rows: what the run is known to have dispatched. */
+  review?: { action_count: number; used_terminal: boolean }
 }
 
 export type ApiPendingQuestion = {

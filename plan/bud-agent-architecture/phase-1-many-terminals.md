@@ -1,7 +1,7 @@
 # Phase 1: Many terminals per thread
 
 **Parent plan**: [implementation-spec.md](./implementation-spec.md)
-**Status**: Implemented, not yet committed or deployed (2026-11-30)
+**Status**: Implemented and manually tested locally; not yet deployed (2026-11-30)
 
 ## Objective
 
@@ -173,10 +173,6 @@ Not done here:
 - **Mobile.** The mobile client still calls the removed thread-level routes
   and reads the removed thread-row fields. It needs the same change as web
   before it works against this service.
-- **Live run with a daemon and a browser.** Covered by unit, route, database
-  and web render tests. The manual check in the test plan (a dev server in
-  `t2` while working in `t1`) has not been run against a real daemon, and the
-  tab strip has not been exercised in a browser.
 
 ## Spec files to update
 
@@ -215,7 +211,8 @@ Not done here:
   after `t2` is closed.
 - Auth: a second user gets 404 on every per-terminal route and on the stream
   before any listener attaches.
-- Manual: agent opens a dev server in `t2` and keeps working in `t1`.
+- Manual: agent opens a dev server in `t2` and keeps working in `t1`. Run
+  locally against a real daemon and browser on 2026-11-30; worked as expected.
 
 ## Rollout
 

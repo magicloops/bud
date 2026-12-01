@@ -3389,6 +3389,17 @@ adds optional `work_duration_ms` with the same meaning. Succeeded, failed,
 canceled and expired totals are nonnegative safe integer milliseconds or null;
 needs_review is explicitly null. Active, queued and waiting invocations omit it.
 
+A `needs_review` entry in `/agent/state.invocations[]`, and the same row on
+`agent.invocation_changed`, adds `review: { action_count, used_terminal }`:
+how many tool intents the run recorded and whether any was a terminal tool.
+Other statuses, and invocation objects returned by write routes, omit it; a
+client that sees no `review` must assume an action may have run.
+
+A run whose lease expired while `running` with nothing recorded for its turn
+(no tool intent, provider call or transcript row) is not reviewed. It moves to
+`retry_wait` with `outcome_code: "untouched_lease_expired"`, keeps
+`reserves_thread: true`, and is replayed once after 15 seconds.
+
 Duration is accumulated DB-clock running time from acknowledged leased→running
 to durable park/defer/finish. Includes provider startup, tools, gaps and final text;
 excludes queue/preflight and durable human/retry waits. Unknown end or historical

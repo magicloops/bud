@@ -1733,3 +1733,17 @@ form field. It parks the turn the way `data_request_api_key` and
   `push_notification_outbox`, due 10 seconds later. See `../notifications/notifications.spec.md`.
 - `default-system-prompt.md` (PERSONAL DATA ACCESS): when to ask, once, and what each outcome
   means.
+
+### Untouched lease expiry and review facts
+
+See `debug/interrupted-run-pauses-thread-with-nothing-to-review.md`.
+
+- `InvocationRepository.recoverExpired`: a `running` invocation whose lease expired with no
+  `agent_invocation_action` row, no `llm_call` and no transcript row for its turn moves to
+  `retry_wait` (`untouched_lease_expired`) instead of `needs_review`. It keeps its thread
+  reservation and is claimable after 15 seconds. A second untouched loss in a row goes to
+  `needs_review`. Runs with any recorded work are reviewed as before.
+- `invocation-view.ts`: `attachInvocationReview` adds `review: { action_count, used_terminal }`
+  to `needs_review` rows (counts only, no evidence). `listForThread` and the
+  `agent.invocation_changed` publisher use it; `serializeInvocation` emits it.
+

@@ -409,7 +409,7 @@ cn('text-red-500', isActive && 'font-bold', className)
 
 ## Durable invocation additions
 
-`ApiAgentInvocation` and `ApiPendingQuestion` describe optional owner-scoped `/agent/state` database snapshots. `ApiCreateMessageResponse` accepts queued admission and an optional stream cursor; absence of durable fields preserves older-service behavior.
+`ApiAgentInvocation` and `ApiPendingQuestion` describe optional owner-scoped `/agent/state` database snapshots. A `needs_review` invocation carries optional `review: { action_count, used_terminal }`. `ApiCreateMessageResponse` accepts queued admission and an optional stream cursor; absence of durable fields preserves older-service behavior.
 
 `ApiAgentState.pending_data_requests` describes durable app-permission prompts,
 including stable request/turn/call/client identity and public proposal summary.

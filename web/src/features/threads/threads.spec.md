@@ -917,3 +917,10 @@ old message cursors with a fresh open window while retaining protected live rows
 foreground and owner changes. `client-state-refresh.test.tsx` mounts message state
 to test pending-only cleanup and obsolete-cursor reset with live work preserved.
 Budget tests additionally verify supplied nonstale unknown avoids duplicate reads.
+
+`invocation-state.ts` also exports `invocationNotice` (which run state the status strip shows:
+waiting and review states until they change, `failed`/`expired` as a dismissible note),
+`invocationReviewPrompt` (review text built from `review.action_count` / `review.used_terminal`,
+cautious wording when the facts are absent) and `readDismissedInvocationNotices` /
+`dismissInvocationNotice` (per-run dismissal in local storage, last 50).
+

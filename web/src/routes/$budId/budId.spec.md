@@ -323,8 +323,11 @@ inventory hints trigger coalesced cheap state reads; the five-second thread poll
 is removed in favor of one cheap backstop state read per visible minute. Only full bootstrap adopts a new stream cursor. Requests are fenced
 by owner/thread and generation; foreground/reconnect reconcile canonical state.
 
-For unexpected `needs_review` interruptions, an inline notice explains possible
-ongoing commands and offers a single Stop run button plus terminal access. The
+For unexpected `needs_review` interruptions, an inline notice says what the run
+recorded (`invocationReviewPrompt`, from the row's `review` facts) and offers a
+single Stop run button. It mentions the terminal and offers terminal access only
+when the run used a terminal tool. A `failed` or `expired` run shows its final
+state as a note with a Dismiss button, remembered per run in local storage. The
 button submits the existing owner-authorized timestamp-bound abandonment request;
 no additional checkbox is required. Duplicate submissions and obsolete visits
 remain guarded. Explicit Stop during execution completes cancellation without a
