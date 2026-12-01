@@ -182,9 +182,11 @@ A thread started by an agent is a normal thread with an origin and
   finishes during the restart; the child starts a second turn after the
   awaited one and the wait still resolves on the first; a self-wait and a
   two-thread cycle are refused; two registrations that would form a cycle,
-  run on two database connections and held at a barrier immediately before
-  the cycle check, end with exactly one refused (a sequential cycle test
-  passes without the owner lock, so it does not count); Stop cascades and a follow-up does not; a message to a
+  run on two database connections and released together from a barrier
+  placed before either takes the owner lock (a barrier after the lock would
+  deadlock the test, since the first holder blocks the second from reaching
+  it): one edge commits, the other returns the cycle error, and exactly one
+  live wait remains; Stop cascades and a follow-up does not; a message to a
   busy thread arrives at the next turn boundary.
 - Live: a fork's first request reports cached input tokens on each provider.
 - Auth: a thread cannot start, message or wait on another user's thread or

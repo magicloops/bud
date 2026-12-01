@@ -67,8 +67,9 @@ re-confirmed in code before changing anything.
    `docs/proto.md`. This needs a daemon release; the service must tolerate its
    absence first.
 2. The daemon's reconnect journal is read but never written. Decide: delete
-   the read path, or write it. Recommendation: delete it now; phase 1 adds a
-   live-session report if needed.
+   the read path, or write it. Recommendation: delete it now. Phase 2b does not
+   rely on the report for terminal cleanup; it adds a confirmed close that
+   reads the holder registry instead.
 3. `terminal_command.thread_id` and `bud_id` have no foreign keys. Add the
    thread FK (set null). Leave `bud_id`; phase 2 renames it.
 

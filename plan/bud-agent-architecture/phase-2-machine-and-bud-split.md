@@ -93,8 +93,16 @@ After this slice every Bud has exactly one machine, as today.
 6. Error codes `BUD_DISCONNECTED` and `BUD_BUSY` are renamed for machines
    (AGENTS.md §7).
 7. Local model ids embed a machine id whose value is unchanged. Rename the id
-   prefix and rewrite stored ids in `thread.model_id` and automation JSON in
-   the same migration.
+   prefix and rewrite stored ids in the same migration, in every place a
+   model id is persisted:
+   - `thread.model_id` and automation JSON.
+   - `agent_invocation.model`. An invocation keeps its own copy, and the
+     worker reads it in preflight and execution
+     (`service/src/agent/invocation-executor.ts:42-44`), so a queued or
+     parked invocation would keep the old prefix after its thread migrated.
+     Rewrite all rows; the resumable ones are the ones that matter.
+   - Grep the schema for other stored model ids before writing the SQL and
+     list each as rewritten or not applicable.
 8. Web: types, hooks and the settings modal follow the rename. The rail still
    shows Buds; device facts come from the Bud's default machine.
 
@@ -115,13 +123,15 @@ After this slice every Bud has exactly one machine, as today.
      (`service/src/runtime/terminal-session-manager.ts:231-249`). With the
      machine offline that leaves the detached holder and its processes
      running behind a row that says closed.
-     - Record a pending close keyed by machine id and session id whenever a
-       close is not confirmed by the daemon. This applies to every close
-       path, not only revocation.
-     - On each reconnect, after the reconnect report, resend
-       `terminal_close` for that machine's pending closes. Clear a pending
-       close only when the daemon confirms the holder is gone, or its report
-       no longer lists the session.
+     - Record a pending close keyed by machine id and session id, in the
+       same transaction that withdraws access (grant removal, session marked
+       closed). There is no window in which access is gone and the close is
+       not recorded. This applies to every close path, not only revocation.
+     - On each reconnect, resend `terminal_close` for that machine's pending
+       closes. Clear a pending close only on the daemon's confirmed
+       acknowledgment (task 15). Nothing else clears it: today's `closed`
+       status and the reconnect report's session list prove nothing (see
+       task 15), so absence from the report is not a signal.
      - Pending closes are keyed by machine, not by owner or Bud, so they
        survive the Bud being deleted and the machine being re-claimed.
    - File sessions created through one of the Bud's threads: marked revoked
@@ -195,6 +205,26 @@ After this slice every Bud has exactly one machine, as today.
     inventory page with the install-claim flow wired to a working "add
     machine" control; empty state for a Bud with no machine; the claim page
     lands on the machine, with an option to add it to a Bud.
+15. Daemon: a close that proves the holder is gone. This slice needs a
+    daemon release because neither existing signal is proof:
+    - `handle_close` looks only in the in-memory session map and sends
+      `closed` even when it finds no entry or `kill()` fails
+      (`bud/src/terminal/manager.rs:1232-1257`). After a daemon restart the
+      map is empty while the detached holder is still running.
+    - The reconnect report takes its lists from the journal that phase 0
+      found is never written (`bud/src/app.rs:1418-1450`).
+
+    Changes:
+    - `handle_close` resolves the session through the holder registry
+      (`stem::registry`), not the in-memory map: attach to or signal the
+      holder found there, kill it, and verify it has exited.
+    - The reply distinguishes outcomes: `closed` with a confirmation field
+      only when the holder is verified gone or the registry has no holder
+      for that session; an explicit failure otherwise, which leaves the
+      pending close in place for the next retry.
+    - A capability in `hello` marks daemons that confirm closes. For a
+      machine without it, pending closes stay pending and are retried once
+      it upgrades; the service does not treat its `closed` as confirmation.
 
 ### Slice 2c: daemon and wire
 
@@ -245,7 +275,8 @@ After this slice every Bud has exactly one machine, as today.
 
 ## Impacted contracts
 
-- [x] WSS protocol (`machine_id`; machine events)
+- [x] WSS protocol (`machine_id`; machine events; close confirmation and its
+      capability)
 - [x] SSE events (owner feed carries machine presence; thread rows)
 - [x] DB schema (`pnpm db:push` plus checked-in, hand-reviewed migrations)
 - [x] Agent tools (`terminal_open {machine}`; environment)
@@ -258,6 +289,10 @@ After this slice every Bud has exactly one machine, as today.
 - Automations: an existing scheduled automation, created before the
   migration, fires and admits its turn on the post-2a schema. This is a gate
   for shipping 2a, not 2b.
+- Queued local-model invocation: an invocation on a local model, admitted
+  and left waiting before the migration, resumes afterwards and reaches the
+  machine originally selected. The scheduled-automation test above admits
+  after the migration and does not cover this. Also a gate for 2a.
 - Automation reviews: an automation proposal pending before the migration is
   still pending after it and can be approved. A bootstrap proposal pending
   before it is stale afterwards, and a new one for the same automation can be
@@ -283,7 +318,11 @@ After this slice every Bud has exactly one machine, as today.
   grant. A's terminal is refused at once. Reconnect M and inspect the holders
   on the machine itself: A's holder and its process are gone, B's terminal
   still works with correct byte offsets, and A's pending close is cleared.
-  Restart the service between revocation and reconnect and repeat.
+  Restart the service between revocation and reconnect and repeat. Then
+  restart the daemon while it is disconnected, with A's holder still
+  running, and repeat: the restarted daemon has no memory of the session and
+  must still find and kill the holder through the registry before the
+  pending close clears.
 - Unit: grant helper; default-machine resolution; environment snapshot with
   zero, one and two machines.
 - Integration: first-run flow end to end; a Bud with terminals on two
@@ -306,8 +345,11 @@ After this slice every Bud has exactly one machine, as today.
    pre-deploy command is `pnpm db:migrate`). Run the post-migration checks
    afterwards. No cutover window is planned; a short broken period during the
    deploy is acceptable. Daemons need no change in this slice.
-2. 2b: service and web together. No daemon release; file-history routing and
-   revocation are service-side. The offline revocation test must pass first.
+2. 2b: service and web first, then a daemon release for the confirmed close
+   (task 15). File-history routing and access denial are service-side and
+   work with the previous daemon; pending closes on a machine clear only
+   once it runs the new daemon. The offline revocation test, run with the
+   new daemon, must pass before 2b is called done.
 3. 2c: service accepting both wire fields, then a daemon release, then remove
    the old field.
 
