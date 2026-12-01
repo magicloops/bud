@@ -10,7 +10,7 @@ The Bud daemon:
 2. maintains a persistent WebSocket connection, or attempts an opt-in tonic gRPC control stream before falling back to WebSocket on non-auth transport failures, with automatic reconnect and heartbeats
 3. executes the retained legacy queued `run` path for one-shot command work
 4. manages thread-scoped interactive terminal sessions on `stem` holders that survive daemon restarts, with offset-exact output resume
-5. reports local journal state after reconnect so the service can reconcile operation/stream outcomes
+5. sends a `reconnect_report` after reconnect so the service can reconcile operation/stream outcomes (the lists are empty: the daemon keeps no journal)
 6. reports typed terminal facts — OSC 133 command lifecycle with real exit codes, mode/integration transitions, damage-quiet settling — instead of readiness-confidence guesses
 7. tears down transport-bound proxy/file work on disconnect so stale stream tasks cannot block reconnect
 8. optionally advertises and forwards a configured loopback ds4 server through
@@ -85,7 +85,6 @@ Modular daemon implementation split across:
 - `proto_wire.rs` for protobuf `BudEnvelope` typed-payload compatibility encode/decode
 - `grpc_control.rs` for tonic/prost `BudControl.Connect` client bindings and envelope conversion
 - `transport.rs` for the daemon-side transport sender boundary that wraps WebSocket writes or gRPC control-stream frame writes
-- `journal.rs` for the local reconnect/reconciliation journal foundation
 - `local_llm.rs` for optional Bud-local ds4 probing, capability
   advertisement, loopback-only `/v1/responses` forwarding, and bounded
   idle/TTL/concurrency stream guards
@@ -136,7 +135,7 @@ Key boundary decisions:
 - `proto_wire.rs` owns the compatibility envelope carrier codec used by both WebSocket binary frames and the tonic gRPC adapter.
 - `grpc_control.rs` owns generated tonic/prost bindings and converts generated `BudEnvelope` messages to/from JSON-frame text for the existing handlers.
 - `transport.rs` owns the transport-neutral sender seam; it carries JSON payloads directly for legacy peers, wraps them in typed-payload protobuf `BudEnvelope` binary frames after WebSocket capability negotiation, or forwards JSON payloads to the gRPC control writer.
-- `journal.rs` stores the local Phase 1 reconciliation foundation without blocking startup on missing/corrupt journal files; `app.rs` sends a live `reconnect_report` after handshake and logs `reconciliation_decision` replies.
+- `app.rs` sends a live `reconnect_report` after handshake and logs `reconciliation_decision` replies. The unwritten `journal.rs` foundation was removed; the report's lists are empty.
 - `terminal/manager.rs` owns session lifecycle and request handling directly on `stem`'s native API (design D10: no backend trait); `terminal/session_task.rs` owns the fact-to-wire mapping.
 - Terminal frame handlers are spawned per request in `app.rs`, never awaited inline, with per-session serialization inside the manager (review finding D-H1).
 - `run.rs` stays isolated as legacy/reference functionality rather than shaping the main terminal runtime.

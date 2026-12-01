@@ -135,6 +135,9 @@ export async function registerBudRoutes(
     const sessions = await db
       .select({
         session_id: terminalSessionTable.sessionId,
+        handle: terminalSessionTable.handle,
+        label: terminalSessionTable.label,
+        is_default: terminalSessionTable.isDefault,
         state: terminalSessionTable.state,
         thread_id: terminalSessionTable.threadId,
         thread_title: threadTable.title,
@@ -161,6 +164,10 @@ export async function registerBudRoutes(
     return {
       sessions: sessions.map((s) => ({
         session_id: s.session_id,
+        // A thread can hold several terminals; the handle tells them apart.
+        handle: s.handle,
+        label: s.label,
+        is_default: s.is_default,
         state: s.state,
         thread_id: s.thread_id,
         thread_title: s.thread_title,

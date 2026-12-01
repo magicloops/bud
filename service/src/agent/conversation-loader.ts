@@ -430,6 +430,9 @@ export class AgentConversationLoader {
         request_id?: string;
         questions?: unknown;
         args?: Record<string, unknown>;
+        terminal?: string;
+        cwd?: string;
+        label?: string;
       };
 
       const callId =
@@ -488,6 +491,7 @@ export class AgentConversationLoader {
             // is worth replaying.
             ...(payload.submit === false ? { submit: false } : {}),
             key: normalizeToolKeyInput(payload.key, payload.keys),
+            ...(requestedTerminal(payload) ? { terminal: requestedTerminal(payload)! } : {}),
             callId,
           };
         }
@@ -497,6 +501,7 @@ export class AgentConversationLoader {
             tool: "terminal.observe",
             lines: typeof payload.lines === "number" ? payload.lines : undefined,
             view: this.parseObservationView(payload.view),
+            ...(requestedTerminal(payload) ? { terminal: requestedTerminal(payload)! } : {}),
             callId,
           };
         case "terminal.wait":
@@ -504,8 +509,23 @@ export class AgentConversationLoader {
           return {
             type: "tool_call",
             tool: "terminal.wait",
+            ...(requestedTerminal(payload) ? { terminal: requestedTerminal(payload)! } : {}),
             callId,
           };
+        case "terminal.open":
+          return {
+            type: "tool_call",
+            tool: "terminal.open",
+            ...(typeof payload.cwd === "string" ? { cwd: payload.cwd } : {}),
+            ...(typeof payload.label === "string" ? { label: payload.label } : {}),
+            callId,
+          };
+        case "terminal.close": {
+          const terminal = requestedTerminal(payload);
+          return terminal ? { type: "tool_call", tool: "terminal.close", terminal, callId } : null;
+        }
+        case "terminal.list":
+          return { type: "tool_call", tool: "terminal.list", callId };
         case "terminal.interrupt":
           return {
             type: "tool_call",
@@ -911,4 +931,14 @@ function isCheckpointSummaryMessage(message: CanonicalMessage): boolean {
     ? message.content
     : message.content.find((block) => block.type === "text")?.text ?? "";
   return text.trimStart().startsWith(CHECKPOINT_SUMMARY_PREFIX);
+}
+
+/**
+ * A terminal tool row stores the call's own arguments at the top level, so
+ * `terminal` is the handle the model asked for (absent when it named none).
+ * The terminal the call actually ran in is stored separately as
+ * `terminal_handle`, so replay reproduces the call exactly as it was made.
+ */
+function requestedTerminal(payload: { terminal?: unknown }): string | null {
+  return typeof payload.terminal === "string" && payload.terminal.trim() ? payload.terminal.trim() : null;
 }

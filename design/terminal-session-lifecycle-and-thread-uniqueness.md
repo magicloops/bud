@@ -1,5 +1,11 @@
 # Design: Terminal Session Lifecycle And Thread Uniqueness
 
+> **Superseded in part (2026-11-30).** This document describes tmux-backed
+> sessions. Terminals now run in `stem` holder processes (detached PTY holders
+> with file-backed output), and there is no tmux. The one-active-session-per-
+> thread rule it establishes is the current behaviour, and is itself replaced
+> by [many terminals per thread](../plan/bud-agent-architecture/phase-1-many-terminals.md).
+
 Status: Draft
 
 Audience: Service, Bud, and web platform team

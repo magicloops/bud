@@ -280,8 +280,9 @@ test("invokeModel advertises only public wait modes and no timeout_ms", async (t
 
   const sendProperties = sendTool.parameters.properties as Record<string, unknown>;
   const observeProperties = observeTool.parameters.properties as Record<string, unknown>;
-  assert.deepEqual(Object.keys(sendProperties).sort(), ["key", "submit", "text"]);
-  assert.deepEqual(Object.keys(observeProperties).sort(), ["lines", "view"]);
+  // Every terminal I/O tool takes an optional `terminal` handle and nothing else new.
+  assert.deepEqual(Object.keys(sendProperties).sort(), ["key", "submit", "terminal", "text"]);
+  assert.deepEqual(Object.keys(observeProperties).sort(), ["lines", "terminal", "view"]);
   assert.deepEqual(
     (observeProperties.view as { enum?: unknown }).enum,
     ["delta", "screen", "history"],
@@ -289,8 +290,15 @@ test("invokeModel advertises only public wait modes and no timeout_ms", async (t
   // terminal_wait is knobless: no parameters at all — the daemon races the
   // facts; the model never chooses a wait mode.
   const waitProperties = waitTool.parameters.properties as Record<string, unknown>;
-  assert.deepEqual(Object.keys(waitProperties), []);
+  assert.deepEqual(Object.keys(waitProperties), ["terminal"]);
   assert.deepEqual(waitTool.parameters.required, []);
+  assert.deepEqual(sendTool.parameters.required, []);
+  // Terminal management tools: open takes optional cwd/label, close requires a handle.
+  const byName = (name: string) => capturedTools.find((tool) => tool.name === name)!;
+  assert.deepEqual(Object.keys(byName("terminal_open").parameters.properties as object).sort(), ["cwd", "label"]);
+  assert.deepEqual(byName("terminal_open").parameters.required, []);
+  assert.deepEqual(byName("terminal_close").parameters.required, ["terminal"]);
+  assert.deepEqual(Object.keys(byName("terminal_list").parameters.properties as object), []);
   // Retired 0.2 vocabulary must not appear in any tool schema.
   const serializedTools = JSON.stringify(capturedTools);
   for (const retired of ["wait_for", "shell_ready", "screen_stable", "readiness", "looks_like", "observe_after_ms", "timeout_ms"]) {

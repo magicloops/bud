@@ -5,6 +5,14 @@ import { hasUnseenAttention } from "../../notifications/index.js";
 import { serializeThreadModelSelection } from "./shared.js";
 import type { ThreadListCursor } from "./list-cursor.js";
 
+export type ThreadTerminalSummary = {
+  session_id: string;
+  handle: string | null;
+  label: string | null;
+  state: string;
+  is_default: boolean;
+};
+
 /** Caller resolves the viewer; every projection repeats owner scope in SQL. */
 export async function loadThreadSummaries(owner: string, options: { budId?: string; threadId?: string; limit?: number; cursor?: ThreadListCursor | null } = {}) {
     const threads = await db
@@ -26,8 +34,18 @@ export async function loadThreadSummaries(owner: string, options: { budId?: stri
         lastAttentionKind: threadTable.lastAttentionKind,
         lastSeenMessageId: threadReadStateTable.lastSeenMessageId,
         lastSeenMessageCreatedAt: threadReadStateTable.lastSeenMessageCreatedAt,
-        sessionId: terminalSessionTable.sessionId,
-        sessionState: terminalSessionTable.state
+        // Live terminals, oldest first. A subquery, not a join: a thread
+        // with several terminals must still be one row.
+        terminals: sql<ThreadTerminalSummary[]>`coalesce((
+          select json_agg(json_build_object(
+            'session_id', ${terminalSessionTable.sessionId}, 'handle', ${terminalSessionTable.handle},
+            'label', ${terminalSessionTable.label}, 'state', ${terminalSessionTable.state},
+            'is_default', ${terminalSessionTable.isDefault})
+            order by ${terminalSessionTable.createdAt}, ${terminalSessionTable.sessionId})
+          from ${terminalSessionTable}
+          where ${terminalSessionTable.threadId} = ${threadTable.threadId}
+            and ${terminalSessionTable.createdByUserId} = ${owner}
+            and ${terminalSessionTable.closedAt} is null), '[]'::json)`,
       })
       .from(threadTable)
       .innerJoin(budTable, and(eq(budTable.budId, threadTable.budId), eq(budTable.createdByUserId, owner)))
@@ -36,14 +54,6 @@ export async function loadThreadSummaries(owner: string, options: { budId?: stri
         and(
           eq(threadReadStateTable.threadId, threadTable.threadId),
           eq(threadReadStateTable.userId, owner),
-        ),
-      )
-      .leftJoin(
-        terminalSessionTable,
-        and(
-          eq(threadTable.threadId, terminalSessionTable.threadId),
-          eq(terminalSessionTable.createdByUserId, owner),
-          isNull(terminalSessionTable.closedAt),
         ),
       )
       .where(
@@ -83,8 +93,6 @@ export async function loadThreadSummaries(owner: string, options: { budId?: stri
         lastSeenMessageCreatedAt: row.lastSeenMessageCreatedAt,
       }),
       last_attention_kind: row.lastAttentionKind,
-      has_terminal_session: row.sessionId !== null,
-      session_state: row.sessionState,
-      session_id: row.sessionId
+      terminals: row.terminals,
     }));
 }

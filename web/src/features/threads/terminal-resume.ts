@@ -80,12 +80,30 @@ export const advanceAppliedOffset = (
   return Math.max(current, eventEndOffset)
 }
 
+/** Thread-level terminal collection: list (`GET`) and open (`POST`). */
+export const buildThreadTerminalsPath = (threadId: string): string =>
+  `/api/threads/${threadId}/terminals`
+
+/**
+ * One terminal of a thread. Every terminal route names its session: a thread
+ * can hold several, so there is no "the thread's terminal" path.
+ */
+export const buildTerminalPath = (
+  threadId: string,
+  sessionId: string,
+  action?: 'ensure' | 'stream' | 'input' | 'interrupt' | 'resize' | 'history' | 'snapshot',
+): string => {
+  const base = `${buildThreadTerminalsPath(threadId)}/${encodeURIComponent(sessionId)}`
+  return action ? `${base}/${action}` : base
+}
+
 export const buildTerminalStreamPath = (
   threadId: string,
+  sessionId: string,
   fromOffset: number | null,
   options: { grid?: boolean } = {},
 ): string => {
-  const base = `/api/threads/${threadId}/terminal/stream`
+  const base = buildTerminalPath(threadId, sessionId, 'stream')
   const params = new URLSearchParams()
   if (fromOffset !== null) {
     params.set('from_offset', String(fromOffset))

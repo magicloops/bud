@@ -92,7 +92,7 @@ try {
     createdByUserId: userId,
   });
 
-  const ensured = await terminalSessionManager.ensureSessionRecordForThread(threadId, budId, userId);
+  const ensured = await terminalSessionManager.openTerminal({ threadId, budId, createdByUserId: userId, mode: "default" });
   sessionId = ensured.session.sessionId;
   const ensureResult = await terminalSessionManager.ensureSession(sessionId);
   if (!ensureResult.ok) {

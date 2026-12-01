@@ -14,7 +14,7 @@ Bud is a **device-agent platform** enabling AI-assisted terminal access and comm
 - **Web UI** (`/web`): React + Vite chat interface with real-time terminal streaming via xterm.js.
 
 **Core Concepts**:
-- **Thread-Scoped Sessions**: Each conversation thread owns its terminal session, enabling parallel workstreams without state collision.
+- **Thread-Scoped Sessions**: Each conversation thread owns its terminals, enabling parallel workstreams without state collision. A thread has one default terminal (opened on first use) and can open more, each named by a handle (`t1`, `t2`, …).
 - **Persistent Terminals**: `stem` holder-backed sessions survive network disconnects AND daemon restarts, maintaining state across agent interactions.
 - **Terminal Facts**: OSC 133 shell integration yields exact command lifecycle (real exit codes); VT-emulator damage tracking yields TUI settling; sessions carry typed mode/integration facts instead of readiness guesses.
 
@@ -249,14 +249,14 @@ names, areas and fields are documented in bud-mobile's `LOGGING.md`; the contrac
 
 ### 4.2) Terminal Session Model
 
-Sessions are **thread-scoped** (one terminal per thread):
+Sessions are **thread-scoped**. A thread can hold several terminals (up to 8), each named by a per-thread handle (`t1`, `t2`, …) that is never reused; one is the default, used when a tool call names none, and it opens on first use. Each terminal follows this lifecycle:
 
 ```
 pending → creating → ready ↔ active → idle → closed
 ```
 
 - Sessions persist across reconnects AND daemon restarts (`stem` holder processes: detached PTY holders with file-backed output rings)
-- Session IDs are service-owned ULIDs (`sess_<ULID>`)
+- Session IDs are service-owned ULIDs (`sess_<ULID>`); REST and SSE address a terminal as `/api/threads/:thread_id/terminals/:session_id/…`, and every terminal row is created by one operation (`TerminalSessionStore.openTerminal`)
 - Output stored in `terminal_session_output` with byte offsets; command lifecycle stored in `terminal_command` (ULID ids, exit codes, output byte ranges)
 
 ### 4.3) Agent Tools
@@ -265,11 +265,16 @@ The LLM agent has these tools (defined in `service/src/agent/`):
 
 | Tool | Purpose |
 |------|---------|
-| `terminal.run` | Run one shell command deterministically: dispatched with `await:"command"`, resolves on OSC 133 (or sentinel) `command_finished` with a **real exit code**, duration, and byte-exact output. Non-zero exit is a normal result; a long command reports still-running, never a fabricated failure |
-| `terminal.send` | One interactive gesture for TUIs/REPLs: `raw_text` (presses Enter by default; `submit:false` to compose) or a semantic `key` (`ctrl+c`, `enter`, `up`, …); waits for damage-quiet settling and returns a grid delta as proof |
-| `terminal.observe` | Inspect the emulator-backed screen (`delta`/`screen`/`history`) explicitly |
+| `terminal_send` | Send input to the thread terminal: the one way to run shell commands and drive interactive programs. Exactly one of `text` (presses Enter by default; `submit:false` to compose) or a semantic `key` (`ctrl+c`, `enter`, `up`, …). At a shell prompt the result carries the **real exit code**, duration, and output; inside a running program it carries the screen delta. Non-zero exit is a normal result; a long command reports still-running, never a fabricated failure |
+| `terminal_observe` | Inspect the emulator-backed screen (`delta`/`screen`/`history`) without sending input |
+| `terminal_wait` | Wait until the terminal needs attention (command finished, prompt returned, or output settled), then return what changed. The service owns the wait budget |
+| `terminal_open` / `terminal_close` / `terminal_list` | Open another terminal in the thread (`cwd?`, `label?`; returns its handle), close one by handle, list the open ones |
 
-**Retired**: `shell.run`, `terminal.exec`, and `wait_for` mode selection.
+`terminal_send`, `terminal_observe` and `terminal_wait` take an optional `terminal` handle; omitted means the thread's default terminal. Every result carries `terminal_handle` and `terminal_session_id`, and an unknown or closed handle is a normal tool error that lists the open terminals.
+
+The terminal tools are defined in `service/src/agent/tool-definitions.ts`, alongside the non-terminal tools (web view, browser, personal data, automations).
+
+**Retired**: `shell.run`, `terminal.exec`, `terminal.run`, the dotted `terminal.send` / `terminal.observe` names, and `wait_for` mode selection.
 
 ### 4.4) Terminal Facts (replaces readiness detection)
 

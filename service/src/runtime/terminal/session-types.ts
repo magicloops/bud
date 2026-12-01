@@ -5,6 +5,11 @@ export interface TerminalSession {
   threadId: string | null;
   budId: string;
   instanceId: string | null;
+  /** `t1`, `t2`, …; null only on rows closed before handles existed. */
+  handle: string | null;
+  isDefault: boolean;
+  label: string | null;
+  closedAt: Date | null;
   state: SessionState;
   cols: number;
   rows: number;

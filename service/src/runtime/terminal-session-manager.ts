@@ -35,7 +35,9 @@ import {
   type TerminalCommandRecord,
 } from "./terminal/terminal-command-store.js";
 import { TerminalRuntimeState, type TerminalRuntimeContext } from "./terminal/runtime-state.js";
-import { TerminalSessionStore } from "./terminal/session-store.js";
+import { TerminalSessionStore, type OpenTerminalInput } from "./terminal/session-store.js";
+export { MAX_OPEN_TERMINALS_PER_THREAD, TerminalOpenError } from "./terminal/session-store.js";
+export type { OpenTerminalInput } from "./terminal/session-store.js";
 import type { SessionState, TerminalSession } from "./terminal/session-types.js";
 
 type TerminalStatusPayload = {
@@ -70,6 +72,10 @@ export type TerminalPathContext = {
   source: "terminal_runtime_cache";
   reported_by: "prompt_ready_osc7";
   terminal_session_id: string;
+  /** Handle of the terminal within its thread (`t1`). Absent on older stamps. */
+  terminal?: string;
+  /** Device the terminal ran on. Absent on stamps written before many-terminals. */
+  bud_id?: string;
   host_cwd: string;
   captured_at: string;
 };
@@ -178,25 +184,33 @@ export class TerminalSessionManager {
     return this.daemonTransport.getTransportStatus(budId);
   }
 
-  async ensureSessionRecordForThread(
-    threadId: string,
-    budId: string,
-    createdByUserId?: string | null,
-  ): Promise<{ session: TerminalSession; created: boolean }> {
-    return this.sessionStore.ensureSessionRecordForThread(threadId, budId, createdByUserId);
+  /** Open a terminal for a thread. See `TerminalSessionStore.openTerminal`. */
+  async openTerminal(input: OpenTerminalInput): Promise<{ session: TerminalSession; created: boolean }> {
+    return this.sessionStore.openTerminal(input);
   }
 
-  async createSessionForThread(
-    threadId: string,
-    budId: string,
-    createdByUserId?: string | null,
-  ): Promise<string> {
-    const { session } = await this.ensureSessionRecordForThread(threadId, budId, createdByUserId);
-    return session.sessionId;
+  /** The terminal a tool call uses when it names none. */
+  async getDefaultSessionForThread(threadId: string): Promise<TerminalSession | null> {
+    return this.sessionStore.getDefaultSessionForThread(threadId);
   }
 
-  async getSessionForThread(threadId: string): Promise<TerminalSession | null> {
-    return this.sessionStore.getSessionForThread(threadId);
+  async getSessionByHandle(threadId: string, handle: string): Promise<TerminalSession | null> {
+    return this.sessionStore.getSessionByHandle(threadId, handle);
+  }
+
+  /** Every live terminal of the thread, oldest first. */
+  async listSessionsForThread(threadId: string): Promise<TerminalSession[]> {
+    return this.sessionStore.listSessionsForThread(threadId);
+  }
+
+  /**
+   * A session addressed by id from a thread-scoped route. Returns it only if
+   * it belongs to that thread, so an authorized thread can never be used to
+   * reach another thread's terminal.
+   */
+  async getThreadSession(threadId: string, sessionId: string): Promise<TerminalSession | null> {
+    const session = await this.sessionStore.getSession(sessionId);
+    return session && session.threadId === threadId ? session : null;
   }
 
   async getSession(sessionId: string): Promise<TerminalSession | null> {
@@ -212,8 +226,9 @@ export class TerminalSessionManager {
     return buildTerminalPathContext(session);
   }
 
+  /** Path context of the thread's default terminal (where a user message is assumed to be about). */
   async getPathContextForThread(threadId: string): Promise<TerminalPathContext | null> {
-    const session = await this.sessionStore.getSessionForThread(threadId);
+    const session = await this.sessionStore.getDefaultSessionForThread(threadId);
     if (!session?.cwd) {
       return null;
     }
@@ -656,17 +671,19 @@ export class TerminalSessionManager {
     return this.requestDispatcher.sendInteraction(sessionId, interaction, options);
   }
 
-  async interruptThreadTerminal(threadId: string): Promise<{
+  /** Send ctrl+c to one terminal and reject the requests pending on it. */
+  async interruptSession(sessionId: string): Promise<{
     ok: boolean;
     sessionId?: string;
     dispatched?: boolean;
     rejectedPendingRequests?: number;
     error?: string;
   }> {
-    const session = await this.sessionStore.getSessionForThread(threadId);
-    if (!session) {
+    const session = await this.sessionStore.getSession(sessionId);
+    if (!session || session.closedAt) {
       return { ok: false, error: "no_terminal_session" };
     }
+    const threadId = session.threadId;
 
     let rejectedPendingRequests = 0;
 
@@ -892,12 +909,25 @@ export class TerminalSessionManager {
     );
   }
 
+  /**
+   * Reject what is pending on the thread's terminals. Only a terminal with a
+   * pending request is touched; the others are left alone.
+   */
   async rejectPendingRequestsForThread(threadId: string, errorMessage: string): Promise<number> {
-    const session = await this.sessionStore.getSessionForThread(threadId);
-    if (!session) {
-      return 0;
+    const sessions = await this.sessionStore.listSessionsForThread(threadId);
+    return this.requestDispatcher.rejectPendingRequestsForSessions(
+      sessions.map((session) => session.sessionId),
+      errorMessage,
+    );
+  }
+
+  /** Close every live terminal of a thread (thread deletion). */
+  async closeSessionsForThread(threadId: string, reason: string): Promise<number> {
+    const sessions = await this.sessionStore.listSessionsForThread(threadId);
+    for (const session of sessions) {
+      await this.closeSession(session.sessionId, reason);
     }
-    return this.requestDispatcher.rejectPendingRequestsForSession(session.sessionId, errorMessage);
+    return sessions.length;
   }
 
   async rejectPendingRequestsForBud(budId: string, errorMessage: string): Promise<number> {
@@ -997,6 +1027,10 @@ function buildTerminalPathContext(session: TerminalSession): TerminalPathContext
     source: "terminal_runtime_cache",
     reported_by: "prompt_ready_osc7",
     terminal_session_id: session.sessionId,
+    ...(session.handle ? { terminal: session.handle } : {}),
+    // The device that ran the terminal. A file link opens against this, not
+    // against whatever the thread's default terminal is later.
+    bud_id: session.budId,
     host_cwd: session.cwd ?? "",
     captured_at: (session.lastActivityAt ?? session.startedAt ?? session.createdAt).toISOString(),
   };

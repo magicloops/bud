@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import type { MutationStatusTone } from '@/components/ui/mutation-status'
 import { apiFetch, readResponseErrorMessage } from '@/lib/transport'
 import type { ReasoningLevel } from '@/lib/models'
+import { summarizeThreadTerminals, type ThreadTerminal } from '@/features/threads/thread-terminals'
 
 export type ThreadSummary = {
   thread_id: string
@@ -19,10 +20,8 @@ export type ThreadSummary = {
   message_count?: number
   pinned?: boolean
   archived?: boolean
-  // Session info (from JOIN)
-  has_terminal_session?: boolean
-  session_state?: string | null
-  session_id?: string | null
+  /** Live terminals, oldest first (a thread can hold several). */
+  terminals?: ThreadTerminal[]
   // Persisted model selection
   model?: string | null
   reasoning_effort?: ReasoningLevel | null
@@ -226,9 +225,14 @@ export function ThreadPanel({
         {orderedThreads.map((thread) => {
           const isActive = thread.thread_id === activeThreadId
           const activityTs = thread.last_activity_at ?? thread.created_at
-          const hasSession = thread.has_terminal_session
-          const sessionState = thread.session_state
+          // One indicator for all of the thread's terminals: running if any
+          // is, else the default terminal's state; a count when several.
+          const { count: terminalCount, state: sessionState } = summarizeThreadTerminals(thread.terminals)
+          const hasSession = terminalCount > 0
           const stateLabel = getSessionStateLabel(sessionState)
+          const terminalTitle = terminalCount > 1
+            ? `${terminalCount} terminals${stateLabel ? `: ${stateLabel}` : ''}`
+            : stateLabel ? `Session: ${stateLabel}` : 'Has terminal session'
           const isDeleting = deletingThreadId === thread.thread_id
 
           return (
@@ -268,9 +272,11 @@ export function ThreadPanel({
                   {hasSession && (
                     <span
                       className="flex items-center gap-1 rounded-full border border-black/20 bg-muted/50 px-1.5 py-px text-[9px] font-mono"
-                      title={stateLabel ? `Session: ${stateLabel}` : 'Has terminal session'}
+                      title={terminalTitle}
+                      aria-label={terminalTitle}
                     >
                       <Terminal className="h-2.5 w-2.5" />
+                      {terminalCount > 1 && <span>{terminalCount}</span>}
                       <span className={cn('h-1.5 w-1.5 rounded-full', getSessionStateColor(sessionState))} />
                     </span>
                   )}
@@ -312,9 +318,11 @@ export function ThreadPanel({
               <p className="mt-2 text-sm font-medium line-clamp-2">
                 "{confirmDelete.title ?? 'Untitled thread'}"
               </p>
-              {confirmDelete.has_terminal_session && (
+              {(confirmDelete.terminals?.length ?? 0) > 0 && (
                 <p className="mt-2 text-xs text-muted-foreground">
-                  Note: The associated terminal session will also be closed.
+                  {confirmDelete.terminals!.length > 1
+                    ? `Note: This thread's ${confirmDelete.terminals!.length} terminals will also be closed.`
+                    : 'Note: The associated terminal session will also be closed.'}
                 </p>
               )}
               <div className="mt-4 flex justify-end gap-2">

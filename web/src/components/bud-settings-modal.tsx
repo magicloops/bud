@@ -384,6 +384,10 @@ function DeviceTab({ bud }: { bud: ApiBud }) {
 
 type SessionInfo = {
   session_id: string
+  /** `t1`, `t2`, …: tells a thread's terminals apart (a thread can hold several). */
+  handle: string | null
+  label: string | null
+  is_default: boolean
   state: string
   thread_id: string | null
   thread_title: string | null
@@ -486,6 +490,10 @@ function SessionsTab({
     }
   }
 
+  // Several sessions can belong to one thread; each row names its terminal.
+  const sessionsInThread = (session: SessionInfo) =>
+    session.thread_id ? sessions.filter((entry) => entry.thread_id === session.thread_id).length : 1
+
   const handleThreadClick = (threadId: string | null) => {
     if (!threadId) return
     onNavigateToThread?.(threadId)
@@ -547,6 +555,18 @@ function SessionsTab({
                 <div className="flex items-center gap-2">
                   <span className={cn('h-2 w-2 rounded-full', getSessionStateColor(session.state))} />
                   <span className="font-mono text-[10px] font-bold uppercase">{session.state}</span>
+                  {session.handle && (
+                    <span
+                      className="rounded border border-black/40 px-1 font-mono text-[10px] font-bold"
+                      title={`Terminal ${session.handle} of its thread`}
+                    >
+                      {session.handle}
+                    </span>
+                  )}
+                  {session.label && <span className="line-clamp-1 text-xs">{session.label}</span>}
+                  {session.is_default && sessionsInThread(session) > 1 && (
+                    <span className="font-mono text-[10px] uppercase text-muted-foreground">default</span>
+                  )}
                   <span className="font-mono text-xs text-muted-foreground">
                     {truncateSessionId(session.session_id)}
                   </span>
@@ -608,11 +628,19 @@ function SessionsTab({
               onClick={(e) => e.stopPropagation()}
             >
               <h3 className="font-mono text-sm font-bold uppercase">Close Session?</h3>
-              <p className="mt-2 text-sm text-muted-foreground">This will close the terminal session on the Bud.</p>
+              <p className="mt-2 text-sm text-muted-foreground">
+                This will close {confirmDelete.handle ? (
+                  <>terminal <span className="font-mono text-foreground">{confirmDelete.handle}</span></>
+                ) : 'the terminal session'} on the Bud and stop anything running in it.
+              </p>
               <ul className="mt-2 space-y-1 text-sm text-muted-foreground">
                 <li>• Thread "{confirmDelete.thread_title ?? 'Untitled'}" remains intact</li>
                 <li>• Session output preserved in history</li>
-                <li>• New session created when you return</li>
+                <li>
+                  • {sessionsInThread(confirmDelete) > 1
+                    ? "The thread's other terminals stay open"
+                    : 'New session created when you return'}
+                </li>
               </ul>
               <div className="mt-4 flex justify-end gap-2">
                 <button type="button" onClick={() => setConfirmDelete(null)} className={ACTION_BUTTON}>

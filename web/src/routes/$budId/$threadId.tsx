@@ -35,6 +35,14 @@ import { getAgentStateRuntimeErrorMessage } from '@/features/threads/agent-state
 import { useFileViewer } from '@/features/threads/use-file-viewer'
 import { useWebView } from '@/features/threads/use-web-view'
 import { useTerminalSession } from '@/features/threads/use-terminal-session'
+import { useThreadTerminals } from '@/features/threads/use-thread-terminals'
+import { TerminalTagContext } from '@/features/threads/terminal-tag-context'
+import {
+  isTerminalToolName,
+  toolTerminalTarget,
+  transcriptUsesSeveralTerminals,
+  type ToolTerminalTarget,
+} from '@/features/threads/thread-terminals'
 import { THREAD_MESSAGE_PAGE_LIMIT, useThreadMessages } from '@/features/threads/use-thread-messages'
 import { invocationSummary, invocationAllowsLiveActivity, mergeInvocationEvent } from '@/features/threads/invocation-state'
 import { submitQuestionResponseFlow, type QuestionResponseContinuation } from '@/features/threads/question-response-submit'
@@ -217,6 +225,21 @@ function ThreadViewContent() {
   const handleFeatureError = useCallback((message: string) => {
     setError(message)
   }, [])
+  // The thread's live terminals come from its row (kept current by the owner
+  // feed); the loader's copy covers a thread outside the loaded list window.
+  const threadTerminals = useThreadTerminals({
+    threadId,
+    rowTerminals: threads.find((thread) => thread.thread_id === threadId)?.terminals ?? initialThread.terminals,
+    initialTarget: isTerminalToolName(initialAgentState.pending_tool?.name)
+      ? toolTerminalTarget(initialAgentState.pending_tool)
+      : null,
+    shouldAbortForUnauthorized,
+  })
+  const {
+    selectedSessionId: selectedTerminalSessionId,
+    followTool: followToolTerminal,
+    applyToolPayload: applyTerminalToolPayload,
+  } = threadTerminals
   const resetAssistantActivityGate = useCallback((agentState: ApiAgentState) => {
     setAssistantActivityGate(createAssistantActivityGateFromAgentState(agentState))
   }, [])
@@ -261,7 +284,11 @@ function ThreadViewContent() {
   // chat — derived from the transcript, no storage: fires once per thread
   // visit, only when the loaded history shows no prior terminal activity,
   // and only expands a collapsed viewer (never yanks an open web/file
-  // view; mobile keeps the chat pane).
+  // view; mobile keeps the chat pane). The pane then shows the terminal that
+  // tool call names (its handle, or the session a result ran in), else the
+  // default; a terminal the user is already looking at is never switched.
+  const viewModeRef = useRef(viewMode)
+  viewModeRef.current = viewMode
   const messagesRef = useRef(messages)
   useEffect(() => {
     messagesRef.current = messages
@@ -271,8 +298,8 @@ function ThreadViewContent() {
     terminalAutoOpenCheckedRef.current = false
   }, [threadId])
   const maybeAutoOpenTerminalForTool = useCallback(
-    (toolName: string) => {
-      if (terminalAutoOpenCheckedRef.current || !toolName.startsWith('terminal.')) {
+    (toolName: string, target: ToolTerminalTarget) => {
+      if (terminalAutoOpenCheckedRef.current || !isTerminalToolName(toolName)) {
         return
       }
       // First terminal event of this visit settles the question either way.
@@ -281,12 +308,13 @@ function ThreadViewContent() {
         (message) =>
           message.role === 'tool' && (getToolName(message) ?? '').startsWith('terminal.'),
       )
-      if (historyHasTerminal || isMobile) {
+      if (historyHasTerminal || isMobile || viewModeRef.current !== 'none') {
         return
       }
-      setViewMode((current) => (current === 'none' ? 'terminal' : current))
+      followToolTerminal(target)
+      setViewMode('terminal')
     },
-    [isMobile],
+    [followToolTerminal, isMobile],
   )
   const {
     activeEntry: activeFileEntry,
@@ -472,7 +500,8 @@ function ThreadViewContent() {
   })
 
   const handleThreadTitleUpdate = useCallback((title: string) => {
-    upsertThreadSummary({ ...initialThread, title })
+    // The loader's `terminals` may be stale by now; keep the row's own.
+    upsertThreadSummary({ ...initialThread, title, terminals: undefined })
   }, [initialThread, upsertThreadSummary])
 
   const persistThreadModelSelection = useCallback(async (
@@ -546,6 +575,13 @@ function ThreadViewContent() {
   }, [closeFileViewer])
 
   const handleToolResultMessage = useCallback((message: Parameters<typeof applyToolResultMessage>[0]) => {
+    const resultTool = getToolName(message)
+    if (resultTool && isTerminalToolName(resultTool)) {
+      // `terminal.open` / `close` / `list` results report the live list.
+      applyTerminalToolPayload(message.tool_payload)
+      // Normally settled by the call; covers a result whose call was missed.
+      maybeAutoOpenTerminalForTool(resultTool, toolTerminalTarget(message.tool_payload))
+    }
     applyToolResultMessage(message)
     if (message.role === 'tool' && message.tool_payload) {
       browserNotice(message.tool_payload)
@@ -559,7 +595,7 @@ function ThreadViewContent() {
       setViewMode('web')
       void refreshThreadWebView()
     }
-  }, [applyToolResultMessage, refreshThreadWebView, browserNotice])
+  }, [applyTerminalToolPayload, applyToolResultMessage, maybeAutoOpenTerminalForTool, refreshThreadWebView, browserNotice])
 
   const handleAssistantMessageStart = applyAssistantMessageStart
   const handleAssistantMessageDelta = applyAssistantMessageDelta
@@ -693,7 +729,7 @@ function ThreadViewContent() {
       }
       noteLiveTurn(event.turnId)
       // Check BEFORE applyToolCall adds this event's own row to history.
-      maybeAutoOpenTerminalForTool(event.name)
+      maybeAutoOpenTerminalForTool(event.name, toolTerminalTarget({ args: event.args }))
       applyToolCall(event)
     },
     onToolResultMessage: handleToolResultMessage,
@@ -791,6 +827,11 @@ function ThreadViewContent() {
   } = useTerminalSession({
     budId,
     threadId,
+    // One terminal is rendered at a time: the selected tab. With none
+    // selected (the thread has no terminal yet) the hook resolves the default.
+    sessionId: selectedTerminalSessionId,
+    onTerminalResolved: threadTerminals.noteTerminal,
+    onTerminalGone: threadTerminals.forgetTerminal,
     viewMode: viewMode === 'browser' ? 'file' : viewMode,
     threadPanelOpen,
     onError: handleFeatureError,
@@ -1038,6 +1079,10 @@ function ThreadViewContent() {
     threadId,
   ])
 
+  // Tool rows name their terminal only once the thread has shown several.
+  const severalTerminalsInTranscript = useMemo(() => transcriptUsesSeveralTerminals(messages), [messages])
+  const showTerminalTags = threadTerminals.terminals.length > 1 || severalTerminalsInTranscript
+
   // Status already incorporates accepted snapshots and newer stream events.
   // Rechecking durableState here would let an old idle snapshot hide live work.
   const activityIndicatorVisible = deriveAssistantActivityIndicatorVisible({
@@ -1047,6 +1092,7 @@ function ThreadViewContent() {
   })
 
   return (
+    <TerminalTagContext.Provider value={showTerminalTags}>
     <BrowserPaneContext.Provider value={browserPane.open}>
     <BrowserWaitActionsContext.Provider value={{ visibleSessionId: viewMode === 'browser' ? browserPane.sessionId : null, returnAction: browserReturnAction, handoffs: browserPane.handoffs, error: browserControlError, stop: async (invocationId) => {
       await apiFetchJson(`/api/threads/${threadId}/cancel`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ invocation_id: invocationId }) })
@@ -1161,6 +1207,8 @@ function ThreadViewContent() {
             gridPane={
               terminalRenderer === 'grid' ? (
                 <ThreadTerminalGridPane
+                  // Geometry and scroll state belong to one terminal.
+                  key={currentSessionId ?? 'none'}
                   state={terminalGridState}
                   connected={terminalConnection === 'connected'}
                   predictionGhost={terminalPredictionGhost}
@@ -1192,6 +1240,15 @@ function ThreadViewContent() {
             onCancelAgentTurn={cancelAgentTurn}
             onFocusTerminal={focusTerminal}
             onInterruptTerminal={sendTerminalCtrlC}
+            terminals={threadTerminals.terminals}
+            selectedSessionId={selectedTerminalSessionId ?? currentSessionId}
+            onSelectTerminal={threadTerminals.selectTerminal}
+            onOpenTerminal={threadTerminals.openTerminal}
+            onCloseTerminal={threadTerminals.closeTerminal}
+            openingTerminal={threadTerminals.opening}
+            closingSessionId={threadTerminals.closingSessionId}
+            terminalNotice={threadTerminals.notice}
+            onDismissTerminalNotice={threadTerminals.dismissNotice}
           />
           {viewMode === 'browser' && (
             <div className="absolute inset-0 z-20 flex min-h-0 bg-background">
@@ -1248,5 +1305,6 @@ function ThreadViewContent() {
     />
     </BrowserWaitActionsContext.Provider>
     </BrowserPaneContext.Provider>
+    </TerminalTagContext.Provider>
   )
 }

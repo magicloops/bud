@@ -19,7 +19,6 @@ export const TerminalEnvelopeSchema = z.object({
 
 const CapabilitiesSchema = z
   .object({
-    max_concurrency: z.number().int().positive().default(1),
     shell_default: z.string().optional(),
     sessions: z.boolean().default(false),
     terminal: z.boolean().optional().default(false),
@@ -44,7 +43,6 @@ const CapabilitiesSchema = z
     llm: z.record(z.unknown()).optional()
   })
   .transform((capabilities) => ({
-    max_concurrency: capabilities.max_concurrency,
     ...(capabilities.shell_default ? { shell_default: capabilities.shell_default } : {}),
     sessions: capabilities.sessions,
     terminal: capabilities.terminal,

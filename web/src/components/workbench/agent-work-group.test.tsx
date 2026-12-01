@@ -179,6 +179,20 @@ test('compact tool rows show structured tool identity and command, including pen
   assert.doesNotMatch(html, /Show payload/)
 })
 
+test('compact terminal rows carry the open/close outcome, and the terminal handle once several are in play', async () => {
+  const { TerminalTagContext } = await import('@/features/threads/terminal-tag-context')
+  const opened = { ...tool, display_role: 'Tool', content: 'Opened t2',
+    tool_payload: { tool: 'terminal.open', kind: 'terminals', ok: true, summary: 'Opened t2 (dev server)', terminals: [] } }
+  assert.match(render([opened]), /terminal.open · Opened t2 \(dev server\)/)
+  const sent = { ...tool, display_role: 'Tool', content: 'ok',
+    tool_payload: { tool: 'terminal.send', text: 'pnpm dev', terminal_handle: 't2', terminal_session_id: 'sess_t2' } }
+  const row = projectTimeline({ messages: [sent, message('final', 'assistant', 'Answer', { segment_kind: 'final' })], liveTurnId: null })[0] as TimelineWorkRow
+  const html = (several: boolean) => renderToStaticMarkup(createElement(TerminalTagContext.Provider, { value: several },
+    createElement(AgentWorkGroup, { row, expanded: true, expandedItems: new Set<string>(), onToggle: () => {}, onToggleItem: () => {} })))
+  assert.match(html(true), /terminal.send · pnpm dev<\/span><span[^>]*data-terminal-handle="t2"/)
+  assert.doesNotMatch(html(false), /data-terminal-handle/)
+})
+
 test('grouped generic and specialized tools disclose full payload only on request', async () => {
   const { act, create } = await import('react-test-renderer')
   const actGlobal = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }

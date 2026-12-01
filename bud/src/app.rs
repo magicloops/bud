@@ -30,7 +30,6 @@ use crate::identity::{
     clear_identity, installation_id_path, load_identity, load_or_create_installation_id,
     persist_identity, DeviceIdentity,
 };
-use crate::journal::{load_journal, DaemonJournal};
 use crate::local_llm::{LocalLlmManager, LOCAL_LLM_HTTP_STREAM_TYPE};
 use crate::proto_wire::{decode_bud_frame, encode_bud_frame};
 use crate::protocol::{
@@ -55,7 +54,6 @@ pub struct BudApp {
     /// may stabilize it with a `-N` suffix on the owning account.
     device_name: String,
     identity_path: PathBuf,
-    journal_path: PathBuf,
     installation_id_path: PathBuf,
     installation_id: String,
     default_cwd: String,
@@ -195,7 +193,6 @@ impl BudApp {
     pub async fn new(args: BudArgs) -> Self {
         let resolved_paths = args.resolved_paths();
         let identity_path = resolved_paths.identity_file.clone();
-        let journal_path = identity_path.with_file_name("journal.json");
         let installation_id_path = installation_id_path(&identity_path);
         let default_cwd = resolved_paths.default_cwd.clone();
         let default_cwd_text = default_cwd.to_string_lossy().into_owned();
@@ -228,7 +225,6 @@ impl BudApp {
             args,
             device_name,
             identity_path,
-            journal_path,
             installation_id_path,
             installation_id: String::new(),
             default_cwd: default_cwd_text,
@@ -1420,44 +1416,10 @@ impl BudApp {
         sender: &TransportSender,
         meta: &SessionMeta,
     ) -> Result<()> {
-        let journal = match load_journal(&self.journal_path).await {
-            Ok(journal) => journal,
-            Err(err) => {
-                warn!(
-                    path = %self.journal_path.display(),
-                    error = %err,
-                    "failed to load daemon journal; reporting empty reconciliation state"
-                );
-                DaemonJournal::default()
-            }
-        };
-        let operations: Vec<Value> = journal
-            .accepted_operations
-            .iter()
-            .map(|operation| {
-                json!({
-                    "operation_id": &operation.operation_id,
-                    "state": &operation.state,
-                    "operation_type": &operation.operation_type,
-                    "updated_at": &operation.updated_at,
-                })
-            })
-            .collect();
-        let streams: Vec<Value> = journal
-            .active_streams
-            .iter()
-            .map(|stream| {
-                json!({
-                    "stream_id": &stream.stream_id,
-                    "operation_id": &stream.operation_id,
-                    "stream_type": &stream.stream_type,
-                    "state": &stream.state,
-                    "send_offset": stream.send_offset,
-                    "receive_offset": stream.receive_offset,
-                    "updated_at": &stream.updated_at,
-                })
-            })
-            .collect();
+        // The daemon keeps no reconciliation journal: nothing ever wrote one,
+        // so the report carries empty lists and the service treats every
+        // operation and stream it knows about as unreported.
+        let empty: Vec<Value> = Vec::new();
 
         let report = json!({
             "proto": PROTO_VERSION,
@@ -1467,10 +1429,10 @@ impl BudApp {
             "ext": {},
             "bud_id": &meta.bud_id,
             "device_session_id": &meta.session_id,
-            "operations": operations,
-            "streams": streams,
-            "terminal_sessions": journal.terminal_sessions,
-            "local_policy_version": journal.local_policy_version,
+            "operations": &empty,
+            "streams": &empty,
+            "terminal_sessions": &empty,
+            "local_policy_version": Value::Null,
         });
         send_transport_frame(sender, report)
     }
@@ -1662,7 +1624,6 @@ impl BudApp {
         let stream_frames_supported = websocket_mode || grpc_data_mode;
 
         let mut capabilities = json!({
-            "max_concurrency": 1,
             "shell_default": self.terminal_manager.config.shell,
             "sessions": terminal_available,
             "terminal": terminal_available,

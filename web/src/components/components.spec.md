@@ -64,8 +64,12 @@ allows opening on any tab. Escape and the backdrop close it;
   the input saves; success/error via the shared mutation-status banner
 - Renames write `display_name`, never `name` (`name` is daemon-driven)
 
-**Sessions tab** (`SessionsTab`, the former Terminal Sessions modal body, behavior unchanged):
+**Sessions tab** (`SessionsTab`, the former Terminal Sessions modal body):
 - Fetches `/api/buds/:id/sessions` on mount, shows state, thread link, output stats
+- One row per session; a thread can own several rows. Each row shows the
+  terminal's `handle` (`t2`) and `label`, and marks the default when its thread
+  has more than one session listed. The close confirm names the handle and says
+  whether the thread's other terminals stay open or a new session is created on return
 - Close session with confirmation; bud online/offline gates the close button
 - Mutation-status banner for close success/failure and retryable load failures
 
@@ -77,7 +81,7 @@ version, status, last seen.
 Development-only debug overlay.
 
 **Shows**:
-- budId, threadId, sessionId
+- budId, threadId, sessionId (the terminal selected in the pane, not "the thread's session")
 - Terminal state and connection status
 - Copy JSON / Log buttons
 

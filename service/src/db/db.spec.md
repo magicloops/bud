@@ -112,10 +112,10 @@ Migration `0024_true_luminals.sql` was generated and reviewed; equivalent schema
 
 | Table | Purpose | Key Columns |
 |-------|---------|-------------|
-| `terminalSessionTable` | Thread-scoped terminal sessions (historical rows allowed; one active row per thread) | `sessionId`, `threadId`, `budId`, `state`, `stateSnapshot`, `createdByUserId`, `closedAt` |
+| `terminalSessionTable` | Thread-scoped terminal sessions. A thread can hold several live rows (cap 8, enforced in `openTerminal`); historical closed rows are kept | `sessionId`, `threadId`, `budId`, `handle` (`t1`, `t2`, …; unique per thread; null only on rows closed before handles existed), `isDefault` (at most one live per thread), `label`, `openRequestKey` (idempotency key of an explicit open; unique per thread), `state`, `stateSnapshot`, `createdByUserId`, `closedAt` |
 | `terminalSessionOutputTable` | Terminal output chunks keyed by `(sessionId, byteOffset)` (proto 0.3 dropped `seq`) | `sessionId`, `byteOffset`, `data` (bytea) |
 | `terminalSessionInputLogTable` | Input audit log | `sessionId`, `source`, `userId`, `createdAt` |
-| `terminalCommandTable` | Command lifecycle rows minted from proto 0.3 `terminal_event` frames (`command_started`/`command_finished`); daemon-minted ULID PK; output sliced from `terminal_session_output` by byte range; owner stamping inherited from the owning terminal session (AGENTS.md §4.6) | `commandId`, `terminalSessionId` (FK cascade), `threadId`, `budId`, `createdByUserId`, `tenantId`, `commandStartedAt`, `commandFinishedAt`, `exitCode`, `outputByteStart`, `outputByteEnd` |
+| `terminalCommandTable` | Command lifecycle rows minted from proto 0.3 `terminal_event` frames (`command_started`/`command_finished`); daemon-minted ULID PK; output sliced from `terminal_session_output` by byte range; owner stamping inherited from the owning terminal session (AGENTS.md §4.6) | `commandId`, `terminalSessionId` (FK cascade), `threadId` (FK to `thread`, set null; added in `0070`), `budId` (no FK; renamed in the machine/Bud split), `createdByUserId`, `tenantId`, `commandStartedAt`, `commandFinishedAt`, `exitCode`, `outputByteStart`, `outputByteEnd` |
 
 **stateSnapshot Column** (JSONB): Legacy — populated by the deleted 0.2-era `ContextSyncService`; nothing writes or reads it anymore (dropping the column is a separate migration decision). Historical shape:
 ```typescript
@@ -187,11 +187,10 @@ const byteaColumn = customType<{ data: Buffer }>({
 - `agent_question_request_thread_call_idx` - One durable question request per provider tool call in a thread
 - `agent_question_request_client_response_idx` - Idempotent response retry lookup by client response id
 - `agent_question_request_thread_status_idx` / `agent_question_request_owner_status_idx` - Pending/answered prompt lookup by thread or owner
-- `run_thread_idx` - Runs by thread + started_at
 - `bud_installation_id_idx` - Device continuity lookup by stable installation identity
 - `device_auth_flow_installation_idx` / `device_auth_flow_status_idx` - Claim lookup, expiry, and polling
 - `device_install_claim_token_hash_idx` / `device_install_claim_owner_expires_idx` - Install-claim bearer lookup and owner-scoped status reads
-- `terminal_session_thread_active_unique_idx` - Enforces at most one non-closed session row per thread
+- `terminal_session_thread_handle_unique_idx` (`thread_id`, `handle`), `terminal_session_thread_default_unique_idx` (one live default per thread) and `terminal_session_thread_open_request_unique_idx` (`thread_id`, `open_request_key`) - partial unique indexes behind many terminals per thread. The earlier `terminal_session_thread_active_unique_idx` (one live row per thread) was dropped in `0071`. `thread.terminal_handle_seq` is the per-thread handle counter
 - Various terminal session indexes for efficient queries
 
 `message.client_id` is now required and uniquely constrained in the schema. The historical backfill remains in the repo for staged environments that still need the Stage A -> backfill -> Stage B rollout order.
@@ -248,6 +247,7 @@ authUserTable
     │
     ├── 1:N ──► authSessionTable
     ├── 1:N ──► authAccountTable
+    ├── 1:N ──► pushEndpointTable (owned by `user_id`, not by a Bud)
     └── 1:1 ──► userProfileTable
 
 budTable
@@ -263,10 +263,12 @@ budTable
     │              ├── 1:N ──► threadReadStateTable
     │              ├── 1:N ──► pushNotificationOutboxTable
     │              │
+    │              ├── 1:N ──► terminalCommandTable (thread FK, set null on thread delete)
+    │              │
     │              └── 1:N ──► terminalSessionTable ──► terminalSessionOutputTable
     │                                                   terminalSessionInputLogTable
+    │                                                   terminalCommandTable (session FK, cascade)
     │
-    ├── 1:N ──► pushEndpointTable
     ├── 1:N ──► deviceSessionTable ──► transportSessionTable
     ├── 1:N ──► budOperationTable ──► budStreamTable
     ├── 1:N ──► proxySessionTable

@@ -633,7 +633,14 @@ Normal `POST /api/threads/:threadId/messages` calls ask `AgentService` to close 
 **Ownership Notes**:
 - `startUserMessage(..., { ownerUserId })` threads the resolved thread owner through the agent loop
 - assistant final messages and tool-result messages are written with `message.created_by_user_id`
-- lazily created terminal sessions inherit the same owner via `ensureSessionRecordForThread(..., ownerUserId)`
+- lazily created terminal sessions inherit the same owner via `openTerminal({ mode: "default", createdByUserId })`, which falls back to the thread's owner
+- many terminals per thread (agent-architecture phase 1):
+  - `terminal_send`, `terminal_observe` and `terminal_wait` take an optional `terminal` handle. `AgentService.getOrCreateSession(threadId, owner, terminal?)` resolves it: a named terminal must already be open (else `UnknownTerminalError`, which the executor turns into a normal, non-retryable tool error listing the open terminals); only the default opens on first use
+  - every terminal result carries `terminal_handle` and `terminal_session_id` (where the call ran). The call's own `terminal` argument stays at the top level of the stored row and is absent when the model named none, so replay reproduces the call exactly as it was made
+  - `terminal_open { cwd?, label? }`, `terminal_close { terminal }` and `terminal_list {}` are `TerminalToolExecutor.executeManage` (directive family `TerminalManageToolCallDirective`, result kind `terminals`). `terminal_open` calls the shared `openTerminal` with `requestKey: "tool:<call id>"`, so a replayed call returns the terminal the first attempt opened; the cap, the handle and the default flag are decided there, not in the tool. It starts the shell immediately and closes the row again if that fails
+  - path context and terminal-visibility metadata on a tool row come from the terminal the call ran in, not from the turn's default terminal
+  - the system prompt describes the default terminal plus the multi-terminal tools and says when a second terminal is worth opening; after compaction, the "current terminal context" block lists every open terminal when there is more than one and is unchanged when there is one
+  - a turn runs one tool at a time, so a thread still has at most one pending terminal wait; follow-up supersession and cancel reject pending requests across all of the thread's terminals
 - web-view tools use the owning thread user to create/list/attach/detach `proxied_site` and `thread_web_view` rows
 - question request rows inherit the owning thread user in `agent_question_request.created_by_user_id`; response submissions authorize the thread before reading or accepting the request
 

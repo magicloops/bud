@@ -193,7 +193,7 @@ Top-level daemon orchestrator. `claim_only()` (backing `bud claim`) runs the dev
   through existing policy. Healthy authenticated sessions have no startup timer
 - aborts owned gRPC setup writers on error or cancellation, even with retained
   sender clones; persists enrollment credentials after the network deadline
-- live reconnect report emission after handshake using the local journal
+- live reconnect report emission after handshake. There is no local journal (`journal.rs` was removed; nothing ever wrote one), so the report carries empty operation, stream and terminal-session lists. The service replies with `reconciliation_decision`, which the daemon logs
 - heartbeat scheduling
 - routing inbound server frames to the run or terminal subsystems; terminal frames are **spawned per request** (`task::spawn_local`), never awaited inline in the dispatch loop, so long `await: "command"` sends cannot block heartbeats/credits (review finding D-H1); per-session ordering lives inside the terminal manager
 - transport shutdown cleanup that clears run/terminal senders, aborts stale
@@ -369,17 +369,6 @@ Daemon-side transport sender boundary.
 - routes generic `stream_data`, `stream_credit`, `stream_reset`, and `stream_close` over the WebSocket carrier when connected by WebSocket, or over the gRPC data channel when connected by gRPC with data attached
 - has no QUIC implementation yet; future QUIC data adapters must reuse the same `BudEnvelope` stream lifecycle frames and keep WebSocket fallback behavior intact
 
-### `journal.rs`
-
-Local daemon reconciliation journal foundation for network-upgrade Phase 1.
-
-- stores accepted operation summaries
-- stores active stream checkpoints
-- stores known terminal session ids and local policy version
-- loads missing/corrupt journals as empty state so daemon startup is not blocked
-
-`BudApp` now reads this journal after handshake and sends a live `reconnect_report`; service replies with `reconciliation_decision`, which the daemon currently logs while later stream-specific resume/reset behavior is built.
-
 ### `util.rs`
 
 Small shared helpers used across modules.
@@ -541,8 +530,6 @@ High-value local tests now live next to the extracted abstractions:
     single-stream concurrency behavior
 - `transport.rs`
   - gRPC data-channel terminal-output routing and control fallback
-- `journal.rs`
-  - journal round-trip and corrupt/missing tolerance
 - `terminal/manager.rs`
   - grid-diff delta semantics, session env defaults/overrides, sentinel trailer shape
 - `terminal/session_task.rs`

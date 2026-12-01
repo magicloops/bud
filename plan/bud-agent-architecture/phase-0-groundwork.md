@@ -1,7 +1,7 @@
 # Phase 0: Groundwork
 
 **Parent plan**: [implementation-spec.md](./implementation-spec.md)
-**Status**: Planned
+**Status**: Implemented, not yet committed or deployed (2026-11-30)
 
 ## Objective
 
@@ -43,8 +43,9 @@ re-confirmed in code before changing anything.
 3. Extract a transaction-aware creation operation from
    `ThreadCreationRepository.create`
    (`service/src/routes/threads/creation-repository.ts:58`): it takes the
-   caller's transaction and an explicit origin, inserts the thread, and stamps
-   owner and `tenant_id` from the Bud. It opens no transaction of its own and
+   caller's transaction, inserts the thread, and stamps owner and `tenant_id`
+   from the Bud. (A thread has no origin column; origin stays on each
+   caller's admission.) It opens no transaction of its own and
    admits nothing. `create` becomes a caller of it: it keeps its own
    transaction, receipt and `origin: "human"` admission.
 4. Two live paths insert threads directly today, each inside a transaction
@@ -83,6 +84,64 @@ re-confirmed in code before changing anything.
 2. **Mobile contract docs.** List the docs under `design/` and `reference/`
    that describe the terminal routes and `bud_id` on thread creation, so
    phases 1 and 2 know what to update.
+
+## Findings (slice 0d)
+
+### Provider prompt caching
+
+Recorded in [debug/anthropic-prompt-cache-not-used.md](../../debug/anthropic-prompt-cache-not-used.md).
+OpenAI and Bud-local ds4 requests are cached today (85% and 93% of input
+tokens in local history). Anthropic requests are not: the provider sets no
+`cache_control`, and every recorded call reports zero cache reads and writes.
+This is a gap to fix before phase 3's cache acceptance item can pass for
+Anthropic. It is not fixed in this phase.
+
+### Contract docs that phases 1 and 2 must update
+
+Terminal routes (`/api/threads/:thread_id/terminal/…`), which phase 1 moves:
+
+- `docs/proto.md`
+- `design/web-app-overview-and-ios-feature-parity.md`
+- `design/mobile-terminal-events-handoff.md`
+- `design/backend-web-better-auth-oauth-provider-spec.md`
+- `reference/mobile-grid-contract-pack.md`
+- `reference/MOBILE_TERMINAL_INPUT_CONTRACT_HANDOFF.md`
+- `reference/terminal-stem-handoff.md`
+- `reference/interrupt-affordance-handoff.md`
+- `reference/IOS_TOOL_MESSAGE_HANDLING_BACKEND_REVIEW_REQUEST.md` and
+  `…_BACKEND_RESPONSE.md`
+- `reference/terminal-grid-*-handoff.md` (three files; point-in-time
+  regression handoffs, so a note at the top is enough)
+
+`bud_id` on thread creation and Bud-scoped routes, which phase 2 changes:
+
+- `design/mobile-chat-thread-first-backend-contract.md`
+- `design/mobile-claim-redirect-handoff.md` and
+  `reference/IOS_MOBILE_CLAIM_REDIRECT_VALIDATION_HANDOFF.md`
+- `design/mobile-push-notifications-for-unseen-agent-messages.md` and
+  `reference/IOS_PUSH_NOTIFICATIONS_BACKEND_HANDOFF.md`
+- `reference/IOS_FILE_VIEWER_HANDOFF.md` and
+  `design/file-serving-user-initiated-viewer.md`
+- `reference/IOS_PERFORMANCE_BACKEND_REQUESTS.md` and
+  `…_BACKEND_QUESTIONS.md`
+- `design/offline-bud-agent-turns.md`,
+  `design/model-preferences-and-thread-overrides.md`
+
+Mobile client code that calls these routes (in the separate mobile
+repository): `BudApp/Chat/Backend/NetworkTerminalClient.swift`,
+`NetworkThreadClient.swift`, `NetworkFileClient.swift` and
+`NetworkChatBackend.swift`. The mobile client can still create a thread with
+no opening message, so that branch of `POST /api/threads` stays.
+
+### Other things confirmed while implementing
+
+- The legacy non-durable message path was unreachable (the service always
+  starts in durable mode) and was deleted. The empty-thread insert is
+  reachable from mobile and now goes through `insertThread`.
+- The thread has no origin column, so `insertThread` takes no origin; origin
+  stays on each caller's invocation admission.
+- `service/drizzle/migrations/migrations.spec.md` has no entries for
+  migrations `0066` to `0069` (marked there with a `SPEC:TODO`).
 
 ## Spec files to update
 

@@ -56,6 +56,7 @@ import {
 	  type UserQuestionToolCallDirective,
 	  isBudDisconnectedTransportError,
 	  isTerminalToolDirective,
+	  isTerminalManageToolDirective,
 	  isUserQuestionToolDirective,
       isPersonalDataToolDirective,
       isAutomationToolDirective,
@@ -66,7 +67,7 @@ import {
   buildAgentEnvironmentSnapshot,
   type AgentEnvironmentSnapshot,
 } from "./environment.js";
-import { TerminalToolExecutor } from "./terminal-tool-executor.js";
+import { TerminalToolExecutor, UnknownTerminalError } from "./terminal-tool-executor.js";
 import { AgentTranscriptWriter } from "./transcript-writer.js";
 import { WebViewToolExecutor } from "./web-view-tool-executor.js";
 import { PersonalDataToolExecutor } from "./personal-data-tool-executor.js";
@@ -154,7 +155,7 @@ export class AgentService {
       logger,
       debugEnabled,
       openaiDebugEnabled,
-      async (threadId) => this.getOrCreateSession(threadId),
+      async (threadId, terminal) => this.getOrCreateSession(threadId, undefined, terminal),
     );
     this.webViewToolExecutor = new WebViewToolExecutor(logger, debugEnabled);
     this.transcriptWriter = new AgentTranscriptWriter(runtime);
@@ -950,9 +951,13 @@ export class AgentService {
 
 	            let execution: ExecutedAgentTool;
 	            let shouldRefreshContext = false;
+	            // The terminal this call targets: the one it names, else the default.
+	            const targetSessionId = isTerminalToolDirective(effectiveToolCall) && effectiveToolCall.terminal
+	              ? (await this.terminalSessionManager.getSessionByHandle(threadId, effectiveToolCall.terminal))?.sessionId ?? null
+	              : currentSessionId;
 	            const pathContextBefore = isTerminalToolDirective(effectiveToolCall)
-	              ? currentSessionId
-	                ? await this.getPathContextForSession(currentSessionId)
+	              ? targetSessionId
+	                ? await this.getPathContextForSession(targetSessionId)
 	                : null
 	              : null;
 
@@ -966,6 +971,11 @@ export class AgentService {
             if (isTerminalToolDirective(effectiveToolCall)) {
               execution = await this.toolExecutor.execute(threadId, effectiveToolCall);
               shouldRefreshContext = effectiveToolCall.tool !== "terminal.observe";
+            } else if (isTerminalManageToolDirective(effectiveToolCall)) {
+              execution = await this.toolExecutor.executeManage(threadId, effectiveToolCall, {
+                budId: (await this.fetchBudForThread(threadId)).budId,
+                ownerUserId,
+              });
             } else if (isBrowserToolDirective(effectiveToolCall)) {
               if (!this.browserToolExecutor) throw new Error("browser_unavailable");
               try {
@@ -1035,16 +1045,20 @@ export class AgentService {
 
 	            const finishedAt = new Date();
 	            const timing = buildToolExecutionTiming(startedAt, finishedAt);
+	            // Stamp the result with the terminal the call actually ran in.
+	            const usedSessionId = isTerminalToolDirective(execution.directive)
+	              ? (execution as ExecutedTerminalTool).result.sessionId ?? targetSessionId
+	              : currentSessionId;
 	            const pathContextAfter = shouldRefreshContext
-	              ? currentSessionId
-	                ? await this.getPathContextForSession(currentSessionId)
+	              ? usedSessionId
+	                ? await this.getPathContextForSession(usedSessionId)
 	                : null
 	              : null;
 	            let terminalVisibility: TerminalVisibilityMetadata | null = null;
-	            if (isTerminalToolDirective(execution.directive) && currentSessionId) {
+	            if (isTerminalToolDirective(execution.directive) && usedSessionId) {
 	              const terminalExecution = execution as ExecutedTerminalTool;
 	              terminalVisibility = await this.buildTerminalVisibilityForToolResult(
-	                currentSessionId,
+	                usedSessionId,
 	                terminalExecution.directive.tool === "terminal.observe"
 	                  ? "terminal_observe"
 	                  : "terminal_send",
@@ -1437,7 +1451,7 @@ export class AgentService {
         tools: args.tools,
         inputTokensBefore: estimatedTokens,
         ownerUserId: args.ownerUserId,
-        currentTerminalContext: formatTerminalPathContext(pathContext),
+        currentTerminalContext: await this.buildCompactionTerminalContext(args.threadId, pathContext),
         signal: args.controller.signal,
       });
     } catch (error) {
@@ -1500,20 +1514,51 @@ export class AgentService {
     return thread?.createdByUserId ?? null;
   }
 
+  /**
+   * What the model is told about its terminals after a compaction. With one
+   * terminal this is that terminal's path context, as before. With several,
+   * every open terminal is listed so handles survive the summary.
+   */
+  private async buildCompactionTerminalContext(
+    threadId: string,
+    pathContext: TerminalPathContext | null,
+  ): Promise<string | null> {
+    const base = formatTerminalPathContext(pathContext);
+    const manager = this.terminalSessionManager as { listSessionsForThread?: (threadId: string) => Promise<TerminalSession[]> };
+    const sessions = (await manager.listSessionsForThread?.(threadId)) ?? [];
+    if (sessions.length <= 1) {
+      return base;
+    }
+    const open = JSON.stringify(sessions.map((session) => ({
+      terminal: session.handle,
+      ...(session.label ? { label: session.label } : {}),
+      default: session.isDefault,
+      cwd: session.cwd,
+    })));
+    return `${base ? `${base}\n` : ""}Open terminals in this thread (pass a handle as \`terminal\`; omit it for the default): ${open}`;
+  }
+
   private async getOrCreateSession(
     threadId: string,
     ownerUserId?: string | null,
+    terminal?: string,
   ): Promise<TerminalSession> {
-    const existing = await this.terminalSessionManager.getSessionForThread(threadId);
-    let session = existing;
+    // A named terminal must already be open; only the default opens on first use.
+    let session = terminal
+      ? await this.terminalSessionManager.getSessionByHandle(threadId, terminal)
+      : await this.terminalSessionManager.getDefaultSessionForThread(threadId);
+    if (!session && terminal) {
+      throw new UnknownTerminalError(terminal, await this.terminalSessionManager.listSessionsForThread(threadId));
+    }
 
     if (!session) {
       const bud = await this.fetchBudForThread(threadId);
-      const ensured = await this.terminalSessionManager.ensureSessionRecordForThread(
+      const ensured = await this.terminalSessionManager.openTerminal({
         threadId,
-        bud.budId,
-        ownerUserId,
-      );
+        budId: bud.budId,
+        createdByUserId: ownerUserId,
+        mode: "default",
+      });
       session = ensured.session;
 
       if (ensured.created) {

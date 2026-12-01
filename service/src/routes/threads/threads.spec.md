@@ -38,6 +38,13 @@ retry recovery and post-commit invocation publication. PostgreSQL tests cover
 concurrent retries, rollback at each insert, owner/tenant inheritance, deletion
 tombstones and execution of the exact generated migration.
 
+`insertThread(tx, …)` is the one place a thread row is inserted. It runs in the
+caller's transaction, checks that the owner owns the Bud, stamps the Bud's
+tenant and admits nothing. Its callers are `ThreadCreationRepository.create`,
+the empty-thread branch of `POST /api/threads`, automation admission and
+contact-bootstrap admission; each keeps its own transaction and invocation
+origin. No other code inserts into `thread` (scripts and test fixtures aside).
+
 `POST /api/threads` accepts `opening_message` using the message schema and requires
 `creation_key` (1–128 characters) on that path. Viewer and Bud authorization precede
 the transaction; a locked owner/Bud check repeats inside it. A fresh request returns
@@ -166,6 +173,8 @@ Thread-scoped file viewer route for `POST /api/threads/:threadId/files/open`.
 
 Thread-scoped terminal routes for session create/ensure/read, snapshot, SSE attach, human input/interrupt/resize, and history reads (terminal proto 0.3).
 
+Many terminals per thread (agent-architecture phase 1): the routes live under `/api/threads/:threadId/terminals`. `GET /terminals` lists the live terminals; `POST /terminals` opens one through `TerminalSessionManager.openTerminal` (`ensure_default` for the pane's first view, otherwise an explicit open with `cwd`, `label` and an idempotent `request_key`; `409 terminal_limit_reached` at the cap); `DELETE /terminals/:sessionId` closes one. Every other route is `/terminals/:sessionId/{ensure,snapshot,stream,input,interrupt,resize,history}` and resolves the session with `getThreadSession(threadId, sessionId)` after authorizing the thread, so a session id from another thread (or a closed one) is `404 no_terminal_session` before any listener is attached or byte read. The thread-level routes are deleted. Thread summaries (`summary-loader.ts`: list, detail, owner feed) carry `terminals: [{ session_id, handle, label, state, is_default }]` from a correlated subquery instead of `session_id` / `session_state` / `has_terminal_session`, so a thread with several terminals is still one row.
+
 - The stream route treats `Last-Event-ID` as the stringified byte offset the client last applied: a numeric cursor triggers durable output replay from that offset (via `readOutputRange`, internally paginated) before attaching live, with offset-based dedupe between replayed and live `terminal.output` events. `?from_offset=<n>` carries the same cursor via the query string for first connects (browsers cannot set `Last-Event-ID` on a fresh EventSource) and wins over the header when both are present. Non-numeric/absent cursors fall back to the in-memory buffer replay. Output SSE events carry offset ids; `terminal.event` and other non-output events carry no id.
 - `GET /terminal/snapshot?lines=<N>` (default 1000, cap 2000) serves the Phase 3 line-oriented initial render: it observes the daemon emulator's `history` view (scrollback text) then its `screen` view on the same session and responds with `{ session_id, mode, integration, alt_screen, history_text, screen_text, cols, rows, ring_next_offset }`. `ring_next_offset` comes from the SCREEN observe (the daemon's `terminal_observe_result` watermark) so resuming the stream via `?from_offset=ring_next_offset` yields no duplication; a line that scrolls off between the two observes is lost from the snapshot only (accepted). Errors: `404 no_terminal_session`, `503 bud_offline` (pre-check plus observe-time race), `502 observe_failed` on daemon observe failure/timeout. Mode/integration fall back to the runtime context and the watermark to the durable stream offset for older daemons that omit observe facts.
 - The history route serves `since_offset` reads through `readOutputRange(...)` (covering-chunk trim, explicit `truncated`/`next_offset`) and tail reads through the byte-budget `tailOutput(...)`.
@@ -173,7 +182,7 @@ Thread-scoped terminal routes for session create/ensure/read, snapshot, SSE atta
 
 ### `terminal.test.ts`
 
-Focused route-handler coverage for the terminal interrupt route, the snapshot route, and the offset-resume SSE stream (durable replay from `Last-Event-ID` and `?from_offset`, overlap dedupe against live events, verbatim `terminal.event` forwarding).
+Focused route-handler coverage for the terminal interrupt route, the snapshot route, and the offset-resume SSE stream (durable replay from `Last-Event-ID` and `?from_offset`, overlap dedupe against live events, verbatim `terminal.event` forwarding). It also covers the collection routes (list; default and explicit open with the request key passed through; strict body; the `409` cap response; close) and asserts that every per-terminal route returns `404` for a session the thread does not own without touching the terminal or attaching a stream listener.
 
 **Current Coverage**:
 - owned terminal interrupt returns dispatch metadata from the terminal manager
@@ -222,7 +231,7 @@ Regression test for the split thread-route registration surface.
 
 ## Optional durable admission mode
 
-When AgentService is constructed with a durable repository (`AGENT_INVOCATION_MODE=durable`, default legacy), message creation uses atomic message/invocation admission and returns canonical `invocation` plus `agent.started: false, queued: true`. Retries of existing messages recover their invocation identity. New admissions do not supersede pending questions or launch a detached turn. Thread model preferences and message metadata commit with admission.
+Durable admission is the only message path: the service always starts in durable mode, and the legacy detached-turn branch of `POST /messages` was removed (agent-architecture phase 0). Without a durable repository the route returns `503 durable_admission_required`. Message creation uses atomic message/invocation admission and returns canonical `invocation` plus `agent.started: false, queued: true`. Retries of existing messages recover their invocation identity. New admissions do not supersede pending questions or launch a detached turn. Thread model preferences and message metadata commit with admission.
 
 `/agent/state` adds up to 50 owner-scoped recent/reserved `invocations` and up to 20 persisted `pending_questions`, allowing recovery independent of process-local runtime state. `/cancel` stamps durable cancellation before stopping the local executor. Answer responses may report `continuation: "durable_invocation"` and `invocation_id`; they do not create legacy fallback messages. Ownership is resolved before these reads/writes, and repository queries repeat owner/thread filtering. Route fixtures and PostgreSQL tests cover the integration; real OAuth and both-client adapters remain gates.
 

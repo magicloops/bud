@@ -389,6 +389,9 @@ export const threadTable = pgTable(
       withTimezone: true,
     }),
     lastAttentionKind: text("last_attention_kind"),
+    // Last terminal handle number issued in this thread (`t<n>`). Only ever
+    // increases, so a closed terminal's handle is never given to another.
+    terminalHandleSeq: integer("terminal_handle_seq").notNull().default(0),
     tenantId: text("tenant_id"),
     createdByUserId: text("created_by_user_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`).notNull()
@@ -737,6 +740,14 @@ export const terminalSessionTable = pgTable(
       .notNull()
       .references(() => budTable.budId, { onDelete: "cascade" }),
     instanceId: text("instance_id"),
+    // `t1`, `t2`, …: how the agent and clients name this terminal within its
+    // thread. Null only on rows closed before handles existed.
+    handle: text("handle"),
+    // The terminal used when a tool call names none. At most one live per thread.
+    isDefault: boolean("is_default").notNull().default(false),
+    label: text("label"),
+    // Idempotency key of the explicit open that created this row.
+    openRequestKey: text("open_request_key"),
     state: text("state").notNull().default("pending"),
     shell: text("shell"),
     cwd: text("cwd"),
@@ -766,10 +777,16 @@ export const terminalSessionTable = pgTable(
     budStateIdx: index("terminal_session_bud_state_idx").on(table.budId, table.state),
     instanceIdx: index("terminal_session_instance_idx").on(table.instanceId),
     threadIdx: index("terminal_session_thread_idx").on(table.threadId),
-    // A thread may have many historical sessions, but only one active (non-closed) session.
-    activeThreadUniqueIdx: uniqueIndex("terminal_session_thread_active_unique_idx")
+    // A thread may hold several live terminals; each has its own handle.
+    threadHandleUniqueIdx: uniqueIndex("terminal_session_thread_handle_unique_idx")
+      .on(table.threadId, table.handle)
+      .where(sql`${table.threadId} is not null and ${table.handle} is not null`),
+    threadDefaultUniqueIdx: uniqueIndex("terminal_session_thread_default_unique_idx")
       .on(table.threadId)
-      .where(sql`${table.threadId} is not null and ${table.closedAt} is null`),
+      .where(sql`${table.threadId} is not null and ${table.isDefault} and ${table.closedAt} is null`),
+    threadOpenRequestUniqueIdx: uniqueIndex("terminal_session_thread_open_request_unique_idx")
+      .on(table.threadId, table.openRequestKey)
+      .where(sql`${table.threadId} is not null and ${table.openRequestKey} is not null`),
   })
 );
 
@@ -821,6 +838,12 @@ export const terminalCommandTable = pgTable(
       foreignColumns: [terminalSessionTable.sessionId],
       name: "terminal_command_session_fk",
     }).onDelete("cascade"),
+    // History outlives a hard-deleted thread; the session FK above owns the row's lifetime.
+    threadFk: foreignKey({
+      columns: [table.threadId],
+      foreignColumns: [threadTable.threadId],
+      name: "terminal_command_thread_fk",
+    }).onDelete("set null"),
   })
 );
 

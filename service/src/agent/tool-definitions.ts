@@ -35,6 +35,11 @@ export const AGENT_CANONICAL_TOOLS: CanonicalTool[] = [
           description:
             'One semantic key gesture. Use backend-neutral names such as "ctrl+c", "enter", "escape", "up", or "q".',
         },
+        terminal: {
+          type: "string",
+          description:
+            'Handle of the terminal to use, such as "t2". Omit it to use the thread\'s default terminal, which is what you want unless you opened another with terminal_open.',
+        },
       },
       required: [],
       additionalProperties: false,
@@ -58,6 +63,11 @@ export const AGENT_CANONICAL_TOOLS: CanonicalTool[] = [
           description:
             "Optional number of scrollback lines to include. Negative values mean recent history.",
         },
+        terminal: {
+          type: "string",
+          description:
+            'Handle of the terminal to use, such as "t2". Omit it to use the thread\'s default terminal, which is what you want unless you opened another with terminal_open.',
+        },
       },
       required: [],
       additionalProperties: false,
@@ -71,6 +81,61 @@ export const AGENT_CANONICAL_TOOLS: CanonicalTool[] = [
       "output painted during the wait stops changing (a TUI asking a question, a finished step) — and immediately " +
       "if the terminal is already idle. Use this instead of repeatedly observing while anything is working. " +
       "The service owns the wait budget; if nothing has happened when it expires, the result says so and you can call it again.",
+    parameters: {
+      type: "object",
+      properties: {
+        terminal: {
+          type: "string",
+          description:
+            'Handle of the terminal to use, such as "t2". Omit it to use the thread\'s default terminal, which is what you want unless you opened another with terminal_open.',
+        },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "terminal_open",
+    description:
+      "Open another terminal in this thread and get its handle (t2, t3, …). Each terminal is a separate shell with its own working directory, running program and screen. " +
+      "Open one when something must keep running while you work elsewhere (a dev server, a watcher, a long build, a REPL) or when you need a second directory at the same time. " +
+      "For ordinary sequential commands keep using the default terminal: you do not need to open anything first. Pass the returned handle as `terminal` to terminal_send, terminal_observe and terminal_wait.",
+    parameters: {
+      type: "object",
+      properties: {
+        cwd: {
+          type: "string",
+          description: "Absolute directory to start the shell in. Defaults to the Bud's default directory.",
+        },
+        label: {
+          type: "string",
+          description: 'Short name shown to the user on the terminal tab, such as "dev server".',
+        },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "terminal_close",
+    description:
+      "Close a terminal by handle. Its shell and anything still running in it are terminated, and the handle is never reused. Close terminals you opened once their work is done.",
+    parameters: {
+      type: "object",
+      properties: {
+        terminal: {
+          type: "string",
+          description: 'Handle of the terminal to close, such as "t2".',
+        },
+      },
+      required: ["terminal"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "terminal_list",
+    description:
+      "List this thread's open terminals: handle, label, which one is the default, state and working directory.",
     parameters: {
       type: "object",
       properties: {},
@@ -248,6 +313,9 @@ const BUD_SPECIFIC_TOOL_NAMES: ReadonlySet<string> = new Set([
   "terminal_send",
   "terminal_observe",
   "terminal_wait",
+  "terminal_open",
+  "terminal_close",
+  "terminal_list",
   "web_view_open",
   "web_view_close",
   "web_view_list",

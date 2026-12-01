@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import {
   advanceAppliedOffset,
   buildTerminalSnapshotText,
+  buildTerminalPath,
   buildTerminalStreamPath,
+  buildThreadTerminalsPath,
   planTerminalConnect,
   resolveOutputEndOffset,
 } from './terminal-resume.ts'
@@ -82,19 +84,31 @@ test('advanceAppliedOffset is monotonic and ignores unknown offsets', () => {
   assert.equal(advanceAppliedOffset(256, null), 256)
 })
 
-test('buildTerminalStreamPath only appends from_offset when known', () => {
+test('buildTerminalStreamPath names the session and only appends from_offset when known', () => {
   assert.equal(
-    buildTerminalStreamPath('t1', null),
-    '/api/threads/t1/terminal/stream',
+    buildTerminalStreamPath('t1', 'sess_A', null),
+    '/api/threads/t1/terminals/sess_A/stream',
   )
   assert.equal(
-    buildTerminalStreamPath('t1', 0),
-    '/api/threads/t1/terminal/stream?from_offset=0',
+    buildTerminalStreamPath('t1', 'sess_A', 0),
+    '/api/threads/t1/terminals/sess_A/stream?from_offset=0',
   )
   assert.equal(
-    buildTerminalStreamPath('t1', 8192),
-    '/api/threads/t1/terminal/stream?from_offset=8192',
+    buildTerminalStreamPath('t1', 'sess_A', 8192),
+    '/api/threads/t1/terminals/sess_A/stream?from_offset=8192',
   )
+  assert.equal(
+    buildTerminalStreamPath('t1', 'sess_B', null, { grid: true }),
+    '/api/threads/t1/terminals/sess_B/stream?grid=1',
+  )
+})
+
+test('terminal paths are per session under the thread collection', () => {
+  assert.equal(buildThreadTerminalsPath('t1'), '/api/threads/t1/terminals')
+  assert.equal(buildTerminalPath('t1', 'sess_A'), '/api/threads/t1/terminals/sess_A')
+  assert.equal(buildTerminalPath('t1', 'sess_A', 'ensure'), '/api/threads/t1/terminals/sess_A/ensure')
+  assert.equal(buildTerminalPath('t1', 'sess_A', 'input'), '/api/threads/t1/terminals/sess_A/input')
+  assert.equal(buildTerminalPath('t1', 'a/b', 'snapshot'), '/api/threads/t1/terminals/a%2Fb/snapshot')
 })
 
 test('buildTerminalSnapshotText joins history above the screen grid', () => {

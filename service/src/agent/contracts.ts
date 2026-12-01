@@ -30,6 +30,8 @@ export type AgentToolCallDirective =
       /** Press Enter after `text` (default true). */
       submit?: boolean;
       key?: string;
+      /** Handle of the terminal to use (`t2`). Omitted = the thread's default. */
+      terminal?: string;
       callId: string;
     }
   | {
@@ -37,11 +39,31 @@ export type AgentToolCallDirective =
       tool: "terminal.observe";
       lines?: number;
       view?: TerminalObservationView;
+      terminal?: string;
       callId: string;
     }
   | {
       type: "tool_call";
       tool: "terminal.wait";
+      terminal?: string;
+      callId: string;
+    }
+  | {
+      type: "tool_call";
+      tool: "terminal.open";
+      cwd?: string;
+      label?: string;
+      callId: string;
+    }
+  | {
+      type: "tool_call";
+      tool: "terminal.close";
+      terminal: string;
+      callId: string;
+    }
+  | {
+      type: "tool_call";
+      tool: "terminal.list";
       callId: string;
     }
   | {
@@ -103,6 +125,12 @@ export type TerminalToolCallDirective = Extract<
   { tool: "terminal.send" | "terminal.observe" | "terminal.wait" }
 >;
 
+/** Opening, closing and listing a thread's terminals (no terminal I/O). */
+export type TerminalManageToolCallDirective = Extract<
+  AgentToolCallDirective,
+  { tool: "terminal.open" | "terminal.close" | "terminal.list" }
+>;
+
 export type WebViewToolCallDirective = Extract<
   AgentToolCallDirective,
   { tool: "web_view.open" | "web_view.close" | "web_view.list" }
@@ -147,6 +175,10 @@ export type TerminalDeltaSnapshot = {
  */
 export type TerminalCallResult = {
   kind: "command" | "interaction_ack" | "observation" | "wait";
+  /** Handle of the terminal the call ran in (`t1`). */
+  terminal?: string | null;
+  /** Session id of that terminal; absent when no terminal could be resolved. */
+  sessionId?: string;
   // terminal.send (kind "command")
   /** `input_absorbed`: the text was typed but no shell command started — a
    * foreground program consumed it (or the shell ran nothing). */
@@ -214,6 +246,31 @@ export type ExecutedTerminalTool = {
   result: TerminalCallResult;
   payload: Record<string, unknown>;
 };
+
+/** One live terminal as the model sees it in `terminal_open` / `terminal_list` results. */
+export type TerminalListEntry = {
+  terminal: string;
+  session_id: string;
+  label: string | null;
+  default: boolean;
+  state: string;
+  cwd: string | null;
+};
+
+export type ExecutedTerminalManageTool = {
+  directive: TerminalManageToolCallDirective;
+  args: Record<string, unknown>;
+  summary: string;
+  outputTruncationReason: null;
+  result: { kind: "terminals"; ok: boolean; error?: string; sessionId?: string };
+  payload: Record<string, unknown>;
+};
+
+export function isTerminalManageToolDirective(
+  directive: AgentToolCallDirective,
+): directive is TerminalManageToolCallDirective {
+  return directive.tool === "terminal.open" || directive.tool === "terminal.close" || directive.tool === "terminal.list";
+}
 
 export type WebViewCallResult = {
   kind: "web_view";
@@ -307,6 +364,7 @@ export type ExecutedAgentTool =
   | ExecutedWebRetrievalTool
   | ExecutedAutomationTool
   | ExecutedTerminalTool
+  | ExecutedTerminalManageTool
   | ExecutedWebViewTool
   | ExecutedUserQuestionTool
   | ExecutedPersonalDataTool;
@@ -340,6 +398,9 @@ export function toolNameForConversation(
   | "terminal_send"
   | "terminal_observe"
   | "terminal_wait"
+  | "terminal_open"
+  | "terminal_close"
+  | "terminal_list"
   | "web_view_open"
   | "web_view_close"
   | "web_view_list"
@@ -385,6 +446,12 @@ export function toolNameForConversation(
       return "terminal_observe";
     case "terminal.wait":
       return "terminal_wait";
+    case "terminal.open":
+      return "terminal_open";
+    case "terminal.close":
+      return "terminal_close";
+    case "terminal.list":
+      return "terminal_list";
     case "web_view.open":
       return "web_view_open";
     case "web_view.close":
@@ -476,13 +543,24 @@ export function buildToolArgs(
         ...(typeof directive.text === "string" ? { text: directive.text } : {}),
         ...(typeof directive.submit === "boolean" ? { submit: directive.submit } : {}),
         ...(directive.key ? { key: directive.key } : {}),
+        ...(directive.terminal ? { terminal: directive.terminal } : {}),
       };
     case "terminal.observe":
       return {
         ...(typeof directive.lines === "number" ? { lines: directive.lines } : {}),
         ...(directive.view ? { view: directive.view } : {}),
+        ...(directive.terminal ? { terminal: directive.terminal } : {}),
       };
     case "terminal.wait":
+      return directive.terminal ? { terminal: directive.terminal } : {};
+    case "terminal.open":
+      return {
+        ...(directive.cwd ? { cwd: directive.cwd } : {}),
+        ...(directive.label ? { label: directive.label } : {}),
+      };
+    case "terminal.close":
+      return { terminal: directive.terminal };
+    case "terminal.list":
       return {};
     case "web_view.open":
       return {

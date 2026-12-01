@@ -1,4 +1,5 @@
 import type { ToolContentRendererProps } from '../types'
+import { TerminalHandleTag } from './terminal-tag'
 
 function modeChip(payload: Record<string, unknown>) {
   const mode = typeof payload.mode === 'string' ? payload.mode : null
@@ -30,6 +31,7 @@ export function TerminalRunContent({ payload }: ToolContentRendererProps) {
   return (
     <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-[12px] leading-relaxed">
       <div className="mb-2 flex flex-wrap items-center gap-2">
+        <TerminalHandleTag payload={payload} />
         {interactive ? (
           <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium uppercase tracking-wide text-sky-700 dark:text-sky-300">
             Interactive
@@ -113,6 +115,7 @@ export function TerminalSendContent({ payload }: ToolContentRendererProps) {
   return (
     <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-[12px] leading-relaxed">
       <div className="mb-2 flex flex-wrap gap-2">
+        <TerminalHandleTag payload={payload} />
         <span
           className={`rounded-full px-2 py-0.5 text-[11px] font-medium uppercase tracking-wide ${
             changed
@@ -160,7 +163,10 @@ export function TerminalObserveContent({ payload }: ToolContentRendererProps) {
         Observed {view}
         {typeof lines === 'number' ? ` (${lines} lines)` : ''}
       </span>
-      <span className="ml-2 inline-flex">{modeChip(payload)}</span>
+      <span className="ml-2 inline-flex gap-2">
+        <TerminalHandleTag payload={payload} />
+        {modeChip(payload)}
+      </span>
     </div>
   )
 }
@@ -204,7 +210,10 @@ export function TerminalWaitContent({ payload }: ToolContentRendererProps) {
         Waited{waitedMs !== null ? ` ${formatWaited(waitedMs)}` : ''}: {label}
         {exitCode !== null ? ` (exit ${exitCode})` : ''}
       </span>
-      <span className="ml-2 inline-flex">{modeChip(payload)}</span>
+      <span className="ml-2 inline-flex gap-2">
+        <TerminalHandleTag payload={payload} />
+        {modeChip(payload)}
+      </span>
     </div>
   )
 }

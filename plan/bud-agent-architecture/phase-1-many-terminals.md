@@ -1,7 +1,7 @@
 # Phase 1: Many terminals per thread
 
 **Parent plan**: [implementation-spec.md](./implementation-spec.md)
-**Status**: Planned
+**Status**: Implemented, not yet committed or deployed (2026-11-30)
 
 ## Objective
 
@@ -108,6 +108,75 @@ device.
 4. Thread cards read the `terminals` array. Debug panel takes the selected
    session.
 5. Bud settings "Sessions" tab lists several sessions per thread.
+
+## Implementation notes
+
+What was built differs from the tasks above in these ways:
+
+- **Wait finalizer stays keyed by thread.** A turn runs one tool at a time, so
+  a thread has at most one pending terminal wait. Supersession and cancel
+  reject pending requests across all of the thread's terminals and touch only
+  those that have one. Keying the finalizer by session would add state with
+  no behaviour change.
+- **Pending tool state carries the terminal through its arguments.**
+  `pending_tool.args.terminal` is the handle the call named (absent for the
+  default). Results carry `terminal_handle` and `terminal_session_id`.
+- **Requested versus resolved terminal.** On a stored tool row, `terminal` is
+  what the model asked for and `terminal_handle` is where the call ran. Replay
+  reads only the former, so a call that named no terminal replays with none.
+- **More per-terminal routes than listed.** `ensure`, `interrupt` and
+  `GET /terminals/:sessionId` moved under the per-terminal path along with
+  `stream`, `input`, `resize`, `history` and `snapshot`.
+- **`POST /terminals { ensure_default: true }`** is the terminal pane's
+  first-view call: it returns the default terminal and creates it only if the
+  thread has none. Without it the pane could not open a thread's first
+  terminal without also bypassing "first use returns the existing default".
+- **Request key before cap.** A retry with a known request key returns its
+  terminal even when the thread is at the cap.
+- **Rows closed before the migration keep a null handle.** Only live
+  terminals were backfilled (`t1`, default).
+- **A terminal that cannot start is not left behind.** `terminal_open` starts
+  the shell at once and closes the row again if that fails.
+- **File open.** The daemon resolves a link from the recorded `host_cwd`
+  hint, which already worked without the terminal. The service now also picks
+  the recorded terminal (while open) over an arbitrary live one, and new
+  stamps carry the handle and the device.
+- **Feed trigger.** `bud_thread_joined_changed` now treats a change to a
+  terminal's handle, label or default flag as a summary change.
+- **`GET /api/buds/:budId/sessions`** returns `handle`, `label` and
+  `is_default`.
+
+Web choices (slice 1c):
+
+- **One stream at a time.** The pane streams the selected terminal only;
+  switching tabs closes the old stream and snapshots the new terminal.
+- **Auto-open follows a tool's terminal only at the existing auto-open
+  moment** (first terminal tool use of a visit, viewer collapsed). Later tool
+  calls do not switch tabs, so the user is not moved off a terminal they are
+  looking at.
+- **Handle tags on tool results appear only once a thread has shown more than
+  one terminal**, so single-terminal threads look as before.
+- **Closing the last terminal** makes the pane open a new default at once.
+
+Known gaps:
+
+- A thread outside the web's bounded list window gets no live `terminals`
+  updates from the feed. A terminal closed elsewhere that is not the selected
+  one stays in the tab strip until reload.
+- A retry of `POST /terminals` with a request key whose terminal has since
+  been closed returns that closed terminal, not a new one.
+- Per-terminal routes return the same `404` for a closed terminal and for one
+  that belongs to another thread.
+
+Not done here:
+
+- **Mobile.** The mobile client still calls the removed thread-level routes
+  and reads the removed thread-row fields. It needs the same change as web
+  before it works against this service.
+- **Live run with a daemon and a browser.** Covered by unit, route, database
+  and web render tests. The manual check in the test plan (a dev server in
+  `t2` while working in `t1`) has not been run against a real daemon, and the
+  tab strip has not been exercised in a browser.
 
 ## Spec files to update
 

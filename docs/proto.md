@@ -142,7 +142,7 @@ Phase 1 durable state now exists in the service schema:
 - `bud_stream` records stream lifecycle, byte offsets, credits, reset reasons, and typed stream errors
 - `audit_event` is the append-only audit foundation for daemon/session/operation/stream events
 
-The daemon has a local journal foundation for accepted operations, active stream checkpoints, terminal session ids, and local policy version. After a successful handshake, the daemon sends a live `reconnect_report`; the service records an audit event, compares reported operation/stream ids to durable service state, and replies with `reconciliation_decision`. Unknown service-side matches are reported as `unknown` instead of invented success/failure.
+The daemon keeps no local journal (the unwritten journal foundation was removed in the agent-architecture phase 0 groundwork), so its `reconnect_report` carries empty `operations`, `streams` and `terminal_sessions` lists and a null `local_policy_version`. After a successful handshake, the daemon sends that `reconnect_report`; the service records an audit event, compares reported operation/stream ids to durable service state, and replies with `reconciliation_decision`. Unknown service-side matches are reported as `unknown` instead of invented success/failure.
 
 Gateway drain is process-local in the current daemon transport adapters. When enabled, the gateway refuses new long-lived daemon work such as `terminal_ensure`, proxy-open, and file-open/read frames while allowing short control traffic to continue. If an active transport closes or times out, affected durable operation and stream rows owned by that transport are marked `unknown`.
 
@@ -769,15 +769,15 @@ Rejected file opens and resolves use the same frame-family shape with
 
 ### 3.4 Terminal SSE Stream
 
-- URL: `GET /api/threads/:thread_id/terminal/stream`
+- URL: `GET /api/threads/:thread_id/terminals/:session_id/stream`
 - Authorized, thread-scoped SSE stream
 - Carries live terminal output/status/typed terminal events plus Bud online/offline notices for the owning thread
 - Reconnect resume: the cursor is a byte offset (see §7.2/§7.3), supplied via `?from_offset=<n>` on first connects (browsers cannot set the header then) or `Last-Event-ID` on reconnects; when both are present the HIGHER cursor wins (native EventSource reconnects reuse the URL's stale query param while sending a fresher header). The server replays durably stored output from the cursor before live forwarding on one ordered stream
-- Snapshot bootstrap: `GET /api/threads/:thread_id/terminal/snapshot?lines=<n>` returns `{ session_id, mode, integration, alt_screen, history_text, screen_text, screen_ansi?, cols, rows, ring_next_offset }` (prefer `screen_ansi` — ANSI-serialized grid with colors and cursor) — emulator-backed scrollback lines + visible grid; render it, then open the stream with `from_offset=ring_next_offset` for a duplication-free, gap-free handoff. Bulk byte-range backfill remains available via `GET /api/threads/:thread_id/terminal/history`
+- Snapshot bootstrap: `GET /api/threads/:thread_id/terminals/:session_id/snapshot?lines=<n>` returns `{ session_id, mode, integration, alt_screen, history_text, screen_text, screen_ansi?, cols, rows, ring_next_offset }` (prefer `screen_ansi` — ANSI-serialized grid with colors and cursor) — emulator-backed scrollback lines + visible grid; render it, then open the stream with `from_offset=ring_next_offset` for a duplication-free, gap-free handoff. Bulk byte-range backfill remains available via `GET /api/threads/:thread_id/terminals/:session_id/history`
 
 ### 3.4.1 Terminal Interrupt
 
-- URL: `POST /api/threads/:thread_id/terminal/interrupt`
+- URL: `POST /api/threads/:thread_id/terminals/:session_id/interrupt`
 - Authorized, thread-scoped human interrupt endpoint
 - Sends `ctrl+c` through the normal `terminal_send` request path with `key: "ctrl+c"` (dispatch-only, no `await`)
 - Rejects older pending send/observe waits for the same terminal session as `interrupted`, excluding the newly-created Ctrl+C request
@@ -1274,7 +1274,6 @@ Dev-only token bypass example:
   "installation_id": "inst_123",
   "token": "<DEV_BUD_TOKEN_BYPASS>",
   "capabilities": {
-    "max_concurrency": 1,
     "shell_default": "/bin/sh",
     "sessions": true,
     "terminal": true,
@@ -1369,7 +1368,6 @@ Reconnect example:
   "installation_id": "inst_123",
   "bud_id": "b_01H...",
   "capabilities": {
-    "max_concurrency": 1,
     "shell_default": "/bin/zsh",
     "sessions": true,
     "terminal": true,
@@ -2086,7 +2084,7 @@ fields; all are optional for compatibility with pre-phase-3 peers.
 - `terminal_input` (Service → Bud) gains `input_seq` (client-minted,
   monotonic per page session; BudEnvelope typed field **4** — field 3 is the
   retired 0.2 `await_ready`). Browser input posts carry it as `seq` on
-  `POST /terminal/input`.
+  `POST /terminals/:session_id/input`.
 - `terminal_grid` gains:
   - `applied_input_seq`: highest `input_seq` the daemon has written to the
     PTY. A client retires its prediction chunks with `seq <= applied` — the
@@ -2411,13 +2409,35 @@ must tolerate missing capability and pending-review fields on older services.
 
 ### 7.2 Terminal Stream Events
 
-`GET /api/threads/:thread_id/terminal/stream` may emit:
+A thread can hold several terminals (up to 8), each with a per-thread handle
+(`t1`, `t2`, …) and one marked default. Terminals are addressed by session id:
+
+- `GET /api/threads/:thread_id/terminals` lists the live ones.
+- `POST /api/threads/:thread_id/terminals` opens one: `{ "ensure_default": true }`
+  returns the default (creating it only if the thread has none); otherwise
+  `{ "cwd"?, "label"?, "request_key"? }` opens another, and a retry with the same
+  `request_key` returns the same terminal. `409 terminal_limit_reached` at the cap.
+- `DELETE /api/threads/:thread_id/terminals/:session_id` closes one.
+- Everything else is per terminal: `/terminals/:session_id/{ensure,snapshot,stream,input,interrupt,resize,history}`.
+  One SSE connection per terminal. A session id that does not belong to the
+  thread, or is closed, is `404 no_terminal_session`.
+
+The thread-level routes (`/api/threads/:thread_id/terminal…`) are removed. Thread
+rows (list, detail, owner feed) carry
+`terminals: [{ session_id, handle, label, state, is_default }]` in place of
+`session_id`, `session_state` and `has_terminal_session`.
+
+`terminal_ensure.config.cwd` is now sent when the session row has a directory
+(the `cwd` given at open, or the last directory the shell reported). No frame
+shapes changed and no daemon release is needed.
+
+`GET /api/threads/:thread_id/terminals/:session_id/stream` may emit:
 
 - `terminal.output`
-  - `{ "session_id": "sess_01H...", "data": "base64 payload", "byte_offset": 16384 }`
+  - `{ "data": "base64 payload", "byte_offset": 16384 }` (no `session_id`: the stream is thread-scoped)
   - SSE `id:` is the chunk's END offset (`byte_offset + decoded length`); a client's `Last-Event-ID` therefore always names the next byte it needs, and the server replays durable output from that offset on reconnect
 - `terminal.status`
-  - `{ "session_id": "bud-b_123-thread-456", "state": "ready|active|idle|closed", "info"?: { ... } }`
+  - `{ "state": "ready|active|idle|closed", "info"?: { ... } }`, or `{ "state": "closed", "reason": "..." }` when the service closes the session (no `session_id`)
 - `terminal.event`
   - `{ "session_id": "sess_01H...", "event": "command_finished", "data": { ... }, "ts": 1731 }` — §6.4 frames forwarded verbatim; non-output events carry no SSE `id` so output offsets stay the resume cursor
 - `terminal.grid`
@@ -2434,7 +2454,7 @@ are **never buffered/replayed**: a replayed stale transition reads as fresh
 and triggers spurious client reconnects (which loop forever on connections
 that never resume by offset).
 
-Grid opt-in: `GET /terminal/stream?grid=1` registers the SSE connection as a
+Grid opt-in: `GET /terminals/:session_id/stream?grid=1` registers the SSE connection as a
 grid viewer for its lifetime (refcounted across connections; every join
 re-arms `terminal_grid_watch enabled:true`, the last one leaving sends
 `enabled:false`). Grid connections attach **live-only** — no buffered-event
@@ -2532,7 +2552,7 @@ hello(bud_id)  ─────▶ issue nonce
 hello_challenge ◀────
 hello_proof    ─────▶ verify HMAC(device_secret, nonce)
 hello_ack      ◀──── session_id
-reconnect_report ───▶ journal operation/stream summary
+reconnect_report ───▶ operation/stream summary (empty lists today)
 reconciliation_decision ◀── service current/unknown states
 ```
 
@@ -2549,7 +2569,7 @@ Agent tool args/results exposed to browsers use `terminal.send{command|raw_text|
 ### 10.3.1 Human Terminal Interrupt
 
 ```text
-Browser → Service: POST /api/threads/:thread_id/terminal/interrupt
+Browser → Service: POST /api/threads/:thread_id/terminals/:session_id/interrupt
 Service → Bud: terminal_send{key:"ctrl+c"} (dispatch-only)
 Service: reject older pending send/observe waits for the session as "interrupted"
 Service → Browser SSE: agent.tool_result with conservative interrupted result when an agent tool was pending
@@ -2745,7 +2765,7 @@ If the Bud reconnects before a later provider step, the service refreshes enviro
   - settled `terminal_send` and `terminal_observe(wait_for:"settled")` now use a service-owned one-hour timeout budget, while non-settled waits keep shorter defaults
   - model-facing terminal tool schemas now advertise only `wait_for` modes `settled`, `changed`, and `none`; lower layers still tolerate compatibility-only `shell_ready` and legacy `screen_stable` where implemented
   - the service owns model-facing terminal timeout policy; `timeout_ms` remains a Bud wire field but is not advertised as a normal agent tool argument
-  - human terminal interrupt is thread-scoped at `POST /api/threads/:thread_id/terminal/interrupt` and sends `key:"ctrl+c"` through `terminal_send` while rejecting older pending waits as `interrupted`
+  - human terminal interrupt is thread-scoped at `POST /api/threads/:thread_id/terminals/:session_id/interrupt` and sends `key:"ctrl+c"` through `terminal_send` while rejecting older pending waits as `interrupted`
   - model-facing `terminal.send` now uses `command`, `raw_text`, or `key` instead of `text` plus optional `submit`; browser-facing tool args follow the same shape while the service still adapts to the existing Bud `terminal_send{text|key, submit?}` wire frame
   - completed `terminal.send` tool results now include `input_dispatched`, `command_sent`, `raw_text_sent`, `key_sent`, and `enter_requested` so clients do not infer Enter behavior from `submitted`
   - model-facing `web_view_open`, `web_view_close`, and `web_view_list` tools

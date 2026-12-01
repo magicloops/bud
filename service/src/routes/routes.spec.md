@@ -173,17 +173,21 @@ Ownership-focused thread submodules:
 
 **Terminal Endpoints** (Thread-Scoped):
 
+A thread can hold several terminals. Every per-terminal route names a session id and resolves it through `getThreadSession(threadId, sessionId)` after the thread is authorized: a session that belongs to another thread, or is closed, is `404 no_terminal_session` before anything is read, written or streamed. The former thread-level routes (`/api/threads/:thread_id/terminal…`) are removed with no aliases.
+
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/api/threads/:thread_id/terminal` | Create/get the active owned terminal session (DB only); creates a fresh session if prior ones are closed |
-| `POST` | `/api/threads/:thread_id/terminal/ensure` | Ensure the owned terminal is running on bud |
-| `GET` | `/api/threads/:thread_id/terminal` | Get owned session info |
-| `GET` | `/api/threads/:thread_id/terminal/snapshot` | Line-oriented snapshot for initial render: emulator `history` + `screen` observes → `{ session_id, mode, integration, alt_screen, history_text, screen_text, cols, rows, ring_next_offset }`; `lines` query (default 1000, cap 2000); `404 no_terminal_session` / `503 bud_offline` / `502 observe_failed` |
-| `GET` | `/api/threads/:thread_id/terminal/stream` | SSE stream for an owned session; `Last-Event-ID` (or `last_event_id` query, or `from_offset` query which wins on first connects) is the stringified byte offset the client last applied — on resume, stored output replays from that offset before live attach (proto 0.3 §6.7.7), and new `terminal.event` frames are forwarded verbatim. `?grid=1` additionally registers the connection as a grid-sync viewer for its lifetime (§6.8: refcounted `terminal_grid_watch` arming; `terminal.grid` frames flow live-only) |
-| `POST` | `/api/threads/:thread_id/terminal/input` | Send input as the signed-in human user |
-| `POST` | `/api/threads/:thread_id/terminal/interrupt` | Send human Ctrl+C, reject older pending terminal waits as interrupted, and return dispatch metadata |
-| `POST` | `/api/threads/:thread_id/terminal/resize` | Resize an owned terminal |
-| `GET` | `/api/threads/:thread_id/terminal/history` | Get owned output history (`bytes`, optional `since_offset`); responses include `start_offset`, `end_offset`, `truncated`, and `next_offset` continuation from the fixed offset-range reads |
+| `GET` | `/api/threads/:thread_id/terminals` | List the thread's live terminals, oldest first: `{ terminals: [{ session_id, handle, label, is_default, state, cwd, … }] }` |
+| `POST` | `/api/threads/:thread_id/terminals` | Open a terminal (DB only). `{ ensure_default: true }` returns the default terminal, creating it only if the thread has none; otherwise opens another (`cwd?`, `label?`, `request_key?` for idempotent retry). `201` when created, `409 terminal_limit_reached` at 8 live terminals |
+| `DELETE` | `/api/threads/:thread_id/terminals/:session_id` | Close a terminal (its shell is terminated) |
+| `POST` | `/api/threads/:thread_id/terminals/:session_id/ensure` | Ensure the owned terminal is running on bud |
+| `GET` | `/api/threads/:thread_id/terminals/:session_id` | Get one terminal's info |
+| `GET` | `/api/threads/:thread_id/terminals/:session_id/snapshot` | Line-oriented snapshot for initial render: emulator `history` + `screen` observes → `{ session_id, mode, integration, alt_screen, history_text, screen_text, cols, rows, ring_next_offset }`; `lines` query (default 1000, cap 2000); `404 no_terminal_session` / `503 bud_offline` / `502 observe_failed` |
+| `GET` | `/api/threads/:thread_id/terminals/:session_id/stream` | SSE stream for an owned session; `Last-Event-ID` (or `last_event_id` query, or `from_offset` query which wins on first connects) is the stringified byte offset the client last applied — on resume, stored output replays from that offset before live attach (proto 0.3 §6.7.7), and new `terminal.event` frames are forwarded verbatim. `?grid=1` additionally registers the connection as a grid-sync viewer for its lifetime (§6.8: refcounted `terminal_grid_watch` arming; `terminal.grid` frames flow live-only) |
+| `POST` | `/api/threads/:thread_id/terminals/:session_id/input` | Send input as the signed-in human user |
+| `POST` | `/api/threads/:thread_id/terminals/:session_id/interrupt` | Send human Ctrl+C, reject older pending terminal waits as interrupted, and return dispatch metadata |
+| `POST` | `/api/threads/:thread_id/terminals/:session_id/resize` | Resize an owned terminal |
+| `GET` | `/api/threads/:thread_id/terminals/:session_id/history` | Get owned output history (`bytes`, optional `since_offset`); responses include `start_offset`, `end_offset`, `truncated`, and `next_offset` continuation from the fixed offset-range reads |
 
 **Validation Schemas** (Zod):
 - `CreateThreadSchema` - `bud_id` required, `title` optional, optional `model` / `reasoning_effort` accepted for initial thread preference persistence
@@ -657,9 +661,9 @@ zod failures to `400 browser_invalid_request`, and other broker errors to `409`.
   "model_selection_source": "thread",
   "has_unseen_attention": true,
   "last_attention_kind": "assistant_completed | human_input_requested | null",
-  "has_terminal_session": true,
-  "session_state": "ready",
-  "session_id": "string | null"
+  "terminals": [
+    { "session_id": "sess_…", "handle": "t1", "label": null, "state": "ready", "is_default": true }
+  ]
 }
 ```
 

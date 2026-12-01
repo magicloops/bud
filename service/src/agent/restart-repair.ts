@@ -68,6 +68,12 @@ function productToolName(canonicalName: string): string {
       return "terminal.observe";
     case "terminal_wait":
       return "terminal.wait";
+    case "terminal_open":
+      return "terminal.open";
+    case "terminal_close":
+      return "terminal.close";
+    case "terminal_list":
+      return "terminal.list";
     case "web_view_open":
       return "web_view.open";
     case "web_view_close":
@@ -91,6 +97,10 @@ function payloadKind(tool: string): string | null {
       return "observation";
     case "terminal.wait":
       return "wait";
+    case "terminal.open":
+    case "terminal.close":
+    case "terminal.list":
+      return "terminals";
     case "web_view.open":
     case "web_view.close":
     case "web_view.list":

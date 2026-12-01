@@ -1,5 +1,7 @@
 import { useMemo, useState, type ReactNode, type RefObject } from 'react'
-import { MoreVertical, Square } from 'lucide-react'
+import { MoreVertical, Square, X } from 'lucide-react'
+import { ThreadTerminalTabs } from '@/components/workbench/thread-terminal-tabs'
+import type { ThreadTerminal } from '@/features/threads/thread-terminals'
 import type { WorkbenchStatus } from '@/components/workbench/workspace-top-bar'
 import { TERMINAL_RENDERER_STORAGE_KEY } from '@/features/threads/terminal-renderer'
 
@@ -37,6 +39,21 @@ type ThreadTerminalPaneProps = {
   onCancelAgentTurn: () => void
   onFocusTerminal: () => void
   onInterruptTerminal: () => void
+  /**
+   * The thread's live terminals and the one this pane renders. Everything
+   * else on this pane (state, chips, overlays, body) describes the selected
+   * terminal; the strip switches, opens and closes them.
+   */
+  terminals?: ThreadTerminal[]
+  selectedSessionId?: string | null
+  onSelectTerminal?: (sessionId: string) => void
+  onOpenTerminal?: () => void
+  onCloseTerminal?: (sessionId: string) => Promise<unknown>
+  openingTerminal?: boolean
+  closingSessionId?: string | null
+  /** Outcome of an open/close that needs saying, e.g. the per-thread limit. */
+  terminalNotice?: string | null
+  onDismissTerminalNotice?: () => void
 }
 
 export function ThreadTerminalPane({
@@ -60,6 +77,15 @@ export function ThreadTerminalPane({
   onCancelAgentTurn,
   onFocusTerminal,
   onInterruptTerminal,
+  terminals,
+  selectedSessionId = null,
+  onSelectTerminal,
+  onOpenTerminal,
+  onCloseTerminal,
+  openingTerminal = false,
+  closingSessionId = null,
+  terminalNotice = null,
+  onDismissTerminalNotice,
 }: ThreadTerminalPaneProps) {
   const [terminalMenuOpen, setTerminalMenuOpen] = useState(false)
 
@@ -104,9 +130,20 @@ export function ThreadTerminalPane({
         // In-flow header: the terminal starts below it (an overlay hid the
         // top line whenever there were only a few rows of output). Solid
         // fixed dark colors — the terminal ground is black in both themes.
-        <div className="flex h-8 items-center justify-between border-b border-white/10 bg-zinc-900 px-3 text-xs">
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2">
+        <div className="flex h-8 items-center justify-between gap-3 border-b border-white/10 bg-zinc-900 px-3 text-xs">
+          <div className="flex min-w-0 items-center gap-3">
+            {terminals && onSelectTerminal && onOpenTerminal && onCloseTerminal && (
+              <ThreadTerminalTabs
+                terminals={terminals}
+                selectedSessionId={selectedSessionId}
+                onSelect={onSelectTerminal}
+                onOpen={onOpenTerminal}
+                onClose={onCloseTerminal}
+                opening={openingTerminal}
+                closingSessionId={closingSessionId}
+              />
+            )}
+            <div className="flex shrink-0 items-center gap-2">
               <span
                 className={`h-2 w-2 rounded-full ${
                   terminalConnection === 'connected'
@@ -259,6 +296,24 @@ export function ThreadTerminalPane({
               )}
             </div>
           </div>
+        </div>
+      )}
+      {viewMode === 'terminal' && terminalNotice && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 border-b border-yellow-600/40 bg-yellow-900/40 px-3 py-1 text-xs text-yellow-300"
+        >
+          <span>{terminalNotice}</span>
+          {onDismissTerminalNotice && (
+            <button
+              type="button"
+              onClick={onDismissTerminalNotice}
+              className="flex h-4 w-4 shrink-0 items-center justify-center rounded transition hover:bg-white/10"
+              aria-label="Dismiss"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
         </div>
       )}
       <div className={`relative min-h-0 flex-1 overflow-hidden ${viewMode === 'web' ? 'invisible' : ''}`}>

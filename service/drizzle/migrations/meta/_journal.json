@@ -491,6 +491,20 @@
       "when": 1794533716945,
       "tag": "0069_motionless_reaper",
       "breakpoints": true
+    },
+    {
+      "idx": 70,
+      "version": "7",
+      "when": 1796100884120,
+      "tag": "0070_narrow_cable",
+      "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1796102509130,
+      "tag": "0071_clumsy_fabian_cortez",
+      "breakpoints": true
     }
   ]
 }

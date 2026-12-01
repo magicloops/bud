@@ -270,13 +270,47 @@ constraint prompt. No table rebuild, grant-version change or deployment.
 
 Earlier files follow Drizzle Kit's `{sequence}_{adjective}_{noun}.sql` pattern. Later files may use explicit semantic names when they are authored to preserve a deliberate rollout.
 
+### `0070_narrow_cable.sql`
+
+Groundwork for the agent architecture plan (phase 0). Generated, then one
+statement added by hand ahead of the generated one: it nulls
+`terminal_command.thread_id` where the thread no longer exists, so the new key
+can be added. Then adds `terminal_command_thread_fk` (`thread_id` to `thread`,
+`ON DELETE SET NULL`). The command row's lifetime is still owned by its
+session key (cascade).
+
+Applied locally as exact SQL; no local rows needed the cleanup.
+
+<!-- SPEC:TODO --> Migrations `0066` to `0069` have no entry in this file.
+
+### `0071_clumsy_fabian_cortez.sql`
+
+Many terminals per thread (agent architecture phase 1). Generated, with two
+hand-written parts.
+
+Generated: drops `terminal_session_thread_active_unique_idx` (one live terminal
+per thread); adds `terminal_session.handle`, `is_default`, `label`,
+`open_request_key` and `thread.terminal_handle_seq`; adds partial unique indexes
+on `(thread_id, handle)`, on `(thread_id)` for the live default, and on
+`(thread_id, open_request_key)`.
+
+Hand-written, between the columns and the indexes: a backfill that makes every
+live terminal `t1` and the default, and sets its thread's counter to 1. Rows
+closed before this migration keep a null handle.
+
+Hand-written, at the end: `CREATE OR REPLACE FUNCTION bud_thread_joined_changed`
+(first defined in `0049`) so a change to a terminal's handle, label or default
+flag publishes a thread-summary hint, since the summary now carries them.
+
+Applied locally as exact SQL (168 live sessions backfilled).
+
 ## Subfolder
 
 ### `meta/`
 
 Drizzle Kit metadata tracking migration state. Contains:
 - `_journal.json` - Migration history
-- Snapshot files for each migration (`0000` through `0061` currently)
+- Snapshot files, one per generated migration; the latest is `0071_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
 
 `meta/` is operationally important, not disposable. `drizzle-kit generate` uses the latest snapshot chain as its diff baseline; if `_journal.json` entries exist without matching `*_snapshot.json` files, future migration generation can drift into bogus rename prompts instead of clean SQL diffs.
 

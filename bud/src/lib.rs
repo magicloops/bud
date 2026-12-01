@@ -9,7 +9,6 @@ pub mod grpc_control;
 pub mod grpc_data;
 pub mod identity;
 pub mod instance;
-pub mod journal;
 pub mod lifecycle;
 pub mod local_llm;
 pub mod proto_wire;

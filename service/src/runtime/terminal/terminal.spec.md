@@ -24,7 +24,14 @@ Shared `SessionState` and `TerminalSession` types for the terminal runtime, incl
 
 ### `session-store.ts`
 
-Database-backed session-record lifecycle, including `ensureSessionRecordForThread(...)` as the single concurrency-safe first-use session boundary. It receives the daemon transport router so session ensure/resume checks do not depend on `ws/gateway` directly.
+Database-backed session-record lifecycle. A thread can hold several live terminals, each named by a per-thread handle (`t1`, `t2`, …) with one marked default.
+
+- `openTerminal(input)` is the only place a terminal row is created. REST (`POST /terminals`), the agent tool (`terminal_open`) and the implicit first-use open all call it. In one transaction that locks the thread row it: returns the existing default (`mode: "default"`) or the row a previous attempt made for the same `requestKey` (`mode: "explicit"`); enforces `MAX_OPEN_TERMINALS_PER_THREAD` (8), throwing `TerminalOpenError("terminal_limit_reached")`; takes the next handle from `thread.terminal_handle_seq`, which only increases, so a closed terminal's handle is never reused; inserts the row; and marks it default when the thread has no live default. The request-key check runs before the cap, so a retry at the cap returns the original terminal.
+- `getDefaultSessionForThread`, `getSessionByHandle` (live only) and `listSessionsForThread` (live, oldest first) replace the old lookup by thread alone.
+- `markClosed` closes the row under the same thread-row lock and, if it was the default, promotes the oldest remaining live terminal; a thread may be left with none. A daemon-announced close (`updateStatus` with `closed`) goes through the same promotion.
+- `ensureSession` sends `config.cwd` in `terminal_ensure` when the row has one: the directory given at open, or the last directory the shell reported if its holder has to be recreated.
+
+The rest of this entry is the earlier description:
 `getBudCapabilities(budId)` returns the bud row's last `hello` capabilities (the §6.7.4 `terminal_send_auto` compatibility gate reads it via `TerminalSessionManager.supportsTerminalSendAuto`).
 
 Proto 0.3 notes:
@@ -82,7 +89,7 @@ Direct seam tests for pending observe/send rejection behavior, 0.3 frame shapes 
 
 ### `session-store.test.ts`
 
-Direct seam tests for `ensureSessionRecordForThread(...)` create-vs-conflict behavior.
+PostgreSQL test (`BUD_DATA_DB_TEST=1`, isolated schema) for `openTerminal`: handle allocation without reuse, default selection and promotion on close (including a daemon-announced close), request-key retries, two concurrent first uses producing one default, and two opens racing for the last slot under the cap (exactly one wins; handles stay distinct).
 
 ### `output-store.test.ts`
 

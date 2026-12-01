@@ -63,7 +63,7 @@ test("new workouts publish once, match workout rules by filter, age and deletion
   assert.ok(published.every(event => event.publicationSequence !== null && event.revisionId === null));
 
   // Rules activated before publication. Contact and schedule rules must not see workout events.
-  await db.insert(s.budTable).values({ budId, name: "Fixture", os: "test", arch: "test", createdByUserId: owner });
+  await db.insert(s.budTable).values({ budId, name: "Fixture", os: "test", arch: "test", createdByUserId: owner, tenantId: "fixture-tenant" });
   await db.insert(s.threadTable).values({ threadId: originThread, budId, createdByUserId: owner, modelId: "gpt-6-astra", reasoningEffort: "medium" });
   await db.insert(s.agentDataGrantTable).values({ createdByUserId: owner, updatedByUserId: owner, version: 1,
     scopes: ["health.read", "location.read", "contacts.read"], historyDays: 90 });
@@ -100,6 +100,23 @@ test("new workouts publish once, match workout rules by filter, age and deletion
   await db.insert(s.locationObservationTable).values({ id: "01JZZZZZZZZZZZZZZZZZZZZZZZ", rawEventId: "raw", epochId: w1.epochId,
     kind: "significant_change", latitude: 37.77, longitude: -122.42, horizontalAccuracyM: 30,
     occurredAt: new Date(now - 25 * 60_000), receivedAt: new Date(now), createdByUserId: owner });
+  // A failure after the thread insert (the input message) rolls the new thread back with the rest.
+  const failing = Object.create(db) as typeof db;
+  failing.transaction = ((work: (tx: unknown) => Promise<unknown>) => db.transaction(async tx => work(new Proxy(tx, {
+    get(target, key) {
+      if (key === "insert") return (table: unknown) => {
+        if (table === s.messageTable) throw new Error("injected admission failure");
+        return target.insert(table as typeof s.threadTable);
+      };
+      const value = Reflect.get(target, key);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  })))) as typeof db.transaction;
+  const threadCount = async () => (await db.select().from(s.threadTable).where(eq(s.threadTable.createdByUserId, owner))).length;
+  const threadsBefore = await threadCount();
+  const failingAdmission = new AutomationAdmission(failing);
+  await assert.rejects(async () => { while (await failingAdmission.admitNext(owner)) { /* until a run starts */ } }, /injected admission failure/);
+  assert.equal(await threadCount(), threadsBefore, "no thread survives a rolled-back admission");
   const admission = new AutomationAdmission(db);
   while (await admission.admitNext(owner)) { /* drain */ }
   assert.deepEqual([(await delivery("any", w2.id)).status, (await delivery("any", w2.id)).outcomeCode], ["failed", "workout_evidence_unavailable"]);
@@ -107,6 +124,9 @@ test("new workouts publish once, match workout rules by filter, age and deletion
   assert.equal(admitted.status, "admitted");
   const [invocation] = await db.select().from(s.agentInvocationTable).where(eq(s.agentInvocationTable.id, admitted.invocationId!));
   const [input] = await db.select().from(s.messageTable).where(eq(s.messageTable.messageId, invocation.inputMessageId));
+  const [newThread] = await db.select().from(s.threadTable).where(eq(s.threadTable.threadId, invocation.threadId));
+  assert.deepEqual([newThread.createdByUserId, newThread.tenantId, invocation.origin], [owner, "fixture-tenant", "automation"],
+    "a thread an automation opens inherits its Bud's tenant and owner");
   assert.match(input.content, /^Finished a 30-minute running workout at [^\n]+\.\n\n/);
   assert.match(input.content, /- Workout ID: /);
   assert.equal(input.metadata?.workout_id, w1.id);

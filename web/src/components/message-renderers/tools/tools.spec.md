@@ -33,6 +33,9 @@ export const toolContentRenderers: Record<string, ToolContentRenderer> = {
   'terminal.send': TerminalSendContent,
   'terminal.observe': TerminalObserveContent,
   'terminal.wait': TerminalWaitContent,
+  'terminal.open': TerminalManageContent,
+  'terminal.close': TerminalManageContent,
+  'terminal.list': TerminalManageContent,
   'ask_user_questions': AskUserQuestionsContent,
 }
 ```
@@ -66,6 +69,29 @@ ls -la
 Enter requested
 Key: ctrl+c
 ```
+
+Each of these cards starts with a `TerminalHandleTag`: the terminal the call
+ran in (`terminal_handle`), or the handle a pending call asked for.
+
+### `terminal-tag.tsx`
+
+`TerminalHandleTag`: a small `t2` chip for terminal send/observe/wait/run
+payloads. Renders nothing unless `TerminalTagContext` is true (the thread has
+shown more than one terminal) and the payload names a handle, so
+single-terminal transcripts are unchanged. Also used by the compact work-group
+rows. Not shown on open/close/list rows, whose summary already names the terminal.
+
+### `terminal-manage.tsx`
+
+`TerminalManageContent` for `terminal.open`, `terminal.close` and
+`terminal.list` (`kind: "terminals"`): the service's `summary` (in the
+destructive color when `ok` is false, falling back to `error`), then the
+`terminals` list after the call — handle, label, "default", "new" for the one
+just opened, state and cwd. A call still in flight shows what it asked for
+("Opening a terminal (dev server) in /srv/app", "Closing t2").
+
+`terminal-tools.test.tsx` covers the tag (shown only with several terminals,
+result handle over requested handle) and the three management renderings.
 
 ### `ask-user-questions.tsx`
 

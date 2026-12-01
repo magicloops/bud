@@ -158,10 +158,10 @@ Thread-scoped terminal session composition root.
 
 | Method | Description |
 |--------|-------------|
-| `ensureSessionRecordForThread(threadId, budId, createdByUserId?)` | Single concurrency-safe first-use session boundary shared by route and agent callers |
-| `createSessionForThread(threadId, budId, createdByUserId?)` | Compatibility wrapper over `ensureSessionRecordForThread(...)` |
+| `openTerminal(input)` | The one way a terminal row is created (see `terminal/terminal.spec.md`). `mode: "default"` returns the thread's default terminal, opening it on first use; `mode: "explicit"` opens another, idempotent by `requestKey`. Enforces the 8-terminal cap |
+| `getSessionByHandle(threadId, handle)` / `listSessionsForThread(threadId)` / `getThreadSession(threadId, sessionId)` | Live terminal by handle (`t2`); every live terminal of a thread, oldest first; a session addressed by id that resolves only if it belongs to that thread (what thread-scoped routes use) |
 | `isBudOnline(budId)` / `getBudTransportStatus(budId)` | Expose current daemon transport availability for route/agent environment resolution |
-| `getSessionForThread(threadId)` | Get the active (non-closed) session |
+| `getDefaultSessionForThread(threadId)` | The thread's live default terminal: the one a tool call uses when it names none. No code looks a terminal up by thread id alone any more |
 | `getSession(sessionId)` | Get by ID |
 | `getPathContextForSession(sessionId)` | Return cached daemon cwd as `terminal_cwd_v1` metadata (`reported_by: "prompt_ready_osc7"`) when available |
 | `getPathContextForThread(threadId)` | Return cached daemon cwd for the active thread session without querying Bud |
@@ -172,7 +172,7 @@ Thread-scoped terminal session composition root.
 | `closeSession(sessionId, reason)` | Close session |
 | `observeTerminal(sessionId, { view, lines })` | Explicit grid-backed delta/screen/history observation request-response (results may carry the `ringNextOffset` stream watermark) |
 | `sendInteraction(sessionId, { text?, submit?, key?, await? }, options)` | Request-response gesture dispatch; resolves `{ dispatched, outcome }` |
-| `interruptThreadTerminal(threadId)` | Send `ctrl+c` as a dispatch-only terminal send, reject older pending waits as `interrupted`, and return dispatch metadata for human interrupt controls |
+| `interruptSession(sessionId)` | Send `ctrl+c` to one terminal as a dispatch-only send, reject the older waits pending on it as `interrupted`, and return dispatch metadata. `rejectPendingRequestsForThread(threadId, …)` (agent cancel, lease loss, follow-up supersession) rejects across every live terminal of the thread and only touches those with a pending request; `closeSessionsForThread` closes them all on thread delete |
 | `tailOutput(sessionId, maxBytes)` | Most recent stored output (byte-budget paginated) |
 | `readOutputRange(sessionId, { startOffset, endOffset?, maxBytes })` | Offset-exact range read with covering-chunk trim and explicit truncation/continuation |
 | `getStoredOutputBytes(sessionId)` | Total durably stored output bytes |
@@ -221,7 +221,7 @@ Every `terminal_event` (including unknown ones) is forwarded verbatim to the thr
 
 Ctrl+C note:
 - server-side callers should reuse `sendInteraction(sessionId, { key: "ctrl+c" })` rather than adding a dedicated interrupt transport
-- human interrupt controls use `interruptThreadTerminal(threadId)`, which sends `key: "ctrl+c"` as a dispatch-only send (no `await`) and rejects any older pending send/observe wait with `error: "interrupted"` so the agent can record a conservative tool result instead of waiting out the awaited budget
+- human interrupt controls use `interruptSession(sessionId)` for the terminal the user is looking at, which sends `key: "ctrl+c"` as a dispatch-only send (no `await`) and rejects any older pending wait on that terminal as `interrupted`
 
 **Observe Protocol (0.3)**:
 
@@ -251,7 +251,7 @@ Ctrl+C note:
 Internal terminal-runtime ownership helpers extracted from the old monolithic manager.
 
 **Ownership Notes**:
-- `ensureSessionRecordForThread()` stamps `terminal_session.created_by_user_id`
+- `openTerminal()` stamps `terminal_session.created_by_user_id` (falling back to the thread's owner) and the thread's `tenant_id`
 - `sendInput(..., { userId })` writes the acting human id into `terminal_session_input_log.user_id`
 
 ## Dependencies

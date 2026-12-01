@@ -156,8 +156,7 @@ test("GET /api/threads includes unread-attention fields in the serialized respon
       lastAttentionKind: "assistant_completed",
       lastSeenMessageId: "33333333-3333-4333-8333-333333333333",
       lastSeenMessageCreatedAt: new Date("2026-04-21T20:10:00.000Z"),
-      sessionId: "session-abc",
-      sessionState: "ready",
+      terminals: [{ session_id: "session-abc", handle: "t1", label: null, state: "ready", is_default: true }],
     },
     {
       threadId: "44444444-4444-4444-8444-444444444444",
@@ -177,8 +176,7 @@ test("GET /api/threads includes unread-attention fields in the serialized respon
       lastAttentionKind: "assistant_completed",
       lastSeenMessageId: "66666666-6666-4666-8666-666666666666",
       lastSeenMessageCreatedAt: new Date("2026-04-21T19:15:00.000Z"),
-      sessionId: null,
-      sessionState: null,
+      terminals: [],
     },
   ];
 
@@ -230,9 +228,7 @@ test("GET /api/threads includes unread-attention fields in the serialized respon
       model_selection_source: "thread", model_warning: null,
       has_unseen_attention: true,
       last_attention_kind: "assistant_completed",
-      has_terminal_session: true,
-      session_state: "ready",
-      session_id: "session-abc",
+      terminals: [{ session_id: "session-abc", handle: "t1", label: null, state: "ready", is_default: true }],
     },
     {
       thread_id: "44444444-4444-4444-8444-444444444444",
@@ -252,9 +248,7 @@ test("GET /api/threads includes unread-attention fields in the serialized respon
       model_selection_source: "service_default", model_warning: null,
       has_unseen_attention: false,
       last_attention_kind: "assistant_completed",
-      has_terminal_session: false,
-      session_state: null,
-      session_id: null,
+      terminals: [],
     },
   ]);
 });

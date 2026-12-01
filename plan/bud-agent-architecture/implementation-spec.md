@@ -37,8 +37,8 @@ shipped (skills). MCP is deferred and has no phase file.
 
 | Phase | File | Outcome | State of design |
 |---|---|---|---|
-| 0 | [phase-0-groundwork.md](./phase-0-groundwork.md) | Stale docs and duplicate paths cleared; two facts verified | Ready |
-| 1 | [phase-1-many-terminals.md](./phase-1-many-terminals.md) | A thread can have several terminals | Ready |
+| 0 | [phase-0-groundwork.md](./phase-0-groundwork.md) | Stale docs and duplicate paths cleared; two facts verified | Implemented, not yet committed or deployed |
+| 1 | [phase-1-many-terminals.md](./phase-1-many-terminals.md) | A thread can have several terminals | Implemented, not yet committed or deployed |
 | 2 | [phase-2-machine-and-bud-split.md](./phase-2-machine-and-bud-split.md) | `machine` and `bud` are separate; grants; a Bud with no machine | Ready |
 | 3 | [phase-3-threads-forks-clones-and-handoff.md](./phase-3-threads-forks-clones-and-handoff.md) | Fork a thread, clone a Bud, agent hand-off and messaging | Ready |
 | 4 | [phase-4-bud-content-and-skills.md](./phase-4-bud-content-and-skills.md) | `BUD.md`, a git-backed Bud repository, the Bud page, instruction-only skills | Direction set; needs a detailed design first |

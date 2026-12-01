@@ -39,7 +39,7 @@ Thread list sidebar for conversation navigation.
 **Type**: `ThreadSummary` - Thread metadata including:
 - `thread_id`, `bud_id`, `title`
 - `last_conversation_at`, `last_activity_at`, `last_message_preview`, `message_count`
-- `has_terminal_session`, `session_state`, `session_id`
+- `terminals`: the thread's live terminals, oldest first (`session_id`, `handle`, `label`, `state`, `is_default`); replaces the former `has_terminal_session` / `session_state` / `session_id`
 - stored/effective model selection fields (`model`, `reasoning_effort`, `effective_model`, `effective_reasoning_effort`, `model_selection_source`)
 
 **Features**:
@@ -55,7 +55,8 @@ Thread list sidebar for conversation navigation.
 - Account settings are intentionally not shown here because this header is Bud-scoped
 - Delete button with confirmation dialog
 - Delete success/failure now bubble up through `onStatusChange(...)` so the parent Bud layout can show a visible shared mutation-status banner instead of silently logging or only updating local button state
-- Terminal session indicators (state dot + icon)
+- Terminal indicator (icon + one state dot) when the thread has any terminal: `summarizeThreadTerminals` gives `active` if any terminal is active, else the default terminal's state; a count follows the icon when there is more than one, and the tooltip says "N terminals"
+- The delete confirm notes that the thread's terminal(s) will be closed
 - Message count badges
 - Relative timestamps ("just now", "5m ago")
 - Titles can update live from `thread.title` stream events because the parent Bud route now patches thread summaries in local state
@@ -162,7 +163,9 @@ One turn's presentation under [web/mobile parity](../../../../plan/web-mobile-st
   trailing and paired inline Markdown decoration; expanded details keep Markdown.
   Opening shows compact item rows; full existing tool/Markdown details mount only
   after opening an item. Tool titles use `tool_payload.tool` alongside command/input
-  summaries. Browser rows use a globe and intent summary, with the tool name in expanded
+  summaries; `terminal.open` / `close` / `list` rows use the result's `summary`.
+  Terminal send/observe/wait rows carry a `TerminalHandleTag` (`t2`) after the
+  title once the thread has shown several terminals (`TerminalTagContext`). Browser rows use a globe and intent summary, with the tool name in expanded
   details. Browser exec details extract summary and code from pending fields or
   completed args, rendering JavaScript with the shared Markdown code-block renderer.
   Fences inside code remain literal. Outcome guidance remains in details. Both generic and specialized tool details offer Show/Hide payload;
@@ -497,7 +500,11 @@ Presentation component for the thread Web view right-pane mode.
 Terminal presentation component for the existing-thread workspace.
 
 **Props**:
-- terminal UI/runtime state from `useTerminalSession(...)`
+- terminal UI/runtime state from `useTerminalSession(...)` for the SELECTED terminal
+- `terminals`, `selectedSessionId`, `onSelectTerminal`, `onOpenTerminal`,
+  `onCloseTerminal`, `openingTerminal`, `closingSessionId`, `terminalNotice`,
+  `onDismissTerminalNotice` from `useThreadTerminals(...)` (all optional; without
+  them the pane has no strip)
 - agent turn status/error state from the route
 - `showInterrupt` — fact-gated by the route via `showTerminalInterrupt`
   (`features/threads/terminal-interrupt.ts`)
@@ -512,6 +519,27 @@ Terminal presentation component for the existing-thread workspace.
   persisted to localStorage + reload)
 - when `terminalRenderer` is `grid`, renders the injected `gridPane` in place
   of the xterm container
+- renders `ThreadTerminalTabs` at the left of the status bar (same 32px row, no
+  extra chrome), and a dismissible `role="alert"` row under the bar for
+  `terminalNotice` (the per-thread terminal limit, a failed open or close)
+
+### `thread-terminal-tabs.tsx`
+
+Switcher for a thread's terminals inside the terminal pane's status bar.
+
+- one `role="tab"` per live terminal showing `terminalDisplayName` (handle and
+  label); the default is marked "default" only when there are several, so a
+  single-terminal thread shows just `t1`
+- selecting a tab calls `onSelect(sessionId)`; the route then renders and
+  streams that terminal
+- `+` calls `onOpen` (disabled while an open is in flight)
+- the selected tab has a close control that opens a confirm dialog (closing
+  ends the shell); `onClose(sessionId)` runs only after the confirm
+- presentation only: requests, request keys and the limit message live in
+  `features/threads/use-thread-terminals.ts`
+
+`thread-terminal-tabs.test.tsx` covers the one-terminal and several-terminal
+markup and the select / open / confirm-then-close interactions.
 
 ### `thread-terminal-grid-pane.tsx`
 

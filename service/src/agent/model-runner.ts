@@ -692,6 +692,7 @@ export class AgentModelRunner {
                 : undefined,
           ...(typeof args.submit === "boolean" ? { submit: args.submit } : {}),
           key: normalizeToolKeyInput(args.key, args.keys),
+          ...(typeof args.terminal === "string" && args.terminal.trim() ? { terminal: args.terminal.trim() } : {}),
           callId: toolCall.id,
         };
       case "terminal_observe":
@@ -703,12 +704,38 @@ export class AgentModelRunner {
             args.view === "delta" || args.view === "screen" || args.view === "history"
               ? args.view
               : undefined,
+          ...(typeof args.terminal === "string" && args.terminal.trim() ? { terminal: args.terminal.trim() } : {}),
           callId: toolCall.id,
         };
       case "terminal_wait":
         return {
           type: "tool_call",
           tool: "terminal.wait",
+          ...(typeof args.terminal === "string" && args.terminal.trim() ? { terminal: args.terminal.trim() } : {}),
+          callId: toolCall.id,
+        };
+      case "terminal_open":
+        return {
+          type: "tool_call",
+          tool: "terminal.open",
+          ...(typeof args.cwd === "string" && args.cwd.trim() ? { cwd: args.cwd.trim() } : {}),
+          ...(typeof args.label === "string" && args.label.trim() ? { label: args.label.trim() } : {}),
+          callId: toolCall.id,
+        };
+      case "terminal_close":
+        if (typeof args.terminal !== "string" || !args.terminal.trim()) {
+          return null;
+        }
+        return {
+          type: "tool_call",
+          tool: "terminal.close",
+          terminal: args.terminal.trim(),
+          callId: toolCall.id,
+        };
+      case "terminal_list":
+        return {
+          type: "tool_call",
+          tool: "terminal.list",
           callId: toolCall.id,
         };
       case "web_view_open":

@@ -65,6 +65,37 @@ export type ApiBud = {
 
 export type ApiReasoningLevel = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
+/** One live terminal of a thread, as carried on thread rows. */
+export type ApiThreadTerminal = {
+  session_id: string
+  /** `t1`, `t2`, …: unique per thread, never reused. */
+  handle: string | null
+  label: string | null
+  state: string
+  is_default: boolean
+}
+
+/** `GET/POST /api/threads/:threadId/terminals[/:sessionId]`. */
+export type ApiTerminal = ApiThreadTerminal & {
+  thread_id: string
+  bud_id: string
+  cwd: string | null
+  cols: number
+  rows: number
+  created_at?: string
+  started_at?: string
+  last_activity_at?: string
+}
+
+export type ApiOpenTerminalResponse = ApiTerminal & { created: boolean }
+
+/** `409` from `POST /api/threads/:threadId/terminals` at the per-thread cap. */
+export type ApiTerminalLimitReached = {
+  error: 'terminal_limit_reached'
+  limit: number
+  open_terminals: string[]
+}
+
 export type ApiThread = {
   thread_id: string
   bud_id: string
@@ -76,9 +107,11 @@ export type ApiThread = {
   message_count?: number
   pinned?: boolean
   archived?: boolean
-  has_terminal_session?: boolean
-  session_state?: string | null
-  session_id?: string | null
+  /**
+   * Live terminals, oldest first. Present on list, detail (`/open`) and owner
+   * feed rows; absent on mutation responses that return the bare thread.
+   */
+  terminals?: ApiThreadTerminal[]
   model?: string | null
   reasoning_effort?: ApiReasoningLevel | null
   effective_model?: string | null

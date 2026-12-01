@@ -18,6 +18,25 @@ export function creationFingerprint(input: unknown): string {
   return createHash("sha256").update(JSON.stringify(canonical(input))).digest("hex");
 }
 
+type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
+
+/**
+ * The one place a thread row is inserted. Runs inside the caller's transaction
+ * and admits nothing, so a caller that also admits an invocation or updates
+ * delivery state rolls the thread back with the rest. The owner must own the
+ * Bud; the thread inherits the Bud's tenant.
+ */
+export async function insertThread(tx: Transaction, input: { owner: string; budId: string;
+  title?: string | null; modelId: string | null; reasoningEffort: string | null }) {
+  const [bud] = await tx.select({ tenantId: budTable.tenantId }).from(budTable).where(and(eq(budTable.budId, input.budId),
+    eq(budTable.createdByUserId, input.owner))).for("share").limit(1);
+  if (!bud) throw new InvocationError("bud_not_found");
+  const [thread] = await tx.insert(threadTable).values({ budId: input.budId, title: input.title ?? null,
+    modelId: input.modelId, reasoningEffort: input.reasoningEffort,
+    createdByUserId: input.owner, tenantId: bud.tenantId }).returning();
+  return thread;
+}
+
 type PreparedCreation = {
   title?: string;
   modelId: string | null;
@@ -55,9 +74,8 @@ export class ThreadCreationRepository {
       }
       const prepared = await prepare();
       if (!prepared) return null;
-      const [thread] = await tx.insert(threadTable).values({ budId: input.budId, title: prepared.title ?? null,
-        modelId: prepared.modelId, reasoningEffort: prepared.reasoningEffort,
-        createdByUserId: input.owner, tenantId: bud.tenantId }).returning();
+      const thread = await insertThread(tx, { owner: input.owner, budId: input.budId, title: prepared.title,
+        modelId: prepared.modelId, reasoningEffort: prepared.reasoningEffort });
       const receiptId = ulid();
       const admitted = await new InvocationRepository(this.database).admitInTransaction(tx, {
         ...prepared.admission, owner: input.owner, threadId: thread.threadId,

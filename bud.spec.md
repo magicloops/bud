@@ -9,7 +9,7 @@ Bud is a three-tier system that connects AI agents to physical devices through p
 ### Core Value Proposition
 
 - **Persistent Terminal Sessions**: Unlike ephemeral shell commands, Bud maintains stateful terminal sessions where environment variables, working directories, and running processes persist across interactions.
-- **Thread-Scoped Sessions**: Each conversation thread owns its terminal session, enabling parallel workstreams without state collision.
+- **Thread-Scoped Sessions**: Each conversation thread owns its terminals, enabling parallel workstreams without state collision. A thread has one default terminal (opened on first use) and can open more, each named by a handle (`t1`, `t2`, …).
 - **Context-Aware Agent**: The LLM receives typed terminal facts (command lifecycle with real exit codes, shell/TUI/REPL mode, integration state) from the daemon's `stem` runtime and adapts its behavior accordingly.
 
 ---
@@ -118,7 +118,6 @@ bud/
 │   │   ├── proto_wire.rs   # BudEnvelope protobuf compatibility codec
 │   │   ├── grpc_control.rs # tonic/prost BudControl.Connect client adapter
 │   │   ├── transport.rs    # Transport-neutral sender wrapper for WebSocket or gRPC control
-│   │   ├── journal.rs      # Local daemon reconciliation journal foundation
 │   │   ├── terminal/
 │   │   │   ├── mod.rs      # Shared terminal runtime types
 │   │   │   ├── manager.rs  # stem-backed session manager (spawn/attach holders)
@@ -291,9 +290,10 @@ User Message
 ```
 
 **Available Tools**:
-- `terminal.run` - Run one shell command and await its `command_finished` event; the result carries the real exit code, duration, and command-sliced output
-- `terminal.send` - Interactive input tool for raw text or one semantic key gesture at a time (for example `key:"ctrl+c"`), awaiting settled output plus a delta observation
-- `terminal.observe` - Inspect the rendered terminal screen explicitly
+- `terminal_send` - Send input to the thread terminal: text (a shell command, or input for the foreground program) or one semantic key gesture (for example `key:"ctrl+c"`). At a shell prompt the result carries the real exit code, duration, and output; inside a program it carries the screen delta
+- `terminal_observe` - Inspect the rendered terminal screen explicitly
+- `terminal_wait` - Wait until the terminal needs attention, then return what changed
+- `terminal_open` / `terminal_close` / `terminal_list` - Open another terminal in the thread (`cwd?`, `label?`), close one by handle, list the open ones. `terminal_send`, `terminal_observe` and `terminal_wait` take an optional `terminal` handle (`t2`); omitted means the thread's default terminal
 - `web_view.open` / `web_view.close` / `web_view.list` - Product-level tools for owned local web previews through Bud proxy transports
 - `ask_user_questions` - Structured user prompts that let the agent pause and resume with explicit human input
 
@@ -790,6 +790,7 @@ grep -rn "SPEC:TODO" --include="*.spec.md" .
 | [research/research.spec.md](./research/research.spec.md) | Folder spec for current-state research notes that capture implementation findings before promotion to plan, debug, or design docs |
 | [research/terminal-observation-long-waits.md](./research/terminal-observation-long-waits.md) | Research note on the current send/observe wait path, 30-second timeout defaults, output quiescence semantics, optimistic readiness, and post-dispatch quiescence timing for long-running TUIs |
 | [debug/ds4-websocket-stream-limit-saturation.md](./debug/ds4-websocket-stream-limit-saturation.md) | Debug note reviewing the Bud-local ds4 over WebSocket stream-limit error, including single-turn hidden callers, per-Bud concurrency, WebSocket backlog risks, stream cleanup, timeout gaps, error-code semantics, and proposed fixes |
+| [debug/anthropic-prompt-cache-not-used.md](./debug/anthropic-prompt-cache-not-used.md) | Debug note: Anthropic requests set no `cache_control` and report zero cache reads and writes, while OpenAI and ds4 requests are cached; found in agent-architecture phase 0, not yet fixed |
 | [debug/streamdown-paragraph-animation-lag.md](./debug/streamdown-paragraph-animation-lag.md) | Debug note documenting why Streamdown's default word-level animation can lag behind fast assistant deltas and the follow-up no-stagger `blurIn` animation configuration |
 | [debug/streamdown-code-block-line-collapse.md](./debug/streamdown-code-block-line-collapse.md) | Debug note documenting why Streamdown code blocks can collapse multiple highlighted lines into one visual line when Bud disables code line numbers |
 | [debug/streamdown-code-block-rough-edges.md](./debug/streamdown-code-block-rough-edges.md) | Debug note documenting the scoped CSS fix that gives Streamdown code blocks a slightly rounded visible surface aligned with Mermaid and table rich blocks |

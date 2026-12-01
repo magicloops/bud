@@ -42,6 +42,7 @@ function createServer(): FastifyInstance & { routes: Map<string, RouteHandler> }
     routes,
     get: addRoute("GET"),
     post: addRoute("POST"),
+    delete: addRoute("DELETE"),
   } as unknown as FastifyInstance & { routes: Map<string, RouteHandler> };
 }
 
@@ -93,7 +94,7 @@ const THREAD = {
   lastAttentionKind: null,
 };
 
-test("POST /api/threads/:threadId/terminal/interrupt sends Ctrl+C through the terminal manager", async (t) => {
+test("POST /api/threads/:threadId/terminals/:sessionId/interrupt sends Ctrl+C through the terminal manager", async (t) => {
   t.after(() => {
     mock.restoreAll();
   });
@@ -103,8 +104,11 @@ test("POST /api/threads/:threadId/terminal/interrupt sends Ctrl+C through the te
   await registerThreadTerminalRoutes(
     server,
     {
-      async interruptThreadTerminal(threadId: string) {
-        interruptCalls.push(threadId);
+      async getThreadSession(threadId: string, sessionId: string) {
+        return threadId === THREAD_ID && sessionId === "sess-1" ? { sessionId, threadId, closedAt: null } : null;
+      },
+      async interruptSession(sessionId: string) {
+        interruptCalls.push(sessionId);
         return {
           ok: true,
           sessionId: "sess-1",
@@ -116,19 +120,19 @@ test("POST /api/threads/:threadId/terminal/interrupt sends Ctrl+C through the te
     {} as never,
   );
 
-  const handler = server.routes.get("POST /api/threads/:threadId/terminal/interrupt");
+  const handler = server.routes.get("POST /api/threads/:threadId/terminals/:sessionId/interrupt");
   assert.ok(handler, "expected terminal interrupt route to register");
 
   mock.method(auth.api, "getSession", async () => SESSION as never);
   mock.method(db.query.threadTable, "findFirst", async () => THREAD as never);
 
   const response = await invokeRoute(handler, {
-    params: { threadId: THREAD_ID },
+    params: { threadId: THREAD_ID, sessionId: "sess-1" },
     headers: {},
   });
 
   assert.equal(response.statusCode, 200);
-  assert.deepEqual(interruptCalls, [THREAD_ID]);
+  assert.deepEqual(interruptCalls, ["sess-1"]);
   assert.deepEqual(response.payload, {
     ok: true,
     session_id: "sess-1",
@@ -137,7 +141,7 @@ test("POST /api/threads/:threadId/terminal/interrupt sends Ctrl+C through the te
   });
 });
 
-test("POST /api/threads/:threadId/terminal/interrupt returns 404 without an active terminal session", async (t) => {
+test("POST /api/threads/:threadId/terminals/:sessionId/interrupt returns 404 without an active terminal session", async (t) => {
   t.after(() => {
     mock.restoreAll();
   });
@@ -146,21 +150,25 @@ test("POST /api/threads/:threadId/terminal/interrupt returns 404 without an acti
   await registerThreadTerminalRoutes(
     server,
     {
-      async interruptThreadTerminal() {
-        return { ok: false, error: "no_terminal_session" };
+      // The session id names another thread's terminal (or none): it never resolves.
+      async getThreadSession() {
+        return null;
+      },
+      async interruptSession() {
+        throw new Error("must not interrupt a terminal the thread does not own");
       },
     } as never,
     {} as never,
   );
 
-  const handler = server.routes.get("POST /api/threads/:threadId/terminal/interrupt");
+  const handler = server.routes.get("POST /api/threads/:threadId/terminals/:sessionId/interrupt");
   assert.ok(handler, "expected terminal interrupt route to register");
 
   mock.method(auth.api, "getSession", async () => SESSION as never);
   mock.method(db.query.threadTable, "findFirst", async () => THREAD as never);
 
   const response = await invokeRoute(handler, {
-    params: { threadId: THREAD_ID },
+    params: { threadId: THREAD_ID, sessionId: "sess-1" },
     headers: {},
   });
 
@@ -173,7 +181,7 @@ type ObserveCall = { sessionId: string; options: { view?: string; lines?: number
 function createSnapshotManager(overrides: Record<string, unknown> = {}) {
   const observeCalls: ObserveCall[] = [];
   const manager = {
-    async getSessionForThread() {
+    async getThreadSession() {
       return {
         sessionId: "sess-1",
         threadId: THREAD_ID,
@@ -225,10 +233,10 @@ async function invokeSnapshot(
 ): Promise<{ statusCode: number; payload: unknown }> {
   const server = createServer();
   await registerThreadTerminalRoutes(server, manager as never, {} as never);
-  const handler = server.routes.get("GET /api/threads/:threadId/terminal/snapshot");
+  const handler = server.routes.get("GET /api/threads/:threadId/terminals/:sessionId/snapshot");
   assert.ok(handler, "expected terminal snapshot route to register");
   return invokeRoute(handler, {
-    params: { threadId: THREAD_ID },
+    params: { threadId: THREAD_ID, sessionId: "sess-1" },
     headers: {},
     log: { warn() {} },
     ...request,
@@ -321,7 +329,7 @@ test("GET /terminal/snapshot returns 404 without an open terminal session", asyn
   mock.method(db.query.threadTable, "findFirst", async () => THREAD as never);
 
   const { manager } = createSnapshotManager({
-    async getSessionForThread() {
+    async getThreadSession() {
       return null;
     },
   });
@@ -394,7 +402,7 @@ test("GET /terminal/stream resumes from a byte-offset Last-Event-ID via durable 
   await registerThreadTerminalRoutes(
     server,
     {
-      async getSessionForThread() {
+      async getThreadSession() {
         return {
           sessionId: "sess-1",
           threadId: THREAD_ID,
@@ -427,7 +435,7 @@ test("GET /terminal/stream resumes from a byte-offset Last-Event-ID via durable 
     terminalEvents as never,
   );
 
-  const handler = server.routes.get("GET /api/threads/:threadId/terminal/stream");
+  const handler = server.routes.get("GET /api/threads/:threadId/terminals/:sessionId/stream");
   assert.ok(handler, "expected terminal stream route to register");
 
   mock.method(auth.api, "getSession", async () => SESSION as never);
@@ -459,7 +467,7 @@ test("GET /terminal/stream resumes from a byte-offset Last-Event-ID via durable 
 
   await handler(
     {
-      params: { threadId: THREAD_ID },
+      params: { threadId: THREAD_ID, sessionId: "sess-1" },
       query: {},
       headers: { "last-event-id": "4" },
       log: { warn() {} },
@@ -518,7 +526,7 @@ async function runStreamResume(request: {
   await registerThreadTerminalRoutes(
     server,
     {
-      async getSessionForThread() {
+      async getThreadSession() {
         return {
           sessionId: "sess-1",
           threadId: THREAD_ID,
@@ -551,7 +559,7 @@ async function runStreamResume(request: {
     terminalEvents as never,
   );
 
-  const handler = server.routes.get("GET /api/threads/:threadId/terminal/stream");
+  const handler = server.routes.get("GET /api/threads/:threadId/terminals/:sessionId/stream");
   assert.ok(handler, "expected terminal stream route to register");
 
   const sseEvents: Array<{ event?: string; data?: string; id?: string }> = [];
@@ -575,7 +583,7 @@ async function runStreamResume(request: {
 
   await handler(
     {
-      params: { threadId: THREAD_ID },
+      params: { threadId: THREAD_ID, sessionId: "sess-1" },
       query: request.query,
       headers: request.headers,
       log: { warn() {} },
@@ -677,4 +685,135 @@ test("GET /terminal/stream resumes from the HIGHEST cursor when both are present
     const replayed = JSON.parse(outputEvents[0]!.data!) as { data: string; byte_offset: number };
     assert.equal(replayed.byte_offset, 6, "stale from_offset must not beat a fresher Last-Event-ID");
   }
+});
+
+function terminalFixture(handle: string, overrides: Record<string, unknown> = {}) {
+  return {
+    sessionId: `sess-${handle}`,
+    threadId: THREAD_ID,
+    budId: "bud-1",
+    handle,
+    label: null,
+    isDefault: handle === "t1",
+    state: "ready",
+    cwd: null,
+    cols: 120,
+    rows: 40,
+    createdAt: new Date("2026-04-21T20:00:00.000Z"),
+    startedAt: null,
+    lastActivityAt: null,
+    closedAt: null,
+    ...overrides,
+  };
+}
+
+test("terminal collection routes list, open and close a thread's terminals", async (t) => {
+  t.after(() => {
+    mock.restoreAll();
+  });
+
+  const { TerminalOpenError } = await import("../../runtime/terminal-session-manager.js");
+  const server = createServer();
+  const opens: Array<Record<string, unknown>> = [];
+  const closed: string[] = [];
+  let atLimit = false;
+  await registerThreadTerminalRoutes(
+    server,
+    {
+      async listSessionsForThread() {
+        return [terminalFixture("t1"), terminalFixture("t2", { label: "dev server" })];
+      },
+      async openTerminal(input: Record<string, unknown>) {
+        opens.push(input);
+        if (atLimit) throw new TerminalOpenError("terminal_limit_reached", ["t1", "t2"]);
+        return input.mode === "default"
+          ? { session: terminalFixture("t1"), created: false }
+          : { session: terminalFixture("t3", { label: input.label ?? null, cwd: input.cwd ?? null }), created: true };
+      },
+      async getThreadSession(threadId: string, sessionId: string) {
+        // sess-other belongs to another thread, so it never resolves here.
+        return threadId === THREAD_ID && sessionId === "sess-t2" ? terminalFixture("t2") : null;
+      },
+      async closeSession(sessionId: string) {
+        closed.push(sessionId);
+      },
+    } as never,
+    {} as never,
+  );
+  mock.method(auth.api, "getSession", async () => SESSION as never);
+  mock.method(db.query.threadTable, "findFirst", async () => THREAD as never);
+  const call = (route: string, request: Record<string, unknown> = {}) =>
+    invokeRoute(server.routes.get(route)!, { params: { threadId: THREAD_ID }, headers: {}, ...request });
+
+  const listed = await call("GET /api/threads/:threadId/terminals");
+  assert.deepEqual((listed.payload as { terminals: Array<Record<string, unknown>> }).terminals.map((row) => [row.session_id, row.handle, row.label, row.is_default]),
+    [["sess-t1", "t1", null, true], ["sess-t2", "t2", "dev server", false]]);
+
+  // First view: the default terminal, created only if the thread has none.
+  const ensured = await call("POST /api/threads/:threadId/terminals", { body: { ensure_default: true } });
+  assert.deepEqual([ensured.statusCode, (ensured.payload as Record<string, unknown>).created], [200, false]);
+  assert.deepEqual(opens[0], { threadId: THREAD_ID, budId: "bud-1", createdByUserId: "user-1", mode: "default" });
+
+  // An explicit open carries its request key through to the one open operation.
+  const opened = await call("POST /api/threads/:threadId/terminals", { body: { cwd: "/srv/app", label: "dev server", request_key: "k1" } });
+  assert.equal(opened.statusCode, 201);
+  assert.deepEqual(opens[1], { threadId: THREAD_ID, budId: "bud-1", createdByUserId: "user-1", mode: "explicit",
+    cwd: "/srv/app", label: "dev server", requestKey: "k1" });
+  assert.deepEqual([(opened.payload as Record<string, unknown>).handle, (opened.payload as Record<string, unknown>).created], ["t3", true]);
+
+  const unknownField = await call("POST /api/threads/:threadId/terminals", { body: { machine: "m1" } });
+  assert.equal(unknownField.statusCode, 400);
+
+  atLimit = true;
+  const refused = await call("POST /api/threads/:threadId/terminals", { body: {} });
+  assert.equal(refused.statusCode, 409);
+  assert.deepEqual(refused.payload, { error: "terminal_limit_reached", limit: 8, open_terminals: ["t1", "t2"] });
+
+  const closedOwn = await call("DELETE /api/threads/:threadId/terminals/:sessionId", { params: { threadId: THREAD_ID, sessionId: "sess-t2" } });
+  assert.deepEqual([closedOwn.statusCode, closed], [200, ["sess-t2"]]);
+  // A session id from another thread is a 404 and is never closed.
+  const closedOther = await call("DELETE /api/threads/:threadId/terminals/:sessionId", { params: { threadId: THREAD_ID, sessionId: "sess-other" } });
+  assert.deepEqual([closedOther.statusCode, closed], [404, ["sess-t2"]]);
+});
+
+test("per-terminal routes return 404 for a terminal the thread does not own, before touching it", async (t) => {
+  t.after(() => {
+    mock.restoreAll();
+  });
+
+  const server = createServer();
+  const touched: string[] = [];
+  const refuse = (name: string) => async () => { touched.push(name); throw new Error(`${name} must not run`); };
+  await registerThreadTerminalRoutes(
+    server,
+    {
+      async getThreadSession() {
+        return null;
+      },
+      ensureSession: refuse("ensureSession"),
+      sendInput: refuse("sendInput"),
+      sendResize: refuse("sendResize"),
+      interruptSession: refuse("interruptSession"),
+      observeTerminal: refuse("observeTerminal"),
+      tailOutput: refuse("tailOutput"),
+      readOutputRange: refuse("readOutputRange"),
+      addGridViewer: refuse("addGridViewer"),
+      isBudOnline: () => true,
+    } as never,
+    { attach: refuse("attach"), attachCallback: refuse("attachCallback") } as never,
+  );
+  mock.method(auth.api, "getSession", async () => SESSION as never);
+  mock.method(db.query.threadTable, "findFirst", async () => THREAD as never);
+
+  const perTerminal = [...server.routes.keys()].filter((route) => route.includes(":sessionId") && !route.startsWith("DELETE"));
+  assert.equal(perTerminal.length, 8);
+  for (const route of perTerminal) {
+    const response = await invokeRoute(server.routes.get(route)!, {
+      params: { threadId: THREAD_ID, sessionId: "sess-other" },
+      headers: {}, query: {}, body: { input: "x", cols: 80, rows: 24 }, log: { warn() {} },
+    });
+    assert.equal(response.statusCode, 404, route);
+    assert.deepEqual(response.payload, { error: "no_terminal_session" }, route);
+  }
+  assert.deepEqual(touched, []);
 });

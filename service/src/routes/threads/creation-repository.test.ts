@@ -10,7 +10,7 @@ import { pool as servicePool } from "../../db/client.js";
 import * as schema from "../../db/schema.js";
 import { InvocationRepository } from "../../agent/invocation-repository.js";
 import { subscribeInvocationChanges } from "../../agent/invocation-timing.js";
-import { creationFingerprint, ThreadCreationRepository } from "./creation-repository.js";
+import { creationFingerprint, insertThread, ThreadCreationRepository } from "./creation-repository.js";
 import { CreateThreadSchema } from "./shared.js";
 
 test("creation fingerprints preserve intent and ignore JSON key ordering", () => {
@@ -71,6 +71,16 @@ test("atomic creation: race, current-state retry, owner isolation, rollback and 
     await tx.execute(sql.raw(migration.replaceAll('"public".', `"${namespace}".`)));
     await tx.execute(sql`drop schema ${sql.identifier(namespace)} cascade`);
   });
+
+  // The shared insert: caller's transaction, Bud's tenant, owner check, and nothing admitted.
+  await assert.rejects(database.transaction(tx => insertThread(tx, { owner: owners[1], budId: buds[0], modelId: null, reasoningEffort: null })), /bud_not_found/);
+  await assert.rejects(database.transaction(async tx => {
+    const bare = await insertThread(tx, { owner: owners[0], budId: buds[0], modelId: null, reasoningEffort: null });
+    assert.deepEqual([bare.createdByUserId, bare.tenantId, bare.title, bare.messageCount], [owners[0], "fixture-tenant", null, 0]);
+    throw new Error("caller rollback");
+  }), /caller rollback/);
+  assert.equal((await database.select().from(schema.threadTable)).length, 0, "the caller's rollback removes the thread");
+  assert.equal((await database.select().from(schema.agentInvocationTable)).length, 0);
 
   const repo = new ThreadCreationRepository(database);
   const input = { owner: owners[0], budId: buds[0], key: "same-key", fingerprint: creationFingerprint({ text: "Hello" }) };

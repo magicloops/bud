@@ -150,8 +150,9 @@ Current deployment guidance still favors leaving `VITE_API_BASE_URL` unset in br
 ### Real-time Terminal
 
 - xterm.js terminal emulator
-- SSE streaming from `/api/threads/:id/terminal/stream`
-- Explicit browser keyboard/paste translation, then batching to `/api/threads/:id/terminal/input`
+- A thread can hold several terminals; the pane's tab strip switches, opens and closes them
+- SSE streaming from `/api/threads/:id/terminals/:sessionId/stream` (one connection, for the selected terminal)
+- Explicit browser keyboard/paste translation, then batching to `/api/threads/:id/terminals/:sessionId/input`
 - Automatic reconnection with exponential backoff
 - History backfill on connect
 

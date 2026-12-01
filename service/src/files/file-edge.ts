@@ -1,5 +1,5 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, isNull } from "drizzle-orm";
 import { ulid } from "ulid";
 import type { Viewer } from "../auth/session.js";
 import { config, PROTO_VERSION } from "../config.js";
@@ -854,12 +854,20 @@ function fileRangeFields(range: AcceptedFileRange): Record<string, number> {
   };
 }
 
+/**
+ * The terminal a file request is resolved against. A thread can hold several
+ * terminals in different directories, so "the thread's terminal" is not
+ * enough: prefer the terminal recorded on the message the link came from
+ * (`path_context.terminal_session_id`) while it is still open, and fall back
+ * to the thread's default. The recorded `host_cwd` hint is sent either way,
+ * so a link still resolves after its terminal has closed.
+ */
 async function resolveThreadTerminalSessionId(session: FileSessionRow): Promise<string | null> {
   if (!session.threadId) {
     return null;
   }
 
-  const [row] = await db
+  const live = await db
     .select({ sessionId: terminalSessionTable.sessionId })
     .from(terminalSessionTable)
     .where(
@@ -869,9 +877,20 @@ async function resolveThreadTerminalSessionId(session: FileSessionRow): Promise<
         isNull(terminalSessionTable.closedAt),
       ),
     )
-    .limit(1);
+    .orderBy(desc(terminalSessionTable.isDefault), asc(terminalSessionTable.createdAt), asc(terminalSessionTable.sessionId));
 
-  return row?.sessionId ?? null;
+  const recorded = recordedTerminalSessionId(session);
+  if (recorded && live.some((row) => row.sessionId === recorded)) {
+    return recorded;
+  }
+  return live[0]?.sessionId ?? null;
+}
+
+function recordedTerminalSessionId(session: FileSessionRow): string | null {
+  const metadata = session.displayMetadata;
+  const pathContext = isRecord(metadata) && isRecord(metadata.path_context) ? metadata.path_context : null;
+  const recorded = pathContext?.terminal_session_id;
+  return typeof recorded === "string" && recorded.trim() ? recorded : null;
 }
 
 function parseSafeInteger(value: string): number | null {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { TerminalToolExecutor } from "./terminal-tool-executor.js";
+import { TerminalToolExecutor, UnknownTerminalError } from "./terminal-tool-executor.js";
+import { TerminalOpenError } from "../runtime/terminal-session-manager.js";
 
 function createLogger() {
   return {
@@ -1384,4 +1385,123 @@ test("legacy daemons: text into a known-open program is dispatched as settled di
 
   assert.deepEqual(awaits, ["settled"]);
   assert.equal(execution.result.kind, "interaction_ack");
+});
+
+function terminalRow(handle: string, overrides: Record<string, unknown> = {}) {
+  return { sessionId: `sess_${handle}`, handle, isDefault: handle === "t1", label: null, state: "ready", cwd: `/repo/${handle}`, ...overrides };
+}
+
+test("a call that names a terminal runs there, and every result says which terminal it came from", async () => {
+  const resolved: Array<string | undefined> = [];
+  const observed: string[] = [];
+  const manager = {
+    getSessionContext() {
+      return { mode: "shell", integration: "osc133", cwd: "/repo" };
+    },
+    async observeTerminal(sessionId: string) {
+      observed.push(sessionId);
+      return { view: "screen", output: "$ ", linesCaptured: 1 };
+    },
+    async getLatestCommandForSession() {
+      return null;
+    },
+  };
+  const executor = new TerminalToolExecutor(manager as never, createLogger() as never, false, false,
+    async (_threadId, terminal) => {
+      resolved.push(terminal);
+      return terminalRow(terminal ?? "t1") as never;
+    });
+
+  const named = await executor.execute("thread_test", { type: "tool_call", tool: "terminal.observe", view: "screen", terminal: "t2", callId: "call_1" });
+  assert.deepEqual([named.result.terminal, named.result.sessionId], ["t2", "sess_t2"]);
+  // `terminal` is what the model asked for; `terminal_handle` is where the call ran.
+  assert.deepEqual([named.payload.terminal, named.payload.terminal_handle, named.payload.terminal_session_id], ["t2", "t2", "sess_t2"]);
+
+  const unnamed = await executor.execute("thread_test", { type: "tool_call", tool: "terminal.observe", view: "screen", callId: "call_2" });
+  assert.deepEqual([unnamed.payload.terminal, unnamed.payload.terminal_handle], [undefined, "t1"]);
+  assert.deepEqual(resolved, ["t2", undefined]);
+  assert.deepEqual(observed, ["sess_t2", "sess_t1"]);
+});
+
+test("an unknown or closed terminal handle is a normal tool error that lists the open terminals", async () => {
+  const executor = new TerminalToolExecutor({} as never, createLogger() as never, false, false,
+    async (_threadId, terminal) => {
+      throw new UnknownTerminalError(terminal!, [terminalRow("t1"), terminalRow("t3")] as never);
+    });
+
+  for (const directive of [
+    { type: "tool_call", tool: "terminal.send", text: "ls", terminal: "t2", callId: "c1" },
+    { type: "tool_call", tool: "terminal.observe", terminal: "t2", callId: "c2" },
+    { type: "tool_call", tool: "terminal.wait", terminal: "t2", callId: "c3" },
+  ] as const) {
+    const execution = await executor.execute("thread_test", directive);
+    assert.equal(execution.payload.ok, false);
+    assert.equal(execution.payload.error, 'No open terminal "t2" in this thread. Open terminals: t1 (default), t3.');
+    assert.equal(execution.payload.retryable, false);
+    assert.equal(execution.payload.terminal_handle, undefined, "nothing ran, so no terminal is stamped");
+  }
+});
+
+test("terminal_open, terminal_list and terminal_close manage the thread's terminals", async () => {
+  let live = [terminalRow("t1")];
+  const opens: Array<Record<string, unknown>> = [];
+  const closed: string[] = [];
+  let ensureOk = true;
+  let atLimit = false;
+  const manager = {
+    async listSessionsForThread() {
+      return live;
+    },
+    async getSessionByHandle(_threadId: string, handle: string) {
+      return live.find((row) => row.handle === handle) ?? null;
+    },
+    async openTerminal(input: Record<string, unknown>) {
+      opens.push(input);
+      if (atLimit) throw new TerminalOpenError("terminal_limit_reached", live.map((row) => row.handle));
+      const row = terminalRow("t2", { label: input.label ?? null, cwd: input.cwd ?? null });
+      live = [...live, row];
+      return { session: row, created: true };
+    },
+    async ensureSession() {
+      return ensureOk ? { ok: true, resumed: false } : { ok: false, resumed: false, error: "bud_offline" };
+    },
+    async closeSession(sessionId: string) {
+      closed.push(sessionId);
+      live = live.filter((row) => row.sessionId !== sessionId);
+    },
+  };
+  const executor = createExecutor(manager);
+  const context = { budId: "bud-1", ownerUserId: "user-1" };
+
+  const opened = await executor.executeManage("thread_test", { type: "tool_call", tool: "terminal.open", cwd: "/srv/app", label: "dev server", callId: "call_open" }, context);
+  assert.deepEqual(opens[0], { threadId: "thread_test", budId: "bud-1", createdByUserId: "user-1", mode: "explicit",
+    cwd: "/srv/app", label: "dev server", requestKey: "tool:call_open" });
+  assert.equal(opened.result.ok, true);
+  assert.deepEqual(opened.payload.opened, { terminal: "t2", session_id: "sess_t2", label: "dev server", default: false, state: "ready", cwd: "/srv/app" });
+  assert.deepEqual((opened.payload.terminals as Array<{ terminal: string }>).map((row) => row.terminal), ["t1", "t2"]);
+  // The call's own arguments stay at the top level for replay.
+  assert.deepEqual([opened.payload.cwd, opened.payload.label], ["/srv/app", "dev server"]);
+
+  const listed = await executor.executeManage("thread_test", { type: "tool_call", tool: "terminal.list", callId: "call_list" }, context);
+  assert.equal(listed.summary, "Open terminals: t1 (default), t2.");
+
+  const missing = await executor.executeManage("thread_test", { type: "tool_call", tool: "terminal.close", terminal: "t9", callId: "call_x" }, context);
+  assert.deepEqual([missing.result.ok, missing.payload.error], [false, 'No open terminal "t9" in this thread. Open terminals: t1 (default), t2.']);
+
+  const closedResult = await executor.executeManage("thread_test", { type: "tool_call", tool: "terminal.close", terminal: "t2", callId: "call_close" }, context);
+  assert.deepEqual([closedResult.result.ok, closedResult.payload.closed, closed], [true, "t2", ["sess_t2"]]);
+
+  // At the cap, refusal is a normal tool error that states the limit.
+  atLimit = true;
+  const refused = await executor.executeManage("thread_test", { type: "tool_call", tool: "terminal.open", callId: "call_cap" }, context);
+  assert.equal(refused.result.ok, false);
+  assert.match(String(refused.payload.error), /already has 8 open terminals, which is the limit/);
+
+  // A terminal that cannot start is not left behind.
+  atLimit = false;
+  ensureOk = false;
+  const failed = await executor.executeManage("thread_test", { type: "tool_call", tool: "terminal.open", callId: "call_offline" }, context);
+  assert.equal(failed.result.ok, false);
+  assert.match(String(failed.payload.error), /could not be started \(bud_offline\), so it was not opened/);
+  assert.deepEqual(live.map((row) => row.handle), ["t1"]);
 });

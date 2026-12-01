@@ -21,7 +21,7 @@ import { resolveEffectiveModelSelection } from "../../llm/index.js";
 import type { AgentService, ThreadTitleService } from "../../agent/index.js";
 import { InvocationError } from "../../agent/invocation-repository.js";
 import { serializeInvocation } from "../../agent/invocation-view.js";
-import { ThreadCreationRepository, creationFingerprint } from "./creation-repository.js";
+import { ThreadCreationRepository, creationFingerprint, insertThread } from "./creation-repository.js";
 import { serializeMessage, toModelSelectionMetadata, isUniqueViolation } from "./shared.js";
 import { decodeThreadListCursor, encodeThreadListCursor } from "./list-cursor.js";
 import { ThreadListFeed } from "./list-feed.js";
@@ -150,16 +150,17 @@ export async function registerThreadCoreRoutes(
       return;
     }
 
-    const [thread] = await db
-      .insert(threadTable)
-      .values({
-        budId: body.bud_id,
-        title: body.title ?? null,
-        modelId: initialSelection.source === "explicit_request" ? initialSelection.model : null,
-        reasoningEffort: initialSelection.source === "explicit_request" ? initialSelection.reasoningEffort : null,
-        createdByUserId: viewer.userId,
-      })
-      .returning({ threadId: threadTable.threadId });
+    // An empty thread (no opening message): mobile can still create one.
+    const explicit = initialSelection.source === "explicit_request";
+    let thread: { threadId: string };
+    try {
+      thread = await db.transaction(tx => insertThread(tx, { owner: viewer.userId, budId: body.bud_id,
+        title: body.title, modelId: explicit ? initialSelection.model : null,
+        reasoningEffort: explicit ? initialSelection.reasoningEffort : null }));
+    } catch (error) {
+      if (error instanceof InvocationError && error.code === "bud_not_found") return reply.code(404).send({ error: error.code });
+      throw error;
+    }
 
     reply.code(201).send({ thread_id: thread.threadId });
   });
@@ -223,8 +224,8 @@ export async function registerThreadCoreRoutes(
     }
 
     const { thread } = access;
-    const session = await terminalSessionManager.getSessionForThread(params.threadId);
-    if (session && session.state !== "closed") {
+    const sessions = await terminalSessionManager.listSessionsForThread(params.threadId);
+    if (sessions.length > 0) {
       const activeBuds = getActiveBudIds();
       if (!activeBuds.includes(thread.budId)) {
         return reply.code(409).send({
@@ -234,7 +235,7 @@ export async function registerThreadCoreRoutes(
         });
       }
 
-      await terminalSessionManager.closeSession(session.sessionId, "thread_deleted");
+      await terminalSessionManager.closeSessionsForThread(params.threadId, "thread_deleted");
     }
 
     await db

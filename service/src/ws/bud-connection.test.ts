@@ -130,7 +130,6 @@ test("hello frames without binary BudEnvelope support are rejected before auth",
       arch: "arm64",
       token: "enroll_test",
       capabilities: {
-        max_concurrency: 1,
         sessions: true,
         terminal: true,
       },
@@ -257,7 +256,6 @@ test("WebSocket stream frames dispatch into the shared data-plane runtime", asyn
     sessionId: "s_test",
     hello: {
       capabilities: {
-        max_concurrency: 1,
         sessions: true,
         terminal: true,
         bud_envelope: {
@@ -375,7 +373,6 @@ test("WebSocket stream frame dispatch is not blocked by activity heartbeat write
     sessionId: "s_test",
     hello: {
       capabilities: {
-        max_concurrency: 1,
         sessions: true,
         terminal: true,
         bud_envelope: {
@@ -476,7 +473,6 @@ function binaryEnvelopeHello() {
     os: "darwin",
     arch: "arm64",
     capabilities: {
-      max_concurrency: 1,
       sessions: true,
       terminal: true,
       bud_envelope: {

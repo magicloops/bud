@@ -121,6 +121,12 @@ return { messagePage, agentState, thread }
    - Delegates xterm/session/reconnect ownership to `useTerminalSession(...)` in `web/src/features/threads/`
    - The hook owns xterm.js + `FitAddon`, terminal SSE attach/reconnect/recovery, keyboard/paste translation, and terminal history replay
    - Delegates terminal overlays, the status bar, and terminal menu rendering to `ThreadTerminalPane` in `web/src/components/workbench/`
+   - A thread can hold several terminals. `useThreadTerminals(...)` owns the live list (from the thread row's `terminals`, falling back to the loader's `/open` thread when the thread is outside the loaded list window) and the selection; the route passes `selectedSessionId` to `useTerminalSession({ sessionId })`, so the pane renders and streams one terminal at a time and switching tabs reconnects to the other. With none selected the hook resolves the thread's default (`POST /terminals {ensure_default:true}`) and reports it back (`onTerminalResolved` → `noteTerminal`); a terminal the service no longer has is dropped (`onTerminalGone` → `forgetTerminal`), and selection falls back to the default, then the oldest
+   - Open (`POST /terminals` with a fresh `request_key`, limit shown as a pane notice) and close (`DELETE /terminals/:sessionId`, behind a confirm) come from the pane's tab strip
+   - `terminal.open` / `terminal.close` / `terminal.list` tool results update the list immediately from their `terminals` payload
+   - `ThreadTerminalGridPane` is keyed by the rendered session so geometry assertion and scroll state restart per terminal
+   - `TerminalTagContext` is provided as true once the thread has more than one live terminal or the loaded transcript shows several, which turns on the `t2` tags on terminal tool rows
+   - The dev `DebugPanel` receives the session being rendered
 
 3. **Agent Stream**
    - Runtime bootstrap from `/api/threads/:id/open`
@@ -147,7 +153,7 @@ return { messagePage, agentState, thread }
 4. **Bud-Level Thread State**
    - Parent `/$budId` route now owns mutable `threads` state rather than treating loader data as immutable
    - Child routes receive `threads`, `upsertThreadSummary(...)`, `patchThreadSummary(...)`, and `removeThreadSummary(...)` through a Bud-route React context
-   - Thread-detail upserts merge canonical fields like `title` and `last_message_preview` without clobbering session fields that only come from the thread-list join
+   - Thread-detail upserts merge canonical fields like `title` and `last_message_preview` without clobbering `terminals`, which only list, `/open` and owner-feed rows carry (mutation responses omit it; the live title update passes `terminals: undefined` so the loader's older copy cannot overwrite the feed's)
 
 5. **Connection Management**
    - Terminal connection states: connected, reconnecting, offline, disconnected
@@ -221,7 +227,12 @@ return { messagePage, agentState, thread }
 fresh chat expands a collapsed viewer to the terminal — derived from the
 transcript (fires only when loaded history has no prior terminal tool
 rows), once per thread visit, desktop only, and never replaces an open
-web/file view. No storage.
+web/file view. No storage. When it fires, the pane selects the terminal that
+call names: a result's `terminal_session_id` / `terminal_handle`, or the
+call's `args.terminal` handle resolved through the thread's `terminals`, else
+the default. A terminal tool already pending when the thread loads selects its
+terminal the same way. A terminal pane the user already has open is never
+switched to another tab.
 
 **State**:
 ```typescript
@@ -268,8 +279,8 @@ contextCompactionNotices: ChatTimelineNotice[]  // failures + legacy-service com
 **Connection Recovery**:
 - SSE close → Start reconnect timer
 - Exponential backoff: 1s, 2s, 4s, ... up to 30s
-- On reconnect: rerun `terminal/ensure`, fetch authoritative session state, backfill history, and only then return to `connected`
-- If the SSE stream remains open but the Bud is offline, the terminal hook keeps polling `terminal/ensure`; if the stream itself closes, reconnect attempts are driven only by the backoff timer
+- On reconnect: rerun `terminals/:sessionId/ensure`, fetch authoritative session state, backfill history, and only then return to `connected`
+- If the SSE stream remains open but the Bud is offline, the terminal hook keeps polling `terminals/:sessionId/ensure`; if the stream itself closes, reconnect attempts are driven only by the backoff timer
 - Web view recovery watches the terminal connection transition to `connected`
   and only refreshes the Web view REST snapshot when the current active Web view
   was gated by unavailable HTTP proxy transport

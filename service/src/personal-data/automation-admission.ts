@@ -4,6 +4,7 @@ import { automationModelResolver, type AutomationModelResolution } from "./autom
 import { and, asc, desc, eq, inArray, isNull, lt, ne, sql } from "drizzle-orm";
 import { db, type Database } from "../db/client.js";
 import { InvocationRepository } from "../agent/invocation-repository.js";
+import { insertThread } from "../routes/threads/creation-repository.js";
 import { automationTable as rules, automationRevisionTable as revisions, automationDeliveryTable as deliveries,
   dataOwnerStateTable as owners, agentDataGrantTable as grants, dataDomainEventTable as events,
   contactRevisionTable as evidence, contactTable as contacts, contactSourceTable as sources,
@@ -125,8 +126,8 @@ export class AutomationAdmission {
       let threadId: string;
       if (definition.target.mode === "existing_thread") threadId = definition.target.thread_id;
       else {
-        const [thread] = await tx.insert(threads).values({ budId: definition.bud_id, title: definition.name,
-          modelId: modelResolution.model, reasoningEffort: modelResolution.reasoning_effort, createdByUserId: owner }).returning();
+        const thread = await insertThread(tx, { owner, budId: definition.bud_id, title: definition.name,
+          modelId: modelResolution.model, reasoningEffort: modelResolution.reasoning_effort });
         threadId = thread.threadId;
       }
       const single = group.length === 1;

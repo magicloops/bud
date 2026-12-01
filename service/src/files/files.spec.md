@@ -79,6 +79,7 @@ Focused unit coverage for file-edge request/frame assembly.
 
 **Coverage**:
 - includes `terminal_session_id` in durable operation metadata and daemon `file_open` frames when terminal context is available
+- a thread can hold several terminals in different directories, so the terminal context is chosen by provenance: the terminal recorded on the message the link came from (`path_context.terminal_session_id`) while it is still open, otherwise the thread's default terminal. The recorded `host_cwd` hint is sent either way, so a link still resolves after its terminal has closed. New `path_context` stamps also carry the terminal handle (`terminal`) and the device (`bud_id`); older stamps without them resolve against the thread's Bud, which is unambiguous until a Bud can have several machines (the "legacy provenance" rule that the machine/Bud split extends)
 - includes `resolution_hint` in durable operation metadata and daemon `file_open` frames when server-side path context exists on the file session
 - omits terminal context when unavailable and omits expected content identity for non-range preview reads
 

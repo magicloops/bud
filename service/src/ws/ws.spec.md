@@ -96,7 +96,7 @@ Browser/Client                 Service                      Bud Daemon
 | `TerminalEventSchema` | Proto 0.3 semantic event frames (`event`, `data`); unknown event values are tolerated |
 | `TerminalObserveResultSchema` | Grid-backed observe results (`view`, `output`, `lines_captured`, `changed`, `mode`, `integration`, `alt_screen`, cursor position, optional `ring_next_offset` stream watermark) |
 | `TerminalSendResultSchema` | Transport acks plus optional awaited terminating event (`dispatched`, `outcome`, `error`) |
-| `ReconnectReportSchema` | Daemon journal summary used after reconnect for operation/stream reconciliation |
+| `ReconnectReportSchema` | Daemon summary sent after reconnect for operation/stream reconciliation. The daemon keeps no journal, so the lists are empty today |
 
 `TerminalReadySchema` and all readiness/confidence/hints payloads were removed in the proto 0.3 cutover. `TerminalStatusSchema.info` now carries the stem-backed shape (`pid`, `cwd`, `cols`, `rows`, `ring_next_offset`, `mode`, `integration`).
 
@@ -247,7 +247,6 @@ Database-backed enrollment-token validation is disabled on the gateway. The only
 Bud's `hello` frame includes capabilities:
 ```typescript
 {
-  max_concurrency: number;
   shell_default?: string;
   sessions: boolean;
   terminal: boolean;

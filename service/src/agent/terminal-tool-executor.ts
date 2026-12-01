@@ -1,8 +1,10 @@
 import { Buffer } from "node:buffer";
 import type { FastifyBaseLogger } from "fastify";
-import type {
-  TerminalSession,
-  TerminalSessionManager,
+import {
+  MAX_OPEN_TERMINALS_PER_THREAD,
+  TerminalOpenError,
+  type TerminalSession,
+  type TerminalSessionManager,
 } from "../runtime/terminal-session-manager.js";
 import type { TerminalEventOutcome } from "../terminal/types.js";
 import {
@@ -10,8 +12,11 @@ import {
   normalizeAgentTransportError,
   serializeTerminalDelta,
   type ExecutedTerminalTool,
+  type ExecutedTerminalManageTool,
   type AgentTransportToolError,
   type TerminalCallResult,
+  type TerminalListEntry,
+  type TerminalManageToolCallDirective,
   type TerminalToolCallDirective,
   type TerminalWaitOutcome,
 } from "./contracts.js";
@@ -32,7 +37,39 @@ export const TERMINAL_WAIT_STALL_QUIET_MS = 1500;
  */
 export const TERMINAL_OBSERVE_OUTPUT_CAP_BYTES = 32 * 1024;
 
-type SessionResolver = (threadId: string) => Promise<TerminalSession>;
+/**
+ * Resolves the terminal a tool call runs in and makes sure it is started.
+ * `terminal` is a handle (`t2`); omitted means the thread's default, which is
+ * opened on first use. An unknown or closed handle throws `UnknownTerminalError`.
+ */
+type SessionResolver = (threadId: string, terminal?: string) => Promise<TerminalSession>;
+
+/** A tool call named a terminal handle that is not open in this thread. */
+export class UnknownTerminalError extends Error {
+  constructor(readonly terminal: string, readonly openTerminals: TerminalSession[]) {
+    super("unknown_terminal");
+  }
+}
+
+function describeOpenTerminals(sessions: TerminalSession[]): string {
+  if (sessions.length === 0) {
+    return "This thread has no open terminal; omit `terminal` to use the default one (it opens on first use).";
+  }
+  return "Open terminals: " + sessions
+    .map((session) => `${session.handle ?? session.sessionId}${session.isDefault ? " (default)" : ""}`)
+    .join(", ") + ".";
+}
+
+function terminalListEntry(session: TerminalSession): TerminalListEntry {
+  return {
+    terminal: session.handle ?? session.sessionId,
+    session_id: session.sessionId,
+    label: session.label,
+    default: session.isDefault,
+    state: session.state,
+    cwd: session.cwd,
+  };
+}
 
 type TerminalSendGesture = {
   kind: "text" | "key";
@@ -183,6 +220,10 @@ export class TerminalToolExecutor {
       tool: directive.tool,
       call_id: directive.callId,
       ...args,
+      // The terminal the call ran in. `terminal` (from args) is only what
+      // the model asked for and is absent when it named none.
+      ...(result.terminal ? { terminal_handle: result.terminal } : {}),
+      ...(result.sessionId ? { terminal_session_id: result.sessionId } : {}),
       summary,
       kind: result.kind,
       ...(result.mode !== undefined ? { mode: result.mode } : {}),
@@ -282,8 +323,18 @@ export class TerminalToolExecutor {
   ): Promise<TerminalCallResult> {
     let session: TerminalSession;
     try {
-      session = await this.resolveSession(threadId);
+      session = await this.resolveSession(threadId, directive.terminal);
     } catch (err) {
+      if (err instanceof UnknownTerminalError) {
+        // A normal tool error the model can correct: say what is open.
+        const error = `No open terminal "${err.terminal}" in this thread. ${describeOpenTerminals(err.openTerminals)}`;
+        return this.buildTransportFailureResult(directive, {
+          error,
+          code: "EXEC_FAILED",
+          retryable: false,
+          summary: error,
+        });
+      }
       const transportError = this.normalizeTerminalTransportError(directive, err);
       if (transportError) {
         return this.buildTransportFailureResult(directive, transportError);
@@ -292,6 +343,15 @@ export class TerminalToolExecutor {
     }
     const sessionId = session.sessionId;
 
+    const result = await this.executeOnSession(sessionId, directive);
+    // Every result says which terminal it came from.
+    return { ...result, terminal: session.handle, sessionId };
+  }
+
+  private async executeOnSession(
+    sessionId: string,
+    directive: TerminalToolCallDirective,
+  ): Promise<TerminalCallResult> {
     switch (directive.tool) {
       case "terminal.send":
         return this.executeSend(sessionId, directive);
@@ -299,6 +359,98 @@ export class TerminalToolExecutor {
         return this.executeObserve(sessionId, directive);
       case "terminal.wait":
         return this.executeWait(sessionId, directive);
+    }
+  }
+
+  /**
+   * `terminal_open` / `terminal_close` / `terminal_list`. These change or
+   * read which terminals the thread has; they send nothing to a shell.
+   */
+  async executeManage(
+    threadId: string,
+    directive: TerminalManageToolCallDirective,
+    context: { budId: string; ownerUserId?: string | null },
+  ): Promise<ExecutedTerminalManageTool> {
+    const args = buildToolArgs(directive);
+    const finish = (
+      outcome: { ok: true; summary: string; data: Record<string, unknown>; sessionId?: string } | { ok: false; error: string },
+      terminals: TerminalSession[],
+    ): ExecutedTerminalManageTool => {
+      const summary = outcome.ok ? outcome.summary : outcome.error;
+      return {
+        directive,
+        args,
+        summary,
+        outputTruncationReason: null,
+        result: { kind: "terminals", ok: outcome.ok, ...(outcome.ok ? {} : { error: outcome.error }),
+          ...(outcome.ok && outcome.sessionId ? { sessionId: outcome.sessionId } : {}) },
+        payload: {
+          tool: directive.tool,
+          call_id: directive.callId,
+          ...args,
+          kind: "terminals",
+          ok: outcome.ok,
+          ...(outcome.ok ? outcome.data : { error: outcome.error }),
+          terminals: terminals.map(terminalListEntry),
+          summary,
+        },
+      };
+    };
+
+    switch (directive.tool) {
+      case "terminal.list": {
+        const terminals = await this.terminalSessionManager.listSessionsForThread(threadId);
+        return finish({ ok: true, summary: terminals.length === 0
+          ? "No terminal is open in this thread yet; the default one opens on first use."
+          : describeOpenTerminals(terminals), data: {} }, terminals);
+      }
+      case "terminal.close": {
+        const session = await this.terminalSessionManager.getSessionByHandle(threadId, directive.terminal);
+        if (!session) {
+          const terminals = await this.terminalSessionManager.listSessionsForThread(threadId);
+          return finish({ ok: false, error: `No open terminal "${directive.terminal}" in this thread. ${describeOpenTerminals(terminals)}` }, terminals);
+        }
+        await this.terminalSessionManager.closeSession(session.sessionId, "agent_closed");
+        const terminals = await this.terminalSessionManager.listSessionsForThread(threadId);
+        return finish({ ok: true, summary: `Closed terminal ${directive.terminal}. ${describeOpenTerminals(terminals)}`,
+          data: { closed: directive.terminal } }, terminals);
+      }
+      case "terminal.open": {
+        let opened: { session: TerminalSession; created: boolean };
+        try {
+          opened = await this.terminalSessionManager.openTerminal({
+            threadId,
+            budId: context.budId,
+            createdByUserId: context.ownerUserId,
+            mode: "explicit",
+            cwd: directive.cwd,
+            label: directive.label,
+            // A replay of this same call (a lost result, a restart) returns
+            // the terminal the first attempt opened.
+            requestKey: `tool:${directive.callId}`,
+          });
+        } catch (err) {
+          if (err instanceof TerminalOpenError && err.code === "terminal_limit_reached") {
+            const terminals = await this.terminalSessionManager.listSessionsForThread(threadId);
+            return finish({ ok: false, error: `This thread already has ${MAX_OPEN_TERMINALS_PER_THREAD} open terminals, which is the limit. ` +
+              `Close one with terminal_close before opening another. ${describeOpenTerminals(terminals)}` }, terminals);
+          }
+          throw err;
+        }
+        // Start the shell now so a bad `cwd` or an offline Bud is reported
+        // here, not on the first command.
+        const ensured = await this.terminalSessionManager.ensureSession(opened.session.sessionId);
+        const terminals = await this.terminalSessionManager.listSessionsForThread(threadId);
+        const handle = opened.session.handle ?? opened.session.sessionId;
+        if (!ensured.ok) {
+          await this.terminalSessionManager.closeSession(opened.session.sessionId, "open_failed");
+          const remaining = await this.terminalSessionManager.listSessionsForThread(threadId);
+          return finish({ ok: false, error: `The terminal could not be started (${ensured.error ?? "terminal_unavailable"}), so it was not opened. ${describeOpenTerminals(remaining)}` }, remaining);
+        }
+        return finish({ ok: true, sessionId: opened.session.sessionId,
+          summary: `Opened terminal ${handle}${opened.session.label ? ` ("${opened.session.label}")` : ""}. Pass terminal: "${handle}" to use it.`,
+          data: { opened: terminalListEntry(opened.session) } }, terminals);
+      }
     }
   }
 

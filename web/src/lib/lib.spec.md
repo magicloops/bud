@@ -71,7 +71,10 @@ Shared browser API types plus narrow response normalization helpers.
 | Type | Description |
 |------|-------------|
 | `ApiBud` | Bud response (id, name, status, capabilities) |
-| `ApiThread` | Thread response (id, title, session info, stored/effective model selection) |
+| `ApiThread` | Thread response (id, title, `terminals`, stored/effective model selection). `terminals` is present on list, `/open` and owner-feed rows and absent on mutation responses; `has_terminal_session` / `session_state` / `session_id` are gone |
+| `ApiThreadTerminal` | One live terminal on a thread row: `session_id`, `handle` (`t1`, `t2`, …), `label`, `state`, `is_default` |
+| `ApiTerminal` / `ApiOpenTerminalResponse` | `GET/POST /api/threads/:threadId/terminals[/:sessionId]` bodies (`ApiThreadTerminal` plus thread, Bud, cwd, size and timestamps; open adds `created`) |
+| `ApiTerminalLimitReached` | The `409` body from opening a terminal at the per-thread cap (`limit`, `open_terminals`) |
 | `ApiMessage` | Message response (`message_id`, `client_id`, role, content) |
 | `ApiMessagePage` | Cursor-paged thread transcript window with `{ messages, page }` |
 | `ApiAgentEnvironment` | Client-safe Bud environment snapshot (`normal` or `bud_offline`) plus terminal, web-view, and user-question tool availability |

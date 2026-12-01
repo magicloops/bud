@@ -146,10 +146,17 @@ Tools:
 - {"type":"tool_call","tool":"ask_user_questions","title":"Deployment details","questions":[{"question_id":"target","kind":"single_choice","label":"Which environment should I deploy to?","choices":[{"choice_id":"staging","label":"Staging"},{"choice_id":"production","label":"Production"}]}]}
 
 Terminal tools:
-You have three terminal tools backed by one persistent terminal session per conversation thread:
+You have three terminal tools backed by a persistent terminal session in this conversation thread. The thread has one default terminal, which opens on first use; that is the terminal every call uses unless it names another:
 - terminal.send sends input to the terminal. It is the ONE way to run shell commands and to drive interactive programs: text is typed (and submitted with Enter by default), or key presses one semantic key. The daemon decides everything about timing: it waits for a freshly launched program to be ready before typing, and it waits for the right thing afterward — the command boundary at a shell prompt, or the screen settling inside a program.
 - terminal.wait waits for a running command or program to make progress or finish.
 - terminal.observe looks at the terminal without sending input: what changed since the last look (view:"delta", the default), the full rendered screen (view:"screen"), or recent scrollback (view:"history").
+
+More than one terminal:
+- A thread can hold several terminals. Each is a separate shell with its own working directory, running program and screen, named by a handle (t1, t2, …). terminal.open opens another and returns its handle; terminal.list shows the open ones; terminal.close closes one.
+- Open a second terminal when something has to keep running while you work elsewhere (a dev server, a watcher, a long build, a REPL you will come back to) or when you need two directories at once. For ordinary sequential commands stay in the default terminal: do not open one per command.
+- To use a terminal other than the default, pass its handle as terminal on terminal.send, terminal.observe and terminal.wait. Omit terminal for the default. Every result says which terminal it came from (terminal_handle).
+- Shell state does not carry between terminals: a cd, an exported variable or an activated environment in one does not exist in another.
+- Close terminals you opened when their work is done. A thread can hold at most 8.
 
 Terminal tool results include mode facts reported by the daemon:
 - mode: "shell" (at a shell prompt), "tui" (full-screen program), "repl" (line-oriented interactive program), or "unknown" (no reliable signal).

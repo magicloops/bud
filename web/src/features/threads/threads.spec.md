@@ -415,21 +415,89 @@ Pure helpers for offset-based terminal stream resume and snapshot planning.
   (server-stamped `byte_offset + decoded length`), falling back to
   `byte_offset + decodedByteLength` when the id is absent/non-numeric
 - keep the applied offset monotonic across replayed/duplicate events
-- build the terminal stream path with the resume cursor
+- build the per-terminal paths: `buildThreadTerminalsPath(threadId)` is the
+  collection (`/api/threads/:threadId/terminals`), `buildTerminalPath(threadId,
+  sessionId, action?)` one terminal and its `ensure` / `stream` / `input` /
+  `interrupt` / `resize` / `history` / `snapshot` routes; the stream path adds
+  the resume cursor. Every path names a session: a thread can hold several
+  terminals and the thread-level `/terminal/*` routes no longer exist
 - compose snapshot text (emulator scrollback lines above the visible screen)
 
 **Exports**:
 - `planTerminalConnect(...)`
 - `resolveOutputEndOffset(...)`
 - `advanceAppliedOffset(...)`
-- `buildTerminalStreamPath(...)`
+- `buildThreadTerminalsPath(...)` / `buildTerminalPath(...)`
+- `buildTerminalStreamPath(threadId, sessionId, fromOffset, options)`
 - `buildTerminalSnapshotText(...)`
 
 ### `terminal-resume.test.ts`
 
 Node-runner coverage for connect planning, event-id/byte-offset end-offset
-resolution, monotonic cursor advancement, stream-path construction, and
-snapshot text composition.
+resolution, monotonic cursor advancement, per-session path and stream-path
+construction, and snapshot text composition.
+
+### `thread-terminals.ts`
+
+Pure helpers for a thread's terminals (plan/bud-agent-architecture phase 1,
+slice 1c). Thread rows carry `terminals` (live, oldest first).
+
+- `selectTerminalSessionId(terminals, preferred)`: the terminal the pane
+  renders. The preferred one while it is live, else the default, else the
+  oldest remaining, else null
+- `toolTerminalTarget(payload)`: the terminal a tool row names. Results carry
+  `terminal_session_id` / `terminal_handle` (where the call ran); calls and
+  pending tools carry the requested handle as `terminal` (top level or in `args`)
+- `resolveToolTerminalSessionId(terminals, target)`: by session id, then by
+  handle; the default when the tool named none; null when it named a terminal
+  that is not live (callers keep their selection instead of showing the wrong one)
+- `summarizeThreadTerminals(terminals)`: one `{count, state}` for a thread
+  card. `active` if any terminal is active, else the default terminal's state
+- `terminalDisplayName(...)` (`t2 · dev server`), `upsertThreadTerminal` /
+  `removeThreadTerminal`, `terminalsFromToolPayload(payload)` (the live list in
+  a successful `terminal.open` / `terminal.close` / `terminal.list` result),
+  `isTerminalToolName`, and `transcriptUsesSeveralTerminals(messages)` (true once
+  loaded tool rows show two handles or an open/close)
+
+Node-tested in `thread-terminals.test.ts`.
+
+### `use-thread-terminals.ts`
+
+The thread's live terminal list and the pane's selection, owned by the thread
+route. Ownership: every request goes through `/api/threads/:threadId/terminals…`,
+which the service authorizes through the owned thread; the hook holds no
+cross-thread state (the route remounts it per owner and thread).
+
+- the thread row's `terminals` is the source of truth and replaces the local
+  list whenever the row changes; local changes are applied at once so the pane
+  does not wait for the owner feed: the default the pane resolved
+  (`noteTerminal`), a terminal the service reports gone (`forgetTerminal`), a
+  local open or close, and tool results (`applyToolPayload`)
+- `selectedSessionId` = `selectTerminalSessionId(terminals, preferred)`: when
+  the selected terminal closes, here or elsewhere, selection falls back to the
+  default, then the oldest; null when the thread has none
+- `initialTarget`: a terminal tool already pending when the thread opened
+  selects the terminal it names
+- `followTool(target)`: select the terminal a tool call names (used by the
+  route's terminal auto-open); an unknown terminal leaves the selection alone
+- `openTerminal()`: `POST /terminals {request_key}`. One key per user action,
+  kept across a network failure or 5xx so the retry returns the terminal the
+  first attempt may have opened, and discarded once the service answers. The
+  new terminal is selected. `409 terminal_limit_reached` becomes a `notice`
+  naming the limit
+- `closeTerminal(sessionId)`: `DELETE /terminals/:sessionId` (404 counts as
+  closed); failures become a `notice`
+
+`use-thread-terminals.test.tsx` mounts the hook: row-driven fallback, pending
+tool selection, tool-result list adoption, request-key reuse only on retry,
+the limit notice, and close success/failure.
+
+### `terminal-tag-context.ts`
+
+`TerminalTagContext` / `useShowTerminalTags()`: whether terminal tool rows
+name their terminal. The thread route provides true once the thread has more
+than one live terminal or its loaded transcript shows several; default false,
+so single-terminal threads render as before.
 
 ### `terminal-input-queue.ts`
 
@@ -514,18 +582,32 @@ node-tested in `terminal-interrupt.test.ts`.
 
 ### `use-terminal-session.ts`
 
-Terminal session/xterm ownership for the existing-thread route.
+Terminal session/xterm ownership for the existing-thread route. One hook
+instance renders ONE terminal: `sessionId` names it, and every request uses
+the per-session routes under `/api/threads/:threadId/terminals/:sessionId/`.
+Changing `sessionId` (or the thread) closes the stream, clears the view and
+input buffers, and starts a fresh ensure → snapshot → stream for the new one.
+
+**First-view bootstrap**: with `sessionId` null (no terminal selected, the
+thread has none yet) the hook posts `/terminals {ensure_default: true}`, which
+returns the thread's default terminal and creates it only when there is none,
+then adopts that session, reports it through `onTerminalResolved`, and runs
+`/terminals/:sessionId/ensure`. The caller passing the same id back does not
+reconnect. When the caller goes from a session back to null (its list emptied)
+the adopted default is dropped and the next view resolves a new one. A
+definitive `404 no_terminal_session` (closed elsewhere) calls
+`onTerminalGone(sessionId)` and stops, so the owner can select another.
 
 **Responsibilities**:
 - initialize and dispose the xterm instance plus `FitAddon`
 - translate browser keyboard/paste events into explicit terminal input bytes
-- batch terminal input and post resize/input mutations to thread-scoped terminal endpoints
+- batch terminal input and post resize/input mutations to the selected terminal's endpoints
 - queue typed input while disconnected (bounded drop-oldest policy via
   `terminal-input-queue.ts`), flush it in order on reconnect, and surface an
   `terminalInputQueued` state instead of silently discarding keystrokes
-- create or reuse the terminal session record, then establish the view per the
+- resolve the session (see the bootstrap above), then establish the view per the
   `terminal-resume.ts` plan: on initial mount / `output_gap` / bud
-  offline→online, fetch `GET /terminal/snapshot?lines=1000` (emulator
+  offline→online, fetch `GET /terminals/:sessionId/snapshot?lines=1000` (emulator
   scrollback + visible screen), `term.reset()`, render it, and open the SSE
   stream at `?from_offset=<ring_next_offset>`
 - on routine reconnects, resume the SSE stream from the highest applied output
@@ -533,13 +615,13 @@ Terminal session/xterm ownership for the existing-thread route.
   `term.reset()` and no snapshot — the server replays the missed range on one
   ordered stream
 - fall back to the legacy byte-tail history replay
-  (`/terminal/history?bytes=131072`, with its truncation banner) only when the
+  (`/terminals/:sessionId/history?bytes=131072`, with its truncation banner) only when the
   snapshot endpoint is unavailable; the snapshot path clears the banner
 - decode streamed `terminal.output` chunks through one persistent streaming
   `TextDecoder` per SSE connection (`createTerminalStreamDecoder`), reset on
   `term.reset()` and on each new connection, fixing UTF-8 chunk-boundary
   corruption
-- recover the daemon-side PTY through `terminal/ensure` (idempotent, no
+- recover the daemon-side PTY through `terminals/:sessionId/ensure` (idempotent, no
   history replay of its own)
 - reconnect transport on EventSource errors and the missed-heartbeat watchdog;
   one visit-local scheduler also reconciles Bud availability and required snapshots
@@ -567,7 +649,8 @@ Terminal session/xterm ownership for the existing-thread route.
   `terminalPredictionGhost` for the grid pane
 
 **Exports**:
-- `useTerminalSession(...)` (returns `terminalRenderer`, `terminalGridState`,
+- `useTerminalSession(...)` (returns `currentSessionId` — the session being
+  rendered — plus `terminalRenderer`, `terminalGridState`,
   `sendTerminalInput`, `sendTerminalResize` for the grid pane)
 - `TerminalConnectionState`
 - `TerminalSessionFacts` / `TerminalMode` / `TerminalIntegration`
@@ -752,7 +835,11 @@ Definitive bootstrap HTTP failures stop retries. No cursor/SSE wire changes.
   state or request scheduler. Logs info for transitions, debug for attempts/delays,
   and warnings for changed unexpected failure classes; raw bodies/events are absent.
 - `client-recovery.test.tsx`: mounted terminal/agent/inventory tests with deferred
-  responses and a fake clock/EventSource. Covers offline request counts, online
+  responses and a fake clock/EventSource. Terminal cases use the per-session
+  routes and also cover the default bootstrap (one `ensure_default` post, no
+  reconnect when the owner adopts the id), switching the selected terminal
+  (old stream closed, view replaced), and a terminal closed elsewhere
+  (`onTerminalGone`, no retries, a cleared selection resolves a new default). Covers offline request counts, online
   races, missed notifications, transport failures, output continuity, Strict Mode,
   auth/resource stops, thread changes, inventory backoff and diagnostic deduplication.
 
