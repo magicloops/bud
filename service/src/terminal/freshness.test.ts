@@ -35,6 +35,8 @@ function session(overrides: Partial<TerminalSession> = {}): TerminalSession {
     isDefault: true,
     label: null,
     closedAt: null,
+    lostAt: null,
+    lostReason: null,
     state: "idle",
     cols: 120,
     rows: 40,

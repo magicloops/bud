@@ -143,8 +143,10 @@ Key boundary decisions:
 ## Terminal Session Lifecycle (proto 0.3)
 
 ```text
-terminal_ensure  -> ensure holder (spawn or reuse), attach with resume_from_offset
-                    backfill, send stem-backed ready status
+terminal_ensure  -> attach to the session's holder with resume_from_offset
+                    backfill and send ready status; spawn one only with
+                    mode "start"; with no holder and no "start", reply
+                    status "lost" and spawn nothing
 terminal_input   -> raw keyboard bytes written verbatim to the PTY
 terminal_send    -> single gesture ({text, submit} or one semantic key) with
                     optional awaited outcome: "command" (command_finished with
@@ -154,6 +156,18 @@ terminal_observe -> explicit grid-backed screen/delta/history observation
 terminal_resize  -> stem resize plus status with new geometry
 terminal_close   -> holder kill and closed status
 ```
+
+Lost sessions (`plan/bud-agent-architecture/phase-1b-lost-terminals.md`,
+capability `terminal_session_report`): holders do not outlive a machine
+restart. `reconnect_report.terminal_sessions` lists the sessions whose holder
+answers. Any frame addressed to a session with no holder is answered with
+`terminal_status` `lost` and `info.reason` (`machine_restarted` when the
+machine booted after the holder started, else `holder_gone`), and so is an
+attached holder that vanishes without its child exiting. A `start` that
+replaces an earlier holder has the new one write a "[bud] Shell restarted"
+line (after leaving any alternate screen and resetting modes) before the shell
+starts, and the ring continues from the old offsets, or from
+`resume_from_offset` if the ring is gone.
 
 ## Output Streaming
 

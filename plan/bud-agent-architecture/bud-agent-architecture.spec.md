@@ -41,6 +41,12 @@ Several terminals per thread: per-thread handles, an optional `terminal`
 target on terminal tools, open/close/list tools, session-addressed REST and
 SSE, and the web terminal switcher.
 
+### `phase-1b-lost-terminals.md`
+
+Built: detecting a terminal whose holder is gone (machine restart or a
+killed holder), a `lost` state, a message in the pane,
+and restart in place on first use. Needs a daemon release.
+
 ### `phase-2-machine-and-bud-split.md`
 
 Splitting today's `bud` table into `machine` and `bud`, the grant table, a Bud
@@ -78,6 +84,7 @@ report 0.
 
 - Phases 0 to 3 are strictly ordered.
 - Phase 4 needs phase 2; it can overlap with phase 3.
+- Phase 1b needs phase 1 and a daemon release.
 - Phase 5 needs phases 2 and 4, and a daemon release.
 
 ## TODOs

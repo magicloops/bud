@@ -10,7 +10,7 @@ import type {
   TerminalSendAwait,
 } from "../../terminal/types.js";
 import { normalizeTerminalSendKeyName } from "../../terminal/types.js";
-import type { TerminalSession } from "./session-types.js";
+import { TERMINAL_LOST, type TerminalSession } from "./session-types.js";
 import type { MachineId } from "../../db/schema.js";
 
 type ObserveDebugState = {
@@ -200,6 +200,10 @@ export class TerminalRequestDispatcher {
     if (!session) {
       throw new Error("session_not_found");
     }
+    if (session.state === "lost") {
+      // No holder to ask. Fail now instead of waiting out the request timeout.
+      throw new Error(TERMINAL_LOST);
+    }
 
     const requestId = `obs_${ulid()}`;
     const view = options.view ?? "screen";
@@ -315,6 +319,10 @@ export class TerminalRequestDispatcher {
     const session = await this.deps.getSession(sessionId);
     if (!session) {
       throw new Error("session_not_found");
+    }
+    if (session.state === "lost") {
+      // No holder to ask. Fail now instead of waiting out the request timeout.
+      throw new Error(TERMINAL_LOST);
     }
 
     const requestId = `send_${ulid()}`;

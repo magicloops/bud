@@ -527,3 +527,20 @@ test("round-trips awaited terminal observe frames (await + quiet_ms survive the 
   assert.equal(decodeBudEnvelopePayloadEncoding(bytes), "typed_fields");
   assert.deepEqual(decodeLegacyJsonFrame(bytes), frame);
 });
+
+test("terminal_ensure carries its mode as a typed field", () => {
+  const frame = {
+    proto: "0.3",
+    type: "terminal_ensure",
+    id: "msg_terminal_ensure_mode",
+    ts: 1777132800000,
+    ext: {},
+    session_id: "sess_test",
+    mode: "start",
+    config: { cols: 120, rows: 40, cwd: "/srv/app" },
+    resume_from_offset: 900,
+  };
+  const bytes = encodeLegacyJsonFrame(frame);
+  assert.equal(decodeBudEnvelopePayloadEncoding(bytes), "typed_fields");
+  assert.deepEqual(decodeLegacyJsonFrame(bytes), frame);
+});

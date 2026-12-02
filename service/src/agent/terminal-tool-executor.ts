@@ -2,6 +2,7 @@ import { Buffer } from "node:buffer";
 import type { FastifyBaseLogger } from "fastify";
 import {
   MAX_OPEN_TERMINALS_PER_THREAD,
+  TERMINAL_LOST,
   TerminalOpenError,
   type TerminalSession,
   type TerminalSessionManager,
@@ -59,8 +60,24 @@ function describeOpenTerminals(sessions: TerminalSession[]): string {
     return "This thread has no open terminal; omit `terminal` to use the default one (it opens on first use).";
   }
   return "Open terminals: " + sessions
-    .map((session) => `${session.handle ?? session.sessionId}${session.isDefault ? " (default)" : ""}`)
+    .map((session) => `${session.handle ?? session.sessionId}${session.isDefault ? " (default)" : ""}${
+      session.state === "lost" ? " (lost: its shell is gone)" : ""}`)
     .join(", ") + ".";
+}
+
+function lostReasonText(session: TerminalSession): string {
+  return session.lostReason === "machine_restarted" ? "the machine restarted" : "its shell process is gone";
+}
+
+const LOST_STATE_NOTE =
+  "Programs that were running in it are gone, and so is its shell state (environment variables, " +
+  "an activated virtualenv, background jobs, the directory stack).";
+
+/** How long a restart is given to report a running shell before the tool answers anyway. */
+const RESTART_READY_WAIT_MS = 8000;
+
+function isTerminalLostError(err: unknown): boolean {
+  return err instanceof Error && err.message === TERMINAL_LOST;
 }
 
 /** The Bud's machines for one turn, from the agent environment. */
@@ -79,6 +96,7 @@ function terminalListEntry(session: TerminalSession, machines?: ToolMachines): T
     label: session.label,
     default: session.isDefault,
     state: session.state,
+    ...(session.state === "lost" && session.lostReason ? { lost_reason: session.lostReason } : {}),
     cwd: session.cwd,
     machine_id: session.machineId,
     ...(machine ? { machine } : {}),
@@ -368,9 +386,81 @@ export class TerminalToolExecutor {
     }
     const sessionId = session.sessionId;
 
-    const result = await this.executeOnSession(sessionId, directive);
+    let result: TerminalCallResult;
+    if (session.state === "lost") {
+      result = await this.executeOnLostTerminal(session, directive);
+    } else {
+      try {
+        result = await this.executeOnSession(sessionId, directive);
+      } catch (err) {
+        if (!isTerminalLostError(err)) {
+          throw err;
+        }
+        // The holder turned out to be gone during this call. Nothing was typed.
+        const lost = (await this.terminalSessionManager.getSession(sessionId)) ?? session;
+        result = await this.executeOnLostTerminal(lost, directive);
+      }
+    }
     // Every result says which terminal it came from.
     return { ...result, terminal: session.handle, sessionId };
+  }
+
+  /**
+   * A call addressed to a terminal whose shell is gone.
+   *
+   * `terminal.send` starts a new shell in its place and does NOT send the
+   * input: a keystroke meant for a program that was running (an answer to a
+   * prompt, ctrl+c) must not land in a fresh shell. The result is a failure
+   * so it cannot be read as the command having run. Observing or waiting
+   * starts nothing and says what a send would do.
+   */
+  private async executeOnLostTerminal(
+    session: TerminalSession,
+    directive: TerminalToolCallDirective,
+  ): Promise<TerminalCallResult> {
+    const handle = session.handle ?? session.sessionId;
+    const why = lostReasonText(session);
+    if (directive.tool !== "terminal.send") {
+      const error = `Terminal ${handle} has no shell: ${why}. ${LOST_STATE_NOTE} There is nothing to ${
+        directive.tool === "terminal.wait" ? "wait for" : "observe"}. The next terminal_send to it starts a new shell there ` +
+        "(that first call does not send its input), or close it with terminal_close.";
+      return this.buildTransportFailureResult(directive, {
+        error, code: "TERMINAL_LOST", retryable: false, summary: `Terminal ${handle} has no shell (${why})`,
+      });
+    }
+
+    const restarted = await this.terminalSessionManager.restartTerminal(session.sessionId);
+    if (!restarted.ok && restarted.error === "machine_offline") {
+      const error = `Input not sent. Terminal ${handle} has no shell (${why}) and its machine is offline, so a new one could not be started. ${LOST_STATE_NOTE}`;
+      return this.buildTransportFailureResult(directive, {
+        error, code: "MACHINE_DISCONNECTED", retryable: true, summary: `Terminal ${handle} has no shell and its machine is offline`,
+      });
+    }
+    // `not_lost`: something else restarted it between the lookup and here.
+    // Either way a new shell is starting and this input was not typed.
+    const ready = await this.waitForRestartedShell(session.sessionId);
+    const cwd = ready?.cwd ?? session.cwd;
+    const error = `Input not sent. Terminal ${handle} had no shell (${why}), so a new shell was started${
+      cwd ? ` in ${cwd}` : ""}. ${LOST_STATE_NOTE} Nothing was typed. ` +
+      (ready ? "The new shell is ready: " : "The new shell is still starting: ") +
+      "decide what to run now and call terminal_send again.";
+    return this.buildTransportFailureResult(directive, {
+      error, code: "TERMINAL_RESTARTED", retryable: true, summary: `Terminal ${handle} was restarted (${why}); the input was not sent`,
+    });
+  }
+
+  private async waitForRestartedShell(sessionId: string): Promise<TerminalSession | null> {
+    const deadline = Date.now() + RESTART_READY_WAIT_MS;
+    for (;;) {
+      const session = await this.terminalSessionManager.getSession(sessionId);
+      if (session && (session.state === "ready" || session.state === "active" || session.state === "idle")) {
+        return session;
+      }
+      if (!session || session.closedAt || session.state === "lost" || Date.now() >= deadline) {
+        return null;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
   }
 
   private async executeOnSession(
@@ -1373,6 +1463,11 @@ export class TerminalToolExecutor {
     directive: TerminalToolCallDirective,
     err: unknown,
   ): AgentTransportToolError | null {
+    // Not a transport failure: the terminal's shell is gone. `executeDirective`
+    // answers that for every tool.
+    if (isTerminalLostError(err)) {
+      throw err;
+    }
     const isObserve = directive.tool === "terminal.observe" || directive.tool === "terminal.wait";
     return normalizeAgentTransportError(err, {
       MACHINE_DISCONNECTED: isObserve

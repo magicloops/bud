@@ -1,8 +1,8 @@
 import { Buffer } from "node:buffer";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
 import type { TerminalEventBus } from "../../runtime/event-bus.js";
-import { MAX_OPEN_TERMINALS_PER_THREAD, TerminalOpenError, type TerminalSession, type TerminalSessionManager } from "../../runtime/terminal-session-manager.js";
+import { MAX_OPEN_TERMINALS_PER_THREAD, TERMINAL_LOST, TerminalOpenError, type TerminalSession, type TerminalSessionManager } from "../../runtime/terminal-session-manager.js";
 import {
   TerminalInputBodySchema,
   TerminalResizeBodySchema,
@@ -31,6 +31,11 @@ function serializeTerminal(session: TerminalSession) {
     label: session.label,
     is_default: session.isDefault,
     state: session.state,
+    // With `state: "lost"`: when the shell was found gone, and why
+    // (`machine_restarted` | `holder_gone`).
+    ...(session.state === "lost"
+      ? { lost_at: session.lostAt?.toISOString() ?? null, lost_reason: session.lostReason ?? "holder_gone" }
+      : {}),
     cwd: session.cwd,
     cols: session.cols,
     rows: session.rows,
@@ -75,6 +80,15 @@ export async function registerThreadTerminalRoutes(
     const session = await terminalSessionManager.getThreadSession(params.threadId, params.sessionId);
     return session && !session.closedAt ? session : null;
   };
+
+  // A lost terminal has no shell to ensure, observe, type into or resize.
+  // 409: the request is fine; the terminal has to be restarted (or closed) first.
+  const sendLost = (reply: FastifyReply, session: TerminalSession) =>
+    reply.code(409).send({
+      error: TERMINAL_LOST,
+      session_id: session.sessionId,
+      lost_reason: session.lostReason ?? "holder_gone",
+    });
 
   // Every live terminal of the thread, oldest first.
   server.get("/api/threads/:threadId/terminals", async (request, reply) => {
@@ -155,8 +169,15 @@ export async function registerThreadTerminalRoutes(
       return reply.code(404).send({ error: "no_terminal_session" });
     }
 
+    if (session.state === "lost") {
+      return sendLost(reply, session);
+    }
+
     const { ok, resumed, error } = await terminalSessionManager.ensureSession(session.sessionId);
     if (!ok) {
+      if (error === TERMINAL_LOST) {
+        return sendLost(reply, (await liveSession(params)) ?? session);
+      }
       return reply.code(503).send({
         error: error ?? "terminal_unavailable",
         session_id: session.sessionId,
@@ -208,6 +229,10 @@ export async function registerThreadTerminalRoutes(
       return reply.code(404).send({ error: "no_terminal_session" });
     }
 
+    if (session.state === "lost") {
+      return sendLost(reply, session);
+    }
+
     if (!terminalSessionManager.isMachineOnline(session.machineId)) {
       return reply.code(503).send({ error: "machine_offline" });
     }
@@ -233,6 +258,10 @@ export async function registerThreadTerminalRoutes(
       const message = err instanceof Error ? err.message : "observe_failed";
       if (message === "machine_offline") {
         return reply.code(503).send({ error: "machine_offline" });
+      }
+      if (message === TERMINAL_LOST) {
+        // Found gone while observing: the row is lost now.
+        return sendLost(reply, (await liveSession(params)) ?? session);
       }
       request.log.warn(
         { err, sessionId: session.sessionId, component: "terminal_snapshot" },
@@ -426,6 +455,9 @@ export async function registerThreadTerminalRoutes(
     );
 
     if (!result.ok) {
+      if (result.error === TERMINAL_LOST) {
+        return sendLost(reply, session);
+      }
       return reply.code(503).send({ error: result.error ?? "terminal_unavailable" });
     }
 
@@ -443,8 +475,14 @@ export async function registerThreadTerminalRoutes(
     if (!session) {
       return reply.code(404).send({ error: "no_terminal_session" });
     }
+    if (session.state === "lost") {
+      return sendLost(reply, session);
+    }
     const result = await terminalSessionManager.interruptSession(session.sessionId);
     if (!result.ok) {
+      if (result.error === TERMINAL_LOST) {
+        return sendLost(reply, session);
+      }
       const status = result.error === "no_terminal_session" ? 404 : 503;
       return reply.code(status).send({ error: result.error ?? "terminal_interrupt_failed" });
     }
@@ -480,10 +518,38 @@ export async function registerThreadTerminalRoutes(
       body.data.rows
     );
     if (!result.ok) {
+      if (result.error === TERMINAL_LOST) {
+        return sendLost(reply, session);
+      }
       return reply.code(503).send({ error: result.error ?? "terminal_unavailable" });
     }
 
     return { ok: true };
+  });
+
+  // Start a new shell for a lost terminal, in place: same session id, handle
+  // and stored output. Refused (409 `not_lost`) for a terminal that has one.
+  server.post("/api/threads/:threadId/terminals/:sessionId/restart", async (request, reply) => {
+    const params = TerminalParamsSchema.parse(request.params);
+    const access = await requireAuthorizedThreadAccess(request, reply, params.threadId);
+    if (!access) {
+      return;
+    }
+
+    const session = await liveSession(params);
+    if (!session) {
+      return reply.code(404).send({ error: "no_terminal_session" });
+    }
+
+    const result = await terminalSessionManager.restartTerminal(session.sessionId);
+    if (!result.ok) {
+      const status = result.error === "session_not_found" ? 404 : result.error === "machine_offline" ? 503 : 409;
+      return reply.code(status).send({
+        error: result.error === "session_not_found" ? "no_terminal_session" : result.error,
+        session_id: session.sessionId,
+      });
+    }
+    return serializeTerminal(result.session);
   });
 
   server.get("/api/threads/:threadId/terminals/:sessionId/history", async (request, reply) => {

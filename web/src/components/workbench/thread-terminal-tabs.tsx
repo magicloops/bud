@@ -53,9 +53,13 @@ export function ThreadTerminalTabs({
                 aria-selected={selected}
                 onClick={() => onSelect(terminal.session_id)}
                 className="flex max-w-[12rem] items-center gap-1 px-1.5 py-0.5"
-                title={`${name}${terminal.is_default ? ' (default)' : ''} · ${terminal.state}`}
+                title={`${name}${terminal.is_default ? ' (default)' : ''} · ${
+                  terminal.state === 'lost' ? 'ended: its shell is gone' : terminal.state}`}
               >
-                <span className="truncate">{name}</span>
+                <span className={cn('truncate', terminal.state === 'lost' && 'line-through decoration-zinc-500')}>{name}</span>
+                {terminal.state === 'lost' && (
+                  <span className="text-[9px] uppercase tracking-wide text-orange-300">ended</span>
+                )}
                 {terminal.is_default && terminals.length > 1 && (
                   <span className="text-[9px] uppercase tracking-wide text-zinc-500">default</span>
                 )}

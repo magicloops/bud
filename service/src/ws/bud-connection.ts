@@ -656,6 +656,12 @@ export class BudConnection {
       localPolicyVersion: result.data.local_policy_version ?? null,
     });
 
+    // The sessions whose holder is alive. Only a daemon that says its list is
+    // complete is believed: an older one sends an empty list whatever it holds.
+    if (config.terminalEnabled && this.state.hello.capabilities.terminal_session_report === true) {
+      await this.terminalSessionManager.reconcileReportedSessions(this.state.machineId, result.data.terminal_sessions);
+    }
+
     await this.sendFrame("reconciliation_decision", {
       operations: decision.operations,
       streams: decision.streams,

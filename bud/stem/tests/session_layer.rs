@@ -31,6 +31,8 @@ fn start_holder(script: &str, ring_cap: u64) -> (tempfile::TempDir, PathBuf) {
         },
         ring_cap,
         post_exit_ttl_secs: 5,
+        min_offset: 0,
+        notice: None,
     };
     std::thread::spawn(move || {
         let _ = run_holder(cfg, false);

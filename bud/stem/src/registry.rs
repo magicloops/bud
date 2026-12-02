@@ -47,6 +47,34 @@ pub struct SessionMeta {
     pub ipc_proto_version: u16,
 }
 
+/// Extra arguments for a holder that `ensure_with` has to spawn. Ignored when
+/// a live holder is reused.
+#[derive(Debug, Clone, Default)]
+pub struct StartOptions {
+    /// See [`crate::holder::HolderConfig::min_offset`].
+    pub min_offset: u64,
+    /// See [`crate::holder::HolderConfig::notice`].
+    pub notice: Option<String>,
+}
+
+/// What `Registry::ensure_with` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ensured {
+    pub dir: PathBuf,
+    /// A holder was spawned. False when a live one was reused.
+    pub spawned: bool,
+}
+
+/// Why a session that once had a holder has none now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LostReason {
+    /// The machine has booted since the holder started.
+    MachineRestarted,
+    /// The holder is gone for another reason (killed, crashed), or nothing
+    /// on disk says when it ran.
+    HolderGone,
+}
+
 /// What `Registry::terminate` found. Both mean no holder is running for the session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Terminated {
@@ -97,9 +125,33 @@ impl Registry {
         spec: &SpawnSpec,
         ring_cap: u64,
     ) -> Result<PathBuf> {
+        self.ensure_with(
+            session_id,
+            launcher,
+            spec,
+            ring_cap,
+            &StartOptions::default(),
+        )
+        .await
+        .map(|ensured| ensured.dir)
+    }
+
+    /// `ensure`, with arguments for a spawned holder and a report of whether
+    /// one was spawned.
+    pub async fn ensure_with(
+        &self,
+        session_id: &str,
+        launcher: &HolderLauncher,
+        spec: &SpawnSpec,
+        ring_cap: u64,
+        options: &StartOptions,
+    ) -> Result<Ensured> {
         let dir = self.session_dir(session_id)?;
         if self.session_alive(session_id).await {
-            return Ok(dir);
+            return Ok(Ensured {
+                dir,
+                spawned: false,
+            });
         }
 
         fs::create_dir_all(&dir)?;
@@ -116,9 +168,13 @@ impl Registry {
             .args(["--rows", &spec.rows.to_string()])
             .args(["--ring-cap", &ring_cap.to_string()])
             .args(["--ttl", DEFAULT_TTL_SECS])
+            .args(["--min-offset", &options.min_offset.to_string()])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
+        if let Some(notice) = options.notice.as_deref() {
+            cmd.args(["--notice", notice]);
+        }
         for a in &spec.args {
             cmd.args(["--arg", a]);
         }
@@ -135,7 +191,7 @@ impl Registry {
             if let Ok(Ok(_)) =
                 tokio::time::timeout(PROBE_TIMEOUT, HolderClient::connect(&dir)).await
             {
-                return Ok(dir);
+                return Ok(Ensured { dir, spawned: true });
             }
             if Instant::now() >= deadline {
                 return Err(StemError::Other(format!(
@@ -257,6 +313,32 @@ impl Registry {
         }
         ids.sort();
         Ok(ids)
+    }
+
+    /// Sessions whose holder answers right now.
+    pub async fn live_sessions(&self) -> Result<Vec<String>> {
+        let mut live = Vec::new();
+        for id in self.list()? {
+            if self.session_alive(&id).await {
+                live.push(id);
+            }
+        }
+        Ok(live)
+    }
+
+    /// A holder ran for this session at some point (its metadata is on disk).
+    pub fn has_run(&self, session_id: &str) -> bool {
+        self.meta(session_id).is_ok()
+    }
+
+    /// Why a session has no holder. Only meaningful once `session_alive` has
+    /// said there is none.
+    pub fn lost_reason(&self, session_id: &str) -> LostReason {
+        let started = self.meta(session_id).map(|meta| meta.started_at_unix).ok();
+        match (started, crate::introspect::boot_time_unix()) {
+            (Some(started), Some(booted)) if started < booted => LostReason::MachineRestarted,
+            _ => LostReason::HolderGone,
+        }
     }
 
     /// Remove session dirs whose holder pid is dead (stale reboot litter etc.).

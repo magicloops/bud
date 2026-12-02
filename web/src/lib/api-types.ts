@@ -154,6 +154,7 @@ export type ApiThreadTerminal = {
   /** `t1`, `t2`, …: unique per thread, never reused. */
   handle: string | null
   label: string | null
+  /** `lost`: open, but its shell is gone (the machine restarted); it can be restarted or closed. */
   state: string
   is_default: boolean
   /** The machine the terminal runs on. */

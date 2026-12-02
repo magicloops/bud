@@ -40,6 +40,8 @@ function createSession(overrides: Partial<TerminalSession> = {}): TerminalSessio
     isDefault: true,
     label: null,
     closedAt: null,
+    lostAt: null,
+    lostReason: null,
     state: "ready",
     cols: 200,
     rows: 50,
@@ -487,4 +489,159 @@ test("terminal_output SSE emission stays in byte order when an earlier frame's a
     .filter((e) => e.event === "terminal.output")
     .map((e) => e.data.byte_offset);
   assert.deepEqual(offsets, [0, 3], "live SSE must emit in byte order, not completion order");
+});
+
+// --- Lost terminals (plan/bud-agent-architecture/phase-1b-lost-terminals.md) ---
+
+function createManagerWithTransport(events: EmittedEvent[], frames: Array<Record<string, unknown>>, online = () => true) {
+  return new TerminalSessionManager(
+    createLogger() as never,
+    { emit(_sessionId: string, event: EmittedEvent) { events.push(event); } } as never,
+    {
+      isMachineOnline: () => online(),
+      sendFrameToMachine: (_machineId: string, frame: Record<string, unknown>) => {
+        if (!online()) return false;
+        frames.push(frame);
+        return true;
+      },
+      getTransportStatus: () => ({}),
+    } as never,
+  );
+}
+
+/** A store double whose one row can be marked lost and restarted. */
+function lostAwareStore(session: TerminalSession) {
+  const calls: string[] = [];
+  return {
+    calls,
+    store: {
+      async getSession() { return session; },
+      async updateStatus(_id: string, payload: { state: string }) { calls.push(`status:${payload.state}`); },
+      async markLost(_id: string, reason: "machine_restarted" | "holder_gone") {
+        if (session.closedAt || session.state === "lost") return false;
+        calls.push(`lost:${reason}`);
+        session.state = "lost";
+        session.lostReason = reason;
+        session.lostAt = new Date();
+        return true;
+      },
+      async beginRestart() {
+        if (session.state !== "lost") return null;
+        calls.push("beginRestart");
+        Object.assign(session, { state: "pending", lostAt: null, lostReason: null, startedAt: null });
+        return session;
+      },
+      async ensureSession() {
+        calls.push("ensure");
+        return { ok: true, resumed: false, created: true };
+      },
+      async listStartedSessionIdsForMachine() { return ["sess_test", "sess_gone", "sess_also_gone"]; },
+    },
+  };
+}
+
+test("a `lost` status keeps the terminal open, fails what was waiting on it and tells viewers why", async () => {
+  const events: EmittedEvent[] = [];
+  const frames: Array<Record<string, unknown>> = [];
+  const manager = createManagerWithTransport(events, frames);
+  const session = createSession({ startedAt: new Date() });
+  const { store, calls } = lostAwareStore(session);
+  Reflect.set(manager, "sessionStore", store);
+  Reflect.set(manager, "outputStore", { getLastOffset: () => 0, getStoredEndOffset: async () => 0, clearSessionCache() {} });
+
+  const waiting = manager.observeTerminal("sess_test", { view: "screen" });
+  const rejected = assert.rejects(waiting, /terminal_lost/);
+  await new Promise((resolve) => setImmediate(resolve));
+  await manager.handleTerminalStatus("machine-1", "sess_test", { state: "lost", info: { reason: "machine_restarted" } });
+  await rejected;
+
+  assert.deepEqual(calls, ["lost:machine_restarted"], "the generic status update is not applied");
+  assert.deepEqual(events.at(-1), { event: "terminal.status", data: { state: "lost", info: { reason: "machine_restarted" } } });
+
+  // Nothing more is sent to the machine for it, and each caller is told at once.
+  const sent = frames.length;
+  await assert.rejects(manager.observeTerminal("sess_test"), /terminal_lost/);
+  await assert.rejects(manager.sendInteraction("sess_test", { text: "ls", submit: true }), /terminal_lost/);
+  assert.deepEqual(await manager.sendInput("sess_test", Buffer.from("x")), { ok: false, error: "terminal_lost" });
+  assert.deepEqual(await manager.sendResize("sess_test", 80, 24), { ok: false, error: "terminal_lost" });
+  assert.equal(frames.length, sent);
+
+  // A repeat changes nothing and emits nothing.
+  const emitted = events.length;
+  await manager.handleTerminalStatus("machine-1", "sess_test", { state: "lost", info: { reason: "holder_gone" } });
+  assert.equal(events.length, emitted);
+  assert.equal(session.lostReason, "machine_restarted");
+});
+
+test("`session_not_found` from the daemon marks the terminal lost and fails the request as terminal_lost", async () => {
+  const events: EmittedEvent[] = [];
+  const frames: Array<Record<string, unknown>> = [];
+  const manager = createManagerWithTransport(events, frames);
+  const session = createSession({ startedAt: new Date() });
+  const { store, calls } = lostAwareStore(session);
+  Reflect.set(manager, "sessionStore", store);
+  Reflect.set(manager, "outputStore", { getLastOffset: () => 0, getStoredEndOffset: async () => 0, clearSessionCache() {} });
+
+  const waiting = manager.observeTerminal("sess_test", { view: "screen" });
+  const rejected = assert.rejects(waiting, /terminal_lost/);
+  await new Promise((resolve) => setImmediate(resolve));
+  const requestId = frames.at(-1)?.request_id as string;
+  // What a daemon without `terminal_session_report` sends: the error alone.
+  await manager.handleObserveResult("machine-1", "sess_test", {
+    requestId, view: "screen", output: "", linesCaptured: 0, error: "session_not_found",
+  });
+  await rejected;
+  assert.deepEqual(calls, ["lost:holder_gone"]);
+  assert.equal(session.state, "lost");
+});
+
+test("a lost status for a closed terminal is ignored", async () => {
+  const events: EmittedEvent[] = [];
+  const manager = createManagerWithTransport(events, []);
+  const { store, calls } = lostAwareStore(createSession({ state: "closed", closedAt: new Date() }));
+  Reflect.set(manager, "sessionStore", store);
+  await manager.handleTerminalStatus("machine-1", "sess_test", { state: "lost", info: { reason: "holder_gone" } });
+  assert.deepEqual(calls, []);
+  assert.deepEqual(events, []);
+});
+
+test("on connect, each started terminal the machine did not report is asked for with an attach-only ensure", async () => {
+  const frames: Array<Record<string, unknown>> = [];
+  const manager = createManagerWithTransport([], frames);
+  Reflect.set(manager, "sessionStore", lostAwareStore(createSession()).store);
+
+  assert.equal(await manager.reconcileReportedSessions("machine-1" as never, ["sess_test", "sess_unknown_to_service"]), 2);
+  assert.deepEqual(frames.map((frame) => [frame.type, frame.session_id, frame.mode]), [
+    ["terminal_ensure", "sess_gone", "attach"],
+    ["terminal_ensure", "sess_also_gone", "attach"],
+  ]);
+  frames.length = 0;
+  assert.equal(await manager.reconcileReportedSessions("machine-1" as never, ["sess_test", "sess_gone", "sess_also_gone"]), 0);
+  assert.deepEqual(frames, []);
+});
+
+test("restartTerminal starts a shell only for a lost terminal on an online machine", async () => {
+  const events: EmittedEvent[] = [];
+  let online = true;
+  const manager = createManagerWithTransport(events, [], () => online);
+  const session = createSession({ state: "ready", startedAt: new Date() });
+  const { store, calls } = lostAwareStore(session);
+  Reflect.set(manager, "sessionStore", store);
+  Reflect.set(manager, "outputStore", { getLastOffset: () => 0, getStoredEndOffset: async () => 0, clearSessionCache() {} });
+
+  assert.deepEqual(await manager.restartTerminal("sess_test"), { ok: false, error: "not_lost" });
+
+  Object.assign(session, { state: "lost", lostReason: "machine_restarted", lostAt: new Date() });
+  online = false;
+  assert.deepEqual(await manager.restartTerminal("sess_test"), { ok: false, error: "machine_offline" });
+  assert.equal(session.state, "lost", "an offline machine leaves it lost");
+  assert.deepEqual(calls, []);
+
+  online = true;
+  const restarted = await manager.restartTerminal("sess_test");
+  assert.equal(restarted.ok, true);
+  assert.deepEqual(calls, ["beginRestart", "ensure"]);
+  assert.deepEqual(events.at(-1), { event: "terminal.status", data: { state: "creating", info: {} } });
+  // It is no longer lost, so a second restart is refused.
+  assert.deepEqual(await manager.restartTerminal("sess_test"), { ok: false, error: "not_lost" });
 });

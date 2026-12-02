@@ -216,6 +216,36 @@ a Bud of its own, named after it. The daemon-facing poll still returns
   service records a pending close for every terminal it closes, resends
   `terminal_close` on each reconnect, and clears the pending close only on
   `close_confirmed`. A bare `closed` from an older daemon clears nothing.
+- **Lost terminals** (hello capability `terminal_session_report: true`). A
+  session's holder process does not outlive a machine restart. A daemon with
+  this capability:
+  - lists in `reconnect_report.terminal_sessions` every session whose holder
+    answers at that moment. The service asks, with an attach-only
+    `terminal_ensure`, for each started terminal of that machine that is not
+    listed. Without the capability the list is ignored: an older daemon sends
+    it empty whatever it holds.
+  - spawns a holder for `terminal_ensure` only with `mode: "start"`. Any other
+    ensure attaches to a live holder or is answered `lost` (below).
+  - answers any frame addressed to a session with no holder
+    (`terminal_ensure` without `start`, `terminal_send`, `terminal_observe`,
+    `terminal_input`, `terminal_resize`, `terminal_grid_watch` enable) with
+    `terminal_status` `{ "state": "lost", "info": { "reason":
+    "machine_restarted" | "holder_gone" } }`. `machine_restarted` means the
+    machine has booted since the holder started. Request frames still get
+    their own error result (`session_not_found`) as well.
+  - sends the same `lost` status when an attached holder disappears without
+    its child having exited (killed, crashed). A shell that exits still
+    reports `child_exited` and `closed`.
+  - when `start` replaces a holder that ran before, has the new holder write
+    one line before the shell starts (`[bud] Shell restarted: …`, preceded by
+    sequences that leave the alternate screen and reset modes). It is ordinary
+    output at ordinary byte offsets. Offsets continue from the session's ring;
+    if the ring is gone they continue from `resume_from_offset`, never from 0.
+  The service keeps a lost terminal open in state `lost` and starts a shell
+  for it only on an explicit restart. A `terminal_observe_result` or
+  `terminal_send_result` may carry `error` alone (no `view`, `output` or
+  `lines_captured`); the service also reads `session_not_found` from a daemon
+  without the capability as "lost".
 - The daemon's busy error code is `MACHINE_BUSY` (was `BUD_BUSY`; the service
   accepts both).
 
@@ -361,7 +391,7 @@ Phase 1 durable state now exists in the service schema:
 - `bud_stream` records stream lifecycle, byte offsets, credits, reset reasons, and typed stream errors
 - `audit_event` is the append-only audit foundation for daemon/session/operation/stream events
 
-The daemon keeps no local journal (the unwritten journal foundation was removed in the agent-architecture phase 0 groundwork), so its `reconnect_report` carries empty `operations`, `streams` and `terminal_sessions` lists and a null `local_policy_version`. After a successful handshake, the daemon sends that `reconnect_report`; the service records an audit event, compares reported operation/stream ids to durable service state, and replies with `reconciliation_decision`. Unknown service-side matches are reported as `unknown` instead of invented success/failure.
+The daemon keeps no local journal (the unwritten journal foundation was removed in the agent-architecture phase 0 groundwork), so its `reconnect_report` carries empty `operations` and `streams` lists and a null `local_policy_version`. `terminal_sessions` lists the sessions whose holder is alive (see "Lost terminals" above; empty and meaningless from a daemon without `terminal_session_report`). After a successful handshake, the daemon sends that `reconnect_report`; the service records an audit event, compares reported operation/stream ids to durable service state, and replies with `reconciliation_decision`. Unknown service-side matches are reported as `unknown` instead of invented success/failure.
 
 Gateway drain is process-local in the current daemon transport adapters. When enabled, the gateway refuses new long-lived daemon work such as `terminal_ensure`, proxy-open, and file-open/read frames while allowing short control traffic to continue. If an active transport closes or times out, affected durable operation and stream rows owned by that transport are marked `unknown`.
 
@@ -1843,7 +1873,8 @@ readiness/deltas; `terminal_status.info.output_log_bytes` is retired.
 Request families: `terminal_ensure`, `terminal_resize`, `terminal_send`,
 `terminal_observe`, `terminal_input`, `terminal_close`.
 
-`terminal_ensure` creates or reattaches the thread session:
+`terminal_ensure` attaches to the thread session's holder, or with
+`mode: "start"` creates it:
 
 ```json
 {
@@ -1859,6 +1890,12 @@ Request families: `terminal_ensure`, `terminal_resize`, `terminal_send`,
 }
 ```
 
+- `mode` (optional): `"start"` spawns a holder if none is alive. The service
+  sends it for a terminal that has never reported `ready` and for an explicit
+  restart of a lost one. Absent or anything else: attach only; with no holder
+  the reply is `terminal_status` `lost` and nothing is spawned. A daemon
+  without `terminal_session_report` ignores the field and spawns as before.
+  Typed envelope field 4.
 - `resume_from_offset` (optional) is the service's highest durably stored end
   offset; the daemon backfills ring-buffered output from exactly that offset
   before live output. Omitted or `0` on first ensure.

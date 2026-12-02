@@ -57,6 +57,8 @@ fn start_holder(
         spawn,
         ring_cap,
         post_exit_ttl_secs: ttl,
+        min_offset: 0,
+        notice: None,
     };
     std::thread::spawn(move || run_holder(cfg, false).expect("holder body failed"))
 }

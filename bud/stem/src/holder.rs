@@ -49,6 +49,13 @@ pub struct HolderConfig {
     pub ring_cap: u64,
     /// After the child exits, keep serving the ring this long, then exit.
     pub post_exit_ttl_secs: u64,
+    /// The ring never hands out an offset below this (see
+    /// [`RingFile::ensure_min_offset`]). 0 for a session's first holder.
+    pub min_offset: u64,
+    /// Bytes appended to the ring before the child starts: the line that
+    /// tells a reader this shell replaced an earlier one. Ordinary output at
+    /// ordinary offsets, so every consumer sees it in the same place.
+    pub notice: Option<Vec<u8>>,
 }
 
 /// Entry point invoked by `bud term-hold` (hidden subcommand). Parses its args
@@ -97,6 +104,8 @@ fn parse_args(args: &[String]) -> Result<HolderConfig> {
     let mut rows: u16 = 24;
     let mut ring_cap = DEFAULT_RING_CAP;
     let mut ttl: u64 = 86_400;
+    let mut min_offset: u64 = 0;
+    let mut notice: Option<Vec<u8>> = None;
     let mut env: Vec<(String, String)> = Vec::new();
     let mut shell_args: Vec<String> = Vec::new();
 
@@ -120,6 +129,12 @@ fn parse_args(args: &[String]) -> Result<HolderConfig> {
                     .map_err(|_| bad(format!("bad --ring-cap {val}")))?
             }
             "--ttl" => ttl = val.parse().map_err(|_| bad(format!("bad --ttl {val}")))?,
+            "--min-offset" => {
+                min_offset = val
+                    .parse()
+                    .map_err(|_| bad(format!("bad --min-offset {val}")))?
+            }
+            "--notice" => notice = Some(val.into_bytes()),
             "--env" => {
                 let (k, v) = val
                     .split_once('=')
@@ -144,6 +159,8 @@ fn parse_args(args: &[String]) -> Result<HolderConfig> {
         },
         ring_cap,
         post_exit_ttl_secs: ttl,
+        min_offset,
+        notice,
     })
 }
 
@@ -322,7 +339,12 @@ struct Shared {
 
 fn holder_body(cfg: &HolderConfig) -> Result<()> {
     let dir = &cfg.session_dir;
-    let ring = RingFile::open(&dir.join("ring.log"), cfg.ring_cap)?;
+    let mut ring = RingFile::open(&dir.join("ring.log"), cfg.ring_cap)?;
+    ring.ensure_min_offset(cfg.min_offset)?;
+    if let Some(notice) = cfg.notice.as_deref() {
+        // Before the child exists, so the notice precedes everything it prints.
+        ring.append(notice)?;
+    }
     let child = pty::spawn(&cfg.spawn)?;
     write_meta(cfg, child.child_pid)?;
 

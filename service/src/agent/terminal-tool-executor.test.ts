@@ -1561,3 +1561,84 @@ test("terminal_open can name one of the Bud's machines, and results name the mac
   const single = await executor.execute("thread_test", { type: "tool_call", tool: "terminal.observe", callId: "call_obs2" }, { machines: [machines[0]] as never });
   assert.equal("machine" in single.payload, false);
 });
+
+// --- Lost terminals (plan/bud-agent-architecture/phase-1b-lost-terminals.md) ---
+
+function lostSession(overrides: Record<string, unknown> = {}) {
+  return { sessionId: "sess_lost", handle: "t2", state: "lost", lostReason: "machine_restarted", cwd: "/srv/app", closedAt: null, ...overrides };
+}
+
+function createExecutorFor(session: Record<string, unknown>, terminalSessionManager: Record<string, unknown>) {
+  return new TerminalToolExecutor(terminalSessionManager as never, createLogger() as never, false, false, async () => session as never);
+}
+
+test("terminal.send to a lost terminal restarts it, sends nothing and fails saying so", async () => {
+  const calls: string[] = [];
+  const session = lostSession();
+  const execution = await createExecutorFor(session, {
+    async restartTerminal(sessionId: string) {
+      calls.push(`restart:${sessionId}`);
+      session.state = "ready";
+      return { ok: true, session };
+    },
+    async getSession() { return session; },
+    async sendInteraction() { calls.push("send"); throw new Error("must not be called"); },
+  }).execute("thread_test", { type: "tool_call", tool: "terminal.send", terminal: "t2", text: "y", callId: "call_lost" });
+
+  assert.deepEqual(calls, ["restart:sess_lost"], "the input is never typed into the new shell");
+  assert.equal(execution.payload.ok, false);
+  assert.equal(execution.payload.code, "TERMINAL_RESTARTED");
+  assert.equal(execution.payload.dispatched, false);
+  assert.equal(execution.payload.text_sent, false);
+  assert.equal(execution.payload.terminal_handle, "t2");
+  const error = String(execution.payload.error);
+  assert.match(error, /^Input not sent\./);
+  assert.match(error, /the machine restarted/);
+  assert.match(error, /a new shell was started in \/srv\/app/);
+  assert.match(error, /Nothing was typed/);
+  assert.match(error, /call terminal_send again/);
+  assert.equal(execution.summary, "Terminal t2 was restarted (the machine restarted); the input was not sent");
+});
+
+test("terminal.send to a lost terminal on an offline machine starts nothing", async () => {
+  const session = lostSession({ lostReason: "holder_gone" });
+  const execution = await createExecutorFor(session, {
+    async restartTerminal() { return { ok: false, error: "machine_offline" }; },
+    async getSession() { return session; },
+  }).execute("thread_test", { type: "tool_call", tool: "terminal.send", text: "ls", callId: "call_offline" });
+  assert.equal(execution.payload.ok, false);
+  assert.equal(execution.payload.code, "MACHINE_DISCONNECTED");
+  assert.match(String(execution.payload.error), /^Input not sent\..*its machine is offline/);
+});
+
+test("terminal.observe and terminal.wait on a lost terminal start nothing and say what a send does", async () => {
+  for (const tool of ["terminal.observe", "terminal.wait"] as const) {
+    const execution = await createExecutorFor(lostSession(), {
+      async restartTerminal() { throw new Error("must not restart"); },
+      async observeTerminal() { throw new Error("must not observe"); },
+    }).execute("thread_test", { type: "tool_call", tool, terminal: "t2", callId: `call_${tool}` } as never);
+    assert.equal(execution.payload.ok, false);
+    assert.equal(execution.payload.code, "TERMINAL_LOST");
+    assert.match(String(execution.payload.error), /Terminal t2 has no shell: the machine restarted/);
+    assert.match(String(execution.payload.error), /next terminal_send to it starts a new shell/);
+  }
+});
+
+test("a terminal found lost in the middle of a send is restarted without the input being retried", async () => {
+  const calls: string[] = [];
+  const session = lostSession({ state: "ready", lostReason: null });
+  const execution = await createExecutorFor(session, {
+    getSessionContext() { return { mode: "shell", integration: "osc133", cwd: "/srv/app" }; },
+    async supportsTerminalSendAuto() { return true; },
+    async sendInteraction() {
+      calls.push("send");
+      Object.assign(session, { state: "lost", lostReason: "holder_gone" });
+      throw new Error("terminal_lost");
+    },
+    async getSession() { return session; },
+    async restartTerminal() { calls.push("restart"); session.state = "ready"; return { ok: true, session }; },
+  }).execute("thread_test", { type: "tool_call", tool: "terminal.send", text: "npm test", callId: "call_mid" });
+  assert.deepEqual(calls, ["send", "restart"]);
+  assert.equal(execution.payload.code, "TERMINAL_RESTARTED");
+  assert.match(String(execution.payload.error), /its shell process is gone/);
+});

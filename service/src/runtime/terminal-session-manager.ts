@@ -38,7 +38,7 @@ import { TerminalRuntimeState, type TerminalRuntimeContext } from "./terminal/ru
 import { TerminalSessionStore, type OpenTerminalInput } from "./terminal/session-store.js";
 export { MAX_OPEN_TERMINALS_PER_THREAD, TerminalOpenError } from "./terminal/session-store.js";
 export type { OpenTerminalInput } from "./terminal/session-store.js";
-import type { SessionState, TerminalSession } from "./terminal/session-types.js";
+import { TERMINAL_LOST, type SessionState, type TerminalLostReason, type TerminalSession } from "./terminal/session-types.js";
 import type { MachineId } from "../db/schema.js";
 import { confirmPendingClose, listPendingCloses, notePendingCloseAttempt } from "./terminal/pending-close.js";
 
@@ -56,6 +56,8 @@ type TerminalStatusPayload = {
     close_confirmed?: boolean;
     /** On `close_failed`: why the close could not be confirmed. */
     error?: string;
+    /** On `lost`: `machine_restarted` or `holder_gone`. */
+    reason?: string;
   };
 };
 
@@ -96,7 +98,8 @@ export type TerminalCommandOutput = {
   truncated: boolean;
 };
 
-export type { SessionState, TerminalSession } from "./terminal/session-types.js";
+export { TERMINAL_LOST } from "./terminal/session-types.js";
+export type { SessionState, TerminalLostReason, TerminalSession } from "./terminal/session-types.js";
 export type { TerminalRuntimeContext } from "./terminal/runtime-state.js";
 export type { TerminalCommandRecord } from "./terminal/terminal-command-store.js";
 export type {
@@ -249,6 +252,95 @@ export class TerminalSessionManager {
     return this.sessionStore.ensureSession(sessionId, { resumeFromOffset });
   }
 
+  /**
+   * Start a new shell for a lost terminal, in place: same session, handle and
+   * stored output. The daemon's new holder writes a line saying the shell was
+   * restarted before the shell starts, so every reader sees where the old one
+   * ended. Refused unless the terminal is lost.
+   */
+  async restartTerminal(sessionId: string): Promise<
+    | { ok: true; session: TerminalSession }
+    | { ok: false; error: "session_not_found" | "not_lost" | "machine_offline" }
+  > {
+    const session = await this.sessionStore.getSession(sessionId);
+    if (!session || session.closedAt) {
+      return { ok: false, error: "session_not_found" };
+    }
+    if (session.state !== "lost") {
+      return { ok: false, error: "not_lost" };
+    }
+    if (!this.daemonTransport.isMachineOnline(session.machineId)) {
+      return { ok: false, error: "machine_offline" };
+    }
+    const restarting = await this.sessionStore.beginRestart(sessionId);
+    if (!restarting) {
+      // Another restart won the row.
+      return { ok: false, error: "not_lost" };
+    }
+    const ensured = await this.ensureSession(sessionId);
+    if (!ensured.ok) {
+      // The frame never left: the terminal is still lost, for the same reason.
+      await this.sessionStore.markLost(sessionId, session.lostReason ?? "holder_gone");
+      return { ok: false, error: "machine_offline" };
+    }
+    this.logger.info(
+      { sessionId, machineId: session.machineId, lostReason: session.lostReason, component: "terminal_session_manager" },
+      "Restarting lost terminal"
+    );
+    this.events.emit(sessionId, { event: "terminal.status", data: { state: "creating", info: {} } });
+    return { ok: true, session: (await this.sessionStore.getSession(sessionId)) ?? restarting };
+  }
+
+  /**
+   * A machine has connected and listed the sessions whose holder is alive.
+   * Every other terminal of that machine that has had a shell is asked for
+   * with an attach-only `terminal_ensure`: the daemon answers `lost` with the
+   * reason, and `handleTerminalStatus` records it. Nothing is started.
+   *
+   * Call only for a daemon that advertises `terminal_session_report`. An
+   * older daemon sends an empty list whatever it holds, and would start a
+   * shell for an ensure without a holder.
+   */
+  async reconcileReportedSessions(machineId: MachineId, liveSessionIds: readonly string[]): Promise<number> {
+    const live = new Set(liveSessionIds);
+    const expected = await this.sessionStore.listStartedSessionIdsForMachine(machineId);
+    const missing = expected.filter((sessionId) => !live.has(sessionId));
+    for (const sessionId of missing) {
+      this.daemonTransport.sendFrameToMachine(machineId, {
+        proto: TERMINAL_PROTO_VERSION,
+        type: "terminal_ensure",
+        id: `msg_${ulid()}`,
+        ts: Date.now(),
+        ext: {},
+        session_id: sessionId,
+        mode: "attach",
+      });
+    }
+    if (missing.length > 0) {
+      this.logger.info(
+        { machineId, reported: live.size, expected: expected.length, missing: missing.length, component: "terminal_session_manager" },
+        "Machine did not report holders for started terminals; asking for each"
+      );
+    }
+    return missing.length;
+  }
+
+  private async markSessionLost(sessionId: string, reason: TerminalLostReason): Promise<boolean> {
+    const changed = await this.sessionStore.markLost(sessionId, reason);
+    if (!changed) {
+      return false;
+    }
+    // What the cache says about the old shell (mode, integration) is void.
+    this.runtimeState.clearSessionCache(sessionId);
+    this.requestDispatcher.rejectPendingRequestsForSession(sessionId, TERMINAL_LOST);
+    this.events.emit(sessionId, {
+      event: "terminal.status",
+      data: { state: "lost", info: { reason } }
+    });
+    this.logger.info({ sessionId, reason, component: "terminal_session_manager" }, "Terminal lost: its holder is gone");
+    return true;
+  }
+
   async closeSession(sessionId: string, reason = "requested"): Promise<void> {
     const session = await this.sessionStore.getSession(sessionId);
     if (!session) {
@@ -308,6 +400,9 @@ export class TerminalSessionManager {
     if (!session) {
       return { ok: false, error: "session_not_found" };
     }
+    if (session.state === "lost") {
+      return { ok: false, error: TERMINAL_LOST };
+    }
 
     const source = options.source ?? "agent";
     const payload = {
@@ -342,6 +437,9 @@ export class TerminalSessionManager {
     const session = await this.sessionStore.getSession(sessionId);
     if (!session) {
       return { ok: false, error: "session_not_found" };
+    }
+    if (session.state === "lost") {
+      return { ok: false, error: TERMINAL_LOST };
     }
 
     const payload = {
@@ -409,6 +507,16 @@ export class TerminalSessionManager {
 
     const session = await this.resolveOwnedSession(machineId, sessionId, "terminal_status");
     if (!session) {
+      return;
+    }
+
+    if (payload.state === "lost") {
+      // The holder is gone: the daemon found none for a frame addressed to
+      // this session, or saw it die. The terminal stays open for a restart.
+      if (session.closedAt) {
+        return;
+      }
+      await this.markSessionLost(sessionId, payload.info?.reason === "machine_restarted" ? "machine_restarted" : "holder_gone");
       return;
     }
 
@@ -486,7 +594,7 @@ export class TerminalSessionManager {
 
   private async sendGridWatch(sessionId: string, enabled: boolean): Promise<boolean> {
     const session = await this.sessionStore.getSession(sessionId);
-    if (!session) {
+    if (!session || session.state === "lost") {
       return false;
     }
     const payload = {
@@ -625,7 +733,7 @@ export class TerminalSessionManager {
     if (payload.mode || payload.integration) {
       this.runtimeState.applyModeChange(sessionId, payload.mode, payload.integration);
     }
-    await this.requestDispatcher.handleObserveResult(sessionId, payload);
+    await this.requestDispatcher.handleObserveResult(sessionId, await this.lostIfNoHolder(session, payload));
   }
 
   async handleSendResult(machineId: MachineId, sessionId: string, payload: SendResultPayload): Promise<void> {
@@ -637,7 +745,20 @@ export class TerminalSessionManager {
     if (!session) {
       return;
     }
-    await this.requestDispatcher.handleSendResult(sessionId, payload);
+    await this.requestDispatcher.handleSendResult(sessionId, await this.lostIfNoHolder(session, payload));
+  }
+
+  /**
+   * The daemon answered a request with `session_not_found`: it has no holder
+   * for this terminal. Record that, and fail the request as `terminal_lost`.
+   * (A daemon that reports `lost` itself has usually done so just before.)
+   */
+  private async lostIfNoHolder<T extends { error: string | null }>(session: TerminalSession, payload: T): Promise<T> {
+    if (payload.error !== "session_not_found" || session.closedAt) {
+      return payload;
+    }
+    await this.markSessionLost(session.sessionId, "holder_gone");
+    return { ...payload, error: TERMINAL_LOST };
   }
 
   getSessionContext(sessionId: string): TerminalRuntimeContext {

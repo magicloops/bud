@@ -1426,8 +1426,11 @@ impl BudApp {
     ) -> Result<()> {
         // The daemon keeps no reconciliation journal: nothing ever wrote one,
         // so the report carries empty lists and the service treats every
-        // operation and stream it knows about as unreported.
+        // operation and stream it knows about as unreported. Terminal
+        // sessions are read from the holders that answer right now; the
+        // service marks any other started terminal of this machine lost.
         let empty: Vec<Value> = Vec::new();
+        let terminal_sessions = self.terminal_manager.live_session_ids().await;
 
         let report = json!({
             "proto": PROTO_VERSION,
@@ -1439,7 +1442,7 @@ impl BudApp {
             "device_session_id": &meta.session_id,
             "operations": &empty,
             "streams": &empty,
-            "terminal_sessions": &empty,
+            "terminal_sessions": &terminal_sessions,
             "local_policy_version": Value::Null,
         });
         send_transport_frame(sender, report)
@@ -1650,6 +1653,12 @@ impl BudApp {
             // otherwise. Without this capability the service must not treat a
             // `closed` status as proof.
             "terminal_close_confirmed": true,
+            // `reconnect_report.terminal_sessions` lists the sessions whose
+            // holder is alive, `terminal_ensure` spawns only with
+            // `mode: "start"`, and a session with no holder is reported with
+            // `terminal_status` `lost`. Without this capability an empty
+            // session list means nothing.
+            "terminal_session_report": terminal_available,
             "bud_envelope": {
                 "version": 1,
                 "websocket_binary": true,

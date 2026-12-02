@@ -62,3 +62,10 @@ test('selecting, opening, and closing only after the confirm', async () => {
     actGlobal.IS_REACT_ACT_ENVIRONMENT = previous
   }
 })
+
+test('a lost terminal is marked as ended on its tab', () => {
+  const lost = terminal('t2', { state: 'lost' })
+  const html = renderToStaticMarkup(createElement(ThreadTerminalTabs, { ...props, terminals: [t1, lost], selectedSessionId: 'sess_t1' }))
+  assert.equal(html.match(/>ended</g)?.length, 1)
+  assert.match(html, /title="t2 · ended: its shell is gone"/)
+})

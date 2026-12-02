@@ -109,6 +109,7 @@ Keep it current as we verify behavior locally and as Phase 4/5 work changes the 
 - [ ] A second user cannot send terminal input, interrupt, or resize requests to another user’s thread.
 - [ ] A second user gets `404` on `GET`/`POST /api/threads/:thread_id/terminals` and on every `/terminals/:session_id/…` route of another user's thread, and the stream route returns before attaching any listener.
 - [ ] A signed-in user cannot reach another thread's terminal by putting its session id under a thread they own: every per-terminal route (`ensure`, `snapshot`, `stream`, `input`, `interrupt`, `resize`, `history`, `DELETE`) returns `404 no_terminal_session`.
+- [ ] `POST /api/threads/:threadId/terminals/:sessionId/restart` (restart a lost terminal): a second user gets `404` for another user's thread, a session id from another thread gets `404 no_terminal_session`, and signed out gets `401`. A terminal that is not lost is refused (`409 not_lost`), so the route cannot start a second shell.
 - [ ] Opening a terminal (`POST /terminals`, agent `terminal_open`, first use) stamps `created_by_user_id` from the owning thread.
 - [ ] A second user cannot create file-viewer sessions through another user’s thread.
 - [ ] A second user cannot read, fetch, or revoke another user’s file sessions.

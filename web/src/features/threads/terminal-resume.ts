@@ -91,7 +91,7 @@ export const buildThreadTerminalsPath = (threadId: string): string =>
 export const buildTerminalPath = (
   threadId: string,
   sessionId: string,
-  action?: 'ensure' | 'stream' | 'input' | 'interrupt' | 'resize' | 'history' | 'snapshot',
+  action?: 'ensure' | 'stream' | 'input' | 'interrupt' | 'resize' | 'history' | 'snapshot' | 'restart',
 ): string => {
   const base = `${buildThreadTerminalsPath(threadId)}/${encodeURIComponent(sessionId)}`
   return action ? `${base}/${action}` : base

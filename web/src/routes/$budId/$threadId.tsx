@@ -866,6 +866,8 @@ function ThreadViewContent() {
   const {
     currentSessionId,
     focusTerminal,
+    restartTerminal,
+    restartingTerminal,
     sendTerminalCtrlC,
     sendTerminalInput,
     sendTerminalResize,
@@ -882,6 +884,7 @@ function ThreadViewContent() {
     terminalRenderer,
     terminalScrolledToTop,
     terminalState,
+    terminalLostReason,
   } = useTerminalSession({
     threadId,
     // One terminal is rendered at a time: the selected tab. With none
@@ -1241,6 +1244,9 @@ function ThreadViewContent() {
             terminalFacts={terminalFacts}
             terminalScrolledToTop={terminalScrolledToTop}
             terminalState={terminalState}
+            terminalLostReason={terminalLostReason}
+            onRestartTerminal={restartTerminal}
+            restartingTerminal={restartingTerminal}
             showInterrupt={showTerminalInterrupt({
               connection: terminalConnection,
               chip: terminalCommand,

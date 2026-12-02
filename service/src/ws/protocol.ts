@@ -36,6 +36,12 @@ const CapabilitiesSchema = z
     terminal_send_auto: z.boolean().optional(),
     /** The daemon answers `terminal_close` with proof that the holder is gone. */
     terminal_close_confirmed: z.boolean().optional(),
+    /**
+     * `reconnect_report.terminal_sessions` is the complete list of sessions
+     * whose holder is alive, `terminal_ensure` spawns only with `mode: "start"`,
+     * and a session with no holder is reported `terminal_status` `lost`.
+     */
+    terminal_session_report: z.boolean().optional(),
     supports_pty: z.boolean().optional(),
     sessions_backends: z.array(z.string()).optional(),
     tmux_version: z.string().optional(),
@@ -52,6 +58,7 @@ const CapabilitiesSchema = z
     ...(capabilities.terminal_proto ? { terminal_proto: capabilities.terminal_proto } : {}),
     ...(capabilities.terminal_send_auto === true ? { terminal_send_auto: true } : {}),
     ...(capabilities.terminal_close_confirmed === true ? { terminal_close_confirmed: true } : {}),
+    ...(capabilities.terminal_session_report === true ? { terminal_session_report: true } : {}),
     ...(capabilities.bud_envelope ? { bud_envelope: capabilities.bud_envelope } : {}),
     ...(capabilities.proxy ? { proxy: capabilities.proxy } : {}),
     ...(capabilities.files ? { files: capabilities.files } : {}),
@@ -113,7 +120,9 @@ export const TerminalStatusSchema = TerminalEnvelopeSchema.extend({
       rows: z.number().int().optional(),
       ring_next_offset: z.number().int().nonnegative().optional(),
       mode: z.string().optional(),
-      integration: z.string().optional()
+      integration: z.string().optional(),
+      // On `lost`: `machine_restarted` or `holder_gone`.
+      reason: z.string().optional()
     })
     .passthrough()
     .optional()
@@ -186,9 +195,12 @@ export const TerminalObserveResultSchema = TerminalEnvelopeSchema.extend({
   type: z.literal("terminal_observe_result"),
   session_id: z.string(),
   request_id: z.string(),
-  view: z.enum(["delta", "screen", "history"]),
-  output: z.string(),
-  lines_captured: z.number().int().nonnegative(),
+  // An error result carries only `error`: the daemon had nothing to observe
+  // (`session_not_found` when the holder is gone). Requiring these dropped
+  // the frame and left the request to time out.
+  view: z.enum(["delta", "screen", "history"]).default("screen"),
+  output: z.string().default(""),
+  lines_captured: z.number().int().nonnegative().default(0),
   changed: z.boolean().nullable().optional(),
   mode: z.string().optional(),
   integration: z.string().optional(),

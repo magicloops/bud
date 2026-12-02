@@ -565,6 +565,12 @@ fn decode_field_level_payload(
                         "resume_from_offset",
                         reader.read_varint_for_wire_type(wire_type)?,
                     );
+                } else if field_number == 4 {
+                    insert_string(
+                        &mut frame,
+                        "mode",
+                        reader.read_string_for_wire_type(wire_type)?,
+                    );
                 } else {
                     reader.skip(wire_type)?;
                 }
@@ -2096,6 +2102,20 @@ mod tests {
             frame.get("resume_from_offset").and_then(Value::as_u64),
             Some(16384)
         );
+    }
+
+    #[test]
+    fn decodes_inbound_field_level_terminal_ensure_mode() {
+        // Dropping `mode` here would turn every start into an attach: a new
+        // terminal would be answered `lost` on the gRPC transport.
+        let mut payload = Vec::new();
+        write_string(&mut payload, 1, "sess_test");
+        write_string(&mut payload, 4, "start");
+        let bytes = typed_envelope_with_payload(120, &payload);
+
+        let decoded = decode_legacy_json_frame(&bytes).expect("decode frame");
+        let frame: Value = serde_json::from_str(&decoded).expect("json");
+        assert_eq!(frame.get("mode").and_then(Value::as_str), Some("start"));
     }
 
     #[test]

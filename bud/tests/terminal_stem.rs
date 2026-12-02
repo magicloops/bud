@@ -32,6 +32,94 @@ fn envelope(kind: &str) -> Envelope {
     .unwrap()
 }
 
+/// A test's temp directory. Dropping it stops every holder the test started
+/// under it, whether the test passed, failed or never closed its sessions.
+/// Holders are detached processes with a shell that stays alive, so without
+/// this each test left one running after the suite had finished.
+struct TestDir(tempfile::TempDir);
+
+impl TestDir {
+    fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+}
+
+impl std::ops::Deref for TestDir {
+    type Target = tempfile::TempDir;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        stop_holders_under(&self.0.path().join("term"));
+    }
+}
+
+/// Stop the holder of every session directory under `term_dir`. A pid from
+/// `meta.json` is signalled only if that process's command line names the
+/// session directory: the holder may be long gone and the pid reused.
+fn stop_holders_under(term_dir: &std::path::Path) {
+    use nix::sys::signal::{kill, Signal};
+    use nix::unistd::Pid;
+
+    let Ok(sessions) = std::fs::read_dir(term_dir) else {
+        return;
+    };
+    let mut stopping: Vec<(Pid, Option<Pid>)> = Vec::new();
+    for session in sessions.flatten() {
+        let dir = session.path();
+        let Ok(raw) = std::fs::read_to_string(dir.join("meta.json")) else {
+            continue;
+        };
+        let Ok(meta) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Some(pid) = meta.get("pid").and_then(Value::as_i64) else {
+            continue;
+        };
+        let command = std::process::Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "command="])
+            .output()
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+            .unwrap_or_default();
+        if !command.contains(&*dir.to_string_lossy()) {
+            continue;
+        }
+        let holder = Pid::from_raw(pid as i32);
+        let child = meta
+            .get("child_pid")
+            .and_then(Value::as_i64)
+            .filter(|child| *child > 1)
+            .map(|child| Pid::from_raw(child as i32));
+        // SIGTERM is the holder's shutdown path: it kills its shell and exits.
+        let _ = kill(holder, Signal::SIGTERM);
+        stopping.push((holder, child));
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while stopping
+        .iter()
+        .any(|(holder, _)| kill(*holder, None).is_ok())
+    {
+        if Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for (holder, child) in stopping {
+        if kill(holder, None).is_ok() {
+            // It did not shut down in time. Its shell is still its child.
+            let _ = kill(holder, Signal::SIGKILL);
+            if let Some(child) = child {
+                let _ = kill(child, Signal::SIGKILL);
+            }
+        }
+    }
+}
+
 async fn manager_with_sender(tmp: &tempfile::TempDir) -> (TerminalManager, FrameRx) {
     let config = TerminalConfig {
         enabled: true,
@@ -116,6 +204,16 @@ fn ensure_frame(session_id: &str, resume_from_offset: Option<u64>) -> TerminalEn
         session_id: session_id.to_string(),
         config: None,
         resume_from_offset,
+        mode: Some("start".to_string()),
+    }
+}
+
+/// What the service sends for a terminal that has already started: attach to
+/// its holder, never spawn one.
+fn attach_frame(session_id: &str, resume_from_offset: Option<u64>) -> TerminalEnsureFrame {
+    TerminalEnsureFrame {
+        mode: None,
+        ..ensure_frame(session_id, resume_from_offset)
     }
 }
 
@@ -134,6 +232,7 @@ fn ensure_frame_with_shell(session_id: &str, shell: &str, home: &str) -> Termina
             rows: None,
         }),
         resume_from_offset: None,
+        mode: Some("start".to_string()),
     }
 }
 
@@ -205,7 +304,7 @@ fn decoded_output(frame: &Value) -> String {
 
 #[tokio::test]
 async fn ensure_reports_stem_backed_ready_status() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
 
     manager
@@ -248,7 +347,7 @@ async fn ensure_reports_stem_backed_ready_status() {
 async fn sentinel_run_semantics_report_real_exit_codes() {
     // /bin/sh (bash-without-rcfile on macOS) has no OSC 133 integration, so
     // text+submit+await:"command" exercises the sentinel path naturally.
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     manager
         .handle_ensure(ensure_frame("sess-run", None))
@@ -323,7 +422,7 @@ async fn sentinel_run_semantics_report_real_exit_codes() {
 
 #[tokio::test]
 async fn observe_screen_contains_echoed_output_and_resize_reports_geometry() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     manager
         .handle_ensure(ensure_frame("sess-observe", None))
@@ -414,7 +513,7 @@ async fn observe_screen_contains_echoed_output_and_resize_reports_geometry() {
 
 #[tokio::test]
 async fn close_kills_holder_and_reports_closed() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     manager
         .handle_ensure(ensure_frame("sess-close", None))
@@ -454,7 +553,7 @@ async fn close_kills_holder_and_reports_closed() {
 /// report the close as confirmed.
 #[tokio::test]
 async fn close_after_restart_kills_a_holder_the_daemon_never_attached_to() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (first, mut first_rx) = manager_with_sender(&tmp).await;
     first
         .handle_ensure(ensure_frame("sess-orphan", None))
@@ -519,7 +618,7 @@ async fn close_after_restart_kills_a_holder_the_daemon_never_attached_to() {
 
 #[tokio::test]
 async fn reattach_with_resume_offset_is_gap_free_and_duplicate_free() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     manager
         .handle_ensure(ensure_frame("sess-resume", None))
@@ -639,7 +738,7 @@ async fn reattach_with_resume_offset_is_gap_free_and_duplicate_free() {
 async fn slow_awaited_send_does_not_block_other_sessions() {
     // Required regression for review finding D-H1: a send awaiting a slow
     // command on session A must not delay a concurrent observe on session B.
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     manager
         .handle_ensure(ensure_frame("sess-slow", None))
@@ -736,7 +835,7 @@ async fn shell_integration_markers_flow(shell: &str, session_id: &str) {
         eprintln!("skipping: {shell} not present on this machine");
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     let home = tmp.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -825,7 +924,7 @@ async fn command_await_into_open_program_is_delivered_after_it_yields() {
         eprintln!("skipping: {shell} not present on this machine");
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     let home = tmp.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -889,7 +988,7 @@ async fn settled_await_resolves_on_prompt_return() {
         eprintln!("skipping: {shell} not present on this machine");
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     let home = tmp.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -975,7 +1074,7 @@ fn grid_frame_text(frame: &Value) -> String {
 
 #[tokio::test]
 async fn grid_watch_streams_full_then_deltas_and_stops_on_unwatch() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     let session_id = "sess-grid";
     manager
@@ -1088,7 +1187,7 @@ async fn grid_frames_carry_predict_gate_and_applied_input_seq() {
         eprintln!("skipping: {shell} not present on this machine");
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     let home = tmp.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -1183,7 +1282,7 @@ async fn command_await_resolves_early_when_command_turns_interactive() {
         eprintln!("skipping: {shell} not present on this machine");
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     let home = tmp.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -1252,7 +1351,7 @@ async fn awaited_observe_resolves_immediately_when_already_quiet() {
     // the NEXT quiet point (which may never come at an idle prompt): the
     // daemon checks `Session::is_quiet` after subscribing and resolves with
     // `outcome.data.immediate: true`.
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     manager
         .handle_ensure(ensure_frame("sess-wait-idle", None))
@@ -1367,7 +1466,7 @@ async fn awaited_observe_resolves_on_the_open_commands_finish() {
         eprintln!("skipping: {shell} not present on this machine");
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     let home = tmp.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -1489,7 +1588,7 @@ async fn command_await_reports_input_absorbed_when_nothing_starts() {
         eprintln!("skipping: {shell} not present on this machine");
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     let home = tmp.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -1576,7 +1675,7 @@ async fn awaited_observe_stalls_when_mid_command_activity_goes_quiet() {
         eprintln!("skipping: {shell} not present on this machine");
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     let home = tmp.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -1683,7 +1782,7 @@ async fn grid_watch_never_ships_history_as_scrollback_push() {
         eprintln!("skipping: {shell} not present");
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     let home = tmp.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -1884,7 +1983,7 @@ async fn grid_watch_saturated_history_and_resize_races_stay_incremental() {
         eprintln!("skipping: {shell} not present");
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     let home = tmp.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -2029,7 +2128,7 @@ async fn restart_reattach_mid_tui_never_pushes_replayed_history() {
         eprintln!("skipping: {shell} not present");
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     let home = tmp.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -2213,7 +2312,7 @@ async fn restart_reattach_primary_input_stays_scrollback_clean() {
         eprintln!("skipping: {shell} not present");
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     let home = tmp.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -2449,7 +2548,7 @@ async fn resize_shrink_defers_behind_pasted_submit() {
     let Some(shell) = regression_bash() else {
         return;
     };
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     let manager = std::sync::Arc::new(manager);
     let home = ubuntu_style_home(&tmp);
@@ -2524,7 +2623,7 @@ async fn resize_shrink_defers_while_line_pending_at_prompt() {
     let Some(shell) = regression_bash() else {
         return;
     };
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     let home = ubuntu_style_home(&tmp);
     let session_id = "sess-pending-line";
@@ -2707,7 +2806,7 @@ async fn ensure_bash_prompt(
 /// exit code) — `terminal.run` semantics without a second tool.
 #[tokio::test]
 async fn unified_send_at_prompt_is_a_command() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     let session_id = "sess-auto-cmd";
     ensure_bash_prompt(&manager, &mut rx, &tmp, session_id).await;
@@ -2731,7 +2830,7 @@ async fn unified_send_at_prompt_is_a_command() {
 /// sequence; the follow-up send then lands and is echoed back.
 #[tokio::test]
 async fn unified_send_launching_a_tui_waits_until_ready_then_drives_it() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     let session_id = "sess-auto-tui";
     ensure_bash_prompt(&manager, &mut rx, &tmp, session_id).await;
@@ -2779,7 +2878,7 @@ async fn unified_send_launching_a_tui_waits_until_ready_then_drives_it() {
 /// typing, so the text is not discarded by raw-mode init.
 #[tokio::test]
 async fn unified_send_gates_input_until_the_program_paints() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     let session_id = "sess-auto-gate";
     ensure_bash_prompt(&manager, &mut rx, &tmp, session_id).await;
@@ -2828,7 +2927,7 @@ async fn unified_send_gates_input_until_the_program_paints() {
 /// hanging the launch.
 #[tokio::test]
 async fn unified_send_readiness_cap_when_program_never_paints() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     let session_id = "sess-auto-cap";
     ensure_bash_prompt(&manager, &mut rx, &tmp, session_id).await;
@@ -2873,7 +2972,7 @@ async fn unified_send_readiness_cap_when_program_never_paints() {
 /// window.
 #[tokio::test]
 async fn unified_send_into_program_waits_for_its_reply_to_settle() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     let session_id = "sess-auto-reply";
     ensure_bash_prompt(&manager, &mut rx, &tmp, session_id).await;
@@ -2940,7 +3039,7 @@ async fn unified_send_into_program_waits_for_its_reply_to_settle() {
 /// the long wait budget is for a CHANGING terminal, never a static one.
 #[tokio::test]
 async fn wait_returns_no_activity_on_a_static_open_program() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     let session_id = "sess-wait-static";
     ensure_bash_prompt(&manager, &mut rx, &tmp, session_id).await;
@@ -3006,7 +3105,7 @@ async fn wait_returns_no_activity_on_a_static_open_program() {
 /// WAIT_STATIC_CAP and then resolves `stalled` once the reply goes quiet.
 #[tokio::test]
 async fn wait_holds_through_animation_then_stalls_on_the_reply() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = TestDir::new();
     let (manager, mut rx) = manager_with_sender(&tmp).await;
     let session_id = "sess-wait-anim";
     ensure_bash_prompt(&manager, &mut rx, &tmp, session_id).await;
@@ -3079,4 +3178,242 @@ async fn wait_holds_through_animation_then_stalls_on_the_reply() {
         decoded_output(&result)
     );
     let _ = send_auto_result(&manager, &mut rx, session_id, "req-quit", "quit").await;
+}
+
+// ---------------------------------------------------------------------------
+// Lost terminals (plan/bud-agent-architecture/phase-1b-lost-terminals.md)
+// ---------------------------------------------------------------------------
+
+fn holder_pid(tmp: &tempfile::TempDir, session_id: &str) -> i32 {
+    let raw = std::fs::read_to_string(tmp.path().join("term").join(session_id).join("meta.json"))
+        .expect("meta.json");
+    let value: Value = serde_json::from_str(&raw).expect("meta.json parses");
+    value
+        .get("pid")
+        .and_then(Value::as_i64)
+        .expect("holder pid") as i32
+}
+
+fn kill_holder(tmp: &tempfile::TempDir, session_id: &str) {
+    let pid = holder_pid(tmp, session_id);
+    let status = std::process::Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(status.success(), "kill -9 {pid}");
+}
+
+fn is_lost(frame: &Value) -> bool {
+    is_status(frame, "lost")
+}
+
+fn output_text(frame: &Value) -> String {
+    let b64 = frame.get("data").and_then(Value::as_str).unwrap_or("");
+    String::from_utf8_lossy(&BASE64_STANDARD.decode(b64).unwrap_or_default()).into_owned()
+}
+
+#[tokio::test]
+async fn a_killed_holder_is_reported_lost_and_only_start_replaces_it() {
+    let tmp = TestDir::new();
+    let (manager, mut rx) = manager_with_sender(&tmp).await;
+    let session = "sess-lost";
+
+    manager
+        .handle_ensure(ensure_frame(session, None))
+        .await
+        .unwrap();
+    wait_frame(&mut rx, Duration::from_secs(15), "ready", |f| {
+        is_status(f, "ready")
+    })
+    .await;
+    manager
+        .handle_send(send_frame(
+            session,
+            "s1",
+            "echo before-loss",
+            Some(TerminalSendAwait::Command),
+        ))
+        .await
+        .unwrap();
+    wait_frame(&mut rx, Duration::from_secs(15), "send result", |f| {
+        is_result_for(f, "terminal_send_result", "s1")
+    })
+    .await;
+    manager
+        .handle_observe(observe_frame(session, "o1", "screen"))
+        .await
+        .unwrap();
+    let before = wait_frame(&mut rx, Duration::from_secs(10), "observe", |f| {
+        is_result_for(f, "terminal_observe_result", "o1")
+    })
+    .await;
+    let stored = before
+        .get("ring_next_offset")
+        .and_then(Value::as_u64)
+        .expect("ring offset");
+    assert!(stored > 0);
+    assert_eq!(manager.live_session_ids().await, vec![session.to_string()]);
+
+    // The holder dies while the daemon is attached: reported, not closed.
+    kill_holder(&tmp, session);
+    let lost = wait_frame(&mut rx, Duration::from_secs(10), "lost after kill", is_lost).await;
+    assert_eq!(lost["info"]["reason"], "holder_gone");
+    assert!(manager.live_session_ids().await.is_empty());
+
+    // Frames that have no reply of their own say so too.
+    manager
+        .handle_resize(TerminalResizeFrame {
+            envelope: envelope("terminal_resize"),
+            session_id: session.to_string(),
+            cols: 100,
+            rows: 30,
+        })
+        .await
+        .unwrap();
+    wait_frame(
+        &mut rx,
+        Duration::from_secs(5),
+        "lost after resize",
+        is_lost,
+    )
+    .await;
+
+    // A request gets its error, and the status.
+    manager
+        .handle_observe(observe_frame(session, "o2", "screen"))
+        .await
+        .unwrap();
+    let frames = collect_frames(&mut rx, Duration::from_millis(500)).await;
+    assert!(
+        frames.iter().any(is_lost),
+        "observe reports lost: {frames:?}"
+    );
+    let result = frames
+        .iter()
+        .find(|f| is_result_for(f, "terminal_observe_result", "o2"))
+        .expect("observe result");
+    assert_eq!(result["error"], "session_not_found");
+
+    // Attach never spawns.
+    manager
+        .handle_ensure(attach_frame(session, Some(stored)))
+        .await
+        .unwrap();
+    let frames = collect_frames(&mut rx, Duration::from_millis(500)).await;
+    assert!(
+        frames.iter().any(is_lost),
+        "attach reports lost: {frames:?}"
+    );
+    assert!(
+        !frames.iter().any(|f| is_status(f, "ready")),
+        "attach must not start a shell: {frames:?}"
+    );
+    assert!(manager.live_session_ids().await.is_empty());
+
+    // Start replaces it: the notice is the first new output, at the offset
+    // the old shell stopped at, and the earlier output is still on screen.
+    manager
+        .handle_ensure(ensure_frame(session, Some(stored)))
+        .await
+        .unwrap();
+    let first_output = wait_frame(
+        &mut rx,
+        Duration::from_secs(15),
+        "output after restart",
+        |f| is_type(f, "terminal_output"),
+    )
+    .await;
+    assert_eq!(
+        first_output.get("byte_offset").and_then(Value::as_u64),
+        Some(stored)
+    );
+    let text = output_text(&first_output);
+    assert!(
+        text.contains("[bud] Shell restarted: the earlier shell's process was gone."),
+        "notice comes first: {text:?}"
+    );
+    assert_eq!(manager.live_session_ids().await, vec![session.to_string()]);
+
+    manager
+        .handle_send(send_frame(
+            session,
+            "s2",
+            "echo after-restart",
+            Some(TerminalSendAwait::Command),
+        ))
+        .await
+        .unwrap();
+    wait_frame(&mut rx, Duration::from_secs(15), "send result", |f| {
+        is_result_for(f, "terminal_send_result", "s2")
+    })
+    .await;
+    manager
+        .handle_observe(observe_frame(session, "o3", "screen"))
+        .await
+        .unwrap();
+    let after = wait_frame(&mut rx, Duration::from_secs(10), "observe", |f| {
+        is_result_for(f, "terminal_observe_result", "o3")
+    })
+    .await;
+    let screen = decoded_output(&after);
+    assert!(
+        screen.contains("before-loss"),
+        "earlier output is replayed: {screen:?}"
+    );
+    assert!(screen.contains("Shell restarted"), "{screen:?}");
+    assert!(screen.contains("after-restart"), "{screen:?}");
+
+    manager
+        .handle_close(TerminalCloseFrame {
+            envelope: envelope("terminal_close"),
+            session_id: session.to_string(),
+            reason: None,
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_started_holder_never_reuses_offsets_the_service_has_stored() {
+    // The session directory is gone (or never existed here) while the service
+    // holds output up to an offset: the new ring starts there, not at 0.
+    let tmp = TestDir::new();
+    let (manager, mut rx) = manager_with_sender(&tmp).await;
+    let session = "sess-offsets";
+
+    manager
+        .handle_ensure(ensure_frame(session, Some(5000)))
+        .await
+        .unwrap();
+    wait_frame(&mut rx, Duration::from_secs(15), "ready", |f| {
+        is_status(f, "ready")
+    })
+    .await;
+    manager
+        .handle_send(send_frame(
+            session,
+            "s1",
+            "echo hello",
+            Some(TerminalSendAwait::Command),
+        ))
+        .await
+        .unwrap();
+    let output = wait_frame(&mut rx, Duration::from_secs(15), "output", |f| {
+        is_type(f, "terminal_output")
+    })
+    .await;
+    let offset = output.get("byte_offset").and_then(Value::as_u64).unwrap();
+    assert!(
+        offset >= 5000,
+        "offset {offset} must not fall below the stored 5000"
+    );
+
+    manager
+        .handle_close(TerminalCloseFrame {
+            envelope: envelope("terminal_close"),
+            session_id: session.to_string(),
+            reason: None,
+        })
+        .await
+        .unwrap();
 }

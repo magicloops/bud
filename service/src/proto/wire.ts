@@ -611,6 +611,7 @@ function encodeFieldLevelPayload(frameType: string, frame: Record<string, unknow
       writeOptionalString(chunks, 1, stringField(frame, "session_id"));
       writeOptionalMessage(chunks, 2, encodeTerminalEnsureConfig(recordField(frame, "config")));
       writeOptionalUint64(chunks, 3, numberField(frame, "resume_from_offset"));
+      writeOptionalString(chunks, 4, stringField(frame, "mode"));
       break;
     case "terminal_status":
       writeOptionalString(chunks, 1, stringField(frame, "session_id"));
@@ -784,6 +785,7 @@ function decodeFieldLevelPayload(
         if (fieldNumber === 1) frame.session_id = reader.readStringForWireType(wireType);
         else if (fieldNumber === 2) frame.config = decodeTerminalEnsureConfig(reader.readBytesForWireType(wireType));
         else if (fieldNumber === 3) frame.resume_from_offset = readSafeUint64(reader, wireType, "terminal_ensure.resume_from_offset");
+        else if (fieldNumber === 4) frame.mode = reader.readStringForWireType(wireType);
         else reader.skip(wireType);
         break;
       case "terminal_status":

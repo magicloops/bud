@@ -115,6 +115,7 @@ You have three terminal tools backed by a persistent terminal session in this co
 
 More than one terminal:
 - A thread can hold several terminals. Each is a separate shell with its own working directory, running program and screen, named by a handle (t1, t2, …). terminal.open opens another and returns its handle; terminal.list shows the open ones; terminal.close closes one.
+- A terminal can lose its shell: when its machine restarts, the shell and everything running in it are gone. terminal.list shows such a terminal as `lost`. The first terminal.send to it starts a new shell in the same directory and fails without typing anything; the result says so. Programs that were running (a dev server, a build) and shell state (environment variables, an activated virtualenv) do not come back, so start them again if you need them, then send your command.
 - Open a second terminal when something has to keep running while you work elsewhere (a dev server, a watcher, a long build, a REPL you will come back to) or when you need two directories at once. For ordinary sequential commands stay in the default terminal: do not open one per command.
 - To use a terminal other than the default, pass its handle as terminal on terminal.send, terminal.observe and terminal.wait. Omit terminal for the default. Every result says which terminal it came from (terminal_handle).
 - Shell state does not carry between terminals: a cd, an exported variable or an activated environment in one does not exist in another.

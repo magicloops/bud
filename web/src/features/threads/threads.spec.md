@@ -615,6 +615,17 @@ the per-session routes under `/api/threads/:threadId/terminals/:sessionId/`.
 Changing `sessionId` (or the thread) closes the stream, clears the view and
 input buffers, and starts a fresh ensure → snapshot → stream for the new one.
 
+Lost terminals (agent-architecture phase 1b): a `409 terminal_lost` from
+`ensure` or `snapshot`, or a `terminal.status` event with state `lost`, puts
+the hook in `terminalState: 'lost'` with `terminalLostReason`. That is not an
+outage: the retry timer is cleared, the view and input buffers are dropped,
+and no input, resize or snapshot is sent while lost. The event stream stays
+attached (it touches nothing on the machine), so a restart by the agent or
+another tab is seen: any later status reconnects from scratch.
+`restartTerminal()` posts `/restart` and reconnects; `restartingTerminal` is
+true while it is in flight. `ThreadTerminalTabs` marks a lost terminal's tab
+"ended" from the thread row's terminal `state`.
+
 **First-view bootstrap**: with `sessionId` null (no terminal selected, the
 thread has none yet) the hook posts `/terminals {ensure_default: true}`, which
 returns the thread's default terminal and creates it only when there is none,

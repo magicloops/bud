@@ -39,6 +39,8 @@ function createSession(sessionId = "sess_test"): TerminalSession {
     isDefault: true,
     label: null,
     closedAt: null,
+    lostAt: null,
+    lostReason: null,
     state: "pending",
     cols: 200,
     rows: 50,

@@ -196,7 +196,17 @@ Every inbound terminal frame handler takes the authenticated connection's `budId
 **Session States**:
 ```
 pending → creating → ready ↔ active ↔ idle → closed
+                       ↓ (holder gone)         ↑
+                      lost ── restart → pending
+                        └──── close ───────────┘
 ```
+
+**Lost terminals** (`plan/bud-agent-architecture/phase-1b-lost-terminals.md`):
+- `handleTerminalStatus` with state `lost` (the daemon found no holder, or saw one die) calls the private `markSessionLost`: the row goes to `lost` with `lost_at` / `lost_reason`, requests pending on it are rejected with `terminal_lost`, and `terminal.status` `{ state: "lost", info: { reason } }` is emitted. The generic status update is not applied. Ignored for a closed row; a repeat changes nothing.
+- An observe or send result with error `session_not_found` (all a daemon without `terminal_session_report` says) does the same and fails the request as `terminal_lost`.
+- `ensureSession`, `observeTerminal`, `sendInteraction`, `sendInput`, `sendResize` and grid-watch arming send nothing for a lost terminal and fail at once with `terminal_lost`.
+- `reconcileReportedSessions(machineId, liveSessionIds)`: called by both gateways on `reconnect_report` when the daemon advertises `terminal_session_report`. Each open terminal of that machine that has had a shell, is not already lost and is not in the list is asked for with an attach-only `terminal_ensure`; the daemon's `lost` reply (with the reason) marks it. Nothing is started.
+- `restartTerminal(sessionId)`: the only way a shell is started for a terminal that has had one. Refused unless the row is `lost` (`not_lost`) and its machine is online (`machine_offline`, row left lost). `beginRestart` takes the row to `pending` with `started_at` cleared in one conditional update, so two restarts cannot both go ahead; the ensure that follows is therefore a `start`. Emits `terminal.status` `creating`.
 
 **Lifecycle Notes**:
 - A thread may accumulate multiple historical `terminal_session` rows over time.

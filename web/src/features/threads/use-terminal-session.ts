@@ -56,7 +56,7 @@ import {
   predictionGhostText,
   type TerminalPredictionState,
 } from '@/features/threads/terminal-prediction'
-import { createRecoveryDiagnostics, offlineRecoveryDelay } from './recovery-diagnostics'
+import { createRecoveryDiagnostics, offlineRecoveryDelay, recoveryFailure } from './recovery-diagnostics'
 import type { ApiOpenTerminalResponse } from '@/lib/api-types'
 import type { Terminal } from 'xterm'
 import type { FitAddon } from 'xterm-addon-fit'
@@ -144,6 +144,12 @@ export function useTerminalSession({
     ),
   )
   const [terminalState, setTerminalState] = useState<string>('idle')
+  // Why the terminal has no shell, while `terminalState` is `lost`.
+  const [terminalLostReason, setTerminalLostReason] = useState<string | null>(null)
+  const [restartingTerminal, setRestartingTerminal] = useState(false)
+  // A lost terminal has no shell on its machine: nothing is typed into it,
+  // resized or observed until it is restarted.
+  const terminalLostRef = useRef(false)
   const [terminalHasOutput, setTerminalHasOutput] = useState(false)
   const [terminalGridState, setTerminalGridState] = useState<TerminalGridState>(emptyGridState)
   const terminalGridStateRef = useRef<TerminalGridState>(terminalGridState)
@@ -537,7 +543,7 @@ export function useTerminalSession({
     const pending = terminalInputBufferRef.current
     terminalInputBufferRef.current = ''
 
-    if (!threadId || !activeSessionId) {
+    if (!threadId || !activeSessionId || terminalLostRef.current) {
       return
     }
 
@@ -687,7 +693,7 @@ export function useTerminalSession({
 
   const sendTerminalResize = useCallback(
     async (cols: number, rows: number) => {
-      if (!threadId || !activeSessionId) {
+      if (!threadId || !activeSessionId || terminalLostRef.current) {
         return
       }
 
@@ -886,6 +892,8 @@ export function useTerminalSession({
       setTerminalFacts(null)
       setTerminalCommand(null)
       setTerminalState('idle')
+      terminalLostRef.current = false
+      setTerminalLostReason(null)
       lastConnectedTerminalRef.current = terminalKey
     }
     setCurrentSessionId(activeSessionId)
@@ -969,6 +977,32 @@ export function useTerminalSession({
       schedule(reason, getThreadStreamReconnectDelay(++transportFailures))
     }
     requestReconnectRef.current = scheduleReconnect
+    // The terminal's shell is gone (its machine restarted, or its holder
+    // died). Not an outage to retry through: show that, drop what was typed
+    // and rendered, and wait for a restart. The event stream stays attached
+    // (it touches nothing on the machine) so a restart by the agent, or from
+    // another tab, brings this view back.
+    const enterLost = (reason: unknown) => {
+      if (!current()) return
+      terminalLostRef.current = true
+      viewReady = false
+      offlineRevision++
+      clearTimer()
+      pendingWake = null
+      diagnostics.finish('stopped')
+      snapshotRequiredRef.current = true
+      appliedOffsetRef.current = null
+      terminalInputBufferRef.current = ''
+      inputQueueRef.current = emptyTerminalInputQueue
+      setTerminalInputQueued(false)
+      resetTerminal()
+      setTerminalFacts(null)
+      setTerminalCommand(null)
+      setTerminalLostReason(typeof reason === 'string' && reason ? reason : 'holder_gone')
+      setTerminalState('lost')
+      setConnectionState('disconnected')
+      if (activeSessionId && !terminalEventSourceRef.current) attachStream()
+    }
 
     const read = async (path: string, method = 'GET', json?: Record<string, unknown>) => {
       const resp = await apiFetch(path, {
@@ -1040,6 +1074,10 @@ export function useTerminalSession({
         if (!succeeded) retryDelay = offlineRecoveryDelay(++failures)
       } catch (error) {
         if (!current()) return
+        if (recoveryFailure(error).code === 'terminal_lost') {
+          enterLost((error as { body?: { lost_reason?: unknown } } | null)?.body?.lost_reason)
+          return
+        }
         diagnostics.start(reason)
         const failure = diagnostics.failure(error)
         if (!failure.retryable) {
@@ -1143,7 +1181,21 @@ export function useTerminalSession({
         if (!current() || terminalEventSourceRef.current !== source) return
         try {
           lastSseEventTimeRef.current = Date.now()
-          const payload = JSON.parse(event.data ?? '{}') as { state?: string }
+          const payload = JSON.parse(event.data ?? '{}') as { state?: string; info?: { reason?: unknown } }
+          if (payload.state === 'lost') {
+            enterLost(payload.info?.reason)
+            return
+          }
+          if (payload.state && terminalLostRef.current) {
+            // Restarted (here, by the agent, or in another tab): a new shell
+            // is starting. Reconnect from scratch: ensure, snapshot, stream.
+            if (payload.state === 'closed') return
+            terminalLostRef.current = false
+            setTerminalLostReason(null)
+            setTerminalState(payload.state)
+            scheduleReconnect('terminal_restarted')
+            return
+          }
           if (payload.state) {
             if (
               terminalConnectionRef.current === 'reconnecting' ||
@@ -1254,6 +1306,11 @@ export function useTerminalSession({
         try {
           lastSseEventTimeRef.current = Date.now()
           const machineId = machineIdOf(JSON.parse(event.data ?? '{}'))
+          if (terminalLostRef.current) {
+            // Still lost; only the machine's own status changed.
+            if (machineId) updateMachineStatus(machineId, 'offline')
+            return
+          }
           offlineRevision++
           viewReady = false
           diagnostics.start('machine_offline')
@@ -1280,6 +1337,7 @@ export function useTerminalSession({
           if (machineId) {
             updateMachineStatus(machineId, 'online')
           }
+          if (terminalLostRef.current) return
 
           // Offline→online transition: full reconnect cycle with a fresh
           // snapshot (ensure → snapshot → stream from the new ring offset).
@@ -1368,8 +1426,46 @@ export function useTerminalSession({
     updateMachineStatus,
   ])
 
+  /**
+   * Start a new shell for a lost terminal, in place. On success the status
+   * event the service emits (`creating`) reconnects this view; the call also
+   * asks for a reconnect itself in case that event is missed.
+   */
+  const restartTerminal = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+    if (!threadId || !activeSessionId) {
+      return { ok: false, error: 'no_terminal_session' }
+    }
+    setRestartingTerminal(true)
+    try {
+      const resp = await apiFetch(buildTerminalPath(threadId, activeSessionId, 'restart'), { method: 'POST' })
+      if (shouldAbortForUnauthorized(resp)) {
+        return { ok: false, error: 'unauthorized' }
+      }
+      const body = await resp.json().catch(() => null) as { error?: unknown } | null
+      const code = typeof body?.error === 'string' ? body.error : 'restart_failed'
+      // `not_lost`: it already has a shell again; reconnect to it.
+      if (!resp.ok && code !== 'not_lost') {
+        return { ok: false, error: code }
+      }
+      if (terminalLostRef.current) {
+        terminalLostRef.current = false
+        setTerminalLostReason(null)
+        setTerminalState('creating')
+        requestReconnectRef.current?.('terminal_restarted')
+      }
+      return { ok: true }
+    } catch (err) {
+      if (!isAuthRedirectPending()) {
+        console.error('Failed to restart terminal', err)
+      }
+      return { ok: false, error: 'request_failed' }
+    } finally {
+      setRestartingTerminal(false)
+    }
+  }, [activeSessionId, shouldAbortForUnauthorized, threadId])
+
   useEffect(() => {
-    if (terminalConnection === 'connected') {
+    if (terminalConnection === 'connected' || terminalState === 'lost') {
       setShowDisconnectOverlay(false)
       return
     }
@@ -1378,7 +1474,7 @@ export function useTerminalSession({
       setShowDisconnectOverlay(true)
     }, 2000)
     return () => clearTimeout(timer)
-  }, [terminalConnection])
+  }, [terminalConnection, terminalState])
 
   useEffect(() => {
     if (terminalConnection !== 'reconnecting') {
@@ -1405,6 +1501,8 @@ export function useTerminalSession({
   return {
     currentSessionId,
     focusTerminal,
+    restartTerminal,
+    restartingTerminal,
     sendTerminalCtrlC,
     sendTerminalInput,
     sendTerminalResize,
@@ -1421,5 +1519,6 @@ export function useTerminalSession({
     terminalRenderer,
     terminalScrolledToTop,
     terminalState,
+    terminalLostReason,
   }
 }

@@ -86,6 +86,10 @@ pending → creating → ready ↔ active → idle → closed
                        └──────────────────┘
 ```
 
+A terminal whose holder process is gone is `lost` (open, same handle, no
+shell). It leaves that state only by an explicit restart or a close; see
+AGENTS.md §4.2 and `plan/bud-agent-architecture/phase-1b-lost-terminals.md`.
+
 | State | Description |
 |-------|-------------|
 | `pending` | Session requested, waiting for daemon |

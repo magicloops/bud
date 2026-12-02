@@ -619,7 +619,7 @@ Terminal presentation component for the existing-thread workspace.
   disconnect overlays ("Machine offline" for `terminalState` `machine_offline`,
   "No machine" for `no_machine` with a line saying the Bud has nowhere to open a
   terminal and, when `onAddMachine` is passed, an "Add a machine" button that
-  starts the add-machine flow for this Bud; else "Reconnecting to terminal…"), truncated-history badge, terminal status bar (incl.
+  starts the add-machine flow for this Bud; else "Reconnecting to terminal…"), the lost view (`terminalState === 'lost'`: the terminal body is hidden and a card says "This terminal ended when the machine restarted" or "…its shell is gone", that running programs are gone, with **Restart** (`onRestartTerminal`, a failure such as an offline machine shown in the card) and **Close**; no history of the old shell is shown and the reconnecting overlay is suppressed), truncated-history badge, terminal status bar (incl.
   the contextual Interrupt button next to the command chip, shown only while
   Ctrl+C is meaningful), and terminal options menu (incl. the always-there
   Interrupt escape hatch and the renderer toggle: bytes/xterm ↔ grid beta,

@@ -33,6 +33,9 @@ items further down; tick it here when those pass, with the date.
 | 11 | The new base prompt section's effect on ordinary turns (it adds about 1.7 KB to every request) | 4c | none; watch for unprompted edits |
 | 12 | Pushing a Bud's history to GitHub or GitLab with the git library (documented, not tried) | 4.0 design | not planned until external remotes |
 | 13 | The new daemon build against the new service, and the released daemon against it | Phase 2 | "Daemon rollout" |
+| 19 | Lost terminals for real: nothing has been run against a restarted machine, a real browser, or a real model. The daemon half is tested with real holders; the service, agent and pane halves only with doubles | 1b | "Phase 1b" |
+| 20 | Today's released daemon (no `terminal_session_report`) against the new service: lost is found on first use from `session_not_found`, and Restart starts a shell with no "Shell restarted" line | 1b | "Phase 1b" |
+| 21 | A real model's reaction to the failed `terminal_send` after a restart: that it reads it as "not sent", restarts what it needs (a dev server) and sends again | 1b | "Phase 1b" |
 
 ## Setup
 
@@ -51,6 +54,45 @@ items further down; tick it here when those pass, with the date.
 - [x] Several terminals in one thread (tested 2026-11-30)
 - [x] Interrupted-run banner: wording, review prompt, dismissing the
       finished-run note (tested 2026-11-30)
+
+## Phase 1b: terminals whose shell is gone
+
+Needs the service and web from this branch. Items marked **new daemon** also
+need the daemon built from this branch.
+
+- [ ] The case that started this: a thread with three terminals, restart the
+      machine, start the daemon and service, open the thread. Each pane says
+      "This terminal ended when the machine restarted" with Restart and Close;
+      none says "Reconnecting to terminal…"; the tabs mark them "ended"
+- [ ] **New daemon**: the same, without opening the thread first. After the
+      daemon connects, the rows are `lost` with reason `machine_restarted`
+      (`select handle, state, lost_reason from terminal_session where closed_at is null`)
+- [ ] Restart in a pane: a new shell in the directory the old one was last
+      in, the same tab and handle. **New daemon**: the earlier output is
+      still above a dim "[bud] Shell restarted: the machine restarted…" line
+- [ ] Restart a terminal that was inside vim or another full-screen program
+      when the machine went down (**new daemon**): the new prompt is on the
+      normal screen, not drawn inside the dead program's screen
+- [ ] Close in a lost pane closes it without the "Close terminal?" confirm,
+      and the next terminal becomes the selected one
+- [ ] Restart with the machine offline: the card says the machine is offline
+      and the terminal stays lost
+- [ ] **New daemon**: kill one holder while everything is running
+      (`pkill -f "term-hold --dir .*<session id>"`). Its open pane switches to
+      the lost view on its own, reason "its shell is gone"; the others are
+      untouched
+- [ ] Exit a shell with `exit`: still a normal close, not "lost"
+- [ ] The agent, on a thread with a lost terminal: its first `terminal_send`
+      fails with "Input not sent…", a new shell is running afterwards, the
+      open pane comes back by itself, and the agent's next command runs
+- [ ] The agent's `terminal_list` shows the lost terminal as `lost`;
+      `terminal_observe` on it says the shell is gone and starts nothing
+- [ ] A machine restart while an agent turn is running a command: the turn
+      ends or reports the disconnect (existing behaviour), and the next turn
+      meets the lost terminal as above
+- [ ] Restart only the daemon (not the machine): terminals reattach with
+      their programs still running and nothing is marked lost
+- [ ] Restart only the service: the same
 
 ## Phase 2: Buds and machines
 

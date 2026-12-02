@@ -38,3 +38,12 @@ test("identity frames accept the machine id under its new and its previous name"
 test("frames sent to a daemon name the machine both ways", () => {
   assert.deepEqual(machineIdentity("b_01"), { machine_id: "b_01", bud_id: "b_01" });
 });
+
+test("an error-only terminal_observe_result parses (the daemon had no holder to observe)", async () => {
+  const { TerminalObserveResultSchema } = await import("./protocol.js");
+  const parsed = TerminalObserveResultSchema.parse({
+    proto: "0.3", type: "terminal_observe_result", id: "msg_1", ts: 1, ext: {},
+    session_id: "sess_1", request_id: "obs_1", error: "session_not_found",
+  });
+  assert.deepEqual([parsed.error, parsed.view, parsed.output, parsed.lines_captured], ["session_not_found", "screen", "", 0]);
+});

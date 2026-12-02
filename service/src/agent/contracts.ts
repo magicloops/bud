@@ -261,7 +261,10 @@ export type TerminalListEntry = {
   session_id: string;
   label: string | null;
   default: boolean;
+  /** `lost`: the terminal is open but its shell is gone; a `terminal_send` restarts it. */
   state: string;
+  /** With `state: "lost"`: `machine_restarted` or `holder_gone`. */
+  lost_reason?: string;
   cwd: string | null;
   /** The machine the terminal runs on. */
   machine_id: string;
@@ -413,7 +416,11 @@ export type AgentToolErrorCode =
   | "MACHINE_DISCONNECTED"
   | "TIMEOUT"
   | "EXEC_FAILED"
-  | "CANCELED";
+  | "CANCELED"
+  /** The terminal's shell was gone; a new one was started and the input was not sent. */
+  | "TERMINAL_RESTARTED"
+  /** The terminal's shell is gone and nothing was started. */
+  | "TERMINAL_LOST";
 
 export type AgentTransportToolError = {
   error: string;

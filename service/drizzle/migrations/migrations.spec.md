@@ -422,6 +422,17 @@ compaction.
 
 Applied locally as exact SQL.
 
+### `0080_naive_longshot.sql`
+
+Generated and additive (agent architecture phase 1b, lost terminals):
+`terminal_session.lost_at` (nullable timestamptz) and
+`terminal_session.lost_reason` (nullable text), set while `state` is `lost`.
+`state` is plain text, so the new value needs no schema change. No data step:
+a terminal already stranded by a machine restart becomes `lost` the first time
+it is used or its machine reconnects.
+
+Applied locally as exact SQL.
+
 ## Subfolder
 
 ### `meta/`

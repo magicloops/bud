@@ -85,6 +85,8 @@ function createSession(): TerminalSession {
     isDefault: true,
     label: null,
     closedAt: null,
+    lostAt: null,
+    lostReason: null,
     state: "active",
     cols: 200,
     rows: 50,

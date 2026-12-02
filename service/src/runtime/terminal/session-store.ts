@@ -1,12 +1,12 @@
 import type { FastifyBaseLogger } from "fastify";
-import { and, asc, desc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, ne, sql } from "drizzle-orm";
 import { ulid } from "ulid";
 import { db } from "../../db/client.js";
 import { machineTable, terminalSessionTable, threadTable } from "../../db/schema.js";
 import { TERMINAL_PROTO_VERSION } from "../../config.js";
 import type { DaemonTransportRouter } from "../../transport/daemon-router.js";
 import { daemonTransportRouter } from "../../transport/composite-daemon-router.js";
-import type { TerminalSession } from "./session-types.js";
+import { TERMINAL_LOST, type TerminalLostReason, type TerminalSession } from "./session-types.js";
 import type { MachineId } from "../../db/schema.js";
 import { getDefaultMachineForThread, getThreadMachine } from "../../machines/grants.js";
 import { recordPendingClose } from "./pending-close.js";
@@ -224,6 +224,12 @@ export class TerminalSessionStore {
       return { ok: false, resumed: false, error: "session_closed" };
     }
 
+    // The holder is gone. Only an explicit restart starts a shell for a
+    // terminal that had one (`TerminalSessionManager.restartTerminal`).
+    if (session.state === "lost") {
+      return { ok: false, resumed: false, error: TERMINAL_LOST };
+    }
+
     if (session.state === "ready" || session.state === "active" || session.state === "idle") {
       if (!this.daemonTransport.isMachineOnline(session.machineId)) {
         this.logger.warn(
@@ -249,12 +255,17 @@ export class TerminalSessionStore {
       ts: Date.now(),
       ext: {},
       session_id: sessionId,
+      // `start` may spawn a shell; anything else only attaches to one. A
+      // terminal that has reported `ready` (`started_at` is set) is never
+      // started again here: if its holder is gone the daemon answers `lost`.
+      // A restart clears `started_at`, so it is a start again.
+      mode: session.startedAt ? "attach" : "start",
       config: {
         cols: session.cols,
         rows: session.rows,
         // Start directory for a terminal that does not exist on the machine
         // yet: the `cwd` given to `terminal_open`, or the last directory the
-        // shell reported if its holder has to be recreated.
+        // shell reported when it is restarted.
         ...(session.cwd ? { cwd: session.cwd } : {}),
       },
       ...(resumeFromOffset > 0 ? { resume_from_offset: resumeFromOffset } : {})
@@ -286,6 +297,59 @@ export class TerminalSessionStore {
    */
   async markClosed(sessionId: string, options: { reason?: string | null; holderGone?: boolean } = {}): Promise<void> {
     await db.transaction((tx) => closeTerminalRow(tx, sessionId, options));
+  }
+
+  /**
+   * The terminal's holder is gone. The row stays open and keeps its handle.
+   * Returns false when nothing changed: the row is closed, unknown, or
+   * already lost.
+   */
+  async markLost(sessionId: string, reason: TerminalLostReason): Promise<boolean> {
+    const rows = await db
+      .update(terminalSessionTable)
+      .set({ state: "lost", lostAt: sql`now()`, lostReason: reason })
+      .where(and(
+        eq(terminalSessionTable.sessionId, sessionId),
+        isNull(terminalSessionTable.closedAt),
+        ne(terminalSessionTable.state, "lost"),
+      ))
+      .returning({ sessionId: terminalSessionTable.sessionId });
+    return rows.length > 0;
+  }
+
+  /**
+   * Take a lost terminal back to "about to start". `started_at` is cleared so
+   * the next `terminal_ensure` is a start. Returns the row, or null if the
+   * terminal was not lost (so two restarts cannot both go ahead).
+   */
+  async beginRestart(sessionId: string): Promise<TerminalSession | null> {
+    const [row] = await db
+      .update(terminalSessionTable)
+      .set({ state: "pending", lostAt: null, lostReason: null, startedAt: null, lastActivityAt: new Date() })
+      .where(and(
+        eq(terminalSessionTable.sessionId, sessionId),
+        isNull(terminalSessionTable.closedAt),
+        eq(terminalSessionTable.state, "lost"),
+      ))
+      .returning();
+    return row ? this.rowToSession(row) : null;
+  }
+
+  /**
+   * Open terminals of a machine that have had a shell and are not known to be
+   * lost. After the machine reconnects, each of these should have a holder.
+   */
+  async listStartedSessionIdsForMachine(machineId: MachineId): Promise<string[]> {
+    const rows = await db
+      .select({ sessionId: terminalSessionTable.sessionId })
+      .from(terminalSessionTable)
+      .where(and(
+        eq(terminalSessionTable.machineId, machineId),
+        isNull(terminalSessionTable.closedAt),
+        isNotNull(terminalSessionTable.startedAt),
+        ne(terminalSessionTable.state, "lost"),
+      ));
+    return rows.map((row) => row.sessionId);
   }
 
   async updateStatus(
@@ -322,6 +386,8 @@ export class TerminalSessionStore {
         // proto 0.3 status info no longer carries started_at; stamp it on the
         // first ready transition.
         startedAt: payload.state === "ready" ? sql`COALESCE(started_at, now())` : undefined,
+        // A shell is running, whatever was believed before.
+        ...(payload.state === "ready" ? { lostAt: null, lostReason: null } : {}),
         // A daemon-announced closure must stamp closedAt: session lookups
         // filter on closedAt IS NULL, so leaving it unset pinned threads to a
         // dead session forever (ensure kept returning session_closed instead
@@ -411,6 +477,8 @@ export class TerminalSessionStore {
       isDefault: row.isDefault,
       label: row.label,
       closedAt: row.closedAt,
+      lostAt: row.lostAt,
+      lostReason: (row.lostReason as TerminalLostReason | null) ?? null,
       state: row.state as TerminalSession["state"],
       cols: row.cols,
       rows: row.rows,
@@ -456,7 +524,7 @@ export async function closeTerminalRow(tx: Transaction, sessionId: string,
   }
   await tx
     .update(terminalSessionTable)
-    .set({ state: "closed", closedAt: sql`COALESCE(closed_at, now())`, isDefault: false })
+    .set({ state: "closed", closedAt: sql`COALESCE(closed_at, now())`, isDefault: false, lostAt: null, lostReason: null })
     .where(eq(terminalSessionTable.sessionId, sessionId));
   if (!current.threadId) {
     return current.machineId;

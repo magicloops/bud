@@ -18,10 +18,11 @@ import { recordThreadMessageMetadata } from "../db/thread-metadata.js";
 import type { SerializedCompactionMessage } from "./compaction-message.js";
 import { messageTable, threadTable, type BudId, type MachineId } from "../db/schema.js";
 import { listGrantedMachines } from "../machines/grants.js";
-import type {
-  TerminalPathContext,
-  TerminalSession,
-  TerminalSessionManager,
+import {
+  TERMINAL_LOST,
+  type TerminalPathContext,
+  type TerminalSession,
+  type TerminalSessionManager,
 } from "../runtime/terminal-session-manager.js";
 import type { AgentRuntimeStateManager } from "../runtime/agent-runtime-state.js";
 import {
@@ -1593,8 +1594,17 @@ export class AgentService {
       }
     }
 
+    // A terminal whose shell is gone is handed to the tool as it is: the tool
+    // decides whether the call restarts it (`TerminalToolExecutor`).
+    if (session.state === "lost") {
+      return session;
+    }
+
     const { ok, resumed, error } = await this.terminalSessionManager.ensureSession(session.sessionId);
     if (!ok) {
+      if (error === TERMINAL_LOST) {
+        return (await this.terminalSessionManager.getSession(session.sessionId)) ?? session;
+      }
       throw new Error(error ?? "Failed to ensure terminal session");
     }
 

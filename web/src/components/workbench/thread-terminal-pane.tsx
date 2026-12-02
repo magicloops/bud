@@ -22,7 +22,13 @@ type ThreadTerminalPaneProps = {
     integration: 'osc133' | 'sentinel' | 'none'
   } | null
   terminalScrolledToTop: boolean
+  /** `lost`: the terminal is open but its shell is gone; the pane offers a restart. */
   terminalState: string
+  /** With `terminalState: 'lost'`: `machine_restarted` or `holder_gone`. */
+  terminalLostReason?: string | null
+  /** Starts a new shell for the selected lost terminal, in place. */
+  onRestartTerminal?: () => Promise<{ ok: boolean; error?: string }>
+  restartingTerminal?: boolean
   /**
    * Fact-gated interrupt affordance (`showTerminalInterrupt`): true while an
    * interrupt is meaningful — open command, busy REPL, `unknown` mode, or a
@@ -70,6 +76,9 @@ export function ThreadTerminalPane({
   terminalFacts,
   terminalScrolledToTop,
   terminalState,
+  terminalLostReason = null,
+  onRestartTerminal,
+  restartingTerminal = false,
   showInterrupt,
   terminalRenderer = 'bytes',
   gridPane = null,
@@ -91,9 +100,29 @@ export function ThreadTerminalPane({
   onAddMachine,
 }: ThreadTerminalPaneProps) {
   const [terminalMenuOpen, setTerminalMenuOpen] = useState(false)
+  // The selected terminal has no shell. Nothing of the old one is shown: the
+  // only history available without a shell is a raw byte tail, which draws
+  // badly after a full-screen program.
+  const terminalLost = terminalState === 'lost'
+  const [restartFailure, setRestartFailure] = useState<{ sessionId: string | null; message: string } | null>(null)
+  const restartError = restartFailure && restartFailure.sessionId === selectedSessionId && terminalLost
+    ? restartFailure.message : null
+  const restartTerminal = async () => {
+    if (!onRestartTerminal) return
+    setRestartFailure(null)
+    const result = await onRestartTerminal()
+    if (!result.ok) {
+      setRestartFailure({
+        sessionId: selectedSessionId,
+        message: result.error === 'machine_offline'
+          ? 'The machine is offline. Try again when it is back.'
+          : 'The terminal could not be restarted. Try again.',
+      })
+    }
+  }
 
   const terminalOverlayMessage = useMemo(() => {
-    if (terminalHasOutput) {
+    if (terminalHasOutput || terminalState === 'lost') {
       return null
     }
     if (terminalState === 'creating') {
@@ -322,7 +351,7 @@ export function ThreadTerminalPane({
       <div className={`relative min-h-0 flex-1 overflow-hidden ${viewMode === 'web' ? 'invisible' : ''}`}>
         {terminalRenderer === 'grid' ? (
           <div
-            className={`h-full w-full transition-opacity duration-300 ${showDisconnectOverlay ? 'opacity-40' : 'opacity-100'}`}
+            className={`h-full w-full transition-opacity duration-300 ${terminalLost ? 'invisible' : showDisconnectOverlay ? 'opacity-40' : 'opacity-100'}`}
             style={{ pointerEvents: terminalConnection === 'connected' && viewMode === 'terminal' ? 'auto' : 'none' }}
           >
             {gridPane}
@@ -330,12 +359,49 @@ export function ThreadTerminalPane({
         ) : (
           <div
             ref={terminalPaneRef}
-            className={`flex h-full w-full flex-col justify-end overflow-hidden font-mono text-sm transition-opacity duration-300 [&>.xterm]:w-full [&>.xterm]:shrink-0 ${showDisconnectOverlay ? 'opacity-40' : 'opacity-100'}`}
+            className={`flex h-full w-full flex-col justify-end overflow-hidden font-mono text-sm transition-opacity duration-300 [&>.xterm]:w-full [&>.xterm]:shrink-0 ${terminalLost ? 'invisible' : showDisconnectOverlay ? 'opacity-40' : 'opacity-100'}`}
             style={{ pointerEvents: terminalConnection === 'connected' && viewMode === 'terminal' ? 'auto' : 'none' }}
             onClick={onFocusTerminal}
           />
         )}
-        {showDisconnectOverlay && viewMode === 'terminal' && (
+        {terminalLost && viewMode === 'terminal' && (
+          <div className="absolute inset-0 flex items-center justify-center p-4" data-terminal-lost>
+            <div className="flex max-w-sm flex-col items-center gap-3 rounded-lg border-2 border-zinc-600 bg-zinc-900 px-5 py-4 text-center text-zinc-200">
+              <span className="font-mono text-sm font-bold">
+                {terminalLostReason === 'machine_restarted'
+                  ? 'This terminal ended when the machine restarted'
+                  : 'This terminal ended: its shell is gone'}
+              </span>
+              <span className="text-xs text-zinc-400">
+                Programs that were running in it are gone. Restart it to get a new shell in the same directory, or close it.
+              </span>
+              {restartError && <span role="alert" className="text-xs text-orange-300">{restartError}</span>}
+              <div className="flex gap-2">
+                {onRestartTerminal && (
+                  <button
+                    type="button"
+                    onClick={() => { void restartTerminal() }}
+                    disabled={restartingTerminal}
+                    className="rounded-md border-2 border-zinc-200 bg-zinc-100 px-3 py-1 font-mono text-[11px] font-bold uppercase text-black transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {restartingTerminal ? 'Restarting…' : 'Restart'}
+                  </button>
+                )}
+                {onCloseTerminal && selectedSessionId && (
+                  <button
+                    type="button"
+                    onClick={() => { void onCloseTerminal(selectedSessionId) }}
+                    disabled={restartingTerminal || closingSessionId !== null}
+                    className="rounded-md border-2 border-zinc-500 px-3 py-1 font-mono text-[11px] font-bold uppercase text-zinc-200 transition-colors hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    Close
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+        {showDisconnectOverlay && !terminalLost && viewMode === 'terminal' && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
             {terminalState === 'no_machine' ? (
               <div className="pointer-events-auto flex max-w-xs flex-col items-center gap-2 rounded-lg border-2 border-orange-500/50 bg-orange-500/20 px-4 py-3 text-center text-orange-200">

@@ -818,6 +818,7 @@ test("per-terminal routes return 404 for a terminal the thread does not own, bef
       tailOutput: refuse("tailOutput"),
       readOutputRange: refuse("readOutputRange"),
       addGridViewer: refuse("addGridViewer"),
+      restartTerminal: refuse("restartTerminal"),
       isMachineOnline: () => true,
     } as never,
     { attach: refuse("attach"), attachCallback: refuse("attachCallback") } as never,
@@ -826,7 +827,7 @@ test("per-terminal routes return 404 for a terminal the thread does not own, bef
   mock.method(db.query.threadTable, "findFirst", async () => THREAD as never);
 
   const perTerminal = [...server.routes.keys()].filter((route) => route.includes(":sessionId") && !route.startsWith("DELETE"));
-  assert.equal(perTerminal.length, 8);
+  assert.equal(perTerminal.length, 9);
   for (const route of perTerminal) {
     const response = await invokeRoute(server.routes.get(route)!, {
       params: { threadId: THREAD_ID, sessionId: "sess-other" },
@@ -836,4 +837,93 @@ test("per-terminal routes return 404 for a terminal the thread does not own, bef
     assert.deepEqual(response.payload, { error: "no_terminal_session" }, route);
   }
   assert.deepEqual(touched, []);
+});
+
+// --- Lost terminals (plan/bud-agent-architecture/phase-1b-lost-terminals.md) ---
+
+const LOST = {
+  sessionId: "sess-1", threadId: THREAD_ID, machineId: "machine-1", handle: "t1", label: null, isDefault: true,
+  state: "lost", lostAt: new Date("2026-12-01T05:00:00.000Z"), lostReason: "machine_restarted",
+  cwd: "/srv/app", cols: 120, rows: 40, closedAt: null, createdAt: new Date("2026-12-01T04:00:00.000Z"),
+  startedAt: new Date("2026-12-01T04:00:01.000Z"), lastActivityAt: null,
+};
+
+async function invokeTerminalRoute(route: string, manager: Record<string, unknown>, request: Record<string, unknown> = {}) {
+  const server = createServer();
+  await registerThreadTerminalRoutes(server, {
+    async getThreadSession(threadId: string, sessionId: string) {
+      return threadId === THREAD_ID && sessionId === "sess-1" ? LOST : null;
+    },
+    ...manager,
+  } as never, {} as never);
+  const handler = server.routes.get(route);
+  assert.ok(handler, `expected ${route} to register`);
+  mock.method(auth.api, "getSession", async () => SESSION as never);
+  mock.method(db.query.threadTable, "findFirst", async () => THREAD as never);
+  return invokeRoute(handler, { params: { threadId: THREAD_ID, sessionId: "sess-1" }, headers: {}, log: { warn() {} }, ...request });
+}
+
+test("a lost terminal is listed with why, and its shell routes answer 409 terminal_lost without reaching the machine", async (t) => {
+  t.after(() => { mock.restoreAll(); });
+  const untouched = () => { throw new Error("must not reach the machine"); };
+  const manager = {
+    async listSessionsForThread() { return [LOST]; },
+    ensureSession: untouched, observeTerminal: untouched, interruptSession: untouched, isMachineOnline: untouched,
+    async sendInput() { return { ok: false, error: "terminal_lost" }; },
+    async sendResize() { return { ok: false, error: "terminal_lost" }; },
+  };
+  const lost = { error: "terminal_lost", session_id: "sess-1", lost_reason: "machine_restarted" };
+
+  const listed = await invokeTerminalRoute("GET /api/threads/:threadId/terminals", manager);
+  const [terminal] = (listed.payload as { terminals: Array<Record<string, unknown>> }).terminals;
+  assert.deepEqual([terminal.state, terminal.lost_reason, terminal.lost_at, terminal.handle],
+    ["lost", "machine_restarted", "2026-12-01T05:00:00.000Z", "t1"]);
+
+  for (const [route, request] of [
+    ["POST /api/threads/:threadId/terminals/:sessionId/ensure", {}],
+    ["GET /api/threads/:threadId/terminals/:sessionId/snapshot", { query: {} }],
+    ["POST /api/threads/:threadId/terminals/:sessionId/interrupt", {}],
+    ["POST /api/threads/:threadId/terminals/:sessionId/input", { body: { input: "x" } }],
+    ["POST /api/threads/:threadId/terminals/:sessionId/resize", { body: { cols: 80, rows: 24 } }],
+  ] as const) {
+    const response = await invokeTerminalRoute(route, manager, request);
+    assert.deepEqual([route, response.statusCode, response.payload], [route, 409, lost]);
+  }
+});
+
+test("POST /terminals/:sessionId/restart restarts a lost terminal and maps refusals", async (t) => {
+  t.after(() => { mock.restoreAll(); });
+  const restarted = await invokeTerminalRoute("POST /api/threads/:threadId/terminals/:sessionId/restart", {
+    async restartTerminal(sessionId: string) {
+      assert.equal(sessionId, "sess-1");
+      return { ok: true, session: { ...LOST, state: "creating", lostAt: null, lostReason: null, startedAt: null } };
+    },
+  });
+  assert.equal(restarted.statusCode, 200);
+  const payload = restarted.payload as Record<string, unknown>;
+  assert.deepEqual([payload.session_id, payload.state, payload.handle, "lost_reason" in payload], ["sess-1", "creating", "t1", false]);
+
+  for (const [error, status, body] of [
+    ["not_lost", 409, "not_lost"], ["machine_offline", 503, "machine_offline"], ["session_not_found", 404, "no_terminal_session"],
+  ] as const) {
+    const response = await invokeTerminalRoute("POST /api/threads/:threadId/terminals/:sessionId/restart", {
+      async restartTerminal() { return { ok: false, error }; },
+    });
+    assert.deepEqual([response.statusCode, response.payload], [status, { error: body, session_id: "sess-1" }]);
+  }
+});
+
+test("POST /terminals/:sessionId/restart is refused for a terminal of another thread and when signed out", async (t) => {
+  t.after(() => { mock.restoreAll(); });
+  const never = { async restartTerminal() { throw new Error("must not restart"); } };
+  const other = await invokeTerminalRoute("POST /api/threads/:threadId/terminals/:sessionId/restart", never,
+    { params: { threadId: THREAD_ID, sessionId: "sess-of-another-thread" } });
+  assert.deepEqual([other.statusCode, other.payload], [404, { error: "no_terminal_session" }]);
+
+  const server = createServer();
+  await registerThreadTerminalRoutes(server, never as never, {} as never);
+  mock.method(auth.api, "getSession", async () => null as never);
+  const signedOut = await invokeRoute(server.routes.get("POST /api/threads/:threadId/terminals/:sessionId/restart")!,
+    { params: { threadId: THREAD_ID, sessionId: "sess-1" }, headers: {} });
+  assert.equal(signedOut.statusCode, 401);
 });

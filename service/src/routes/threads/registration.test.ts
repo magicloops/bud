@@ -74,6 +74,7 @@ test("split thread route modules register the expected unique endpoint set", asy
     "POST /api/threads/:threadId/terminals/:sessionId/input",
     "POST /api/threads/:threadId/terminals/:sessionId/interrupt",
     "POST /api/threads/:threadId/terminals/:sessionId/resize",
+    "POST /api/threads/:threadId/terminals/:sessionId/restart",
   ].sort();
 
   assert.deepEqual(registered, expected);

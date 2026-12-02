@@ -204,4 +204,69 @@ test("openTerminal: handles, default, cap, request keys and concurrent opens", {
   await admin.query(`delete from "${isolated}".terminal_session where session_id = $1`, [announced.session.sessionId]);
   await admin.query(`delete from "${isolated}".thread where thread_id = $1`, [owed]);
   assert.equal((await pendingFor(announced.session.sessionId)).length, 1);
+
+  // --- Lost terminals: the holder is gone, the row stays open. ---
+  const frames: Array<Record<string, unknown>> = [];
+  let online = true;
+  const lostStore = new TerminalSessionStore(createLogger(), {
+    isMachineOnline: () => online,
+    sendFrameToMachine: (_machine: string, frame: Record<string, unknown>) => { frames.push(frame); return online; },
+  } as never);
+  const lostThread = await newThread();
+  const term = (await lostStore.openTerminal({ ...base(lostThread), mode: "default" })).session;
+
+  // A terminal that has never had a shell is started; `started_at` says it has one.
+  assert.deepEqual(await lostStore.ensureSession(term.sessionId), { ok: true, resumed: false, created: true });
+  assert.equal(frames.at(-1)?.mode, "start");
+  assert.deepEqual(await lostStore.listStartedSessionIdsForMachine(machineId as never).then((ids) => ids.includes(term.sessionId)), false);
+  await lostStore.updateStatus(term.sessionId, { state: "ready", info: { cwd: "/srv/app" } });
+  assert.equal((await lostStore.listStartedSessionIdsForMachine(machineId as never)).includes(term.sessionId), true);
+
+  // After a disconnect it is only ever attached to, never started again.
+  await lostStore.suspendSessionsForMachine(machineId as never);
+  await lostStore.ensureSession(term.sessionId, { resumeFromOffset: 900 });
+  assert.deepEqual([frames.at(-1)?.mode, frames.at(-1)?.resume_from_offset], ["attach", 900]);
+
+  // Lost: open, same handle, still the default, still counted, not ensurable.
+  assert.equal(await lostStore.markLost(term.sessionId, "machine_restarted"), true);
+  assert.equal(await lostStore.markLost(term.sessionId, "holder_gone"), false, "already lost: nothing changes");
+  const lostRow = (await lostStore.getSession(term.sessionId))!;
+  assert.deepEqual([lostRow.state, lostRow.lostReason, lostRow.closedAt, lostRow.handle, lostRow.isDefault],
+    ["lost", "machine_restarted", null, "t1", true]);
+  assert.ok(lostRow.lostAt instanceof Date);
+  assert.equal((await lostStore.getSessionByHandle(lostThread, "t1"))?.sessionId, term.sessionId);
+  assert.equal((await lostStore.listSessionsForThread(lostThread)).length, 1);
+  const sentBefore = frames.length;
+  assert.deepEqual(await lostStore.ensureSession(term.sessionId), { ok: false, resumed: false, error: "terminal_lost" });
+  assert.equal(frames.length, sentBefore, "nothing is sent for a lost terminal");
+  // A reconnect does not ask about it again, and going offline does not un-lose it.
+  assert.equal((await lostStore.listStartedSessionIdsForMachine(machineId as never)).includes(term.sessionId), false);
+  await lostStore.suspendSessionsForMachine(machineId as never);
+  assert.equal((await lostStore.getSession(term.sessionId))?.state, "lost");
+
+  // Restart: only from lost, once; the next ensure is a start in the last directory.
+  const restarting = (await lostStore.beginRestart(term.sessionId))!;
+  assert.deepEqual([restarting.state, restarting.lostAt, restarting.lostReason, restarting.startedAt, restarting.cwd],
+    ["pending", null, null, null, "/srv/app"]);
+  assert.equal(await lostStore.beginRestart(term.sessionId), null, "a second restart finds it no longer lost");
+  await lostStore.ensureSession(term.sessionId, { resumeFromOffset: 900 });
+  assert.deepEqual([frames.at(-1)?.mode, (frames.at(-1)?.config as { cwd?: string }).cwd, frames.at(-1)?.resume_from_offset],
+    ["start", "/srv/app", 900]);
+  await lostStore.updateStatus(term.sessionId, { state: "ready" });
+  assert.equal((await lostStore.getSession(term.sessionId))?.state, "ready");
+
+  // A late `lost` that crosses the restart is undone by the shell reporting ready.
+  await lostStore.markLost(term.sessionId, "holder_gone");
+  await lostStore.updateStatus(term.sessionId, { state: "ready" });
+  const recovered = (await lostStore.getSession(term.sessionId))!;
+  assert.deepEqual([recovered.state, recovered.lostAt, recovered.lostReason], ["ready", null, null]);
+
+  // A closed terminal is never marked lost; closing a lost one clears the mark.
+  await lostStore.markLost(term.sessionId, "holder_gone");
+  await lostStore.markClosed(term.sessionId, { reason: "user_closed" });
+  const closedRow = (await lostStore.getSession(term.sessionId))!;
+  assert.deepEqual([closedRow.state, closedRow.lostAt, closedRow.lostReason], ["closed", null, null]);
+  assert.equal(await lostStore.markLost(term.sessionId, "holder_gone"), false);
+  assert.equal(await lostStore.beginRestart(term.sessionId), null);
+  online = false;
 });

@@ -897,6 +897,11 @@ export const terminalSessionTable = pgTable(
     lastOutputAt: timestamp("last_output_at", { withTimezone: true }),
     lastActivityAt: timestamp("last_activity_at", { withTimezone: true }),
     closedAt: timestamp("closed_at", { withTimezone: true }),
+    // Set while `state` is `lost`: the terminal is open but its holder process
+    // on the machine is gone. Cleared by a restart. `lost_reason` is
+    // `machine_restarted` or `holder_gone`.
+    lostAt: timestamp("lost_at", { withTimezone: true }),
+    lostReason: text("lost_reason"),
     totalInputBytes: bigint("total_input_bytes", { mode: "number" }).notNull().default(0),
     totalOutputBytes: bigint("total_output_bytes", { mode: "number" }).notNull().default(0),
     outputLogBytes: bigint("output_log_bytes", { mode: "number" }).notNull().default(0),

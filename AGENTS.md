@@ -254,10 +254,14 @@ Sessions are **thread-scoped**. A thread can hold several terminals (up to 8), e
 
 ```
 pending → creating → ready ↔ active → idle → closed
+                       ↓ (holder gone)        ↑
+                      lost ── restart → pending
+                        └──── close ──────────┘
 ```
 
+- A terminal whose holder process is gone (its machine restarted, or the holder was killed) is `lost`: the row stays open and keeps its handle, default status and stored output, and it still counts toward the limit. It leaves `lost` only by an explicit restart (`TerminalSessionManager.restartTerminal`, a new shell in the same session) or a close. The service never starts a shell for a terminal that has had one except through that restart: `terminal_ensure` carries `mode: "start"` only for a first start or a restart, and the daemon answers anything else for a session with no holder with `terminal_status` `lost`
 - Closing a terminal is durable: the row is closed and a pending close recorded in one transaction, the close is resent on every reconnect of its machine, and it is cleared only when the daemon confirms the holder process is gone (`terminal_status` `closed` with `info.close_confirmed`)
-- Sessions persist across reconnects AND daemon restarts (`stem` holder processes: detached PTY holders with file-backed output rings)
+- Sessions persist across reconnects AND daemon restarts (`stem` holder processes: detached PTY holders with file-backed output rings). They do not persist across a machine restart; the session directory and its output ring do, so a restarted terminal continues the same byte offsets
 - Session IDs are service-owned ULIDs (`sess_<ULID>`); REST and SSE address a terminal as `/api/threads/:thread_id/terminals/:session_id/…`, and every terminal row is created by one operation (`TerminalSessionStore.openTerminal`)
 - Output stored in `terminal_session_output` with byte offsets; command lifecycle stored in `terminal_command` (ULID ids, exit codes, output byte ranges)
 
@@ -280,6 +284,8 @@ The LLM agent has these tools (defined in `service/src/agent/`):
 | `bud_apply_patch` | Change the Bud's own files with an `apply_patch`-style patch, saved as a commit attributed to the thread, invocation and call. A patch that does not apply returns the current text. Not offered to automation runs. New threads see the change at once; running threads at their next compaction |
 
 `terminal_send`, `terminal_observe` and `terminal_wait` take an optional `terminal` handle; omitted means the thread's default terminal. Every result carries `terminal_handle` and `terminal_session_id`, and an unknown or closed handle is a normal tool error that lists the open terminals.
+
+A lost terminal (§4.2) is listed by `terminal_list` with `state: "lost"` and `lost_reason`. `terminal_send` to one starts a new shell in its place and **does not send the input**: the result is a failure (`ok: false`, `code: "TERMINAL_RESTARTED"`) that says nothing was typed and that running programs and shell state are gone. `terminal_observe` and `terminal_wait` on one start nothing and fail with `code: "TERMINAL_LOST"`.
 
 The terminal tools are defined in `service/src/agent/tool-definitions.ts`, alongside the non-terminal tools (web view, browser, personal data, automations).
 
