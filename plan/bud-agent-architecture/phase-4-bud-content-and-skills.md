@@ -1,7 +1,7 @@
 # Phase 4: Bud content and instruction-only skills
 
 **Parent plan**: [implementation-spec.md](./implementation-spec.md)
-**Status**: Scoped. Direction is set; a detailed design is the first task.
+**Status**: Design drafted for review ([design/bud-content-and-skills.md](../../design/bud-content-and-skills.md), 2026-12-01). Reviewed the same day; its choices are confirmed. Nothing built.
 
 ## Objective
 
@@ -23,7 +23,7 @@ skill's scripts on a machine is phase 5.
 ## Decisions already made
 
 - One git repository per Bud, managed by the service, stored in a blob store
-  (S3 or R2 in production, local files in development). The database holds a
+  (Amazon S3 in production, local files in development). The database holds a
   pointer to the current commit. External remotes come later.
 - A Bud edits its own `BUD.md`, skills and scripts with no approval. Approval
   for executable content is a future setting, off by default, with one place
@@ -39,7 +39,8 @@ skill's scripts on a machine is phase 5.
 
 ## Slice 4.0: detailed design (blocks the rest)
 
-Write `design/bud-content-and-skills.md` settling:
+Drafted: [`design/bud-content-and-skills.md`](../../design/bud-content-and-skills.md).
+Its section 12 records the choices made there and their review. It settles:
 
 1. Git implementation: confirm the library choice against real needs (blob
    format, revert, diff for the changelog, later push to GitHub and GitLab).
@@ -55,16 +56,18 @@ Write `design/bud-content-and-skills.md` settling:
 6. The acceptance function all edits pass through, and the commit attribution
    format (thread and turn, or user).
 7. Ownership and routes for the Bud page (AGENTS.md §3.7).
-8. The first skill: moving browser guidance out of the default prompt.
+8. The first skills: moving browser and frontend guidance out of the default
+   prompt.
 
 ## Expected slices after the design
 
 ### 4a: repository and storage
 
 - Blob store interface with local and S3-compatible backends.
-- Repository service: create on Bud creation (empty `BUD.md`), read file,
-  apply commit against an expected parent, log, diff, revert, copy for clone.
-- Pointer column on `bud`; backfill existing Buds with an empty repository.
+- Repository service: read file, apply commit against an expected parent,
+  log, diff, restore, copy for clone. A Bud has no repository until its first
+  change (copy on write).
+- Pointer column on `bud`. No backfill.
 
 ### 4b: prompt and reload
 
@@ -91,7 +94,11 @@ Write `design/bud-content-and-skills.md` settling:
 - A skill-loading tool that returns a skill's `SKILL.md` and lists its files.
 - Validation of frontmatter on commit (required `name` and `description`,
   limits from the spec).
-- The browser guidance as the first skill.
+- Built-in skills shipped with the service; a Bud's skill of the same name
+  replaces one.
+- `browser` and `frontend` as the first built-in skills, with their guidance
+  removed from the base prompt. Check with real prompts that each is loaded
+  when it should be.
 
 ## Spec files to update
 
@@ -124,7 +131,8 @@ Write `design/bud-content-and-skills.md` settling:
 
 ## Rollout
 
-- Production needs a bucket and credentials configured on Render before 4a.
+- Production needs an Amazon S3 bucket and credentials configured on Render
+  before 4a deploys (owner task).
 - No daemon release.
 
 ## Acceptance
