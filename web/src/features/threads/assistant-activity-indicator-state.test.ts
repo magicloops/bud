@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { ApiAgentState } from '../../lib/api-types.ts'
-import { getStatusFromAgentState, createAssistantActivityGateFromAgentState, createIdleAssistantActivityGate, deriveAssistantActivityIndicatorVisible, reduceAssistantActivityGate } from './assistant-activity-indicator-state.ts'
+import { describeToolWriting, getStatusFromAgentState, createAssistantActivityGateFromAgentState, createIdleAssistantActivityGate, deriveAssistantActivityIndicatorVisible, reduceAssistantActivityGate } from './assistant-activity-indicator-state.ts'
 
 const update = (state: ReturnType<typeof createIdleAssistantActivityGate>, activity: 'working' | 'text' | 'awaiting_completion' | null, turnId = 'T', llmCallId = 'L') =>
   reduceAssistantActivityGate(state, { type: 'output_activity', turnId, llmCallId, state: activity })
@@ -147,4 +147,30 @@ test('working signal bypasses grace through tool gaps and resets on a new send',
   assert.equal(gate.workStarted, false)
   assert.equal(createAssistantActivityGateFromAgentState(snapshot()).workStarted, false)
   assert.equal(createAssistantActivityGateFromAgentState(snapshot({ active: true, turn_id: 'T', output_activity: { llm_call_id: 'L', state: 'working' } })).workStarted, true)
+})
+
+test('a tool call being written is carried only while working and cleared by text, finals and other calls', () => {
+  const tool = { name: 'terminal_send', bytes: 2048, started_at: '2026-12-02T00:00:00.000Z' }
+  const working = (state: ReturnType<typeof createIdleAssistantActivityGate>, named: typeof tool | null) =>
+    reduceAssistantActivityGate(state, { type: 'output_activity', turnId: 'T', llmCallId: 'L', state: 'working', tool: named })
+  let state = working(createIdleAssistantActivityGate(), tool)
+  assert.deepEqual(state.toolWriting, tool)
+  assert.equal(working(state, null).toolWriting, null)
+  assert.equal(update(state, 'text').toolWriting, null)
+  assert.equal(reduceAssistantActivityGate(state, { type: 'final', turnId: 'T' }).toolWriting, null)
+  state = createAssistantActivityGateFromAgentState({ active: true, turn_id: 'T', output_activity: { llm_call_id: 'L', state: 'working', tool } })
+  assert.deepEqual(state.toolWriting, tool)
+  assert.equal(createAssistantActivityGateFromAgentState({ active: false, turn_id: null, output_activity: { llm_call_id: 'L', state: 'working', tool } }).toolWriting, null)
+})
+
+test('the writing label names the tool, then adds size and elapsed time once the call is slow', () => {
+  const started = Date.parse('2026-12-02T00:00:00.000Z')
+  const tool = (name: string, bytes: number) => ({ name, bytes, started_at: '2026-12-02T00:00:00.000Z' })
+  assert.equal(describeToolWriting(tool('terminal_send', 400), started + 1_000), 'Writing a terminal command...')
+  assert.equal(describeToolWriting(tool('terminal.send', 400), started + 3_000), 'Writing a terminal command... 400 B · 3s')
+  assert.equal(describeToolWriting(tool('terminal_send', 4_300), started + 59_999), 'Writing a terminal command... 4.2 KB · 59s')
+  assert.equal(describeToolWriting(tool('terminal_send', 31_000), started + 72_000), 'Writing a terminal command... 30 KB · 1m 12s')
+  assert.equal(describeToolWriting(tool('contacts_get', 10), started + 500), 'Preparing a tool call...')
+  assert.equal(describeToolWriting({ name: 'browser_exec', bytes: 0, started_at: 'nonsense' }, started), 'Writing a browser script...')
+  assert.equal(describeToolWriting(tool('terminal_send', 400), started - 5_000), 'Writing a terminal command...')
 })

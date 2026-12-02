@@ -33,6 +33,7 @@ function createRuntime() {
       return `cursor_${events.length}`;
     },
     setOutputActivity() {},
+    clearToolWriting() {},
     setDraftAssistant() {
       // noop
     },

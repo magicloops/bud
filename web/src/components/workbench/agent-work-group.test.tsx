@@ -257,3 +257,33 @@ test('browser code containing Markdown fences stays inside a code block', () => 
   assert.doesNotMatch(html, /<h1/)
   assert.match(html, /data-language="javascript"/)
 })
+
+test('spinner names the tool call being written and ticks its elapsed time', async (t) => {
+  const { act, create } = await import('react-test-renderer')
+  const { ThinkingIndicator } = await import('./thinking-indicator')
+  const previousWindow = globalThis.window
+  const actGlobal = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  const previousAct = actGlobal.IS_REACT_ACT_ENVIRONMENT
+  actGlobal.IS_REACT_ACT_ENVIRONMENT = true
+  globalThis.window = globalThis as unknown as Window & typeof globalThis
+  const started = Date.parse('2026-12-02T00:00:00.000Z')
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: started + 1_000 })
+  const toolWriting = { name: 'terminal_send', bytes: 20_480, started_at: '2026-12-02T00:00:00.000Z' }
+  let root: ReturnType<typeof create> | undefined
+  const text = () => root!.root.findByProps({ role: 'status' }).findByType('span').children.join('')
+  try {
+    await act(() => { root = create(createElement(ThinkingIndicator, { isVisible: true, workStarted: true, toolWriting })) })
+    assert.equal(text(), 'Writing a terminal command...')
+    await act(() => t.mock.timers.tick(4_000))
+    assert.equal(text(), 'Writing a terminal command... 20 KB · 5s')
+    await act(() => root!.update(createElement(ThinkingIndicator, { isVisible: true, workStarted: true, toolWriting, label: 'Compacting context...' })))
+    assert.equal(text(), 'Compacting context...')
+    await act(() => root!.update(createElement(ThinkingIndicator, { isVisible: true, workStarted: true, toolWriting: null })))
+    assert.doesNotMatch(text(), /Writing/)
+  } finally {
+    await act(() => root?.unmount())
+    t.mock.timers.reset()
+    globalThis.window = previousWindow
+    actGlobal.IS_REACT_ACT_ENVIRONMENT = previousAct
+  }
+})

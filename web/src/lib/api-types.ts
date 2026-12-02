@@ -686,7 +686,9 @@ export type ApiPendingBootstrapRequest = Omit<ApiPendingAutomationRequest, 'prop
   proposal: ApiBootstrapProposal
 }
 
-export type ApiOutputActivity = { llm_call_id: string; state: "working" | "text" | "awaiting_completion" };
+/** The tool call the model is writing now, and how much of its arguments has arrived. */
+export type ApiToolWriting = { name: string; bytes: number; started_at: string };
+export type ApiOutputActivity = { llm_call_id: string; state: "working" | "text" | "awaiting_completion"; tool?: ApiToolWriting };
 
 export type ApiAgentState = {
   output_activity?: ApiOutputActivity | null

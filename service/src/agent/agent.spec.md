@@ -1412,6 +1412,14 @@ and tool/reasoning starts or deltas. It tracks only the productive text index
 and whether the response contains a tool. Unfinished drafts no longer imply
 ongoing text generation. Unknown text completion stays quiet until continuation
 is known; validated final classification stays quiet through persistence.
+
+While a tool call is being written the runner also reports which one and how
+large its arguments are so far (`tool_use_start` names it, `tool_use_delta`
+adds to the size), so a long call, such as a whole file in one
+`terminal_send`, is visibly in progress. The size is republished at most every
+`TOOL_WRITING_REPORT_INTERVAL_MS` (1 s) and once at `tool_use_done`, and the
+runner calls `clearToolWriting` when the stream ends. Covered by
+`output-activity.test.ts`.
 Provider adapters and tool execution/approval boundaries are unchanged.
 `output-activity.test.ts` covers paused argument generation, live/snapshot/replay
 consistency, interleaving, local Chat Completions, final persistence, errors and

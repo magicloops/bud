@@ -292,8 +292,13 @@ Internal terminal-runtime ownership helpers extracted from the old monolithic ma
 
 ## Model output activity
 
-`output_activity` is a nullable `{ llm_call_id, state }` snapshot value, with
-`working | text | awaiting_completion` states. `setOutputActivity` publishes
+`output_activity` is a nullable `{ llm_call_id, state, tool? }` snapshot value, with
+`working | text | awaiting_completion` states. `tool` (`AgentToolWriting`:
+`name`, `bytes`, `started_at`) names the tool call the model is writing and is
+kept only in `working`: `setOutputActivity` takes it as an optional argument
+(omitted keeps the one already named for that call, `null` removes it), and a
+change of size is published like a transition. `clearToolWriting` removes it
+when the model call ends, leaving the state as it was. `setOutputActivity` publishes
 `agent.output_activity` only on transitions, updating the snapshot and cursor
 before listeners run. Turn/call guards reject obsolete completions. Lifecycle
 handoffs clear it; clearing a draft alone preserves final-answer suppression.

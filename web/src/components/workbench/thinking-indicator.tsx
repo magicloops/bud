@@ -1,5 +1,7 @@
 import { useState, useEffect } from 'react'
 import { LoaderCircle } from 'lucide-react'
+import { describeToolWriting } from '@/features/threads/assistant-activity-indicator-state'
+import type { ApiToolWriting } from '@/lib/api-types'
 
 const THINKING_WORDS = [
   'Thinking',
@@ -21,9 +23,22 @@ type ThinkingIndicatorProps = {
   isVisible: boolean
   label?: string
   workStarted?: boolean
+  /** The tool call the model is writing; shown with a live size and elapsed time. */
+  toolWriting?: ApiToolWriting | null
 }
 
-export function ThinkingIndicator({ isVisible, label, workStarted = false }: ThinkingIndicatorProps) {
+export function ThinkingIndicator({ isVisible, label: fixedLabel, workStarted = false, toolWriting = null }: ThinkingIndicatorProps) {
+  // The elapsed time advances between service updates.
+  const [now, setNow] = useState(() => Date.now())
+  const ticking = isVisible && !fixedLabel && toolWriting !== null
+  useEffect(() => {
+    if (!ticking) return
+    setNow(Date.now())
+    const interval = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(interval)
+  }, [ticking])
+  const label = fixedLabel ?? (toolWriting ? describeToolWriting(toolWriting, now) : undefined)
+
   const [wordIndex, setWordIndex] = useState(() =>
     Math.floor(Math.random() * THINKING_WORDS.length)
   )

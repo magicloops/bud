@@ -323,6 +323,10 @@ only its remaining displacement, avoiding double compensation with native anchor
 Reserves a typography-relative response row immediately while progress is eligible;
 the spinner appears after a 500 ms visual grace if work is still eligible.
 Explicit activity labels (such as compaction) bypass the grace.
+Given `toolWriting` (the tool call the model is writing, from output activity),
+the label is `describeToolWriting`: the tool in words ("Writing a terminal
+command..."), and after 3 s its size and elapsed time ("30 KB · 1m 12s"). The
+component ticks once a second for the elapsed time; a fixed label wins.
 The old entrance-height animation, 40px cap and dedicated follow loop are removed.
 The assistant body also has a one-line minimum. Timeline handoff measures the
 previous response-region height as a temporary floor while natural text consumes

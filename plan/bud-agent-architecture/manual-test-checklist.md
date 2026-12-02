@@ -36,6 +36,7 @@ items further down; tick it here when those pass, with the date.
 | 19 | Lost terminals for real: nothing has been run against a restarted machine, a real browser, or a real model. The daemon half is tested with real holders; the service, agent and pane halves only with doubles | 1b | "Phase 1b" |
 | 20 | Today's released daemon (no `terminal_session_report`) against the new service: lost is found on first use from `session_not_found`, and Restart starts a shell with no "Shell restarted" line | 1b | "Phase 1b" |
 | 21 | A real model's reaction to the failed `terminal_send` after a restart: that it reads it as "not sent", restarts what it needs (a dev server) and sends again | 1b | "Phase 1b" |
+| 22 | The "Writing a terminal command... 18 KB · 1m 12s" indicator in a browser with a real model: only the label text and the service events are tested | none | "Long tool calls show progress" |
 
 ## Setup
 
@@ -322,6 +323,20 @@ need the daemon built from this branch.
 - [ ] The model view (full transcript mode) labels the message "Bud
       instructions" with the commit, or "built-in skills" for a Bud that has
       written nothing
+
+## Long tool calls show progress (2026-12-02)
+
+Not part of a phase; found while testing 4e. Restart the service first.
+
+- [ ] Ask a Bud to write a large file in one command (for example "write a
+      300-line HTML page in a single command"). While the command is being
+      written the indicator reads "Writing a terminal command...", then after
+      about 3 seconds adds a size and elapsed time that both keep increasing
+- [ ] When the command starts running, the indicator goes back to the ordinary
+      one: it never says "Writing" while the terminal row is executing
+- [ ] Reload the page mid-write: the same label comes back with the current size
+- [ ] An ordinary short tool call shows the label only briefly, with no size,
+      and nothing flickers
 
 ## Not planned for manual testing yet
 

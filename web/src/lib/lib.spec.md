@@ -514,7 +514,8 @@ not persisted warning flags or permission changes.
 ## Agent activity DTO
 
 `api-types.ts` exports `ApiOutputActivity` and exposes `ApiAgentState.output_activity`
-for runtime spinner suppression. The activity is independent of draft lifecycle;
+for runtime spinner suppression. Its optional `tool` (`ApiToolWriting`: `name`,
+`bytes`, `started_at`) names the tool call being written during `working`. The activity is independent of draft lifecycle;
 see [contract](../../../design/assistant-output-activity.md).
 
 ## Browser waiting metadata

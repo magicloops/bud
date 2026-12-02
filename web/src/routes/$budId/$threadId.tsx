@@ -1209,6 +1209,7 @@ function ThreadViewContent() {
             activityIndicatorVisible={activityIndicatorVisible}
             activityIndicatorWorkStarted={assistantActivityGate.workStarted}
             activityIndicatorLabel={activeCompaction ? 'Compacting context...' : undefined}
+            activityIndicatorToolWriting={assistantActivityGate.toolWriting}
             hasOlderMessages={messagePage.has_more_before}
             isLoadingOlderMessages={isLoadingOlderMessages}
             olderMessagesLoadFailed={olderMessagesLoadFailed}

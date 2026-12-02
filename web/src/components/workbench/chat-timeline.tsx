@@ -19,6 +19,7 @@ import type {
   ApiAskUserQuestionsResponseInput,
   ApiAgentCompactionPhase,
   ApiMessage,
+  ApiToolWriting,
 } from '@/lib/api-types'
 import {
   toOpenFileCandidate,
@@ -97,6 +98,7 @@ type ChatTimelineProps = {
   activityIndicatorVisible?: boolean
   activityIndicatorWorkStarted?: boolean
   activityIndicatorLabel?: string
+  activityIndicatorToolWriting?: ApiToolWriting | null
   hasOlderMessages?: boolean
   isLoadingOlderMessages?: boolean
   /** Last older-page fetch failed: pause auto-loading and offer a retry. */
@@ -125,6 +127,7 @@ const ChatTimelineComponent = ({
   activityIndicatorWorkStarted = false,
   responseActive = activityIndicatorVisible,
   activityIndicatorLabel,
+  activityIndicatorToolWriting = null,
   hasOlderMessages = false,
   isLoadingOlderMessages = false,
   olderMessagesLoadFailed = false,
@@ -411,6 +414,7 @@ const ChatTimelineComponent = ({
         isVisible={activityIndicatorVisible}
         workStarted={activityIndicatorWorkStarted}
         label={activityIndicatorLabel}
+        toolWriting={activityIndicatorToolWriting}
       /></div>
       </div>
     </div>

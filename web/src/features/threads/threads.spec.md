@@ -780,6 +780,10 @@ awaiting-completion suppress progress; working permits it despite an unfinished
 draft. The previous message-done suppression timer is removed. Final/wait and
 compaction precedence remain; no provider logic or inactivity timer is added.
 The gate tests cover snapshots, transitions, stale clears/finals and new turns.
+The gate also carries `toolWriting`, the tool call the service says the model is
+writing, only while working; `use-agent-stream.ts` parses it from the event and
+`describeToolWriting` turns it into the indicator label (tool in words, then
+size and elapsed time once the call has run 3 s).
 See [design](../../../../design/assistant-output-activity.md).
 
 ## Web parity reconciliation contract (September 13, 2026)

@@ -3126,8 +3126,22 @@ The same thread SSE stream emits `agent.output_activity`:
 {"turn_id":"…","llm_call_id":"…","state":"working"}
 ```
 
-A null `state` clears that call. Each call begins with working. Emit transitions
-only; no token or argument payloads. Snapshot state/cursor updates precede event
+While the model is writing a tool call, a `working` value also names it:
+
+```json
+{"turn_id":"…","llm_call_id":"…","state":"working","tool":{"name":"terminal_send","bytes":18432,"started_at":"2026-12-02T06:51:25.000Z"}}
+```
+
+`tool.name` is the tool's name as the model calls it, `bytes` is how much of
+the call's JSON arguments has arrived, and `started_at` is when the call began.
+The event repeats with a larger `bytes` at most once a second while the
+arguments grow, and once more with the final size. `tool` is absent in the
+other states and after the model call ends, so it never describes a tool that
+is running. It carries no argument content. Clients that do not read it show
+the generic indicator.
+
+A null `state` clears that call. Each call begins with working. Otherwise emit
+transitions only; no token or argument payloads. Snapshot state/cursor updates precede event
 delivery, using existing bounded replay and resync. Old turn/call completions
 cannot clear a newer call. Text and awaiting-completion suppress the generic
 spinner; working permits it subject to existing wait/final eligibility. This

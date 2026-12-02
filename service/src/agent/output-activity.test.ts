@@ -43,7 +43,9 @@ test("activity reaches live listeners and replay before slow tool arguments fini
   const resultPromise = runner.invokeModel("thread", "turn", [], "gpt-5.6-luna", reasoning, undefined, [], undefined, { llmCallId: "llm" });
   await started;
   try {
-    assert.deepEqual(observed, ["working", "text", "working"]);
+    // Commentary ending resumes work; the tool call starting then names the tool.
+    assert.deepEqual(observed, ["working", "text", "working", "working"]);
+    assert.equal(runtime.getSnapshot("thread").output_activity?.tool?.name, "contacts_get");
     assert.equal(runtime.getSnapshot("thread").draft_assistant?.text, "Looking up the contact.");
     assert.equal(runtime.getSnapshot("thread").pending_tool, null);
     const replay: string[] = [];
@@ -144,4 +146,58 @@ test("final classification keeps suppression through persistence; error and hand
   }) as LLMProvider);
   await assert.rejects(runner.invokeModel("thread", "next", [], "gpt-5.6-luna", reasoning), /disconnected/);
   assert.equal(runtime.getSnapshot("thread").output_activity, null);
+});
+
+test("a tool call being written is named with its size, republished on an interval and at the end", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const runtime = new AgentRuntimeStateManager();
+  runtime.startTurn("thread", "turn");
+  const published: Array<Record<string, unknown>> = [];
+  runtime.attachCallback("thread", event => {
+    if (event.event === "agent.output_activity") published.push(event.data as Record<string, unknown>);
+  });
+  const tool = () => runtime.getSnapshot("thread").output_activity?.tool;
+  const provider = {
+    name: "openai", supportedModels: [], supportsModel: () => true, getModelCapabilities: () => ({ maxOutputTokens: 1000, maxContextTokens: 128000, supportsVision: false, supportsTools: true, supportsStreaming: true, supportsJsonMode: false, supportsReasoning: true, supportsThinking: true, supportsInterleavedThinking: true }),
+    async *invoke(): AsyncIterable<CanonicalStreamEvent> {
+      yield { type: "tool_use_start", index: 0, id: "call", name: "terminal_send" };
+      const startedAt = new Date(1_000_000).toISOString();
+      assert.deepEqual(tool(), { name: "terminal_send", bytes: 0, started_at: startedAt });
+      yield { type: "tool_use_delta", index: 0, delta: "x".repeat(100) };
+      assert.equal(tool()?.bytes, 0, "inside the interval the size is not republished");
+      t.mock.timers.tick(1_000);
+      yield { type: "tool_use_delta", index: 0, delta: "é".repeat(50) };
+      assert.deepEqual(tool(), { name: "terminal_send", bytes: 200, started_at: startedAt });
+      yield { type: "content_done", index: 5 };
+      assert.equal(tool()?.name, "terminal_send", "an unrelated working update keeps the tool");
+      yield { type: "tool_use_delta", index: 0, delta: "yy" };
+      assert.equal(tool()?.bytes, 200);
+      yield { type: "tool_use_done", index: 0, id: "call", name: "terminal_send", input: {} };
+      assert.equal(tool()?.bytes, 202, "the final size is published");
+      yield { type: "text_delta", index: 1, delta: "Done." };
+      assert.equal(runtime.getSnapshot("thread").output_activity?.state, "text");
+      assert.equal(tool(), undefined, "text names no tool");
+      yield { type: "message_done", stop_reason: "tool_use" };
+    },
+  } as LLMProvider;
+  t.mock.method(providerRegistry, "getProviderForModel", () => provider);
+  await new AgentModelRunner(runtime, logger as never, false, false).invokeModel("thread", "turn", [], "gpt-5.6-luna", reasoning, undefined, [], undefined, { llmCallId: "llm" });
+  assert.deepEqual(published.map(data => (data.tool as { bytes: number } | undefined)?.bytes), [undefined, 0, 200, 202, undefined]);
+});
+
+test("the tool stops being named when the model call ends, while work continues", async (t) => {
+  const runtime = new AgentRuntimeStateManager();
+  runtime.startTurn("thread", "turn");
+  const provider = {
+    name: "openai", supportedModels: [], supportsModel: () => true, getModelCapabilities: () => ({ maxOutputTokens: 1000, maxContextTokens: 128000, supportsVision: false, supportsTools: true, supportsStreaming: true, supportsJsonMode: false, supportsReasoning: true, supportsThinking: true, supportsInterleavedThinking: true }),
+    async *invoke(): AsyncIterable<CanonicalStreamEvent> {
+      yield { type: "tool_use_start", index: 0, id: "call", name: "terminal_send" };
+      yield { type: "tool_use_done", index: 0, id: "call", name: "terminal_send", input: {} };
+      yield { type: "message_done", stop_reason: "tool_use" };
+      assert.equal(runtime.getSnapshot("thread").output_activity?.tool?.name, "terminal_send");
+    },
+  } as LLMProvider;
+  t.mock.method(providerRegistry, "getProviderForModel", () => provider);
+  await new AgentModelRunner(runtime, logger as never, false, false).invokeModel("thread", "turn", [], "gpt-5.6-luna", reasoning, undefined, [], undefined, { llmCallId: "llm" });
+  assert.deepEqual(runtime.getSnapshot("thread").output_activity, { llm_call_id: "llm", state: "working" });
 });

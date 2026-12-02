@@ -7,7 +7,7 @@ import { ulid } from "ulid";
 import type { FastifyBaseLogger } from "fastify";
 import { config, type ReasoningEffortSetting } from "../config.js";
 import { generateMessageClientId } from "../db/message-client-id.js";
-import type { AgentRuntimeStateManager } from "../runtime/agent-runtime-state.js";
+import type { AgentRuntimeStateManager, AgentToolWriting } from "../runtime/agent-runtime-state.js";
 import {
   providerRegistry,
   type CanonicalContentBlock,
@@ -55,6 +55,8 @@ type StreamedModelResponse = {
   assistantTiming: AgentMessageTiming | null;
 };
 
+/** How often the size of a tool call being written is republished. */
+const TOOL_WRITING_REPORT_INTERVAL_MS = 1_000;
 const MODEL_RESPONSE_TEXT_PREVIEW_CHARS = 4_000;
 const MODEL_RESPONSE_JSON_PREVIEW_CHARS = 8_000;
 const MODEL_RESPONSE_ERROR_MESSAGE_CHARS = 12_000;
@@ -233,8 +235,11 @@ export class AgentModelRunner {
     const liveLlmCallId = streamContext?.llmCallId ?? ulid();
     let productiveTextIndex: number | null = null;
     let hasTool = false;
-    const activity = (state: "working" | "text" | "awaiting_completion") =>
-      this.runtime.setOutputActivity(threadId, turnId, liveLlmCallId, state);
+    const activity = (state: "working" | "text" | "awaiting_completion", tool?: AgentToolWriting) =>
+      this.runtime.setOutputActivity(threadId, turnId, liveLlmCallId, state, false, tool);
+    // Tool calls being written, by stream index. `reported` is what clients
+    // were last told; its size is refreshed at most once per interval.
+    const toolsWriting = new Map<number, { current: AgentToolWriting; reported: AgentToolWriting; reportedAt: number }>();
     this.runtime.setOutputActivity(threadId, turnId, liveLlmCallId, "working", true);
 
     const ensureAssistantClientId = () => {
@@ -362,11 +367,24 @@ export class AgentModelRunner {
       for await (const event of provider.invoke(hydratedMessages, tools, modelConfig, signal, invocationContext)) {
         // Only productive boundaries change activity. Tail metadata for older
         // blocks must not steal activity from newer text.
-        if (event.type === "tool_use_start" ||
-            (event.type === "tool_use_delta" && event.delta.length > 0)) {
+        if (event.type === "tool_use_start") {
           hasTool = true;
           productiveTextIndex = null;
-          activity("working");
+          const writing = { name: event.name, bytes: 0, started_at: new Date().toISOString() };
+          toolsWriting.set(event.index, { current: writing, reported: { ...writing }, reportedAt: Date.now() });
+          activity("working", writing);
+        } else if (event.type === "tool_use_delta" && event.delta.length > 0) {
+          hasTool = true;
+          productiveTextIndex = null;
+          const writing = toolsWriting.get(event.index);
+          if (writing) {
+            writing.current.bytes += Buffer.byteLength(event.delta);
+            if (Date.now() - writing.reportedAt >= TOOL_WRITING_REPORT_INTERVAL_MS) {
+              writing.reported = { ...writing.current };
+              writing.reportedAt = Date.now();
+            }
+          }
+          activity("working", writing?.reported);
         } else if (event.type === "reasoning_start" ||
                    (event.type === "reasoning_delta" && event.delta.length > 0)) {
           productiveTextIndex = null;
@@ -426,14 +444,18 @@ export class AgentModelRunner {
             emitAssistantDraftDelta(event.delta);
             break;
           }
-          case "tool_use_done":
+          case "tool_use_done": {
             hasTool = true;
+            // Publish the final size, which the interval may have skipped.
+            const written = toolsWriting.get(event.index);
+            if (written) activity("working", written.current);
             toolCallsByIndex.set(event.index, {
               id: event.id,
               name: event.name,
               input: event.input,
             });
             break;
+          }
           case "reasoning_start":
             reasoningStartedAt.set(event.index, reasoningStartedAt.get(event.index) ?? new Date());
             break;
@@ -479,7 +501,8 @@ export class AgentModelRunner {
             throw event.error;
         }
       }
-
+      // Nothing is being written any more; the calls run next.
+      this.runtime.clearToolWriting(threadId, turnId, liveLlmCallId);
     } catch (error) {
       this.runtime.setOutputActivity(threadId, turnId, liveLlmCallId, null);
       throw error;
