@@ -117,7 +117,6 @@ export class AgentModelRunner {
   private readonly runtime: AgentRuntimeStateManager;
   private readonly logger: FastifyBaseLogger;
   private readonly debugEnabled: boolean;
-  private readonly openaiDebugEnabled: boolean;
   private readonly defaultReasoningEffort: ReasoningEffortSetting;
   private readonly contextDriftRecorder: ModelContextDriftRecorderLike | null;
 
@@ -125,14 +124,15 @@ export class AgentModelRunner {
     runtime: AgentRuntimeStateManager,
     logger: FastifyBaseLogger,
     debugEnabled: boolean,
-    openaiDebugEnabled: boolean,
+    // Unused here since the response payload log was removed; kept so the
+    // positional arguments of the 29 call sites stay as they are.
+    _openaiDebugEnabled: boolean,
     defaultReasoningEffort: ReasoningEffortSetting = config.agentReasoningEffortDefault,
     contextDriftRecorder?: ModelContextDriftRecorderLike | null,
   ) {
     this.runtime = runtime;
     this.logger = logger;
     this.debugEnabled = debugEnabled;
-    this.openaiDebugEnabled = openaiDebugEnabled;
     this.defaultReasoningEffort = defaultReasoningEffort;
     this.contextDriftRecorder = contextDriftRecorder ?? createModelContextDriftRecorder({
       enabled: config.agentContextDriftDebug,
@@ -541,7 +541,6 @@ export class AgentModelRunner {
       stopReason: response.stopReason,
       toolCallCount: response.toolCalls?.length ?? 0,
     });
-    this.debugCanonicalResponse(response);
     this.contextDriftRecorder?.captureResponse({
       sequence: contextDriftSequence,
       threadId,
@@ -790,20 +789,6 @@ export class AgentModelRunner {
       return;
     }
     this.logger.info({ ...meta, component: "agent" }, message);
-  }
-
-  private debugCanonicalResponse(response: CanonicalResponse): void {
-    if (!this.openaiDebugEnabled) {
-      return;
-    }
-    try {
-      this.logger.info({ component: "agent", llm_response: response }, "LLM response payload");
-    } catch (err) {
-      this.logger.warn(
-        { err, component: "agent" },
-        "Failed to serialize LLM response for debug logging",
-      );
-    }
   }
 }
 
