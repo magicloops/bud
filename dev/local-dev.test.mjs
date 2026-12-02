@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { profileEnvironment } from './local-dev.mjs';
+import { previewTunnelPlan, profileEnvironment } from './local-dev.mjs';
 
 test('local profiles override stale origin, audience and browser transport settings', () => {
   for (const [profile, origin, api] of [
@@ -44,4 +44,16 @@ test('invalid profiles and non-origin ngrok URLs fail before spawning anything',
   for (const url of [undefined, 'http://example.com', 'https://example.com/path', 'https://user:password@example.com', 'https://example.com/?token=x']) {
     assert.throws(() => profileEnvironment('ngrok', { BUD_DEV_NGROK_URL: url }));
   }
+});
+
+test('the preview tunnel starts only for a public preview domain with a config and no tunnel running', () => {
+  const env = { BUD_DEV_PROXY_BASE_DOMAIN: 'bud.systems', BUD_DEV_CLOUDFLARED_CONFIG: '/tmp/preview.yml' };
+  const present = { configExists: () => true, running: false };
+  assert.deepEqual(previewTunnelPlan('ngrok', env, present), { action: 'start', config: '/tmp/preview.yml' });
+  assert.equal(previewTunnelPlan('https', env, present).action, 'start');
+  assert.equal(previewTunnelPlan('ngrok', env, { configExists: () => true, running: true }).action, 'reuse');
+  assert.equal(previewTunnelPlan('ngrok', env, { configExists: () => false, running: false }).action, 'missing');
+  assert.equal(previewTunnelPlan('ngrok', {}, present), null);
+  assert.equal(previewTunnelPlan('http', env, present), null);
+  assert.match(previewTunnelPlan('ngrok', { BUD_DEV_PROXY_BASE_DOMAIN: 'bud.systems' }, present).config, /\.cloudflared\/bud-local-preview\.yml$/);
 });

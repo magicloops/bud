@@ -36,7 +36,12 @@ local HTTPS/HTTP origins, allowing local HTTPS browser viewing during ngrok runs
 without changing the public OAuth issuer/audience. Environment changes require a
 launcher restart. See [origin rejection investigation](../debug/browser-repl-viewer-status.md).
 Ngrok validates/reuses an existing matching tunnel via its localhost inspector,
-or starts a managed tunnel. Independent ngrok/cloudflared processes are preserved.
+or starts a managed tunnel. In the HTTPS and ngrok profiles, when
+`BUD_DEV_PROXY_BASE_DOMAIN` is set the launcher also starts the Cloudflare
+preview tunnel (`previewTunnelPlan`): `cloudflared tunnel --config <file> run`
+with `BUD_DEV_CLOUDFLARED_CONFIG` or `~/.cloudflared/bud-local-preview.yml`,
+stopped on exit. A cloudflared tunnel already running is reused and left
+running; a missing config file is a warning. Independent ngrok/cloudflared processes are preserved.
 Occupied application ports fail before spawning; child process groups shut down
 on launcher exit. Pure tests cover preset isolation, URL validation and preview
 settings. Cloudflare previews remain independently configurable through the existing

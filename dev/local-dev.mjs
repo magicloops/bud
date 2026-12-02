@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import net from 'node:net';
+import { homedir } from 'node:os';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -37,6 +38,27 @@ export function profileEnvironment(profile, env) {
       PROXY_VIEWER_COOKIE_NAME: env.BUD_DEV_PROXY_BASE_DOMAIN ? '__Host-bud_proxy_viewer' : 'bud_proxy_viewer',
     } : {}),
   };
+}
+
+/**
+ * Previews on a public domain (BUD_DEV_PROXY_BASE_DOMAIN) reach the service
+ * through a Cloudflare tunnel, which nothing else starts. Decides whether the
+ * launcher starts it: `start`, `reuse` one already running, `missing` when
+ * there is no tunnel config to run, or null when previews are local.
+ */
+export function previewTunnelPlan(profile, env, { configExists, running }) {
+  if (profile === 'http' || !env.BUD_DEV_PROXY_BASE_DOMAIN) return null;
+  const config = env.BUD_DEV_CLOUDFLARED_CONFIG || resolve(homedir(), '.cloudflared/bud-local-preview.yml');
+  if (running) return { action: 'reuse', config };
+  return { action: configExists(config) ? 'start' : 'missing', config };
+}
+
+function cloudflaredTunnelRunning() {
+  try {
+    return execFileSync('pgrep', ['-f', 'cloudflared.* tunnel '], { encoding: 'utf8' }).trim().length > 0;
+  } catch {
+    return false; // pgrep exits 1 when nothing matches.
+  }
 }
 
 async function portBusy(port) {
@@ -107,6 +129,15 @@ async function main() {
     if (profile === 'ngrok') {
       if (reuseNgrok) console.log('[dev:ngrok] Reusing existing tunnel; it will remain running on exit.');
       else launch('ngrok', ['http', 'https://localhost:3443', `--url=${env.APP_BASE_URL}`, '--host-header=localhost:3443']);
+    }
+    const tunnel = previewTunnelPlan(profile, env, { configExists: existsSync, running: cloudflaredTunnelRunning() });
+    if (tunnel?.action === 'start') {
+      console.log(`[dev:${profile}] Starting preview tunnel for ${env.BUD_DEV_PROXY_BASE_DOMAIN} (${tunnel.config}).`);
+      launch('cloudflared', ['tunnel', '--config', tunnel.config, 'run']);
+    } else if (tunnel?.action === 'reuse') {
+      console.log(`[dev:${profile}] Reusing the running cloudflared tunnel for previews; it will remain running on exit.`);
+    } else if (tunnel?.action === 'missing') {
+      console.warn(`[dev:${profile}] Previews use ${env.BUD_DEV_PROXY_BASE_DOMAIN} but ${tunnel.config} does not exist; no preview tunnel started.`);
     }
     launch(process.execPath, ['dev/local-https.mjs', 'start', ...process.argv.slice(3)]);
   }
