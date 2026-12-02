@@ -285,6 +285,11 @@ function BudLayout() {
   }, [navigate, router])
 
   // Same refresh as a created Bud: reload the Buds list, then go to the clone.
+  const handleOpenBudContent = useCallback(() => {
+    setBudSettings((prev) => ({ ...prev, open: false }))
+    void navigate({ to: '/$budId/content', params: { budId }, search: {} })
+  }, [budId, navigate])
+
   const handleBudCloned = useCallback((bud: ApiBud) => {
     setBudSettings((prev) => ({ ...prev, open: false }))
     void router.invalidate()
@@ -392,6 +397,7 @@ function BudLayout() {
           onBudCloned={handleBudCloned}
           onBudDeleted={handleBudDeleted}
           onAddMachine={openAddMachine}
+          onOpenContent={handleOpenBudContent}
         />
       )}
       {creatingBud && <CreateBudDialog onClose={() => setCreatingBud(false)} onCreated={handleBudCreated} />}

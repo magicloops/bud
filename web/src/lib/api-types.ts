@@ -89,6 +89,47 @@ export type ApiBud = {
   listed: boolean
 }
 
+/** `GET /api/buds/:bud_id/content`: the Bud's own instructions (`BUD.md`) and skills. `commit` is null before anything is written. */
+export type ApiBudContent = {
+  commit: string | null
+  bud_md: string
+  files: Array<{ path: string; size: number; executable: boolean }>
+  /** `valid` is false when the skill's SKILL.md is missing or malformed; `problem` then says why, and the Bud is not shown the skill. */
+  skills: Array<{ name: string; description?: string | null; valid?: boolean; problem?: string | null; files: string[] }>
+  /** Skills every Bud has. `replaced` when this Bud has its own skill of that name. */
+  built_in_skills?: Array<{ name: string; description: string; replaced: boolean }>
+}
+
+/** `GET /api/buds/:bud_id/content/file` */
+export type ApiBudContentFile = { commit: string; path: string; content: string }
+
+/** One file in `PUT /api/buds/:bud_id/content`; `content: null` deletes it. */
+export type ApiBudContentChange = { path: string; content: string | null; executable?: boolean }
+
+/** A successful `PUT …/content` or `POST …/content/restore`. */
+export type ApiBudContentWrite = { commit: string; parent: string | null; changed_paths: string[] }
+
+/** One entry of `GET /api/buds/:bud_id/content/log`. */
+export type ApiBudContentCommit = {
+  commit: string
+  parent: string | null
+  summary: string
+  actor: 'agent' | 'user' | 'unknown'
+  /** The thread that made an agent's change, while it still exists. */
+  thread: { thread_id: string; title: string | null } | null
+  /** The earlier version this change restored, if it is a restore. */
+  restores: string | null
+  committed_at: string
+  changed_paths: string[]
+}
+
+export type ApiBudContentLog = { commits: ApiBudContentCommit[]; next_before: string | null }
+
+/** `GET /api/buds/:bud_id/content/commits/:commit`: the entry and its unified diffs against the version before. */
+export type ApiBudContentCommitDetail = ApiBudContentCommit & {
+  files: Array<{ path: string; status: 'added' | 'modified' | 'deleted'; patch: string }>
+}
+
 /** `POST /api/device-install-claims`: a one-time command that installs the daemon and claims the machine. */
 export type ApiInstallClaimCreated = {
   install_claim_id: string
@@ -378,6 +419,7 @@ export type ApiContextBudgetPhase = 'idle' | ApiAgentCompactionPhase | null
 
 export type ApiContextBreakdownKind =
   | 'system_prompt'
+  | 'bud_content'
   | 'runtime_instructions'
   | 'compaction_summary'
   | 'user_messages'
@@ -822,7 +864,9 @@ export function normalizeCapabilities(caps: unknown): {
 
 export type ApiModelContextSource =
   | { kind: 'system_prompt'; scope: 'default' | string; version: string }
+  | { kind: 'bud_content'; bud_id: string; commit: string | null }
   | { kind: 'runtime_instruction' }
+  | { kind: 'fork_note'; source_thread_id: string }
   | { kind: 'checkpoint_summary'; checkpoint_id: string }
   | { kind: 'checkpoint_history'; checkpoint_id: string }
   | { kind: 'message'; message_id: string; client_id: string; role: string }

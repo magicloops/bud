@@ -25,6 +25,8 @@ test("browser catalog is available for durable execution and idle accounting wit
   const environment = buildAgentEnvironmentSnapshot({ budId, machines: [{ machineId, name: "Fixture", os: "test", online: true, isDefault: true }] });
   const hooks: AgentExecutionHooks = {
     invocation: { id: "invocation", fence: 1, workerId: "worker" },
+    // A turn the user started can change its Bud's own files, as the idle catalog assumes.
+    budContentEdit: true,
     async checkpoint() {}, async beforeTool() {}, async afterTool() {},
     // A turn the user started can ask for a data source, as the idle catalog assumes.
     async parkSourceRequest() { throw new Error("catalog lookup must not park"); },

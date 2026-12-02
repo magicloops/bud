@@ -98,7 +98,6 @@ interface BudRepository {
     message: string; attribution: Attribution }): Promise<Revision>;   // throws StaleParent
   restore(budId, input: { to: Revision; expectedParent: Revision | null;
     attribution: Attribution }): Promise<Revision>;
-  copy(fromBudId, toBudId): Promise<Revision | null>;       // for clone
 }
 ```
 
@@ -156,16 +155,22 @@ interface BlobStore {
   S3-compatible server. Configured by `BLOB_S3_BUCKET`, `BLOB_S3_ENDPOINT`,
   `BLOB_S3_REGION`, `BLOB_S3_ACCESS_KEY_ID` and `BLOB_S3_SECRET_ACCESS_KEY`.
 - `BLOB_STORE` selects the backend. In production the service refuses to start
-  with `local`, because Render's disk is lost on deploy.
+  with `local`, because Render's disk is lost on deploy. With nothing
+  configured in production the service still starts, and every blob call fails
+  with `blob_store_not_configured` (changed while building 4a, so a deploy made
+  before the bucket exists does not take the service down).
 
 The same contract tests run against both backends. The S3 backend is tested
-locally against a MinIO container; it is not run in CI unless that is wanted.
+through the real SDK against a minimal in-process S3 server. It has not been
+run against Amazon S3 itself.
 
 ### Keys and the pointer
 
-- One blob per head: `bud-content/<bud_id>/<commit>.pack`. It is a packfile
+- One blob per head: `bud-content/packs/<commit>.pack`. It is a packfile
   holding every object reachable from that commit, so one `get` loads the whole
-  repository with its history.
+  repository with its history. The key holds no Bud id (changed while building
+  4a): a commit id already identifies its whole history, and a clone can then
+  share its source's packs by copying the pointer alone.
 - One new column: `bud.content_commit` (text, nullable). Null means the Bud has
   no repository yet, which reads as empty content. The key is derived from the
   Bud id and this commit, so no second column is needed.
@@ -208,7 +213,8 @@ is small (a spike repository with three commits packs to under 1 KB). Packs
 other than the current head's are redundant.
 
 <!-- SPEC:TODO -->
-- Delete superseded packs after a grace period, and measure before moving to
+- Delete superseded packs after a grace period, checking that no other Bud's
+  pointer names them (clones share packs), and measure before moving to
   incremental storage. Not built in this phase.
 
 ## 6. Prompt composition (item 4)
@@ -217,19 +223,22 @@ A thread's request begins:
 
 ```
 1. system   service base prompt                    changes on deploy
-2. system   Bud content: BUD.md + skill catalog    changes at compaction only
-3. system   runtime instructions (machines, tools) changes with machine state
+2. system   runtime instructions (machines, tools) changes with machine state
+3. system   Bud content: BUD.md + skill catalog    changes at compaction only
 4. ...      checkpoint history, then the conversation
 ```
 
-- Message 2 is new. It sits before the runtime instructions because it is
-  stable for longer, which keeps the cached prefix as long as possible.
-  `applyRuntimeInstructions` changes from "after the first system message" to
-  "after the prompt messages".
-- When a Bud has no `BUD.md` text and no skills, message 2 is not emitted, and
+- The Bud content message is new. It sits after the runtime instructions
+  (changed while building 4b; the draft had it before them). The runtime
+  instructions are inserted straight after the first system message by code
+  that sees only the messages, at eight call sites; putting Bud content after
+  them needs no change there. The cache cost is small: a change of machine
+  state already invalidates the whole conversation that follows, and this adds
+  only the Bud content to that.
+- When a Bud has no `BUD.md` text and no skills, the message is not emitted, and
   the request is byte-for-byte what it is today. A barebones Bud is the base
   prompt alone.
-- Message 2 has fixed framing written by the service, then the content:
+- The message has fixed framing written by the service, then the content:
 
   ```
   # This Bud's own instructions
@@ -240,21 +249,24 @@ A thread's request begins:
   <BUD.md>
 
   # Skills
-  Load a skill with skill_load before doing work it covers.
+  Instructions for particular kinds of work. Only the names and
+  descriptions are here. Before doing work a skill covers, load it with
+  skill_load and follow it.
   - <name>: <description>
   ```
 
 - The base prompt gains a short section on self-editing (section 8). It is in
   the base prompt, which a Bud cannot change.
-- `resolveSystemPrompt` returns the base text and, separately, the Bud content
-  message, with `version` made of the base hash and the Bud commit. Callers
-  that only want the base (the model-context route, the budget) keep working.
+- `resolveSystemPrompt` stays the source of the base prompt. The conversation
+  loader emits the Bud content message itself, with a source of kind
+  `bud_content` carrying the Bud id and commit (changed while building 4b: the
+  loader already holds the thread's own checkpoint, which decides the commit).
 - Context budget: `context-budget.ts` labels the new message `bud_content`, so
   the meter shows it apart from `system_prompt` and `runtime_instructions`.
   With the limits in section 4 it is at most 32 KB, about 8,000 tokens, and
   usually far less.
 
-**Role.** Message 2 is a system message. `BUD.md` is the Bud's counterpart to
+**Role.** The Bud content message is a system message. `BUD.md` is the Bud's counterpart to
 the base prompt and the owner edits it directly, so it should carry
 instruction weight. The cost is known and accepted in the overview: text
 injected into one conversation can be written into `BUD.md` and then reach
@@ -287,26 +299,27 @@ checkpoint, or else its `thread.bud_commit`.** Null means empty content.
 
 ## 8. Accepting a change (item 6)
 
-One function, `acceptBudChange` in `service/src/bud-content/accept.ts`, is the
+One class, `BudContentChanges` in `service/src/bud-content/accept.ts`, is the
 only caller of `BudRepository.commit` and `restore`. Both edit paths go
-through it.
+through it. (Drafted as a single function `acceptBudChange`; built as three
+methods that share the same steps.)
 
 ```ts
-acceptBudChange({
-  budId, owner,
+type Who = { budId, owner,
   attribution: { actor: "agent", threadId, invocationId, callId }
-             | { actor: "user", userId },
-  expectedParent,            // required for the user; optional for the agent
-  changes | restoreTo,
-  message,
-})
+             | { actor: "user", userId } };
+
+change(Who & { expectedParent, changes, summary })   // the owner's edit
+patch(Who & { patch, summary })                      // the Bud's edit
+restore(Who & { to, expectedParent })
 ```
 
-In order, it:
+In order, each:
 
 1. Resolves the Bud for that owner in SQL. Another owner's Bud is not found.
 2. Validates paths, sizes, counts and text encoding (section 4), and each
-   touched skill's frontmatter (section 10).
+   touched skill's frontmatter (section 10; added in slice 4e). A restore is
+   not re-validated: its content was valid when it was written.
 3. Runs the approval check. Today this always passes. It is the single place
    the future per-user approval setting goes.
 4. Commits and publishes (section 5).
@@ -372,7 +385,7 @@ Three service-side tools. None needs a machine.
 **Owner.** Bud content belongs to the Bud. Every route resolves the Bud with
 `getAuthorizedBud` for the signed-in viewer before reading the pointer or the
 blob store; another user's Bud returns 404. Writes go through
-`acceptBudChange` with `actor: "user"` and the viewer's id. No new table holds
+`BudContentChanges` with `actor: "user"` and the viewer's id. No new table holds
 browser-visible rows; attribution is in the commits.
 
 | Route | Purpose |
@@ -408,7 +421,7 @@ Add `plan/init-auth/validation-checklist.md` items for each route.
   letters, digits and hyphens, equal to the directory name) and `description`
   (at most 1,024 characters). `license`, `compatibility`, `metadata` and
   `allowed-tools` are accepted and not acted on.
-- **Catalog.** Name and description of each skill, in message 2, at the
+- **Catalog.** Name and description of each skill, in the Bud content message, at the
   thread's revision. Fixed until compaction.
 - **Loading.** `skill_load` returns the body of `SKILL.md` and the skill's file
   list as tool output, so loading never changes the prompt. It reads the Bud's
@@ -432,7 +445,7 @@ them (overview, C5). A skill of the same name in the Bud's repository takes
 its place for that Bud, which is how an owner customises one. Built-in skills
 change on deploy, as the base prompt does.
 
-When a Bud has no content of its own but built-in skills exist, message 2 is
+When a Bud has no content of its own but built-in skills exist, the Bud content message is
 emitted with the catalog alone.
 
 Two built-in skills ship in this phase (decided 2026-12-01), and the base
@@ -448,23 +461,30 @@ prompt is refactored to match: what a built-in skill covers is removed from
   `skills/frontend/SKILL.md`. Its description must make the Bud load it before
   building or changing a user interface; that wording is the thing to test.
 
-Together they take about a quarter off the base prompt. The risk is a Bud
-that does not load a skill when it should. 4e checks this with real prompts
-(a site build, a browser task) before the text leaves the base prompt for
-good.
+Built in 4e: the base prompt went from 41.1 KB (with the 4c self-editing
+section) to 32.4 KB, and gained a "SKILLS" section and a "BROWSER SAFETY"
+rule. The risk is a Bud that does not load a skill when it should. **This has
+not been checked with a real model.** The text has already left the base
+prompt, so until it is checked a Bud may build a site without the frontend
+guidance. The check (a site build, a browser task) is on the manual list and
+should be done before this is deployed.
+
+Also built: a skill that a change touches must keep a `SKILL.md` (removing it
+while other files remain is refused), and `skill_load` reports a skill whose
+`SKILL.md` does not parse instead of falling back to a built-in of that name.
 
 ## 11. Other effects
 
-- **Clone.** `cloneBud` copies the source's head pack to the clone's key and
-  sets the clone's `content_commit` to the same commit. The clone's log then
-  shows the source's history. The blob copy happens before the transaction
-  that creates the clone; a failed transaction leaves an unreferenced blob.
+- **Clone.** `cloneBud` sets the clone's `content_commit` to the source's.
+  Packs are keyed by commit, so nothing is copied and the clone's log shows the
+  source's history. The first change to either Bud writes a new pack.
 - **Delete.** A deleted Bud keeps its row and its blobs. Purging blobs of
   deleted Buds belongs with the pack clean-up in section 5.
 - **Agent-created Buds** (`thread_start` with `"new"`) start empty, like any
   new Bud.
-- **Migration.** One generated, additive migration: `bud.content_commit`,
-  `thread.bud_commit`, `agent_context_checkpoint.bud_commit`. No data step.
+- **Migrations.** Generated and additive, with no data step:
+  `bud.content_commit` in 4a (`0078`); `thread.bud_commit` and
+  `agent_context_checkpoint.bud_commit` in 4b (`0079`).
 - **Dependencies.** `isomorphic-git`, `diff`, `@aws-sdk/client-s3`, and a YAML
   parser for frontmatter.
 - **Rollout.** Service and web only; no daemon release. Production needs a

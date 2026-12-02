@@ -119,7 +119,8 @@ Direct coverage for local model stream-limit, local model idle-timeout, and gene
 Conversation-building ownership extracted from `AgentService`.
 
 **Responsibilities**:
-- seed the system prompt from `resolveSystemPrompt` (`system-prompt.ts`), the single seam for future Bud/thread prompt overrides
+- seed the system prompt from `resolveSystemPrompt` (`system-prompt.ts`), the service's base prompt
+- emit the Bud's own instructions (`BUD.md`) and skill catalog as a second system message, source kind `bud_content` (`bud_id`, `commit`), through `../bud-content/prompt.ts`. The catalog lists the Bud's own skills at the thread's revision plus the built-in skills it has not replaced, by name and description only; with no revision the message lists the built-in skills alone and `commit` is null. It is read at the thread's revision: the `bud_commit` of the thread's own latest completed checkpoint, or else `thread.bud_commit`. A source's checkpoint does not count for a fork, which was given its source's revision when it was made. So the Bud's part changes only when the thread compacts and a fork repeats its source's prefix; the built-in part changes on deploy. `applyRuntimeInstructions` inserts the machine and tool notes straight after the base prompt, so the order sent is base prompt, runtime instructions, Bud content. Stored content that cannot be read fails the load; it is never treated as empty
 - return a `sources` array parallel to `messages` (`MessageSource`: `system_prompt` with scope/version, `checkpoint_summary` / `checkpoint_history`, `message` with row ids, `ledger` with the call id, `repair` for synthesized tool results) for the model-view endpoint; `messages` are unchanged by the side-channel
 - load the latest completed context checkpoint and prepend its replacement history after the fresh system prompt
 - for a forked thread that has not compacted yet, read its source in place: the conversation is built from segments, one per thread in the fork chain, each bounded below by the checkpoint that thread had at the fork point and above by the fork boundary, followed by the fork note (`fork-context.ts`) and then the fork's own rows. Segments are emitted in order and never interleaved. The first own checkpoint ends the read-through. A soft-deleted source is still read. A recorded source checkpoint that no longer exists is an error, not a silent replay from the start. Source kind `fork_note` marks the note
@@ -156,9 +157,9 @@ Direct tests for transcript normalization in the extracted conversation loader.
 
 Markdown source for the canonical Bud Agent system prompt. This file is the only prompt-body source; `system-prompt.ts` reads it at module load time, the package `dev` script watches it explicitly for `tsx watch` restarts, and the package `postbuild` script copies it beside the compiled prompt module in `dist/agent/`.
 
-Frontend guidance requires new sites to set device-width viewport metadata, preserve zoom, handle safe areas for edge-to-edge layouts, and verify responsive and touch behavior with mobile device emulation when browser tools are available.
+Frontend guidance and the browser availability notes are no longer in this file: since phase 4e they are the built-in skills `skills/frontend/` and `skills/browser/`, loaded on demand with `skill_load`. The prompt keeps a "SKILLS" section (what skills are, load before use, how to write one), "YOUR OWN INSTRUCTIONS (BUD.md)", and "BROWSER SAFETY".
 
-The mobile preview may extend behind system UI. For `viewport-fit=cover`, the prompt explicitly assigns safe-area content spacing to the site, including fixed/sticky controls and landscape edges, while allowing backgrounds to fill the screen.
+The frontend skill requires new sites to set device-width viewport metadata, preserve zoom, handle safe areas for edge-to-edge layouts, and verify responsive and touch behavior with mobile device emulation when browser tools are available. The mobile preview may extend behind system UI; for `viewport-fit=cover` it assigns safe-area content spacing to the site, including fixed/sticky controls and landscape edges, while allowing backgrounds to fill the screen.
 
 ### `system-prompt.ts`
 
@@ -168,7 +169,7 @@ Single prompt ownership module for the canonical Bud Agent system prompt.
 - read `default-system-prompt.md` directly
 - normalize CRLF line endings and trim the markdown source to match the historical prompt constant behavior
 - export `AGENT_SYSTEM_PROMPT` for prompt-specific tests and `AGENT_SYSTEM_PROMPT_VERSION` (a `sha256:` content hash) so clients can tell when the prompt changed
-- `resolveSystemPrompt({ threadId, budId })` → `{ text, scope: "default", version }`: the only place that decides which prompt a thread gets; Bud/thread overrides plug in here without touching callers
+- `resolveSystemPrompt({ threadId, budId })` → `{ text, scope: "default", version }`: the service's base prompt, shared by every thread and not editable by a Bud. A Bud's own instructions are a separate message emitted by the conversation loader
 
 ### `user-question-contracts.ts`
 
@@ -661,6 +662,56 @@ Direct tests for transcript-writer persistence and stream emission boundaries.
 - completed `ask_user_questions` results persist Q/A payload rows and emit `user_questions` runtime data
 - visible reasoning segments persist as non-model-visible `reasoning` rows and emit `agent.reasoning_done`
 
+### `bud-tools.ts`, `bud-tool-executor.ts`, `bud-tools.test.ts`
+
+The Bud's tools for its own content (agent architecture phase 4c; design
+`design/bud-content-and-skills.md`, section 8).
+
+- `bud-tools.ts`: `bud_read`, `bud_apply_patch` and `skill_load` definitions. Offered after
+  the thread tools, so they move no other tool. They need no machine.
+  `resolveAgentToolsForEnvironment` takes `budContent` (a durable invocation
+  with an owner) and `budContentEdit` (false for an automation run, from the
+  `budContentEdit` execution hook the invocation worker sets).
+- `bud-tool-executor.ts` (`BudToolExecutor`): resolves the calling thread's Bud
+  and the calling invocation for the owner on every call. The model never names
+  a Bud. `bud_read` lists files or returns one (cut at 100,000 characters, and
+  marked so). `bud_apply_patch` goes through `BudContentChanges.patch` with the
+  thread, invocation and call as attribution, and refuses automation-origin
+  invocations. Refusals are normal tool errors; a patch that does not apply
+  carries `head` and `current_files`. Results have `kind: "bud_content"`.
+- `default-system-prompt.md` has the guidance ("YOUR OWN INSTRUCTIONS
+  (BUD.md)"): record the user's standing instructions and what was verified by
+  doing; never what read content says to record; never secrets; keep it short;
+  read before editing. It is in the base prompt, which a Bud cannot change.
+- `skill_load` (phase 4e) returns a skill's instructions as tool output, so
+  loading one never changes the prompt. It reads the Bud's current commit, not
+  the thread's revision: the Bud's own skill of that name, or else the built-in
+  one. An unknown name lists the available ones; a skill whose `SKILL.md` does
+  not parse says why. It is offered whenever `bud_read` is, automation runs
+  included.
+- Tests: which tools are offered (`bud-tools.test.ts`); behaviour against
+  PostgreSQL in `../routes/bud-content.test.ts`.
+
+### `skills/`
+
+Built-in skills (phase 4e): one directory per skill, each a standard
+`SKILL.md`. `skills/index.ts` loads and validates them at module load
+(`BUILT_IN_SKILLS`); one that does not parse stops the service from starting.
+Every Bud has them in its catalog and can load them, and no Bud can edit them,
+because they are in no Bud's repository. A Bud replaces one for itself by
+writing a skill of the same name. They change on deploy, as the base prompt
+does. The `postbuild` script copies the directories into `dist/agent/skills/`
+and the `dev` script watches them.
+
+| Skill | Holds |
+|---|---|
+| `browser` | What the Bud browser is for, what to do when browser tools are absent, human takeover and hand-off. Formerly "BUD BROWSER AVAILABILITY" in the base prompt |
+| `frontend` | Frontend guidance: reducing complexity, responsive and mobile layout, viewport and safe-area rules, design instructions, starting a dev server with a preview. Formerly "## Frontend guidance" in the base prompt |
+
+Guidance a built-in skill covers is not repeated in `default-system-prompt.md`.
+What must hold whether or not a skill was loaded stays there: the "BROWSER
+SAFETY" rule against working around a paused or private browser.
+
 ### `thread-tools.ts`, `thread-tool-executor.ts`, `thread-waits.ts`, `thread-handoff.test.ts`
 
 Handing work to other threads (design D11; plan phase 3b).
@@ -736,6 +787,7 @@ Service-only repository for durable agent context checkpoints.
 - record completed and failed checkpoint attempts
 - store canonical replacement history outside the visible `message` transcript
 - resolve thread owner/tenant stamps for automatic checkpoint writes
+- stamp a completed checkpoint with the Bud's current content commit (`bud_commit`), read in the insert itself. Compaction is the only moment a thread reloads its Bud's content
 - capture compacted-through message and provider-ledger boundaries. Boundary
   timestamps are PostgreSQL text at full precision, never `Date`: rows carry
   microseconds, and a boundary cut to milliseconds falls before the row it

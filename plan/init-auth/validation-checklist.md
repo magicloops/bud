@@ -823,6 +823,22 @@ machine only through its Bud's grant.
 - [ ] A cloned Bud's grants are stamped with the cloning user and cover only
   machines the source Bud had.
 
+## Bud content (agent architecture phase 4c)
+
+- [ ] `GET /api/buds/:bud_id/content`, `…/content/file`, `…/content/log` and
+  `…/content/commits/:commit` on another user's Bud return `404` and read
+  nothing from the content store.
+- [ ] `PUT /api/buds/:bud_id/content` and `POST …/content/restore` on another
+  user's Bud return `404` and write nothing.
+- [ ] A commit id belonging to another user's Bud, sent on the viewer's own
+  Bud, returns `404` on the file, commit and restore routes.
+- [ ] A change made in the product is attributed to the acting user; a change
+  made by `bud_apply_patch` is attributed to its thread, invocation and call.
+- [ ] `bud_read` and `bud_apply_patch` reach only the calling thread's Bud; an
+  invocation of another thread or owner is refused.
+- [ ] The changelog names a thread only when it belongs to the viewer and
+  still exists.
+
 ## Agent hand-off and visibility (agent architecture phase 3b, 3c)
 
 - [ ] An agent's `thread_start`, `thread_send` and `thread_wait` naming another

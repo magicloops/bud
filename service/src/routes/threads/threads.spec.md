@@ -38,6 +38,12 @@ retry recovery and post-commit invocation publication. PostgreSQL tests cover
 concurrent retries, rollback at each insert, owner/tenant inheritance, deletion
 tombstones and execution of the exact generated migration.
 
+`insertThread` stamps `thread.bud_commit`, the Bud content commit the thread's
+prompt starts on: the Bud's current `content_commit` for a new thread, and the
+source's revision for a fork (the `bud_commit` of the source's checkpoint at
+the fork point, or else the source's own), so a fork's prompt repeats its
+source's.
+
 Every way of starting work is one operation with two independent choices
 (design D8): `BudChoice` (`existing`, `new`, `clone`) and `ThreadContext`
 (`fresh`, or `fork` of a thread at its current end).

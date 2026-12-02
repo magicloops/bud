@@ -286,6 +286,10 @@ One turn's presentation under [web/mobile parity](../../../../plan/web-mobile-st
 - Buttons expose aria-expanded/controls. Focus lost by final consolidation moves
   to the work disclosure with preventScroll. Browser accessibility validation is pending.
 
+A collapsed tool item reads `<tool> · <detail>`. For `terminal.open` / `close` /
+`list`, the thread tools and the Bud's own-file tools (`kind: "bud_content"`)
+the detail is the service's one-line `summary`.
+
 ### `agent-work-group.test.tsx`
 
 Server-render tests cover collapsed live sections, 50-call/zero-detail mounting,
@@ -420,6 +424,10 @@ Circular composer submit control with the context-budget ring and popover.
 ### `context-budget-meter-state.ts`
 
 Pure presentation helpers for the context budget send-button popover and ring.
+
+The `bud_content` category (the Bud's own `BUD.md` in the prompt) has its own
+"Bud instructions" row, apart from "System prompt"; a Bud with no content has
+no such row.
 
 Utilization uses the service primary total. Category shares use their own heuristic
 sum, not that primary total; they are not measured provider token attribution.

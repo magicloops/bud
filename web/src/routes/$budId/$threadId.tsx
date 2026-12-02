@@ -217,7 +217,11 @@ function ThreadViewContent() {
     },
     budIdForThread: (targetThreadId) => startedThreads.find((thread) => thread.thread_id === targetThreadId)?.bud_id ?? null,
     budAccentColor: (targetBudId) => buds.find((bud) => bud.bud_id === targetBudId)?.accent_color ?? null,
-  }), [buds, openThread, startedThreads])
+    budId,
+    openBudContent: (targetBudId, commit) => {
+      void navigate({ to: '/$budId/content', params: { budId: targetBudId }, search: commit ? { commit } : {} })
+    },
+  }), [budId, buds, navigate, openThread, startedThreads])
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningLevel>('low')
   const isMobile = useIsMobile()
   const { width: chatPaneWidth, setFraction: setChatPaneFraction } = useChatPaneWidth()

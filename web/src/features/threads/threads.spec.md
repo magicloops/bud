@@ -201,6 +201,9 @@ Node-runner coverage for timeline activity-gate transitions.
 
 ### `model-context-view-state.ts`
 
+Source kind `bud_content` is labelled "Bud instructions" with the short commit
+of the `BUD.md` it was read at; `fork_note` is labelled "Fork note".
+
 Pure presentation for the Model view: `buildModelViewPresentation(doc, { modelLabel })`
 turns an `ApiModelContext` into headline/subline, the tools summary, a
 compaction banner, and one `ModelViewBlock` per message (label by provenance
@@ -1054,4 +1057,6 @@ the default is empty, so rows render in tests and outside the route:
 `openThread(budId | null, threadId)` (in-app navigation; a null Bud asks the
 route to find the thread), `budIdForThread(threadId)` (the Bud of a thread in
 the started list, else null) and `budAccentColor(budId)` (a loaded Bud's
-accent, else null).
+accent, else null). Two more serve rows about the Bud's own files: `budId` (the
+Bud of the thread the rows belong to) and `openBudContent(budId, commit |
+null)` (in-app navigation to `/$budId/content`).

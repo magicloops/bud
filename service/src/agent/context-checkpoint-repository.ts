@@ -191,6 +191,9 @@ export async function recordCompletedContextCheckpoint(
       compactedThroughMessageId: args.boundaries.messageId ?? undefined,
       compactedThroughLlmCallCreatedAt: args.boundaries.llmCallCreatedAt ?? undefined,
       compactedThroughLlmCallId: args.boundaries.llmCallId ?? undefined,
+      // The Bud's content as it is now: a thread reloads it at compaction and
+      // at no other time.
+      budCommit: sql`(select bud.content_commit from bud join thread on thread.bud_id = bud.bud_id where thread.thread_id = ${args.threadId})`,
       inputTokensBefore: args.inputTokensBefore ?? undefined,
       estimatedTokensAfter: args.estimatedTokensAfter ?? undefined,
       tenantId: args.tenantId ?? undefined,

@@ -12,6 +12,7 @@ import websocketPlugin from "@fastify/websocket";
 import fastifySseV2 from "fastify-sse-v2";
 import { authPool, registerAuthRoutes } from "./auth/auth.js";
 import { registerBudRoutes } from "./routes/buds.js";
+import { registerBudContentRoutes } from "./routes/bud-content.js";
 import { registerMachineRoutes } from "./routes/machines.js";
 import { db, pool } from "./db/client.js";
 import { config } from "./config.js";
@@ -301,6 +302,7 @@ export async function buildServer(): Promise<FastifyInstance> {
     bootstrapProposalsEnabled: invocationSettings.bootstrapProposalsEnabled,
   }));
   await registerBudRoutes(server, terminalSessionManager);
+  await registerBudContentRoutes(server);
   await registerMachineRoutes(server, terminalSessionManager);
   await registerProxyRoutes(server);
   await registerFileRoutes(server);

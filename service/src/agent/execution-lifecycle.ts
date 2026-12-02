@@ -11,6 +11,8 @@ export type AgentTurnOutcome = {
 // arguments or browser request bodies. Rejection must prevent the next dispatch.
 export interface AgentExecutionHooks {
   invocation?: { id: string; fence: number; workerId: string };
+  /** Whether this turn may change its Bud's own files. False for an automation run. */
+  budContentEdit?: boolean;
   checkpoint(): Promise<void>;
   beforeTool(directive: AgentToolCallDirective): Promise<void>;
   parkBrowserHandoff?(callId: string, handoffId: string): Promise<void>;

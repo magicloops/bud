@@ -220,6 +220,12 @@ Environment-based configuration with defaults.
 **Type Exports**:
 - `ReasoningEffortSetting` - catalog `ReasoningLevel` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`)
 
+`config.blob` selects the blob store used for Bud content: `kind` from
+`BLOB_STORE` through `resolveBlobStoreKind` (`local` outside production by
+default, `unconfigured` in production when unset, and `local` refused in
+production), `dir` from `BLOB_DIR`, and the `BLOB_S3_*` settings. See
+[`blob/blob.spec.md`](./blob/blob.spec.md).
+
 ## Subfolders
 
 ### `web-retrieval/` → [web-retrieval.spec.md](./web-retrieval/web-retrieval.spec.md)
@@ -236,6 +242,14 @@ The grant check: whether a thread's Bud may use a machine, and which machine is 
 ### `buds/` → [buds.spec.md](./buds/buds.spec.md)
 
 Creating agent Buds, with or without a default machine.
+
+### `bud-content/` → [bud-content.spec.md](./bud-content/bud-content.spec.md)
+
+A Bud's own content (`BUD.md` and skills) as a service-managed git repository: one packfile per commit in the blob store, with `bud.content_commit` as the pointer.
+
+### `blob/` → [blob.spec.md](./blob/blob.spec.md)
+
+Immutable blob storage behind one interface, on local files or S3.
 
 ### `personal-data/` → [personal-data.spec.md](./personal-data/personal-data.spec.md)
 
@@ -419,6 +433,9 @@ POST /api/device-auth/flows/:flowId/approve
 | `ulid` | ID generation |
 | `pino` | Logging (via Fastify) |
 | `dotenv` | Environment config |
+| `isomorphic-git` | Git object format and packfiles for Bud content |
+| `diff` | Unified text diffs for the Bud content changelog |
+| `@aws-sdk/client-s3` | S3 blob store |
 
 ---
 

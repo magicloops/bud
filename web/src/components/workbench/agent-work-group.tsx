@@ -208,8 +208,8 @@ const computeItemSummary = (message: ApiMessage): string => {
     const key = payload && typeof payload.key === 'string' ? payload.key : null
     const name = getToolName(message) ?? message.display_role ?? 'Tool'
     if (payload && isBrowserMessage(message)) return browserSummary(payload) ?? 'Browser operation'
-    // terminal.open / close / list and the thread tools: the service's own one-line outcome.
-    const outcome = payload && (payload.kind === 'terminals' || payload.kind === 'thread') && typeof payload.summary === 'string' ? payload.summary : null
+    // terminal.open / close / list, the thread tools and the Bud's own-file tools: the service's own one-line outcome.
+    const outcome = payload && (payload.kind === 'terminals' || payload.kind === 'thread' || payload.kind === 'bud_content') && typeof payload.summary === 'string' ? payload.summary : null
     const detail = command ?? raw ?? (key ? `Press ${key}` : text) ?? outcome
     return detail && detail !== name ? `${name} · ${detail}` : name
   }

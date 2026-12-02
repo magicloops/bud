@@ -23,6 +23,7 @@ import { Route as DataContactsRouteImport } from './routes/data_.contacts'
 import { Route as BrowserSessionIdRouteImport } from './routes/browser.$sessionId'
 import { Route as AuthMobileRouteImport } from './routes/auth.mobile'
 import { Route as BudIdNewRouteImport } from './routes/$budId/new'
+import { Route as BudIdContentRouteImport } from './routes/$budId/content'
 import { Route as BudIdThreadIdRouteImport } from './routes/$budId/$threadId'
 import { Route as DevicesClaimFlowIdRouteImport } from './routes/devices.claim.$flowId'
 import { Route as AuthMobileConsentRouteImport } from './routes/auth.mobile.consent'
@@ -97,6 +98,11 @@ const BudIdNewRoute = BudIdNewRouteImport.update({
   path: '/new',
   getParentRoute: () => BudIdRoute,
 } as any)
+const BudIdContentRoute = BudIdContentRouteImport.update({
+  id: '/content',
+  path: '/content',
+  getParentRoute: () => BudIdRoute,
+} as any)
 const BudIdThreadIdRoute = BudIdThreadIdRouteImport.update({
   id: '/$threadId',
   path: '/$threadId',
@@ -122,6 +128,7 @@ export interface FileRoutesByFullPath {
   '/machines': typeof MachinesRoute
   '/settings': typeof SettingsRoute
   '/$budId/$threadId': typeof BudIdThreadIdRoute
+  '/$budId/content': typeof BudIdContentRoute
   '/$budId/new': typeof BudIdNewRoute
   '/auth/mobile': typeof AuthMobileRouteWithChildren
   '/browser/$sessionId': typeof BrowserSessionIdRoute
@@ -140,6 +147,7 @@ export interface FileRoutesByTo {
   '/machines': typeof MachinesRoute
   '/settings': typeof SettingsRoute
   '/$budId/$threadId': typeof BudIdThreadIdRoute
+  '/$budId/content': typeof BudIdContentRoute
   '/$budId/new': typeof BudIdNewRoute
   '/auth/mobile': typeof AuthMobileRouteWithChildren
   '/browser/$sessionId': typeof BrowserSessionIdRoute
@@ -160,6 +168,7 @@ export interface FileRoutesById {
   '/machines': typeof MachinesRoute
   '/settings': typeof SettingsRoute
   '/$budId/$threadId': typeof BudIdThreadIdRoute
+  '/$budId/content': typeof BudIdContentRoute
   '/$budId/new': typeof BudIdNewRoute
   '/auth/mobile': typeof AuthMobileRouteWithChildren
   '/browser/$sessionId': typeof BrowserSessionIdRoute
@@ -181,6 +190,7 @@ export interface FileRouteTypes {
     | '/machines'
     | '/settings'
     | '/$budId/$threadId'
+    | '/$budId/content'
     | '/$budId/new'
     | '/auth/mobile'
     | '/browser/$sessionId'
@@ -199,6 +209,7 @@ export interface FileRouteTypes {
     | '/machines'
     | '/settings'
     | '/$budId/$threadId'
+    | '/$budId/content'
     | '/$budId/new'
     | '/auth/mobile'
     | '/browser/$sessionId'
@@ -218,6 +229,7 @@ export interface FileRouteTypes {
     | '/machines'
     | '/settings'
     | '/$budId/$threadId'
+    | '/$budId/content'
     | '/$budId/new'
     | '/auth/mobile'
     | '/browser/$sessionId'
@@ -345,6 +357,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof BudIdNewRouteImport
       parentRoute: typeof BudIdRoute
     }
+    '/$budId/content': {
+      id: '/$budId/content'
+      path: '/content'
+      fullPath: '/$budId/content'
+      preLoaderRoute: typeof BudIdContentRouteImport
+      parentRoute: typeof BudIdRoute
+    }
     '/$budId/$threadId': {
       id: '/$budId/$threadId'
       path: '/$threadId'
@@ -371,12 +390,14 @@ declare module '@tanstack/react-router' {
 
 interface BudIdRouteChildren {
   BudIdThreadIdRoute: typeof BudIdThreadIdRoute
+  BudIdContentRoute: typeof BudIdContentRoute
   BudIdNewRoute: typeof BudIdNewRoute
   BudIdIndexRoute: typeof BudIdIndexRoute
 }
 
 const BudIdRouteChildren: BudIdRouteChildren = {
   BudIdThreadIdRoute: BudIdThreadIdRoute,
+  BudIdContentRoute: BudIdContentRoute,
   BudIdNewRoute: BudIdNewRoute,
   BudIdIndexRoute: BudIdIndexRoute,
 }

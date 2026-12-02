@@ -366,7 +366,8 @@ test("durable admission: atomic inputs, concurrency, stale fences and ambiguous 
     assert.equal(leased?.id, admitted.invocation.id);
     await repo.start(leased!);
     const messages = await new AgentConversationLoader().load(threadId);
-    assert.equal(messages.filter(message => message.role === "system").length, 1);
+    // The base prompt and the built-in skill catalog; the automation text is neither.
+    assert.equal(messages.filter(message => message.role === "system").length, 2);
     const automation = messages.find(message => JSON.stringify(message.content).includes("Imported contact text"));
     assert.equal(automation?.role, "user");
     const folded = messages.find(message => JSON.stringify(message.content).includes("Saved place text"));

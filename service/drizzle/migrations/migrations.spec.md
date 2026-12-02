@@ -404,13 +404,31 @@ row is gone, and is safe to run twice.
 
 Applied locally as exact SQL (9 checkpoints, both boundaries each).
 
+### `0078_confused_roxanne_simpson.sql`
+
+Generated and additive (agent architecture phase 4a): `bud.content_commit`
+(nullable text), the pointer to a Bud's current content commit. No data step:
+existing Buds have null, which reads as empty content.
+
+Applied locally as exact SQL.
+
+### `0079_young_havok.sql`
+
+Generated and additive (agent architecture phase 4b): `thread.bud_commit` and
+`agent_context_checkpoint.bud_commit` (nullable text), the Bud content commit a
+thread's prompt uses. No data step: existing threads and checkpoints have null,
+so a thread from before this change gets its Bud's content at its next
+compaction.
+
+Applied locally as exact SQL.
+
 ## Subfolder
 
 ### `meta/`
 
 Drizzle Kit metadata tracking migration state. Contains:
 - `_journal.json` - Migration history
-- Snapshot files, one per generated migration; the latest is `0077_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
+- Snapshot files, one per generated migration; the latest is `0079_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
 
 `meta/` is operationally important, not disposable. `drizzle-kit generate` uses the latest snapshot chain as its diff baseline; if `_journal.json` entries exist without matching `*_snapshot.json` files, future migration generation can drift into bogus rename prompts instead of clean SQL diffs.
 

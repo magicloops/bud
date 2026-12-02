@@ -108,6 +108,36 @@ belongs to the account; a Bud uses it through a grant.
 - `requireViewer(...)`, then `getAuthorizedMachine(...)`; another user's machine is `404 machine_not_found`
 - Session inventory is filtered to `terminal_session.created_by_user_id = viewer.userId`; a close also checks the session is on this machine and is the viewer's own
 
+### `bud-content.ts` / `bud-content.test.ts`
+
+The owner's routes for a Bud's own content (`BUD.md` and skills), agent
+architecture phase 4c. Registered by `registerBudContentRoutes`.
+
+| Route | Purpose |
+|---|---|
+| `GET /api/buds/:budId/content` | Current commit, `BUD.md`, file list, the Bud's skills (description, validity, files) and the built-in skills |
+| `GET /api/buds/:budId/content/file` | One file at a commit |
+| `PUT /api/buds/:budId/content` | Edit files against `expected_commit` |
+| `GET /api/buds/:budId/content/log` | Changelog, paged by `before` |
+| `GET /api/buds/:budId/content/commits/:commit` | One commit's diff |
+| `POST /api/buds/:budId/content/restore` | Restore an earlier commit's content |
+
+Ownership: content belongs to the Bud. Every route resolves the Bud with
+`getAuthorizedBud` for the viewer before the pointer or the blob store is read;
+another user's Bud is `404`. A commit id from the request is only looked up in
+that Bud's own history. Writes go through `BudContentChanges`
+(`../bud-content/accept.ts`) attributed to the viewer, and never overwrite: an
+edit against a commit that is no longer current is `409` `stale_commit`.
+Changelog entries name the thread that made a change only when it still exists
+and belongs to the viewer.
+
+The PostgreSQL test drives the Bud's tools and these routes against a real
+repository: reads, patches, refusals, attribution, an automation run, two
+threads patching at once, skills (loading a built-in and an own skill,
+replacing a built-in, the catalog a thread sees, every invalid-skill refusal,
+the catalog limit), edits, conflicts, the changelog, diffs, restore, and
+another user's Bud on every route.
+
 ### `buds.test.ts` / `machines.test.ts`
 
 Registration and handler coverage for the two route families, including the

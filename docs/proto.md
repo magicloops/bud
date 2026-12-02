@@ -92,6 +92,50 @@ a Bud of its own, named after it. The daemon-facing poll still returns
   default model and machine grants, named "<name> copy". It has no threads and
   changes independently afterwards. Buds serialize `cloned_from_bud_id` and
   `listed`.
+- Bud content (`BUD.md` and skills), owner only; another user's Bud is `404`
+  `bud_not_found` on every route. Commit ids are 40-character git ids, and one
+  that is not in this Bud's history is `404` `commit_not_found`.
+  - `GET /api/buds/:bud_id/content` → `{ "commit", "bud_md", "files":
+    [{ "path", "size", "executable" }], "skills": [{ "name", "description",
+    "valid", "problem", "files" }], "built_in_skills": [{ "name",
+    "description", "replaced" }] }`. `commit` is null and the Bud's own parts
+    empty for a Bud with no content yet. A skill with `valid: false` has a
+    missing or malformed `SKILL.md`; `problem` says why and the Bud is not
+    shown it. `built_in_skills` are the skills every Bud has; `replaced` is
+    true when this Bud has its own skill of that name.
+  - `GET /api/buds/:bud_id/content/file?path=&commit=` → `{ "commit", "path",
+    "content" }` (the current commit by default); `404` `file_not_found`.
+  - `PUT /api/buds/:bud_id/content` `{ "expected_commit": <id or null>,
+    "changes": [{ "path", "content": <text or null to delete>,
+    "executable"? }], "summary"? }` → `{ "commit", "parent",
+    "changed_paths" }`. `409` `{ "error": "stale_commit", "commit" }` when the
+    content has changed since `expected_commit`; nothing is written. `400` with
+    `error` and `message` when the change is refused (`invalid_path`,
+    `file_too_large`, `not_text`, `too_many_files`, `too_many_skills`,
+    `invalid_skill`, `catalog_too_large`, `no_change`). A skill a change
+    touches must afterwards have a `SKILL.md` whose frontmatter has `name`
+    equal to its directory and a `description` of at most 1,024 characters. Only `BUD.md` and `skills/<name>/…` may be written.
+  - `GET /api/buds/:bud_id/content/log?before=&limit=` → `{ "commits":
+    [{ "commit", "parent", "summary", "actor": "agent" | "user" | "unknown",
+    "thread": { "thread_id", "title" } | null, "restores", "committed_at",
+    "changed_paths" }], "next_before" }`, newest first. `thread` is set for an
+    agent's change while that thread exists.
+  - `GET /api/buds/:bud_id/content/commits/:commit` → that entry plus
+    `"files": [{ "path", "status": "added" | "modified" | "deleted",
+    "patch" }]`, a unified diff against the parent.
+  - `POST /api/buds/:bud_id/content/restore` `{ "commit",
+    "expected_commit" }` → a new commit with the earlier commit's content;
+    `409` `stale_commit` and `400` `no_change` as for `PUT`.
+  - `503` `content_unavailable` when the content store cannot be reached.
+- Agent tool row `skill_load` carries `kind: "bud_content"`, `ok`, and on
+  success `name`, `source` (`"bud"` or `"built_in"`), `description`,
+  `instructions`, `files` and, for the Bud's own skill, `commit`. `error` is
+  `skill_not_found` (with `available`) or `invalid_skill`.
+- Agent tool rows `bud_read` and `bud_apply_patch` carry `kind:
+  "bud_content"`, `ok`, and on success `bud_id` and `commit` with `files` or `path` and
+  `content` (read), or `changed_paths` and `note` (patch). A refused patch has
+  `error`, `message`, and for `patch_does_not_apply` also `head` and
+  `current_files`.
 - `POST /api/threads/:thread_id/fork` `{ "creation_key"? }` forks a thread
   (`201` `{ "thread_id", "thread" }`, `200` on a retry): a new thread on the
   same Bud whose model context continues from the source's conversation at that
@@ -892,7 +936,7 @@ Rejected file opens and resolves use the same frame-family shape with
 
 - When `mode` is `machine_offline` or `no_machine`, provider calls use a machine-tool denylist: `terminal_send`, `terminal_observe`, `terminal_wait`, `web_view_open`, `web_view_close`, and `web_view_list` are omitted. Service-level tools that need no machine remain available by default.
 - `context_budget` reports the shared service utilization/compaction total. Compatible completed provider input plus estimated appended canonical content drives `estimated_input_tokens`; otherwise it falls back to `message_estimated_tokens + tool_schema_tokens`. Raw output/reasoning usage is not added. `basis` is `provider_token_count` for unchanged measured input, `provider_usage_trigger` for measured input plus estimated additions, or `model_agnostic_estimate` for fallback. Optional `provider_usage_estimate` describes the same validated anchor, not independent accounting. Provenance (`source`, `phase`, `turn_id`, `checked_at`) is unchanged.
-- `breakdown` entries `{kind,tokens,percent_of_estimated_input}` describe **estimated composition** across system_prompt, runtime_instructions, compaction_summary, user_messages, assistant_text, reasoning, tool_calls, tool_output, images and tool_schemas. Their sum is the heuristic message/tool total, which may differ from primary usage; percentages use that composition sum. `compaction_count` is completed checkpoints or null when not counted. Existing field shapes remain compatible; clients must not treat categories as measured attribution. Model-context top-level/per-message estimates remain heuristic composition; its nested `context_budget` carries shared utilization.
+- `breakdown` entries `{kind,tokens,percent_of_estimated_input}` describe **estimated composition** across system_prompt, bud_content (the Bud's own instructions, `BUD.md`, and the skill catalog), runtime_instructions, compaction_summary, user_messages, assistant_text, reasoning, tool_calls, tool_output, images and tool_schemas. Their sum is the heuristic message/tool total, which may differ from primary usage; percentages use that composition sum. `compaction_count` is completed checkpoints or null when not counted. Existing field shapes remain compatible; clients must not treat categories as measured attribution. Model-context top-level/per-message estimates remain heuristic composition; its nested `context_budget` carries shared utilization.
 
 - `pending_tool` includes `client_id`, `call_id`, `name`, `args`, and `started_at` while an agent tool is running
 - `draft_assistant` includes `client_id`, `text`, `started_at`, and `updated_at` while assistant text is streaming or awaiting persistence. Optional `segment_kind: "intermediate" | "final"` is present once text completion has been classified. Its presence means text is complete; it does not mean the turn is durably finished. Absence means classification is not yet known. The enclosing `phase` can remain `streaming_message` during this handoff; clients should use draft classification for text presentation.
@@ -939,7 +983,7 @@ Rejected file opens and resolves use the same frame-family shape with
 }
 ```
 
-- `source.kind` is one of `system_prompt` (`scope`, `version`), `runtime_instruction`, `checkpoint_summary` / `checkpoint_history` (`checkpoint_id`), `message` (`message_id`, `client_id`, `role`), `ledger` (`llm_call_id`), or `repair` (a synthesized tool result for an orphaned call). `system_prompt.scope` is `default` today; Bud/thread prompt overrides will add scopes without changing the shape.
+- `source.kind` is one of `system_prompt` (`scope`, `version`), `bud_content` (`bud_id`, `commit`: the Bud's `BUD.md` and skill catalog at the commit this thread uses, which changes only when the thread compacts; `commit` is null when the Bud has written nothing and the message lists only the built-in skills), `runtime_instruction`, `fork_note` (`source_thread_id`), `checkpoint_summary` / `checkpoint_history` (`checkpoint_id`), `message` (`message_id`, `client_id`, `role`), `ledger` (`llm_call_id`), or `repair` (a synthesized tool result for an orphaned call). `system_prompt.scope` is `default` today; Bud/thread prompt overrides will add scopes without changing the shape.
 - Content blocks are the canonical shapes in snake_case: `text` (optional `assistant_phase`), `image` (`media_type`, `data`), `tool_use` (`id`, `name`, `input`), `tool_result` (`tool_use_id`, `content`, optional `is_error`), `reasoning` (`text`), `reasoning_redacted`.
 - `estimated_tokens` uses the heuristic composition estimator; the per-message sum plus `tool_schema_tokens` equals this document’s top-level `estimated_input_tokens`, not necessarily the provider-anchored total in nested `context_budget`. Content is returned in full (no clamping); clients fetch on demand and refetch when a turn ends or a compaction lands. The document never includes provider secrets or raw provider request bodies.
 
@@ -1743,7 +1787,7 @@ Sent by the daemon after a successful handshake so the service can reconcile dur
       "updated_at": "2026-04-25T18:00:00.000Z"
     }
   ],
-  "terminal_sessions": ["bud-b_123-thread-456"],
+  "terminal_sessions": ["sess_01H..."],
   "local_policy_version": "local",
   "ext": {}
 }
@@ -1808,6 +1852,7 @@ Request families: `terminal_ensure`, `terminal_resize`, `terminal_send`,
   "id": "01...",
   "ts": 1731,
   "session_id": "sess_01H...",
+  "mode": "start",
   "config": { "cols": 120, "rows": 40, "cwd": "/Users/adam/bud" },
   "resume_from_offset": 16384,
   "ext": {}

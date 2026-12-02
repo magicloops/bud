@@ -157,6 +157,11 @@ export const budTable = pgTable(
     createdByThreadId: uuid("created_by_thread_id"),
     // False keeps the Bud out of lists, the feed, unseen counts and push.
     listed: boolean("listed").notNull().default(true),
+    // The git commit that is this Bud's current content (BUD.md and skills).
+    // The content itself is a packfile in the blob store, keyed by this id.
+    // Null: nothing has been written yet, which reads as empty content. This
+    // column is the only authority for which commit is current.
+    contentCommit: text("content_commit"),
     tenantId: text("tenant_id"),
     createdByUserId: text("created_by_user_id").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`).notNull(),
@@ -503,6 +508,12 @@ export const threadTable = pgTable(
     // made this thread. The inherited history ends with that call, and this
     // thread's first input is replayed as the call's result.
     forkCallId: text("fork_call_id"),
+    // The Bud's content commit this thread started on: the Bud's current one
+    // for a new thread, the source's for a fork. The thread's prompt uses
+    // BUD.md and skills at this commit until its first checkpoint, which then
+    // carries the commit (`agent_context_checkpoint.bud_commit`). Null: no
+    // Bud content.
+    budCommit: text("bud_commit"),
     // Stop on the thread that started this one also stops this one, unless
     // the creating call opted out.
     cancelWithCreator: boolean("cancel_with_creator").notNull().default(true),
@@ -725,6 +736,10 @@ export const agentContextCheckpointTable = pgTable(
       mode: "string",
     }),
     compactedThroughLlmCallId: text("compacted_through_llm_call_id"),
+    // The Bud's content commit when this checkpoint was recorded. From here on
+    // the thread's prompt uses BUD.md and skills at this commit, until its
+    // next checkpoint. Null: the Bud had no content.
+    budCommit: text("bud_commit"),
     inputTokensBefore: integer("input_tokens_before"),
     estimatedTokensAfter: integer("estimated_tokens_after"),
     error: jsonb("error").$type<Record<string, unknown>>(),

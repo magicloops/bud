@@ -61,8 +61,9 @@ export function cloneName(source: string, taken: Iterable<string>): string {
 
 /**
  * Clone a Bud: a new Bud with what the source has now. It copies the name
- * (suffixed), colour, default model and machine grants, including which grant
- * is the default, and records where it came from. Threads are not copied, and
+ * (suffixed), colour, default model, content (BUD.md and skills, with their
+ * history) and machine grants, including which grant is the default, and
+ * records where it came from. Threads are not copied, and
  * the two Buds change independently afterwards.
  *
  * Returns null when `owner` has no such live Bud.
@@ -88,6 +89,9 @@ export async function cloneBud(tx: Transaction, input: {
     defaultModelId: source.defaultModelId,
     defaultReasoningEffort: source.defaultReasoningEffort,
     clonedFromBudId: source.budId,
+    // Content packs are keyed by commit, so the clone shares its source's
+    // history without a copy. The first change to either writes a new pack.
+    contentCommit: source.contentCommit,
     createdByThreadId: input.createdByThreadId ?? null,
     listed: input.listed ?? true,
     tenantId: source.tenantId,

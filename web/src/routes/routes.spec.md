@@ -197,6 +197,24 @@ Authenticated account settings route.
 - Provides separate Data sources and Automations navigation entries; destination APIs retain their existing viewer authorization and owner-scoped reads, with no new writes or row stamping.
 - Signs the browser session out through Better Auth and returns to `/login`
 
+### `$budId/content.tsx`
+
+**Route**: `/$budId/content` (optional search `?commit=<40-character id>`)
+
+The active Bud's own content: its instructions (`BUD.md`), its skills, and the
+history of changes to both (agent architecture phase 4d). A static segment
+beside `/new`, inside the Bud layout, so the rail and thread list stay. Renders
+`BudContentScreen` (`components/bud-content-screen.tsx`) with the Bud's name
+from `BudRouteContext` and a "← Threads" link to `/$budId`. `?commit=` opens
+the history at one change; it is what the link on a `bud_apply_patch` tool row
+points to. Reached from Bud settings → General → "Open instructions and
+skills". Details in [`$budId/budId.spec.md`](./$budId/budId.spec.md).
+
+**Ownership**: the Bud layout's loader resolves the Bud for the viewer, and
+every content call (`/api/buds/:bud_id/content…`) is owner-scoped by the
+service. The page holds no ids it did not get from those responses, apart from
+the `commit` in the URL, which the service looks up only in that Bud's history.
+
 ### `machines.tsx`
 
 **Route**: `/machines`
@@ -330,6 +348,7 @@ Nested routes for thread views:
 /$budId              → $budId.tsx (bud layout)
   ├── /             → $budId/index.tsx (redirect to most recent thread or /new)
   ├── /new          → $budId/new.tsx (new thread creation)
+  ├── /content      → $budId/content.tsx (the Bud's instructions, skills and their history)
   └── /$threadId    → $budId/$threadId.tsx (thread view)
 ```
 

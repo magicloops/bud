@@ -98,7 +98,7 @@ export async function insertThread(tx: Transaction, input: { owner: string; budI
   title?: string | null; modelId: string | null; reasoningEffort: string | null;
   context?: ThreadContext } & CreationProvenance) {
   const [bud] = await tx.select({ tenantId: budTable.tenantId, defaultModelId: budTable.defaultModelId,
-    defaultReasoningEffort: budTable.defaultReasoningEffort }).from(budTable).where(and(eq(budTable.budId, input.budId),
+    defaultReasoningEffort: budTable.defaultReasoningEffort, contentCommit: budTable.contentCommit }).from(budTable).where(and(eq(budTable.budId, input.budId),
     eq(budTable.createdByUserId, input.owner), isNull(budTable.deletedAt))).for("share").limit(1);
   if (!bud) throw new InvocationError("bud_not_found");
   const provenance = { createdByThreadId: input.createdByThreadId ?? null, listed: input.listed ?? true,
@@ -128,6 +128,9 @@ export async function insertThread(tx: Transaction, input: { owner: string; budI
       forkSourceCheckpointId: point.sourceCheckpointId,
       forkTerminalMachineId: point.terminalMachineId, forkTerminalCwd: point.terminalCwd,
       forkCallId: input.context.callId ?? null,
+      // The source's Bud content revision, not the Bud's current one: the
+      // fork's prompt must repeat its source's.
+      budCommit: point.sourceCheckpointBudCommit ?? source.budCommit,
       ...provenance, createdByUserId: input.owner, tenantId: bud.tenantId }).returning();
     return thread;
   }
@@ -139,6 +142,8 @@ export async function insertThread(tx: Transaction, input: { owner: string; budI
   const [thread] = await tx.insert(threadTable).values({ budId: input.budId, title: input.title ?? null,
     modelId: inherit ? bud.defaultModelId : input.modelId,
     reasoningEffort: inherit ? bud.defaultReasoningEffort : input.reasoningEffort,
+    // A new thread sees the Bud's content as it is now.
+    budCommit: bud.contentCommit,
     ...provenance, createdByUserId: input.owner, tenantId: bud.tenantId }).returning();
   return thread;
 }

@@ -150,8 +150,39 @@ const dataPlaneMaxInFlightBytes = toPositiveInteger(
   dataPlaneInitialCreditBytes,
 );
 
+/**
+ * Where the service keeps blobs (Bud content packs). `local` writes files under
+ * `BLOB_DIR`; `s3` uses a bucket. Production has no durable disk, so `local`
+ * is refused there, and with nothing configured the store reports itself
+ * unconfigured on first use instead of writing to a disk a deploy erases.
+ */
+export type BlobStoreKind = "local" | "s3" | "unconfigured";
+export function resolveBlobStoreKind(value: string | undefined, nodeEnv: string | undefined): BlobStoreKind {
+  const kind = value?.trim().toLowerCase();
+  const production = nodeEnv === "production";
+  if (kind === "s3") return "s3";
+  if (kind === "local") {
+    if (production) throw new Error("BLOB_STORE=local is not allowed in production: the disk does not survive a deploy. Use BLOB_STORE=s3.");
+    return "local";
+  }
+  if (kind) throw new Error(`BLOB_STORE must be "local" or "s3", got "${value}"`);
+  return production ? "unconfigured" : "local";
+}
+
 export const config = {
   port: defaultPort,
+  blob: {
+    kind: resolveBlobStoreKind(process.env.BLOB_STORE, process.env.NODE_ENV),
+    dir: process.env.BLOB_DIR ?? new URL("../.data/blobs", import.meta.url).pathname,
+    s3: {
+      bucket: toNullable(process.env.BLOB_S3_BUCKET),
+      region: process.env.BLOB_S3_REGION ?? "us-east-1",
+      // Only for S3-compatible servers; unset means Amazon S3.
+      endpoint: toNullable(process.env.BLOB_S3_ENDPOINT),
+      accessKeyId: toNullable(process.env.BLOB_S3_ACCESS_KEY_ID),
+      secretAccessKey: toNullable(process.env.BLOB_S3_SECRET_ACCESS_KEY),
+    },
+  },
   host: process.env.HOST ?? "0.0.0.0",
   logLevel: process.env.LOG_LEVEL ?? "info",
   databaseUrl: process.env.DATABASE_URL ?? defaultDatabaseUrl,

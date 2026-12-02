@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, type ReactNode } from 'react'
 import { X, Terminal, ExternalLink, Check, Copy } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { MutationStatus } from '@/components/ui/mutation-status'
-import { ACTION_BUTTON } from '@/components/ui/dialog-styles'
+import { ACTION_BUTTON, FIELD_LABEL } from '@/components/ui/dialog-styles'
 import { AccentPicker } from '@/components/accent-picker'
 import { BudDefaultModel } from '@/components/bud-default-model'
 import { BudClone } from '@/components/bud-clone'
@@ -33,6 +33,8 @@ type BudSettingsModalProps = {
   onBudDeleted?: (budId: string) => void
   /** Starts the add-machine flow with this Bud preselected. */
   onAddMachine?: () => void
+  /** Opens the Bud's instructions and skills page; the caller closes the modal. */
+  onOpenContent?: () => void
 }
 
 type StatusState = { tone: 'success' | 'error'; message: string } | null
@@ -65,6 +67,7 @@ export function BudSettingsModal({
   onBudCloned,
   onBudDeleted,
   onAddMachine,
+  onOpenContent,
 }: BudSettingsModalProps) {
   const [tab, setTab] = useState<BudSettingsTab>(initialTab)
   const { machineStatuses } = useBudStatus()
@@ -158,7 +161,7 @@ export function BudSettingsModal({
           {/* Content */}
           <div className="flex-1 overflow-y-auto p-4">
             {tab === 'general' && (
-              <GeneralTab key={bud.bud_id} bud={bud} onBudUpdated={onBudUpdated} onBudCloned={onBudCloned} onBudDeleted={onBudDeleted} />
+              <GeneralTab key={bud.bud_id} bud={bud} onBudUpdated={onBudUpdated} onBudCloned={onBudCloned} onBudDeleted={onBudDeleted} onOpenContent={onOpenContent} />
             )}
             {tab === 'machines' && (
               <BudMachinesTab key={bud.bud_id} bud={bud} onBudUpdated={onBudUpdated} onAddMachine={onAddMachine} />
@@ -210,11 +213,12 @@ function NoMachine({ onAddMachine }: { onAddMachine?: () => void }) {
 // General: name + accent color
 // ---------------------------------------------------------------------------
 
-function GeneralTab({ bud, onBudUpdated, onBudCloned, onBudDeleted }: {
+function GeneralTab({ bud, onBudUpdated, onBudCloned, onBudDeleted, onOpenContent }: {
   bud: ApiBud
   onBudUpdated?: (bud: ApiBud) => void
   onBudCloned?: (bud: ApiBud) => void
   onBudDeleted?: (budId: string) => void
+  onOpenContent?: () => void
 }) {
   const currentName = bud.name
   // The route resolves fallback accents before handing the row over.
@@ -297,6 +301,18 @@ function GeneralTab({ bud, onBudUpdated, onBudCloned, onBudDeleted }: {
       <div className="border-t border-black/20 pt-4">
         <BudDefaultModel bud={bud} onBudUpdated={onBudUpdated} />
       </div>
+
+      {onOpenContent && (
+        <div className="border-t border-black/20 pt-4">
+          <p className={FIELD_LABEL}>Instructions and skills</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            What this Bud is told at the start of every conversation, the skills it can load, and the history of changes to both.
+          </p>
+          <div className="mt-3 flex justify-end">
+            <button type="button" onClick={onOpenContent} className={ACTION_BUTTON}>Open instructions and skills</button>
+          </div>
+        </div>
+      )}
 
       {onBudCloned && <BudClone bud={bud} onBudCloned={onBudCloned} />}
       {onBudDeleted && <BudDelete bud={bud} onBudDeleted={onBudDeleted} />}

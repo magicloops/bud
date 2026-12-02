@@ -1,4 +1,5 @@
 import { isThreadToolName } from "./thread-tools.js";
+import { isBudToolName } from "./bud-tools.js";
 import { hydrateBrowserImages } from "../browser/image-artifacts.js";
 import { isBrowserToolName } from "./browser-tools.js";
 import { isAutomationToolName, parseAutomationToolInput } from "../personal-data/automation-tool-contracts.js";
@@ -655,6 +656,7 @@ export class AgentModelRunner {
 
     // Kept as given: invalid arguments are answered with a tool error when the call runs.
     if (isThreadToolName(toolCall.name)) return { type: "tool_call", tool: toolCall.name, callId: toolCall.id, args };
+    if (isBudToolName(toolCall.name)) return { type: "tool_call", tool: toolCall.name, callId: toolCall.id, args };
 
     switch (toolCall.name) {
       // Kept as given: an invalid request is answered with a validation error when it runs.

@@ -388,6 +388,7 @@ test("load prepends checkpoint replacement history and keeps visible transcript 
     compactedThroughMessageId: "017dbb12-3865-44fc-8228-17bc55af2cd5",
     compactedThroughLlmCallCreatedAt: null,
     compactedThroughLlmCallId: null,
+    budCommit: null,
     inputTokensBefore: 1000,
     estimatedTokensAfter: 100,
     error: null,

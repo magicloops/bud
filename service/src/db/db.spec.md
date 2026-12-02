@@ -754,6 +754,18 @@ and `answered_at`. A trigger publishes pending-request hints for the thread.
   behaviour branches on how a thread or Bud was made.
 - `thread_creation_receipt.bud_id`: the Bud a keyed creation made, so a retry
   of a clone returns the same Bud.
+- `bud.content_commit` (text, nullable; agent architecture phase 4a): the git
+  commit that is the Bud's current content (`BUD.md` and skills). The content
+  is a packfile in the blob store keyed by this id; this column is the only
+  authority for which commit is current, and is advanced with a compare on its
+  previous value. Null means nothing has been written yet. See
+  `../bud-content/bud-content.spec.md`.
+- `thread.bud_commit` and `agent_context_checkpoint.bud_commit` (text,
+  nullable; phase 4b): the Bud content commit a thread's prompt uses. The
+  thread's is set at creation (the Bud's current commit, or the source's
+  revision for a fork); the checkpoint's is the Bud's commit when the
+  checkpoint was recorded. A thread uses its own latest completed checkpoint's
+  value, or else its own. Null means no Bud content.
 
 ## Phase 3b schema (migration `0076`)
 

@@ -12,6 +12,10 @@ export type ThreadLinks = {
   budIdForThread?: (threadId: string) => string | null
   /** A loaded Bud's accent colour, else null. */
   budAccentColor?: (budId: string) => string | null
+  /** The Bud of the thread these rows belong to; a row about the Bud's own files links to its page. */
+  budId?: string
+  /** In-app navigation to a Bud's instructions and skills page, at one change when `commit` is given. */
+  openBudContent?: (budId: string, commit: string | null) => void
 }
 
 const NO_LINKS: ThreadLinks = {}

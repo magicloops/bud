@@ -12,6 +12,7 @@ import {
 import { TerminalManageContent } from './terminal-manage'
 import { AskUserQuestionsContent } from './ask-user-questions'
 import { AutomationProposalContent } from './automation-proposal'
+import { BudContentToolContent } from './bud-content'
 
 /**
  * Registry mapping tool names to their content renderers.
@@ -36,4 +37,7 @@ export const toolContentRenderers: Record<string, ToolContentRenderer> = {
   ask_user_questions: AskUserQuestionsContent,
   automations_request_activation: AutomationProposalContent,
   automations_request_existing_contacts: AutomationProposalContent,
+  bud_read: BudContentToolContent,
+  bud_apply_patch: BudContentToolContent,
+  skill_load: BudContentToolContent,
 }

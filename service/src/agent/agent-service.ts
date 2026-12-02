@@ -61,6 +61,7 @@ import {
 	  isUserQuestionToolDirective,
       isPersonalDataToolDirective,
       isThreadToolDirective,
+      isBudToolDirective,
       isAutomationToolDirective,
       isSourceRequestToolDirective,
 	} from "./contracts.js";
@@ -74,6 +75,7 @@ import { AgentTranscriptWriter } from "./transcript-writer.js";
 import { WebViewToolExecutor } from "./web-view-tool-executor.js";
 import { PersonalDataToolExecutor } from "./personal-data-tool-executor.js";
 import { ThreadToolExecutor, threadToolResult, type ExecutedThreadTool } from "./thread-tool-executor.js";
+import { BudToolExecutor, budToolResult } from "./bud-tool-executor.js";
 import { ThreadWaitError } from "./thread-waits.js";
 import {
   AgentUserQuestionRegistry,
@@ -123,6 +125,7 @@ export class AgentService {
     metrics => this.logger.info({ component: "web_retrieval", ...metrics }, "Web retrieval completed"));
   private readonly personalDataToolExecutor = new PersonalDataToolExecutor();
   private readonly threadToolExecutor = new ThreadToolExecutor();
+  private readonly budToolExecutor = new BudToolExecutor();
   private readonly transcriptWriter: AgentTranscriptWriter;
   private readonly contextCompactor: AgentContextCompactor;
   private readonly cancellations = new AgentCancellationRegistry();
@@ -287,6 +290,9 @@ export class AgentService {
       existingContactReviews: this.existingContactReviewsEnabled && (hooks ? Boolean(hooks.parkBootstrapProposal) : durable),
       // Handing work to other threads needs a durable invocation: for attribution, and to park a wait.
       threads: Boolean(ownerUserId) && (hooks ? Boolean(hooks.invocation && hooks.parkThreadWait) : durable),
+      // The Bud's own files need a durable invocation, for attribution.
+      budContent: Boolean(ownerUserId) && (hooks ? Boolean(hooks.invocation) : durable),
+      budContentEdit: hooks ? hooks.budContentEdit === true : durable,
     });
   }
 
@@ -963,7 +969,7 @@ export class AgentService {
 
 	            if (
 	              isTerminalToolDirective(effectiveToolCall) ||
-	              (!isUserQuestionToolDirective(effectiveToolCall) && !isWebRetrievalToolDirective(effectiveToolCall) && !isPersonalDataToolDirective(effectiveToolCall) && !isAutomationToolDirective(effectiveToolCall) && !isSourceRequestToolDirective(effectiveToolCall) && !isThreadToolDirective(effectiveToolCall))
+	              (!isUserQuestionToolDirective(effectiveToolCall) && !isWebRetrievalToolDirective(effectiveToolCall) && !isPersonalDataToolDirective(effectiveToolCall) && !isAutomationToolDirective(effectiveToolCall) && !isSourceRequestToolDirective(effectiveToolCall) && !isThreadToolDirective(effectiveToolCall) && !isBudToolDirective(effectiveToolCall))
 	            ) {
 	              const refreshedToolEnvironment = await this.refreshEnvironmentForProviderStep({
 	                threadId,
@@ -1024,6 +1030,10 @@ export class AgentService {
               execution = threadWaitSettled ?? (args.executionHooks?.invocation && ownerUserId
                 ? await this.threadToolExecutor.execute({ threadId, ownerUserId, invocationId: args.executionHooks.invocation.id }, effectiveToolCall)
                 : threadToolResult(effectiveToolCall, { error: "unavailable", message: "Starting and messaging other threads is not available in this turn." }));
+            } else if (isBudToolDirective(effectiveToolCall)) {
+              execution = args.executionHooks?.invocation && ownerUserId
+                ? await this.budToolExecutor.execute({ threadId, ownerUserId, invocationId: args.executionHooks.invocation.id }, effectiveToolCall)
+                : budToolResult(effectiveToolCall, { error: "unavailable", message: "This Bud's own files are not available in this turn." });
             } else if (isWebRetrievalToolDirective(effectiveToolCall)) {
               execution = await this.webRetrievalToolExecutor.execute(threadId, effectiveToolCall, ownerUserId, controller.signal, turnId);
             } else if (isPersonalDataToolDirective(effectiveToolCall)) {

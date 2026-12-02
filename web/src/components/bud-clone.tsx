@@ -37,7 +37,7 @@ export function BudClone({ bud, onBudCloned }: BudCloneProps) {
     <div className="border-t border-black/20 pt-4">
       <p className={FIELD_LABEL}>Clone Bud</p>
       <p className="mt-1 text-xs text-muted-foreground">
-        Makes a new Bud with this one's name, colour, default model and machines. Conversations are not copied.
+        Makes a new Bud with this one's name, colour, default model, machines, instructions and skills. Conversations are not copied.
       </p>
       {error && <p role="alert" className="mt-2 text-sm font-semibold text-destructive">{error}</p>}
       <div className="mt-3 flex justify-end">

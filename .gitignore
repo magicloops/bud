@@ -37,3 +37,6 @@ coverage/
 
 # Owner-scoped development browser image artifacts
 .bud-data/
+
+# Local blob store (development)
+service/.data/

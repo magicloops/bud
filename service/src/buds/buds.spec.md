@@ -15,7 +15,7 @@ exist with none. The REST routes are in `../routes/buds.ts`.
 | Export | Purpose |
 |--------|---------|
 | `createBud(tx, { owner, name, tenantId?, machineId?, accentColor? })` | Insert a Bud inside the caller's transaction. With `machineId`, also insert a default grant and record it as the Bud's origin machine. The accent defaults to the next free palette colour among the owner's other Buds (`../bud-accent.ts`). The caller has already established that `owner` owns the machine; the grant's composite foreign keys refuse it otherwise |
-| `cloneBud(tx, { owner, sourceBudId, createdByThreadId?, listed? })` | A new Bud with the source's colour, default model and grants (default included), named by `cloneName`, recording `cloned_from_bud_id`. Threads are not copied. Null when the owner has no such live Bud |
+| `cloneBud(tx, { owner, sourceBudId, createdByThreadId?, listed? })` | A new Bud with the source's colour, default model, content pointer (`content_commit`, so it shares the source's `BUD.md`, skills and history until either changes) and grants (default included), named by `cloneName`, recording `cloned_from_bud_id`. Threads are not copied. Null when the owner has no such live Bud |
 | `cloneName(source, taken)` | "Bud copy", then "Bud copy 2", …, within the name limit |
 | `newBudId()` | `bud_<ULID>` |
 | `BUD_NAME_MAX_LENGTH` | 120 |

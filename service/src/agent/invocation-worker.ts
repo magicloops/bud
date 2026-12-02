@@ -158,6 +158,8 @@ export class InvocationWorker {
       await this.repository.prepareQuestionContinuation(invocation);
       const hooks: AgentExecutionHooks = {
         invocation: { id: invocation.id, fence: invocation.fence, workerId: invocation.workerId! },
+        // An automation run reads the Bud's files but does not change them.
+        budContentEdit: invocation.origin !== "automation",
         checkpoint: renew,
         browserWaitParked: () => {
           ended = true;

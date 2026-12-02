@@ -46,6 +46,12 @@ export type ForkLink = {
 export type ForkPoint = ForkLink & {
   terminalMachineId: MachineId | null;
   terminalCwd: string | null;
+  /**
+   * The Bud content commit on the source's checkpoint; null when it has no
+   * checkpoint or the checkpoint recorded none. The fork starts on the source's
+   * revision, which is this or else the source's own starting commit.
+   */
+  sourceCheckpointBudCommit: string | null;
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -104,7 +110,7 @@ export async function captureForkPoint(tx: Reader, sourceThreadId: string): Prom
     .orderBy(desc(llmCallTable.createdAt), desc(llmCallTable.llmCallId))
     .limit(1);
   const [checkpoint] = await tx
-    .select({ checkpointId: agentContextCheckpointTable.checkpointId })
+    .select({ checkpointId: agentContextCheckpointTable.checkpointId, budCommit: agentContextCheckpointTable.budCommit })
     .from(agentContextCheckpointTable)
     .where(and(
       eq(agentContextCheckpointTable.threadId, sourceThreadId),
@@ -130,6 +136,7 @@ export async function captureForkPoint(tx: Reader, sourceThreadId: string): Prom
     sourceHadTerminal: Boolean(terminal),
     terminalMachineId: terminal?.machineId ?? null,
     terminalCwd: terminal?.cwd ?? null,
+    sourceCheckpointBudCommit: checkpoint?.budCommit ?? null,
   };
 }
 

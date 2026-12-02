@@ -1,7 +1,7 @@
 # Phase 4: Bud content and instruction-only skills
 
 **Parent plan**: [implementation-spec.md](./implementation-spec.md)
-**Status**: Design drafted for review ([design/bud-content-and-skills.md](../../design/bud-content-and-skills.md), 2026-12-01). Reviewed the same day; its choices are confirmed. Nothing built.
+**Status**: All slices (4a to 4e) built 2026-12-01; uncommitted, not deployed, and largely unverified outside automated tests (see the manual test checklist). Design drafted for review ([design/bud-content-and-skills.md](../../design/bud-content-and-skills.md), 2026-12-01). Reviewed the same day; its choices are confirmed. Nothing built.
 
 ## Objective
 
@@ -63,20 +63,33 @@ Its section 12 records the choices made there and their review. It settles:
 
 ### 4a: repository and storage
 
+**Built 2026-12-01, not deployed.** `service/src/blob/` and
+`service/src/bud-content/`; migration `0078`. Nothing calls it from a route or
+a tool yet.
+
 - Blob store interface with local and S3-compatible backends.
 - Repository service: read file, apply commit against an expected parent,
-  log, diff, restore, copy for clone. A Bud has no repository until its first
-  change (copy on write).
+  log, diff, restore. A Bud has no repository until its first change (copy on
+  write). A clone copies the pointer and shares the source's packs.
 - Pointer column on `bud`. No backfill.
+- Open: the S3 backend has not been run against Amazon S3 itself.
 
 ### 4b: prompt and reload
 
-- `resolveSystemPrompt` composes base plus `BUD.md` at a given commit.
+**Built 2026-12-01, not deployed.** Migration `0079`. Nothing can write Bud
+content until 4c, so no thread shows a difference yet.
+
+- The loader emits `BUD.md` at the thread's commit as a system message after
+  the base prompt and runtime instructions.
 - Record the commit on checkpoints and on thread creation; reload at
   compaction; forks inherit the source's revision.
 - Context budget accounting includes `BUD.md`.
 
 ### 4c: edit paths
+
+**Built 2026-12-01, not deployed.** Tools `bud_read` and `bud_apply_patch`,
+`BudContentChanges`, and the six owner routes (the page that uses them is 4d).
+Not yet tried with a real model.
 
 - `apply_patch`-style tool scoped to the Bud's repository; a failed patch
   returns current content so the Bud can retry.
@@ -85,10 +98,20 @@ Its section 12 records the choices made there and their review. It settles:
 
 ### 4d: Bud page
 
+**Built 2026-12-01, not deployed and not opened in a browser.** Route
+`/$budId/content`, reached from Bud settings → General → "Open instructions
+and skills", with three tabs: Instructions, Skills, History. `bud_read` and
+`bud_apply_patch` rows in a thread now show a summary, and a patch row links
+to its change.
+
 - Current `BUD.md` and skills, editable.
 - Changelog with who or what made each change, diffs, and revert.
 
 ### 4e: instruction-only skills
+
+**Built 2026-12-01, not deployed and not tried with a real model.** The
+frontend and browser guidance has left the base prompt; whether a Bud loads
+the skills when it should is unverified and should be checked before deploy.
 
 - Catalog of name and description in context, fixed until compaction.
 - A skill-loading tool that returns a skill's `SKILL.md` and lists its files.

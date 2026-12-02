@@ -150,6 +150,28 @@ Every `ApiThread` (list, detail, `/open`, owner feed, mutation responses)
 carries `forked_from_thread_id`, `created_by_thread_id` and `listed`; they are
 required fields. `ApiBud` carries `cloned_from_bud_id` and `listed`.
 
+### `bud-content-api.ts`
+
+Calls for a Bud's own content (`/api/buds/:bud_id/content…`): `getBudContent`,
+`getBudContentFile(budId, path, commit?)`, `saveBudContent(budId,
+expectedCommit, changes, summary?)`, `getBudContentLog(budId, { before?,
+limit? })`, `getBudContentCommit`, `restoreBudContent(budId, commit,
+expectedCommit)`. `isStaleContentError` recognises `409 stale_commit` (the
+content changed; nothing was written). `describeBudContentError` gives plain
+words for these routes' codes and otherwise defers to `describeApiError`, so a
+refusal's own `message` is shown as sent. Types (`ApiBudContent`,
+`ApiBudContentCommit`, …) are in `api-types.ts`.
+
+### `bud-content.ts` / `bud-content.test.ts`
+
+Pure helpers for the content page: `skillNameProblem` (lowercase letters,
+digits and single hyphens, at most 64, not already used) and
+`skillFileProblem`, `skillFilePath` / `pathInSkill`, `skillTemplate` (the
+`name` and `description` frontmatter every skill needs), `changeActorLabel`,
+`diffLines` (a unified diff from its first `@@`, each line tagged),
+`budContentHref(budId, commit?)`, and `budPatchResult(payload)` (what a
+settled `bud_apply_patch` tool row changed, else null).
+
 ### `buds-api.ts`
 
 The calls for Buds, machines, grants and install claims, in one place:

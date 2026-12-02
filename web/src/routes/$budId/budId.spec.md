@@ -86,6 +86,19 @@ New thread creation view - allows users to start a new conversation.
 - `reasoningEffort` - Agent thinking level, normalized from selected model metadata
 - `viewMode` - terminal | web
 
+### `content.tsx`
+
+**Route**: `/$budId/content`
+
+The Bud's instructions, skills and history page. `validateSearch` keeps
+`commit` only when it is a 40-character hex id. The component reads the Bud's
+name from `useBudRouteContext()`, keys `BudContentScreen` by `budId`, passes
+`initialCommit`, a "← Threads" link, and `onOpenThread` (navigation to
+`/$budId/$threadId` for the thread links in the history). It has no loader:
+the screen reads the content itself and reads it again after a write and when
+the window regains focus, because the Bud can change the same files at any
+time and no stream announces it.
+
 ### `$threadId.tsx`
 
 **Route**: `/$budId/$threadId`
@@ -504,6 +517,8 @@ that thread, and links to other threads go through their own loaders.
   to `/$budId/$threadId` (with a null Bud it reads `GET /api/threads/:id`
   first and reports a missing thread in the error line), `budIdForThread`
   answers from the started list, `budAccentColor` from the route context's `buds`.
+  It also carries `budId` and `openBudContent`, which navigates to
+  `/$budId/content` (with `?commit=`), for the link on a `bud_apply_patch` row.
 - **Listed**: `useThreadListed(initialThread, upsertThreadSummary)` drives
   `ThreadListedNotice` at the top of the chat pane. Adding to the list upserts
   the returned row; removing passes a `listed: false` row, which the Bud route

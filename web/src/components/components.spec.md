@@ -39,7 +39,9 @@ Theme context provider for light/dark/system mode.
 
 ### `bud-settings-modal.tsx`
 
-Per-Bud settings dialog (`BudSettingsModal`) with four tabs (General, Machines, Sessions, Device). Opened from the
+Per-Bud settings dialog (`BudSettingsModal`) with four tabs (General, Machines, Sessions, Device). General has an
+"Instructions and skills" row whose button calls `onOpenContent` (the Bud layout closes the modal and goes to
+`/$budId/content`). Opened from the
 thread panel header (gear or Bud name) on **General**; `initialTab` still
 allows opening on any tab. Escape and the backdrop close it;
 `role="dialog"` + `aria-labelledby`.
@@ -124,12 +126,70 @@ service does). "Add machine" is a select of account machines not yet granted
 (`GET /api/machines`, `PUT` with `{}`), plus "Set up a new machine…"
 (`onAddMachine`). Every mutation hands the returned Bud to `onBudUpdated`.
 
+### `bud-content-screen.tsx`
+
+`BudContentScreen({ budId, budName, navigation?, initialCommit?, onOpenThread? })`:
+a Bud's own content, in three tabs (agent architecture phase 4d).
+
+- **Instructions**: `BUD.md` in a `BudContentEditor`. A Bud with no content
+  (`commit: null`) gets a short note saying what instructions are and that the
+  Bud also adds to them itself.
+- **Skills**: the skills from the content response. Selecting one shows its
+  files and opens `SKILL.md` (each file is read with `GET …/content/file` and
+  edited in a `BudContentEditor`). "Add skill" validates the name
+  (`skillNameProblem`) before sending and creates `skills/<name>/SKILL.md` from
+  `skillTemplate`. "Add file" creates an empty file in the skill. Deleting a
+  file or a skill (all its files in one write) asks first with `ConfirmDialog`.
+- **History**: `BudContentHistory`. `initialCommit` opens the page on it.
+
+All writes are made against the version on the page (`expected_commit`). A
+refused write (`409 stale_commit`) changes nothing: the page says so and reads
+the content again. Content and history are read again after every write and
+when the window regains focus. The UI says "version" and "change", never
+"commit". Uses the `settings-surface` styles.
+
+### `bud-content-editor.tsx`
+
+`BudContentEditor`: a plain text box for one file, saved with
+`PUT /api/buds/:bud_id/content` against the version it was opened at. Save is
+enabled only when the text differs; the status line reads "Unsaved changes",
+"Saved" or "No unsaved changes"; "Discard changes" puts the loaded text back.
+A newer version read in the background replaces the box only when nothing is
+unsaved. When a save is refused as stale, or the content moves on under
+unsaved text, the text stays in the box, Save is disabled, and the only way
+forward offered is "Discard my text and load the current version". The page
+never overwrites newer content on the person's behalf. Other refusals show the
+service's `message`.
+
+### `bud-content-history.tsx`
+
+`BudContentHistory`: the changelog from `GET …/content/log`, newest first,
+with "Show earlier changes" paging on `next_before`. Each entry shows the
+summary, who made it ("You", or the Bud's name with a `ThreadLink` to the
+thread by title when the entry carries one), a relative time, and the changed
+paths; the current version is marked. "Show changes" reads
+`GET …/content/commits/:commit` once and renders each file's unified diff
+(`diffLines`). "Restore this version" (not offered on the current version)
+confirms, then posts restore with the current version as `expected_commit`;
+`stale_commit` and `no_change` are explained in the dialog. A change opened
+from a link that is older than the loaded page is shown above the list.
+
+### `bud-content-screen.test.tsx`
+
+Render tests with a stubbed `fetch`: the empty state and first save, loaded
+instructions and dirty state, a save refused as stale (text kept, nothing
+overwritten, current version loaded on request), background changes, a
+refusal's message and a failed load, skills (open, edit a file, add with name
+validation, delete after confirming), the history (actors, thread link, diff,
+restore confirmation, stale and no-change refusals), paging and a linked
+change, and the `bud_read` / `bud_apply_patch` tool rows. The Skills tab shows each skill's description, marks a skill whose `SKILL.md` is invalid with the service's reason, lists the built-in skills (and which this Bud has replaced), and offers no single-file delete for `SKILL.md`.
+
 ### `bud-clone.tsx`
 
 `BudClone({ bud, onBudCloned })`: one button, no confirm (nothing is lost).
 `POST /api/buds/:bud_id/clone` with a fresh `creation_key`; the key is kept
 until the call succeeds, so a retry after a failure returns the same clone.
-The copy says what is copied (name, colour, default model, machines) and that
+The copy says what is copied (name, colour, default model, machines, instructions and skills) and that
 conversations are not. A failure shows inline through `describeApiError`; on
 success the new Bud goes to `onBudCloned`, and the caller refreshes the Buds
 list and navigates. "Clone" always means a Bud; "fork" always means a thread.

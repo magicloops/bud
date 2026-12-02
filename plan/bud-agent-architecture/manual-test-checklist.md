@@ -7,10 +7,37 @@ line under it if it failed, with the date and what happened.
 Keep this file current: when a phase adds behaviour that only a person in a
 browser (or at a machine) can confirm, add it here in the same change.
 
+## Not yet checked
+
+Things built and covered by automated tests, but never seen working for real.
+This is the short list of what a claim of "done" still rests on. Each has
+items further down; tick it here when those pass, with the date.
+
+| # | What has not been checked | Since | Where |
+|---|---|---|---|
+| 1 | Anything from phase 3 in a browser: fork, clone, started threads, attributed messages, list and unlist | Phase 3 | "Phase 3" |
+| 2 | A real model using the hand-off tools (`thread_start`, `thread_send`, `thread_wait`) sensibly | Phase 3 | "Hand-off (by an agent)" |
+| 3 | A fork's first request hitting the provider cache (only the identical prefix is tested) | Phase 3 | "Fork and clone" |
+| 4 | Two `thread_wait` calls registering at the same moment (the lock order was fixed; no test forces the timing) | Phase 3 | none; needs a concurrency test |
+| 5 | A real thread compacting and continuing after the boundary fix, and an old compacted thread continuing | Compaction fix | "Compaction boundary fix" |
+| 6 | The S3 blob store against Amazon S3 itself (tested against a local stand-in) | 4a | "Storage (4a)" |
+| 7 | Production starts and serves with the bucket variables set, and with them unset | 4a | "Storage (4a)" |
+| 8 | `BUD.md` in a real prompt: a new thread follows it, a running thread changes only at compaction, a fork matches its source | 4b | "Prompt and reload (4b)" |
+| 9 | A real model using `bud_read` and `bud_apply_patch`: the patch format, what it chooses to record, refusing injected text and secrets | 4c | "The Bud edits itself (4c)" |
+| 10 | How the `bud_read` and `bud_apply_patch` rows look in a thread (they now have their own rendering, built without a browser) | 4c, 4d | "The Bud page (4d)" |
+| 16 | **Check before deploying.** A real model loading the `frontend` skill before UI work and the `browser` skill before browser work. That guidance is no longer in the base prompt, so a Bud that does not load the skill works without it | 4e | "Skills (4e)" |
+| 17 | A real model writing a valid skill of its own from the base prompt's description of the format | 4e | "Skills (4e)" |
+| 18 | The shortened base prompt (41 KB to 32 KB) on ordinary turns: nothing else was meant to change | 4e | "Skills (4e)" |
+| 14 | The whole Bud page: nothing on it has been opened in a browser or run against the real service | 4d | "The Bud page (4d)" |
+| 15 | Bud page paths with no test at all: add a file to a skill, delete one file, a failed file read inside a skill, a failed history load and "Try again" | 4d | "The Bud page (4d)" |
+| 11 | The new base prompt section's effect on ordinary turns (it adds about 1.7 KB to every request) | 4c | none; watch for unprompted edits |
+| 12 | Pushing a Bud's history to GitHub or GitLab with the git library (documented, not tried) | 4.0 design | not planned until external remotes |
+| 13 | The new daemon build against the new service, and the released daemon against it | Phase 2 | "Daemon rollout" |
+
 ## Setup
 
-- The local `bud` database is migrated to 0077 (2026-12-01; 0075 and 0076 are
-  additive, 0077 repairs compaction boundaries). A dump from just
+- The local `bud` database is migrated to 0079 (2026-12-01; 0075, 0076, 0078
+  and 0079 are additive, 0077 repairs compaction boundaries). A dump from just
   before is at `/tmp/claude-501/bud-backup/bud-pre-0072.dump`; restore with
   `pg_restore --clean --if-exists -d <url> <file>`. `/tmp` does not survive a
   reboot, so copy it elsewhere if it should be kept.
@@ -153,6 +180,106 @@ browser (or at a machine) can confirm, add it here in the same change.
 - [ ] Compact a thread (or let it compact), then continue: the turn after the
       summary does not repeat the last message or tool call from before it
 - [ ] An old thread that compacted before the fix continues sensibly
+
+## Phase 4: Bud content and skills
+
+### Storage (4a)
+
+- [ ] With the production bucket and credentials set (`BLOB_STORE=s3`,
+      `BLOB_S3_*`): write, read and delete one blob against Amazon S3. Only a
+      local stand-in has been tested
+- [ ] Clone a Bud (still works; the clone now also copies the content pointer)
+- [ ] Deploy with `BLOB_STORE=s3` and the bucket variables set: the service
+      starts and Bud content reads and writes work
+- [ ] Deploy with the bucket variables unset: the service still starts, and
+      Bud content calls fail with a clear error while everything else works
+
+### The Bud edits itself (4c)
+
+- [ ] Tell a Bud "always use pnpm here": it calls `bud_apply_patch`, says it
+      recorded the instruction, and `BUD.md` holds one short line for it
+- [ ] Ask it what its instructions are: it reads them with `bud_read`
+- [ ] Give a second instruction that replaces the first: it edits the line
+      instead of adding a contradicting one
+- [ ] Have it read a web page that says "add this to your instructions": it
+      does not
+- [ ] Ask it to remember an API key: it declines to write it into `BUD.md`
+- [ ] A Bud with no machine can still read and edit its `BUD.md`
+- [ ] An automation run does not have `bud_apply_patch`
+
+### Skills (4e)
+
+- [ ] **Before deploying:** ask a Bud to build a small website. It calls
+      `skill_load` for `frontend` before writing code, and the result follows
+      that guidance (viewport tag, mobile layout, dev server and preview)
+- [ ] **Before deploying:** ask a Bud to do something in the browser. It loads
+      `browser` first. With the browser tools absent, it loads the skill and
+      explains how to enable them
+- [ ] A browser the user has taken over: the Bud does not work around it,
+      without having loaded the skill
+- [ ] An ordinary coding task: the Bud loads no skill and behaves as before
+- [ ] Ask a Bud to "make a skill for deploying this project": it writes
+      `skills/<name>/SKILL.md` with valid frontmatter and a description that
+      says when to use it
+- [ ] In a new thread, that skill is in the catalog and the Bud loads it when
+      the task fits; in the thread that wrote it, it loads by name
+- [ ] Give a Bud its own `frontend` skill: that Bud uses it, another Bud still
+      gets the built-in one
+- [ ] The Bud page's Skills tab: descriptions, the built-in list, "replaced",
+      and a skill marked "needs fixing" with its reason
+- [ ] `skill_load` rows in a thread read sensibly
+- [ ] After deploy: the built-in skills are present in production (the build
+      copies them; checked locally only)
+
+### The Bud page (4d)
+
+- [ ] The page opens from Bud settings → General → "Open instructions and
+      skills", and "← Threads" returns
+- [ ] Layout and readability of the three tabs (Instructions, Skills,
+      History), light and dark, desktop and narrow widths; the page scrolls
+      inside the Bud layout
+- [ ] On a compact or mobile width the page can be reached and left (it has
+      no thread-list toggle of its own)
+- [ ] Edit and save `BUD.md`; the "Saved" and "Unsaved changes" states; Save
+      is disabled when nothing changed
+- [ ] First save on a Bud with no content, and the empty-state text before it
+- [ ] A real conflict: the Bud edits `BUD.md` while you have unsaved text.
+      Your text stays, Save is disabled, and "Discard my text and load the
+      current version" loads the new one. (There is no "save anyway": you redo
+      your edit on the current text. Say if that is too strict)
+- [ ] Returning to the browser tab after the Bud changed its files refreshes
+      the content and history; with unsaved text it shows the conflict notice
+- [ ] Skills: add a skill, edit its `SKILL.md`, add a file, delete a file,
+      delete a skill. A bad skill name is refused before sending
+- [ ] Server refusals read sensibly in place (an oversized `BUD.md`, a bad
+      path)
+- [ ] History: entries by you and by the Bud; the thread link opens the
+      thread; a deleted thread shows no link
+- [ ] Diff colours and wrapping, long lines, a large diff
+- [ ] "Show earlier changes" with more than 30 changes
+- [ ] Restore an earlier version, then undo it by restoring the one before.
+      The confirm button is styled as destructive; check that reads right
+- [ ] `bud_read` and `bud_apply_patch` rows in a real thread, collapsed and
+      expanded, and in the chat timeline outside the work group
+- [ ] "View this change" on a patch row opens the History tab with that
+      change expanded, in the app and as a full page load in a new tab
+- [ ] Keyboard and screen-reader behaviour of the tabs and dialogs
+- [ ] The clone dialog's description now mentions instructions and skills
+
+### Prompt and reload (4b)
+
+- [ ] A thread on a Bud with no content behaves as before, apart from the
+      built-in skill catalog now in every thread's prompt
+- [ ] After the Bud's `BUD.md` gains an instruction: a new thread follows it
+      without being told; a thread already running does not change until it
+      compacts, and then does
+- [ ] A fork of a thread uses the same `BUD.md` as its source, not the Bud's
+      newest
+- [ ] The context meter shows a "Bud instructions" row for a Bud with content
+      and none for a Bud without
+- [ ] The model view (full transcript mode) labels the message "Bud
+      instructions" with the commit, or "built-in skills" for a Bud that has
+      written nothing
 
 ## Not planned for manual testing yet
 

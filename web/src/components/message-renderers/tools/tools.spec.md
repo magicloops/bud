@@ -93,6 +93,17 @@ just opened, state and cwd. A call still in flight shows what it asked for
 `terminal-tools.test.tsx` covers the tag (shown only with several terminals,
 result handle over requested handle) and the three management renderings.
 
+### `bud-content.tsx`
+
+`BudContentToolContent`, registered for `bud_read`, `bud_apply_patch` and `skill_load` (which shows "Loaded the <name> skill", "(built in)" when it is, and the skill's description),
+(payload `kind: "bud_content"`). A settled patch shows "Changed its own
+instructions: <the Bud's one-line reason>", the changed paths, and "View this
+change", a plain anchor to `/<bud_id>/content?commit=<id>` that navigates in
+the app through `ThreadLinksContext.openBudContent` on a plain click. The Bud
+id comes from `ThreadLinksContext.budId`; with none there is no link. A
+refused patch shows the service's reason; a read says what was read. The patch
+text itself stays behind the generic "Show payload".
+
 ### `thread-tool-link.tsx`
 
 `ThreadToolLink({ payload })`: "Open thread" for a settled `thread_start`,

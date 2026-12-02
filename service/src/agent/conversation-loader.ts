@@ -38,6 +38,7 @@ import { forkPointNote, getForkLink, type ForkLink } from "./fork-context.js";
 import { forkCallResult } from "./thread-tool-executor.js";
 import { CHECKPOINT_SUMMARY_PREFIX } from "./context-budget.js";
 import { resolveSystemPrompt, type SystemPromptScope } from "./system-prompt.js";
+import { getBudPromptContentLoader, type BudPromptContent } from "../bud-content/prompt.js";
 import { modelContextMessageCreatedAt, modelContextMessageVisible } from "./model-context-order.js";
 import { isAutomationToolName } from "../personal-data/automation-tool-contracts.js";
 
@@ -61,6 +62,12 @@ type ConversationCheckpointRepository = {
   /** How a forked thread reaches its source. Absent in a repository that knows no forks. */
   getForkLink?(threadId: string): Promise<ForkLink | null>;
   getCheckpoint?(checkpointId: string): Promise<AgentContextCheckpoint | null>;
+  /**
+   * The thread's Bud content (BUD.md at the thread's revision), given the Bud
+   * commit on the thread's own latest checkpoint. Absent in a repository that
+   * knows no Bud content.
+   */
+  getBudContent?(threadId: string, checkpointCommit: string | null): Promise<BudPromptContent | null>;
 };
 
 /**
@@ -86,6 +93,12 @@ const MAX_FORK_DEPTH = 64;
  */
 export type MessageSource =
   | { kind: "system_prompt"; scope: SystemPromptScope; version: string }
+  /**
+   * The Bud's own instructions (BUD.md) and skill catalog at the commit this
+   * thread uses. `commit` is null for a Bud that has written nothing: the
+   * message then lists only the built-in skills.
+   */
+  | { kind: "bud_content"; bud_id: string; commit: string | null }
   | { kind: "runtime_instruction" }
   | { kind: "checkpoint_summary"; checkpoint_id: string }
   | { kind: "checkpoint_history"; checkpoint_id: string }
@@ -123,6 +136,7 @@ export class AgentConversationLoader {
       getLatestCompletedCheckpoint: getLatestCompletedContextCheckpoint,
       getForkLink,
       getCheckpoint: getCompletedContextCheckpoint,
+      getBudContent: (threadId, checkpointCommit) => getBudPromptContentLoader().forThread(threadId, checkpointCommit),
     },
   ) {}
 
@@ -160,6 +174,18 @@ export class AgentConversationLoader {
     });
 
     const segments = await this.resolveSegments(threadId);
+    // The Bud's own instructions follow the base prompt. They are read at the
+    // thread's revision: the commit on its own latest checkpoint, or the one it
+    // was created with. A source's checkpoint does not count; a fork was given
+    // its source's revision when it was made. So this message changes only
+    // when the thread compacts, and a Bud with no content adds nothing.
+    const budContent = await this.checkpointRepository.getBudContent?.(
+      threadId, segments.at(-1)!.checkpoint?.budCommit ?? null);
+    if (budContent) {
+      emit(createCanonicalTextMessage("system", budContent.text), {
+        kind: "bud_content", bud_id: budContent.budId, commit: budContent.commit,
+      });
+    }
     // The first segment is the only one that can start from a checkpoint: a
     // checkpoint replaces everything before it, so the chain stops there.
     const checkpoint = segments[0]!.checkpoint;
@@ -555,6 +581,9 @@ export class AgentConversationLoader {
         case "thread_send":
         case "thread_wait":
         case "bud_list":
+        case "bud_read":
+        case "bud_apply_patch":
+        case "skill_load":
           return { type: "tool_call", tool: payload.tool, callId,
             args: payload.args && typeof payload.args === "object" && !Array.isArray(payload.args) ? payload.args : {} };
         case "browser_exec":

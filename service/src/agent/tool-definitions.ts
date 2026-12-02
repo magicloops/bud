@@ -10,6 +10,7 @@ import { PERSONAL_DATA_CANONICAL_TOOLS } from "./personal-data-tools.js";
 import { APP_PERMISSION_TOOL } from "./app-permission-tool.js";
 import { SOURCE_REQUEST_CANONICAL_TOOL } from "./source-request-tool.js";
 import { THREAD_CANONICAL_TOOLS } from "./thread-tools.js";
+import { BUD_APPLY_PATCH_CANONICAL_TOOL, BUD_READ_CANONICAL_TOOL, SKILL_LOAD_CANONICAL_TOOL } from "./bud-tools.js";
 
 // Canonical tool definitions using standard JSON Schema.
 export const AGENT_CANONICAL_TOOLS: CanonicalTool[] = [
@@ -332,7 +333,7 @@ const DEFAULT_MACHINE_TOOL_NAMES: ReadonlySet<string> = new Set([
 
 export function resolveAgentToolsForEnvironment(
   environment: AgentEnvironmentSnapshot,
-  options: { browser?: boolean; browserHandoff?: boolean; webRetrieval?: boolean; appPermissions?: boolean; sourceRequests?: boolean; automations?: boolean; existingContactReviews?: boolean; threads?: boolean } = {},
+  options: { browser?: boolean; browserHandoff?: boolean; webRetrieval?: boolean; appPermissions?: boolean; sourceRequests?: boolean; automations?: boolean; existingContactReviews?: boolean; threads?: boolean; budContent?: boolean; budContentEdit?: boolean } = {},
 ): CanonicalTool[] {
   const tools = [...AGENT_CANONICAL_TOOLS,
     ...(options.browser ? BROWSER_REPL_TOOLS.filter(tool => options.browserHandoff || tool.name !== "browser_request_handoff") : []),
@@ -342,7 +343,11 @@ export function resolveAgentToolsForEnvironment(
     ...(options.automations ? AUTOMATION_CANONICAL_TOOLS : []),
     ...(options.automations && options.existingContactReviews ? [EXISTING_CONTACTS_REVIEW_TOOL] : []),
     // Last, so adding them leaves the position of every other tool unchanged.
-    ...(options.threads ? THREAD_CANONICAL_TOOLS : [])];
+    ...(options.threads ? THREAD_CANONICAL_TOOLS : []),
+    // After those, for the same reason. The Bud's own files need no machine.
+    ...(options.budContent ? [BUD_READ_CANONICAL_TOOL] : []),
+    ...(options.budContent && options.budContentEdit ? [BUD_APPLY_PATCH_CANONICAL_TOOL] : []),
+    ...(options.budContent ? [SKILL_LOAD_CANONICAL_TOOL] : [])];
   // Terminal tools are offered while any granted machine is online; tools tied
   // to the default machine follow it.
   return tools.filter((tool) => {
