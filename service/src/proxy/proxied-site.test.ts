@@ -153,7 +153,7 @@ test("reuse matches owner/Bud/origin rather than path and only renews the oldest
   mock.method(db, "select", () => ({ from: () => ({ where: (where: never) => {
     const query = dialect.sqlToQuery(where);
     predicate = query.sql;
-    assert.deepEqual(query.params, ["machine-1", "owner", "127.0.0.1", 5176, "private_owner", true]);
+    assert.deepEqual(query.params, ["machine-1", "owner", "127.0.0.1", 5176, "private_owner", true, config.proxyBaseDomain]);
     return { orderBy: (...order: never[]) => {
       ordering = order.map(value => dialect.sqlToQuery(value).sql).join(",");
       return { limit: async () => [existing] };
@@ -171,6 +171,8 @@ test("reuse matches owner/Bud/origin rather than path and only renews the oldest
   assert.equal(result.site.defaultPath, "/");
   assert.equal(result.reused, true);
   assert.doesNotMatch(predicate, /default_path/);
+  // Only a site whose host is under the current proxy base domain is reused.
+  assert.match(predicate, /"endpoint_host" = .*"slug" \|\| '\.' \|\| \$7/);
   assert.match(ordering, /created_at.*asc/);
 });
 

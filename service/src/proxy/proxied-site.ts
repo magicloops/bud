@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, asc, desc, eq, gt, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import { ulid } from "ulid";
 import { z } from "zod";
 import { config } from "../config.js";
@@ -246,6 +246,9 @@ export async function createOrReuseProxiedSite(args: {
           eq(proxiedSiteTable.targetPort, args.body.target_port),
           eq(proxiedSiteTable.accessPolicy, PROXIED_SITE_PRIVATE_OWNER),
           eq(proxiedSiteTable.enabled, true),
+          // A site made under another proxy base domain has a host this
+          // service does not serve; reusing it hands out a dead link.
+          sql`${proxiedSiteTable.endpointHost} = ${proxiedSiteTable.slug} || '.' || ${config.proxyBaseDomain.trim().toLowerCase()}`,
         ),
       )
       .orderBy(asc(proxiedSiteTable.createdAt), asc(proxiedSiteTable.proxiedSiteId))
