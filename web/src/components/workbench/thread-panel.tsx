@@ -1,6 +1,6 @@
 import { compareThreads } from '@/lib/thread-order'
 import { useMemo, useState, type MouseEvent } from 'react'
-import { Menu, Plus, Settings2, Trash2, Terminal } from 'lucide-react'
+import { GitFork, Menu, Plus, Settings2, Trash2, Terminal } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { getMutedColor, resolveCssVar } from '@/lib/theme-colors'
 import { Button } from '@/components/ui/button'
@@ -40,6 +40,10 @@ type ThreadPanelProps = {
   activeThreadId: string | null
   onSelectThread: (threadId: string | null) => void
   onThreadDeleted?: (threadId: string) => void
+  /** Forks the thread; the caller opens the fork. */
+  onForkThread?: (threadId: string) => void
+  /** The thread whose fork is in flight; fork buttons are disabled meanwhile. */
+  forkingThreadId?: string | null
   /** Opens the Bud settings modal (gear / bud name → General; terminal
    *  sessions are a tab inside it). */
   onOpenBudSettings?: (tab: 'general' | 'sessions') => void
@@ -102,6 +106,8 @@ export function ThreadPanel({
   activeThreadId,
   onSelectThread,
   onThreadDeleted,
+  onForkThread,
+  forkingThreadId = null,
   onOpenBudSettings,
   onToggleOpen,
   accentColor,
@@ -253,6 +259,26 @@ export function ThreadPanel({
               }}
               onClick={() => onSelectThread(thread.thread_id)}
             >
+              {/* Fork button - shown on hover, beside delete */}
+              {onForkThread && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onForkThread(thread.thread_id)
+                  }}
+                  disabled={forkingThreadId !== null}
+                  className={cn(
+                    'absolute right-5 -top-2 z-10 h-6 w-6 rounded-full border-2 border-black bg-card text-foreground opacity-0 transition-opacity hover:bg-[var(--bud-accent-soft)] focus-visible:opacity-100 group-hover:opacity-100',
+                    forkingThreadId === thread.thread_id && 'opacity-100',
+                    forkingThreadId !== null && 'cursor-not-allowed',
+                  )}
+                  title={forkingThreadId === thread.thread_id ? 'Forking…' : 'Fork thread'}
+                  aria-label={forkingThreadId === thread.thread_id ? 'Forking thread' : 'Fork thread'}
+                >
+                  <GitFork className="h-3 w-3 mx-auto" />
+                </button>
+              )}
               {/* Delete button - shown on hover */}
               <button
                 type="button"

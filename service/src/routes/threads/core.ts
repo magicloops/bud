@@ -1,13 +1,15 @@
 import type { FastifyInstance } from "fastify";
-import { eq } from "drizzle-orm";
-import { loadThreadSummaries } from "./summary-loader.js";
+import { and, eq } from "drizzle-orm";
+import { z } from "zod";
+import { loadStartedThreadStates, loadThreadSummaries } from "./summary-loader.js";
 import { config } from "../../config.js";
 import { db } from "../../db/client.js";
-import { threadTable } from "../../db/schema.js";
+import { budTable, threadTable } from "../../db/schema.js";
 import { getAuthorizedBud, requireViewer } from "../../auth/session.js";
 import type { TerminalSessionManager } from "../../runtime/terminal-session-manager.js";
 import {
   CreateThreadSchema,
+  ForkThreadSchema,
   ThreadListQuerySchema,
   ThreadParamsSchema,
   UpdateThreadModelPreferenceSchema,
@@ -54,7 +56,7 @@ export async function registerThreadCoreRoutes(
     await ready();
     reply.header("Cache-Control", "no-store");
     return listFeed.snapshot(viewer.userId, async () => {
-      const rows = await loadThreadSummaries(viewer.userId, { budId: query.bud_id, limit: query.limit + 1, cursor });
+      const rows = await loadThreadSummaries(viewer.userId, { budId: query.bud_id, limit: query.limit + 1, cursor, listedOnly: true });
       const threads = rows.slice(0, query.limit);
       const hasMore = rows.length > query.limit;
       return { threads, page: { has_more: hasMore,
@@ -173,6 +175,77 @@ export async function registerThreadCoreRoutes(
     }
     const { thread } = access;
     reply.send(serializeThread(thread));
+  });
+
+  /**
+   * Fork a thread: a new thread on the same Bud that keeps the conversation
+   * up to now and starts with no terminal. Owner-only on the source, and it
+   * needs nothing from a machine. With `creation_key`, a retry returns the
+   * thread the first call made.
+   */
+  server.post("/api/threads/:threadId/fork", async (request, reply) => {
+    const params = ThreadParamsSchema.parse(request.params);
+    const body = ForkThreadSchema.safeParse(request.body ?? {});
+    if (!body.success) return reply.code(400).send({ error: "invalid_fork_request" });
+    const access = await requireAuthorizedThreadAccess(request, reply, params.threadId);
+    if (!access) {
+      return;
+    }
+    try {
+      const result = await new ThreadCreationRepository().createWithoutMessage({ owner: access.viewer.userId,
+        bud: { kind: "existing", budId: access.thread.budId },
+        context: { kind: "fork", sourceThreadId: access.thread.threadId },
+        key: body.data.creation_key ?? null,
+        fingerprint: creationFingerprint({ fork_of: access.thread.threadId }) });
+      const thread = result.thread!;
+      return reply.code(result.duplicate ? 200 : 201).send({ thread_id: thread.threadId, thread: serializeThread(thread) });
+    } catch (error) {
+      if (error instanceof InvocationError) return reply.code(
+        error.code.endsWith("not_found") ? 404 : error.code.endsWith("conflict") ? 409 : 400,
+      ).send({ error: error.code });
+      throw error;
+    }
+  });
+
+  /**
+   * The threads this thread's agent started, with what each is doing. They are
+   * unlisted, so this is how a person finds them. Owner-only on the parent, and
+   * every row repeats the owner filter in SQL.
+   */
+  server.get("/api/threads/:threadId/started", async (request, reply) => {
+    const params = ThreadParamsSchema.parse(request.params);
+    const access = await requireAuthorizedThreadAccess(request, reply, params.threadId);
+    if (!access) {
+      return;
+    }
+    const owner = access.viewer.userId;
+    const threads = await loadThreadSummaries(owner, { startedByThreadId: access.thread.threadId, limit: 100 });
+    const states = await loadStartedThreadStates(owner, threads.map(thread => thread.thread_id));
+    reply.header("Cache-Control", "no-store");
+    return { threads: threads.map(thread => ({ ...thread, ...(states.get(thread.thread_id) ?? { state: "idle", started_count: 0 }) })) };
+  });
+
+  /** List or unlist a thread. An unlisted thread stays reachable by id and from the thread that started it. */
+  server.patch("/api/threads/:threadId/listed", async (request, reply) => {
+    const params = ThreadParamsSchema.parse(request.params);
+    const body = z.object({ listed: z.boolean() }).strict().safeParse(request.body ?? {});
+    if (!body.success) return reply.code(400).send({ error: "invalid_listed_update" });
+    const access = await requireAuthorizedThreadAccess(request, reply, params.threadId);
+    if (!access) {
+      return;
+    }
+    const updated = await db.transaction(async tx => {
+      const [row] = await tx.update(threadTable).set({ listed: body.data.listed })
+        .where(and(eq(threadTable.threadId, params.threadId), eq(threadTable.createdByUserId, access.viewer.userId))).returning();
+      // A listed thread on an unlisted Bud would be in no list. Listing the
+      // thread lists its Bud; unlisting the thread leaves the Bud alone.
+      if (row && body.data.listed) {
+        await tx.update(budTable).set({ listed: true })
+          .where(and(eq(budTable.budId, row.budId), eq(budTable.createdByUserId, access.viewer.userId)));
+      }
+      return row;
+    });
+    reply.send(serializeThread(updated));
   });
 
   server.patch("/api/threads/:threadId/model-preference", async (request, reply) => {

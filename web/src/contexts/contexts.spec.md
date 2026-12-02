@@ -20,11 +20,14 @@ Route-scoped shared state for the `/$budId` workbench layout.
 {
   budLabel: string | null           // active Bud's name
   defaultMachineId: string | null   // active Bud's default machine; null when it has none
+  buds: ApiBud[]                    // loaded Buds with accents: the listed ones, plus the active Bud when it is unlisted
   openAddMachine: () => void        // opens the add-machine flow with the active Bud preselected
   threads: ThreadSummary[]
-  upsertThreadSummary: (thread) => void
+  upsertThreadSummary: (thread) => void   // a row with `listed: false` is removed from the list instead
   patchThreadSummary: (threadId, patch) => void
   removeThreadSummary: (threadId) => void
+  forkThread: (threadId) => void    // forks a thread of the active Bud and opens the fork
+  forkingThreadId: string | null    // the thread whose fork is in flight (one at a time)
 }
 ```
 

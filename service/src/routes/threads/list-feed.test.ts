@@ -57,3 +57,29 @@ test("list cursor binds exact millisecond tuple to owner and filter scope", () =
   assert.equal(decodeThreadListCursor(encoded, "alice"), null);
   for (const value of ["!", "a".repeat(2049), Buffer.from('{"v":2}').toString("base64url")]) assert.equal(decodeThreadListCursor(value, "alice"), null);
 });
+
+test("an unlisted thread never reaches the list feed, and unlisting removes it", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const events: ListEvent[] = [];
+  const listed = new Map<string, boolean>([["agent-started", false], ["normal", true]]);
+  const feed = new ThreadListFeed(async (_owner, id) => ({ thread_id: id, listed: listed.get(id) }) as never);
+  const stop = feed.subscribe("alice", event => events.push(event));
+  t.after(() => { stop(); feed.reset(); });
+  const flush = async () => { t.mock.timers.tick(250); await settle(); await settle(); };
+
+  // Never shown: no upsert, and no resync either (it changes on every message of its own turn).
+  feed.changed("alice", "agent-started"); await flush();
+  assert.deepEqual(events, []);
+
+  feed.changed("alice", "normal"); await flush();
+  assert.deepEqual((events as ListEvent[]).map(event => event.event), ["upsert"]);
+
+  // The owner unlists a thread they could see: it leaves the list.
+  listed.set("normal", false);
+  feed.changed("alice", "normal"); await flush();
+  assert.deepEqual((events as ListEvent[]).map(event => event.event), ["upsert", "remove"]);
+  // And lists the agent-started one: it arrives.
+  listed.set("agent-started", true);
+  feed.changed("alice", "agent-started"); await flush();
+  assert.deepEqual((events as ListEvent[]).map(event => [event.event, (event.data.thread as { thread_id?: string } | undefined)?.thread_id]).at(-1), ["upsert", "agent-started"]);
+});

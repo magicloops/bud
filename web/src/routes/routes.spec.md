@@ -244,10 +244,18 @@ Main bud layout with sidebar navigation.
 **Loader**:
 ```typescript
 loader: async ({ params }) => {
-  const buds = await apiFetchJson('/api/buds')
-  return { buds } // Thread windows load through useThreadList after feed readiness.
+  return loadBudsForRoute(params.budId) // { buds, bud }; thread windows load through useThreadList after feed readiness.
 }
 ```
+
+`loadBudsForRoute` (`lib/buds-api.ts`) reads `GET /api/buds`. A Bud an agent
+created is unlisted and not in that response, so when the route's Bud is
+missing it reads `GET /api/buds?include_unlisted=true` and adds that one Bud
+to the loaded Buds. A thread on an unlisted Bud therefore opens like any
+other: the Bud is in the rail while its route is open, its thread list is
+empty (the service lists no threads of an unlisted Bud), and it is gone from
+the rail on any other Bud's route. Other unlisted Buds are never loaded. The
+service owner-scopes both reads.
 
 **Features**:
 - Explicit loader-level auth redirect handling via `toLoginRedirect(...)`
@@ -255,7 +263,7 @@ loader: async ({ params }) => {
 - Converts API responses to UI types (`BudProfile`, `ThreadSummary`); rows pass through `withFallbackAccentColors` first, so a missing `accent_color` (a saved row's `PATCH` response) is assigned positionally by creation order, never by list index
 - A Bud is the agent; `BudProfile.status`, `tags` and `capabilities` come from its default machine (`lib/bud-machine.ts`), and a Bud with no machine shows as offline
 - Registers the loaded Buds with `BudStatusContext` (`setBuds`) so machine presence maps to the Buds whose default machine it is
-- Provides the active Bud's `defaultMachineId` through `BudRouteContext` for the machine-scoped features of child routes
+- Provides the active Bud's `defaultMachineId` through `BudRouteContext` for the machine-scoped features of child routes, and the loaded Buds (`buds`) so a thread can colour a message from another Bud
 - Owns mutable thread-summary state so child routes can upsert canonical thread detail, apply streamed `thread.title` updates, optimistically patch thread model preferences, and remove deleted rows without waiting for a parent-loader refresh
 - Applies bud accent color theming via CSS custom properties
 - Owns the Bud settings modal state (`{ open, tab }`; `BudSettingsModal` with general/machines/sessions/device tabs) and applies a saved row instantly via a `budOverrides` map merged over loader data, then `router.invalidate()` so the loader catches up (overrides clear on every reload)
@@ -284,8 +292,10 @@ loader: async ({ params }) => {
 | `handleOpenBudSettings(tab)` / `handleCloseBudSettings()` | Open the settings modal on a tab / close it |
 | `handleBudUpdated(bud)` | Apply a saved bud row locally and invalidate the router |
 | `handleBudCreated(bud)` / `handleBudDeleted()` | Invalidate and navigate to the new Bud / navigate to `/` |
+| `handleBudCloned(bud)` | Close Bud settings, invalidate the router (reloads `GET /api/buds`) and navigate to the clone |
+| `handleForkThread(threadId)` | `POST /api/threads/:thread_id/fork` with a `creation_key` kept per source until it succeeds; upsert the returned thread, navigate to it; a failure goes to the mutation-status banner. One fork at a time (`forkingThreadId`), offered to the thread panel and, through the route context, to the open thread's top bar |
 | `openAddMachine()` / `handleMachineAdded()` | Open the add-machine flow for the active Bud / invalidate the router |
-| `upsertThreadSummary(thread)` | Merge canonical thread detail or stream-driven title updates into local Bud state |
+| `upsertThreadSummary(thread)` | Merge canonical thread detail or stream-driven title updates into local Bud state. A row with `listed: false` is removed from the list instead of merged, so an unlisted thread that is open never appears in the panel |
 | `patchThreadSummary(threadId, patch)` | Apply targeted local mutations such as model-preference changes to an existing summary |
 | `removeThreadSummary(threadId)` | Remove a thread row immediately after delete |
 

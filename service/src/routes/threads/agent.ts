@@ -221,6 +221,12 @@ export async function registerThreadAgentRoutes(
       if (target && current?.turnId !== agentRuntime.getSnapshot(thread.threadId).turn_id) return reply.send({ok:true});
     }
     await agentService.cancelThread(thread.threadId);
+    // Stop reaches the threads this one's agent started, unless they opted out.
+    if (agentService.durableInvocations) {
+      for (const started of await agentService.durableInvocations.cancelStartedThreads(access.viewer.userId, thread.threadId)) {
+        await agentService.cancelThread(started);
+      }
+    }
     reply.send({ ok: true });
   });
 

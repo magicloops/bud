@@ -60,8 +60,13 @@ export class ThreadListFeed {
       void this.enqueue(owner, async current => {
         const epoch = current.epoch;
         for (const id of ids) {
-          const thread = await this.load(owner, id);
+          const loaded = await this.load(owner, id);
           if (current.epoch !== epoch) return;
+          // An unlisted thread is not in the list. One never shown is ignored
+          // (no event, no resync); one that was just unlisted is removed.
+          const hidden = Boolean(loaded) && (loaded!.listed === false || loaded!.in_list === false);
+          if (hidden && !current.known.has(id)) continue;
+          const thread = hidden ? null : loaded;
           const checkpoint = { epoch, sequence: ++current.sequence };
           const known = current.known.has(id);
           if (thread) current.known.add(id); else current.known.delete(id);

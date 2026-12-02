@@ -5,6 +5,7 @@ import { MarkdownContent } from '@/components/message-renderers/roles/markdown-c
 import { cn } from '@/lib/utils'
 import { getRoleContentRenderer, getToolContentRenderer } from '@/components/message-renderers'
 import { TerminalHandleTag } from '@/components/message-renderers/tools/terminal-tag'
+import { ThreadToolLink } from '@/components/message-renderers/tools/thread-tool-link'
 import { formatWorkDuration } from '@/lib/agent-work-duration'
 import { getMessageTiming, getToolName } from '@/lib/agent-message-metadata'
 import type { ApiMessage } from '@/lib/api-types'
@@ -148,6 +149,7 @@ const WorkItemDetail = ({ message, isStreaming = false }: { message: ApiMessage;
           {ToolContentRenderer && <ToolContentRenderer payload={payload} />}
         </> : ToolContentRenderer && payload ? <ToolContentRenderer payload={payload} /> :
           <pre className="overflow-x-auto rounded-md bg-background/70 p-2 text-[11px] text-muted-foreground"><code>{message.content}</code></pre>}
+        <ThreadToolLink payload={payload} />
         {payload && <>
           <button type="button" aria-expanded={showPayload} aria-controls={`payload:${message.client_id}`}
             onClick={() => setShowPayload(value => !value)} className="text-xs text-muted-foreground hover:text-foreground">
@@ -206,8 +208,8 @@ const computeItemSummary = (message: ApiMessage): string => {
     const key = payload && typeof payload.key === 'string' ? payload.key : null
     const name = getToolName(message) ?? message.display_role ?? 'Tool'
     if (payload && isBrowserMessage(message)) return browserSummary(payload) ?? 'Browser operation'
-    // terminal.open / close / list: the service's own one-line outcome.
-    const outcome = payload && payload.kind === 'terminals' && typeof payload.summary === 'string' ? payload.summary : null
+    // terminal.open / close / list and the thread tools: the service's own one-line outcome.
+    const outcome = payload && (payload.kind === 'terminals' || payload.kind === 'thread') && typeof payload.summary === 'string' ? payload.summary : null
     const detail = command ?? raw ?? (key ? `Press ${key}` : text) ?? outcome
     return detail && detail !== name ? `${name} · ${detail}` : name
   }

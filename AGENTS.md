@@ -271,6 +271,10 @@ The LLM agent has these tools (defined in `service/src/agent/`):
 | `terminal_observe` | Inspect the emulator-backed screen (`delta`/`screen`/`history`) without sending input |
 | `terminal_wait` | Wait until the terminal needs attention (command finished, prompt returned, or output settled), then return what changed. The service owns the wait budget |
 | `terminal_open` / `terminal_close` / `terminal_list` | Open another terminal in the thread (`cwd?`, `label?`; returns its handle), close one by handle, list the open ones |
+| `thread_start` | Start a new thread with a task: on this Bud (fresh, or `context: "fork"` to inherit this conversation), another existing Bud, a `"clone"` of this Bud, or a `"new"` Bud with machines taken from this one's grants. Returns the thread and invocation ids; does not wait |
+| `thread_send` | Send a message to another thread of the same owner as attributed input, or to a Bud to start a thread there. A busy thread reads it at its next turn boundary |
+| `thread_wait` | Park the turn until one invocation on another thread finishes, then return its status and final message. Returns at once if it already finished; refuses self-waits and cycles; holds no worker while parked |
+| `bud_list` | The owner's Buds with their machines and recent listed threads |
 
 `terminal_send`, `terminal_observe` and `terminal_wait` take an optional `terminal` handle; omitted means the thread's default terminal. Every result carries `terminal_handle` and `terminal_session_id`, and an unknown or closed handle is a normal tool error that lists the open terminals.
 
@@ -315,6 +319,7 @@ Row stamping rules:
 - `message.created_by_user_id` is set for user, assistant, tool, and system messages.
 - `run.created_by_user_id` is set from the owning thread or acting user.
 - `run.canceled_by_user_id` is set when a human-triggered cancel path is added or updated.
+- A thread or Bud an agent creates is stamped with the creating thread's owner and `created_by_thread_id`. An input an agent sends to another thread is stamped with that owner and attributed to the sending thread and Bud in message metadata, written by the service at admission and never taken from model text.
 - `terminal_session.created_by_user_id` is set from the owning thread/user.
 - `terminal_session_input_log.user_id` is set for human-originated terminal input.
 
@@ -324,6 +329,8 @@ Ownership inheritance rules:
 - A thread may use a machine only when its Bud holds a grant to it. Owning the machine is not enough.
 - Assistant/tool/system messages inherit the thread owner unless a future collaboration model changes this explicitly.
 - Terminal sessions inherit thread ownership.
+- A thread's agent may start, message and wait on threads and Buds of the same owner only, resolved in SQL on every call.
+- A thread started by an agent is a normal thread. Its origin (`created_by_thread_id`, `forked_from_thread_id`) and `listed` are attributes; no behaviour branches on how a thread or Bud was made.
 - Shared-Bud ACLs and multi-user collaboration are out of scope unless a design doc explicitly introduces them.
 
 Implementation guardrails:

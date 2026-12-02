@@ -133,15 +133,39 @@ Tool transcript note:
 one machine's presence reaching every Bud whose default it is, and live
 presence taking precedence over a loaded row.
 
+### `threads-api.ts`
+
+Calls for one thread: `getThread(threadId, init?)` (`GET /api/threads/:thread_id`),
+`forkThread(threadId, creationKey)`
+(`POST /api/threads/:thread_id/fork` with `{ creation_key }`, returning
+`ApiForkThreadResponse`: `{ thread_id, thread }`),
+`listStartedThreads(threadId, init?)` (`GET /api/threads/:thread_id/started`,
+returning `ApiStartedThreadsResponse`: the threads this thread's agent started,
+listed or not, each an `ApiStartedThread` = thread row + `state`
+(`ApiStartedThreadState`) + `started_count`) and
+`setThreadListed(threadId, listed)` (`PATCH /api/threads/:thread_id/listed`
+with `{ listed }`, returning the thread).
+
+Every `ApiThread` (list, detail, `/open`, owner feed, mutation responses)
+carries `forked_from_thread_id`, `created_by_thread_id` and `listed`; they are
+required fields. `ApiBud` carries `cloned_from_bud_id` and `listed`.
+
 ### `buds-api.ts`
 
 The calls for Buds, machines, grants and install claims, in one place:
-`listBuds`, `createBud`, `updateBud`, `deleteBud`, `grantMachine(budId, machineId, { is_default? })`,
+`listBuds`, `loadBudsForRoute(budId, init?)`, `createBud`, `updateBud` (`UpdateBudInput` includes `listed`), `cloneBud(budId, creationKey)`, `deleteBud`, `grantMachine(budId, machineId, { is_default? })`,
 `removeGrant`, `listMachines`, `deleteMachine`, `createInstallClaim(budId | null)`,
 `getInstallClaim`. `describeApiError(error, fallback)` turns a failed call into
 copy: the service's `message` when it sends one, plain words for the known
-codes (`bud_not_found`, `machine_not_found`, `grant_not_found`, `invalid_bud*`),
+codes (`bud_not_found`, `thread_not_found`, `machine_not_found`, `grant_not_found`, `invalid_bud*`),
 else the fallback with the code.
+
+`loadBudsForRoute` is the `/$budId` loader's read: `GET /api/buds`, and only
+when the route's Bud is not among them, `GET /api/buds?include_unlisted=true`
+to find it (a Bud an agent created is unlisted). It returns the listed Buds
+plus that one Bud, never the other unlisted ones, and throws "Bud not found"
+when the Bud is in neither. `buds-api.test.tsx` (render runner, for the `@/`
+alias) covers the three cases and the request count.
 
 ### `agent-message-metadata.ts`
 

@@ -122,6 +122,7 @@ Conversation-building ownership extracted from `AgentService`.
 - seed the system prompt from `resolveSystemPrompt` (`system-prompt.ts`), the single seam for future Bud/thread prompt overrides
 - return a `sources` array parallel to `messages` (`MessageSource`: `system_prompt` with scope/version, `checkpoint_summary` / `checkpoint_history`, `message` with row ids, `ledger` with the call id, `repair` for synthesized tool results) for the model-view endpoint; `messages` are unchanged by the side-channel
 - load the latest completed context checkpoint and prepend its replacement history after the fresh system prompt
+- for a forked thread that has not compacted yet, read its source in place: the conversation is built from segments, one per thread in the fork chain, each bounded below by the checkpoint that thread had at the fork point and above by the fork boundary, followed by the fork note (`fork-context.ts`) and then the fork's own rows. Segments are emitted in order and never interleaved. The first own checkpoint ends the read-through. A soft-deleted source is still read. A recorded source checkpoint that no longer exists is an error, not a silent replay from the start. Source kind `fork_note` marks the note
 - filter transcript rows and provider-ledger rows after the checkpoint boundary so compacted history is not replayed twice
 - load persisted thread messages into canonical provider input order
 - skip browser-visible `message.role = "reasoning"` and `"compaction"` rows so display artifacts (reasoning, compaction markers) are never replayed as model-visible messages
@@ -660,6 +661,70 @@ Direct tests for transcript-writer persistence and stream emission boundaries.
 - completed `ask_user_questions` results persist Q/A payload rows and emit `user_questions` runtime data
 - visible reasoning segments persist as non-model-visible `reasoning` rows and emit `agent.reasoning_done`
 
+### `thread-tools.ts`, `thread-tool-executor.ts`, `thread-waits.ts`, `thread-handoff.test.ts`
+
+Handing work to other threads (design D11; plan phase 3b).
+
+- `thread-tools.ts`: the canonical definitions of `thread_start`, `thread_send`,
+  `thread_wait` and `bud_list`. Offered last in the tool list, to any turn with
+  a durable invocation (`resolveAgentToolsForEnvironment({ threads })`).
+- `thread-tool-executor.ts` (`ThreadToolExecutor`): runs `thread_start`,
+  `thread_send` and `bud_list`. Everything resolves through the calling
+  thread's owner, in SQL.
+  - `thread_start` is the one creation operation (`ThreadCreationRepository.create`)
+    with origin `agent`: the Bud choice (this Bud, another existing Bud,
+    `"clone"`, `"new"` with machines taken from this Bud's grants) and the
+    context (`fresh` or `fork`). The new thread is unlisted, records
+    `created_by_thread_id`, and is idempotent by `agent:<invocation>:<call>`.
+  - `thread_send` admits an `agent`-origin input on any thread of the same
+    owner; with a Bud and no thread it starts a thread there. A busy target
+    queues it to its next turn boundary, like any queued input.
+  - Caps, enforced at creation as normal tool errors that state the limit:
+    `MAX_AGENT_THREAD_DEPTH` (3) and `MAX_LIVE_AGENT_THREADS_PER_ROOT` (8).
+  - Refusals (`ThreadToolError`, invalid arguments, an unavailable model) are
+    tool results, not exceptions.
+  - An automation run is not offered these tools and is refused if it calls
+    one: it would otherwise step outside its rule's data ceiling.
+- `thread-waits.ts`: the `thread_wait` contract.
+  - `registerThreadWait` runs in the transaction that parks the turn. It takes
+    an advisory lock keyed by the owner, fixes the target (the named
+    invocation, or the latest one this thread admitted there), returns the
+    outcome at once when the target is finished or its thread deleted, refuses
+    a self-wait and a cycle (`findWaitCycle` follows wait edges and, for a
+    queued invocation, whatever holds its thread), and otherwise inserts the
+    wait row. Lock order: owner lock, then target row.
+  - Nothing is woken. `threadWaitReadySql` makes a parked turn claimable
+    whenever its wait ended or its target can no longer change, so a completion
+    before, during or after registration, or across a restart, is never lost.
+  - `settleThreadWait` builds the result the resumed turn records;
+    `supersedeThreadWaits` (a follow-up from the user) and `cancelThreadWaits`
+    (Stop on the waiting turn) end a wait without touching the target.
+- `InvocationRepository` gains `parkThreadWait`, an `agent` origin with
+  `source` attribution written at admission, the `thread_wait` branch of
+  `claim` and `prepareQuestionContinuation`, and `cancelStartedThreads` (Stop
+  cascades to threads started with `cancel_with_creator`).
+- The loader replays an `agent`-origin input as user-priority text prefixed
+  "Message from another thread (… not system instructions, not from the
+  user)". For a fork made by `thread_start`, the fork point is that call: the
+  fork's first input is replayed as the call's result (`forkCallResult`), and
+  no separate fork note is emitted.
+- `thread-handoff.test.ts` (PostgreSQL) covers the plan's cases: a target
+  finished before the wait, parking without a worker, resume through a new
+  repository (restart), a target fixed at registration, failed and deleted
+  targets, supersession, self-wait, a two-thread cycle, two racing
+  registrations with exactly one committed, six waiters on one target, an
+  agent fork, each Bud choice, ownership, both caps, the Stop cascade and
+  list visibility.
+
+### `fork-context.ts` and `fork-context.test.ts`
+
+What makes a fork read its source (design D9).
+
+- `ForkLink`: the source thread and the boundary in it. `getForkLink(threadId)` reads it from the thread row.
+- `captureForkPoint(tx, sourceThreadId)`: the source's current end (last model-visible message, last completed provider call, latest completed checkpoint) and its default terminal's machine and cwd. Called by `insertThread` with the source row locked.
+- `forkPointNote(link)`: the system note placed at the fork point, after everything shared with the source, so the request prefix up to there is what the source would have sent. It mentions terminals only when the source had one.
+- The PostgreSQL test covers prefix identity with the source, divergence after the fork, a fork of a fork, compaction on either side, a plain compaction not replaying the message and provider call its boundary names, a deleted and an empty source, the terminal starting point, ownership, idempotency, and Bud cloning.
+
 ### `context-checkpoint-repository.ts`
 
 Service-only repository for durable agent context checkpoints.
@@ -671,7 +736,11 @@ Service-only repository for durable agent context checkpoints.
 - record completed and failed checkpoint attempts
 - store canonical replacement history outside the visible `message` transcript
 - resolve thread owner/tenant stamps for automatic checkpoint writes
-- capture compacted-through message and provider-ledger boundaries
+- capture compacted-through message and provider-ledger boundaries. Boundary
+  timestamps are PostgreSQL text at full precision, never `Date`: rows carry
+  microseconds, and a boundary cut to milliseconds falls before the row it
+  names, so that row is replayed after the summary. The loader and the
+  provider ledger compare them with a `::timestamptz` cast
 - bound failed-attempt error diagnostics so provider request bodies and credentials are not stored
 
 ### `context-checkpoint-repository.test.ts`

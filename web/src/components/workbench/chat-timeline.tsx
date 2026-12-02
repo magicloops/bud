@@ -1,11 +1,15 @@
 import { BrowserHandoffContent } from '@/components/message-renderers/tools/browser-handoff'
 import { resolveToolPayload } from './tool-payload'
 import { Link } from '@tanstack/react-router'
-import { memo, type MutableRefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, type MutableRefObject, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Check, ChevronDown, ChevronRight, Copy } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { config } from '@/lib/config'
 import { automationAttribution } from './automation-attribution'
+import { agentMessageAttribution } from './agent-message-attribution'
+import { ThreadLink } from './thread-link'
+import { ThreadToolLink } from '@/components/message-renderers/tools/thread-tool-link'
+import { useThreadLinks } from '@/features/threads/thread-links-context'
 import { getToolContentRenderer, getRoleContentRenderer } from '@/components/message-renderers'
 import {
   ThinkingIndicator,
@@ -28,6 +32,7 @@ import { isFinalAssistantMessage } from '@/features/threads/assistant-activity-i
 import { formatRelativeTimestamp } from '@/lib/relative-time.ts'
 import { TRANSCRIPT_COLUMN_CLASSES } from '@/components/workbench/transcript-layout'
 import { useTranscriptViewport } from './use-transcript-viewport'
+import { FORK_EMPTY_NOTE } from './fork-marker'
 import { AgentWorkGroup, ActivitySection } from '@/components/workbench/agent-work-group'
 import { getRoleContentRenderer as getRoleRenderer } from '@/components/message-renderers'
 import {
@@ -104,6 +109,10 @@ type ChatTimelineProps = {
     response: ApiAskUserQuestionsResponseInput,
   ) => Promise<void> | void
   questionSubmitError?: string | null
+  /** A forked thread's "Forked from …" marker, shown where its transcript starts. */
+  forkMarker?: ReactNode
+  /** "Started by …" for a thread an agent started, shown above the fork marker. */
+  startedByMarker?: ReactNode
 }
 
 const ChatTimelineComponent = ({
@@ -124,6 +133,8 @@ const ChatTimelineComponent = ({
   onOpenFile,
   onSubmitQuestionResponse,
   questionSubmitError = null,
+  forkMarker = null,
+  startedByMarker = null,
 }: ChatTimelineProps) => {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const olderSentinelRef = useRef<HTMLDivElement | null>(null)
@@ -145,7 +156,7 @@ const ChatTimelineComponent = ({
   )
 
   const visibleMessages = useMemo(
-    () => (config.showSystemMessages ? messages : messages.filter((message) => message.role !== 'system' || automationAttribution(message) !== null)),
+    () => (config.showSystemMessages ? messages : messages.filter((message) => message.role !== 'system' || automationAttribution(message) !== null || agentMessageAttribution(message) !== null)),
     [messages],
   )
 
@@ -346,9 +357,16 @@ const ChatTimelineComponent = ({
           ) : null}
         </div>
       )}
-      {timelineItems.length === 0 && (
+      {/* Only at the true start of the transcript, not above a partial page. */}
+      {!hasOlderMessages && startedByMarker}
+      {!hasOlderMessages && forkMarker}
+      {timelineItems.length === 0 && (forkMarker ? (
+        <div className={TRANSCRIPT_COLUMN_CLASSES}>
+          <p className="px-4 pb-3 text-sm text-muted-foreground">{FORK_EMPTY_NOTE}</p>
+        </div>
+      ) : (
         <p className="px-4 py-3 text-sm text-muted-foreground">No messages yet. Share a task to start the loop.</p>
-      )}
+      ))}
       {timelineItems.flatMap((item) => {
         if (item.type === 'notice') {
           return <ChatTimelineNoticeRow key={item.notice.notice_id} notice={item.notice} />
@@ -556,6 +574,11 @@ const ChatTimelineMessage = memo(function ChatTimelineMessage({
     )
   }
 
+  const fromBud = agentMessageAttribution(message)
+  if (fromBud) {
+    return <AgentMessageRow message={message} attribution={fromBud} />
+  }
+
   if (isSystem) {
     return (
       <article className="group/message bg-muted/30 text-xs italic text-muted-foreground">
@@ -583,6 +606,7 @@ const ChatTimelineMessage = memo(function ChatTimelineMessage({
   ) : isTool ? (
     <div className="space-y-2 text-xs">
       {ToolContentRenderer && payload && <ToolContentRenderer payload={payload} />}
+      <ThreadToolLink payload={payload} />
       <button
         type="button"
         onClick={handleTogglePayload}
@@ -689,6 +713,50 @@ const ChatTimelineMessage = memo(function ChatTimelineMessage({
 })
 
 ChatTimelineMessage.displayName = 'ChatTimelineMessage'
+
+/**
+ * A message another thread's agent sent here: an ordinary message row headed
+ * by the sending Bud's name (with that Bud's accent when it is loaded), linked
+ * to the thread it came from. No user rail and no system styling.
+ */
+function AgentMessageRow({ message, attribution }: {
+  message: ChatMessage
+  attribution: NonNullable<ReturnType<typeof agentMessageAttribution>>
+}) {
+  const { budAccentColor } = useThreadLinks()
+  const accent = attribution.budId ? budAccentColor?.(attribution.budId) ?? null : null
+  const Renderer = getRoleRenderer('assistant')
+  return (
+    <article
+      aria-label={`Message from ${attribution.name}`}
+      className="group/message font-mono text-sm leading-relaxed text-foreground transition-colors hover:bg-secondary/40"
+    >
+      <div className={TRANSCRIPT_COLUMN_CLASSES}>
+        <div className="border-l-[3px] border-transparent px-4 py-2.5">
+          <div className="mb-0.5 flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+            <span className="flex min-w-0 items-center gap-1.5">
+              {accent && (
+                <span aria-hidden data-bud-accent={accent} className="h-2 w-2 shrink-0 rounded-full border border-black"
+                  style={{ backgroundColor: accent }} />
+              )}
+              <span className="min-w-0 truncate">
+                {attribution.threadId ? (
+                  <ThreadLink budId={attribution.budId} threadId={attribution.threadId}
+                    className="font-semibold text-foreground underline-offset-2 hover:underline">
+                    {attribution.name}
+                  </ThreadLink>
+                ) : <span className="font-semibold text-foreground">{attribution.name}</span>}
+                {' · from another thread'}
+              </span>
+            </span>
+            <MessageTimestamp createdAt={message.created_at} />
+          </div>
+          {Renderer ? <Renderer content={message.content} /> : <p className="whitespace-pre-wrap break-words">{message.content}</p>}
+        </div>
+      </div>
+    </article>
+  )
+}
 
 /**
  * A durable compaction marker (`role: "compaction"`): collapsed it is the

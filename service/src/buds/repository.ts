@@ -26,6 +26,8 @@ export async function createBud(tx: Transaction, input: {
   tenantId?: string | null;
   machineId?: MachineId | null;
   accentColor?: string | null;
+  createdByThreadId?: string | null;
+  listed?: boolean;
 }): Promise<Bud> {
   const others = await tx.select({ budId: budTable.budId, accentColor: budTable.accentColor, createdAt: budTable.createdAt })
     .from(budTable).where(and(eq(budTable.createdByUserId, input.owner), isNull(budTable.deletedAt)));
@@ -34,6 +36,8 @@ export async function createBud(tx: Transaction, input: {
     name: input.name,
     accentColor: input.accentColor ?? assignBudAccentColor(others),
     originMachineId: input.machineId ?? null,
+    createdByThreadId: input.createdByThreadId ?? null,
+    listed: input.listed ?? true,
     tenantId: input.tenantId ?? null,
     createdByUserId: input.owner,
   }).returning();
@@ -41,6 +45,59 @@ export async function createBud(tx: Transaction, input: {
   if (input.machineId) {
     await tx.insert(budMachineTable).values({ budId: bud.budId, machineId: input.machineId, isDefault: true,
       tenantId: input.tenantId ?? null, createdByUserId: input.owner });
+  }
+  return bud;
+}
+
+/** "Bud" becomes "Bud copy", then "Bud copy 2", …, within the name limit. */
+export function cloneName(source: string, taken: Iterable<string>): string {
+  const used = new Set(taken);
+  for (let n = 1; ; n += 1) {
+    const suffix = n === 1 ? " copy" : ` copy ${n}`;
+    const name = `${source.slice(0, BUD_NAME_MAX_LENGTH - suffix.length)}${suffix}`;
+    if (!used.has(name)) return name;
+  }
+}
+
+/**
+ * Clone a Bud: a new Bud with what the source has now. It copies the name
+ * (suffixed), colour, default model and machine grants, including which grant
+ * is the default, and records where it came from. Threads are not copied, and
+ * the two Buds change independently afterwards.
+ *
+ * Returns null when `owner` has no such live Bud.
+ */
+export async function cloneBud(tx: Transaction, input: {
+  owner: string;
+  sourceBudId: BudId;
+  createdByThreadId?: string | null;
+  listed?: boolean;
+}): Promise<Bud | null> {
+  const [source] = await tx.select().from(budTable)
+    .where(and(eq(budTable.budId, input.sourceBudId), eq(budTable.createdByUserId, input.owner), isNull(budTable.deletedAt)))
+    .for("share").limit(1);
+  if (!source) return null;
+  const others = await tx.select({ name: budTable.name }).from(budTable)
+    .where(and(eq(budTable.createdByUserId, input.owner), isNull(budTable.deletedAt)));
+  const [bud] = await tx.insert(budTable).values({
+    budId: newBudId(),
+    name: cloneName(source.name, others.map(other => other.name)),
+    accentColor: source.accentColor,
+    // No legacy messages to resolve: the clone has no threads yet.
+    originMachineId: null,
+    defaultModelId: source.defaultModelId,
+    defaultReasoningEffort: source.defaultReasoningEffort,
+    clonedFromBudId: source.budId,
+    createdByThreadId: input.createdByThreadId ?? null,
+    listed: input.listed ?? true,
+    tenantId: source.tenantId,
+    createdByUserId: input.owner,
+  }).returning();
+  if (!bud) throw new Error("bud_insert_failed");
+  const grants = await tx.select().from(budMachineTable).where(eq(budMachineTable.budId, source.budId));
+  if (grants.length) {
+    await tx.insert(budMachineTable).values(grants.map(grant => ({ budId: bud.budId, machineId: grant.machineId,
+      isDefault: grant.isDefault, tenantId: grant.tenantId, createdByUserId: input.owner })));
   }
   return bud;
 }

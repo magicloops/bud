@@ -5,6 +5,7 @@ import { MutationStatus } from '@/components/ui/mutation-status'
 import { ACTION_BUTTON } from '@/components/ui/dialog-styles'
 import { AccentPicker } from '@/components/accent-picker'
 import { BudDefaultModel } from '@/components/bud-default-model'
+import { BudClone } from '@/components/bud-clone'
 import { BudDelete } from '@/components/bud-delete'
 import { BudMachinesTab } from '@/components/bud-machines-tab'
 import { useBudStatus } from '@/contexts/bud-status-context'
@@ -26,6 +27,8 @@ type BudSettingsModalProps = {
   onNavigateToThread?: (budId: string, threadId: string) => void
   /** Fired with the server's updated row after a successful save. */
   onBudUpdated?: (bud: ApiBud) => void
+  /** Fired with the new Bud after a clone; the caller refreshes the Buds list and goes to it. */
+  onBudCloned?: (bud: ApiBud) => void
   /** Fired after the Bud is deleted; the caller leaves its route. */
   onBudDeleted?: (budId: string) => void
   /** Starts the add-machine flow with this Bud preselected. */
@@ -59,6 +62,7 @@ export function BudSettingsModal({
   onClose,
   onNavigateToThread,
   onBudUpdated,
+  onBudCloned,
   onBudDeleted,
   onAddMachine,
 }: BudSettingsModalProps) {
@@ -154,7 +158,7 @@ export function BudSettingsModal({
           {/* Content */}
           <div className="flex-1 overflow-y-auto p-4">
             {tab === 'general' && (
-              <GeneralTab key={bud.bud_id} bud={bud} onBudUpdated={onBudUpdated} onBudDeleted={onBudDeleted} />
+              <GeneralTab key={bud.bud_id} bud={bud} onBudUpdated={onBudUpdated} onBudCloned={onBudCloned} onBudDeleted={onBudDeleted} />
             )}
             {tab === 'machines' && (
               <BudMachinesTab key={bud.bud_id} bud={bud} onBudUpdated={onBudUpdated} onAddMachine={onAddMachine} />
@@ -206,9 +210,10 @@ function NoMachine({ onAddMachine }: { onAddMachine?: () => void }) {
 // General: name + accent color
 // ---------------------------------------------------------------------------
 
-function GeneralTab({ bud, onBudUpdated, onBudDeleted }: {
+function GeneralTab({ bud, onBudUpdated, onBudCloned, onBudDeleted }: {
   bud: ApiBud
   onBudUpdated?: (bud: ApiBud) => void
+  onBudCloned?: (bud: ApiBud) => void
   onBudDeleted?: (budId: string) => void
 }) {
   const currentName = bud.name
@@ -293,6 +298,7 @@ function GeneralTab({ bud, onBudUpdated, onBudDeleted }: {
         <BudDefaultModel bud={bud} onBudUpdated={onBudUpdated} />
       </div>
 
+      {onBudCloned && <BudClone bud={bud} onBudCloned={onBudCloned} />}
       {onBudDeleted && <BudDelete bud={bud} onBudDeleted={onBudDeleted} />}
     </div>
   )

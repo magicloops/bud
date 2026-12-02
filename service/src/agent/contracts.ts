@@ -8,6 +8,8 @@ import type {
 } from "../terminal/types.js";
 import { normalizeTerminalSendKeyName } from "../terminal/types.js";
 import { PERSONAL_DATA_TOOLS, type PersonalDataTool } from "../personal-data/tool-names.js";
+import { isThreadToolName, type ThreadToolName } from "./thread-tools.js";
+import type { ExecutedThreadTool, ThreadToolDirective } from "./thread-tool-executor.js";
 import {
   ASK_USER_QUESTIONS_TOOL,
   type AskUserQuestionsRequest,
@@ -20,6 +22,7 @@ export type AgentToolCallDirective =
   | { type: "tool_call"; tool: AutomationToolName; args: Record<string, unknown>; callId: string }
   | { type: "tool_call"; tool: "data_request_api_key"; args: Record<string, unknown>; callId: string }
   | { type: "tool_call"; tool: "data_source_request"; args: Record<string, unknown>; callId: string }
+  | { type: "tool_call"; tool: ThreadToolName; args: Record<string, unknown>; callId: string }
   | { type: "tool_call"; tool: PersonalDataTool; args: Record<string, unknown>; callId: string }
   | {
       type: "tool_call";
@@ -381,7 +384,12 @@ export type ExecutedAgentTool =
   | ExecutedTerminalManageTool
   | ExecutedWebViewTool
   | ExecutedUserQuestionTool
-  | ExecutedPersonalDataTool;
+  | ExecutedPersonalDataTool
+  | ExecutedThreadTool;
+
+export function isThreadToolDirective(directive: AgentToolCallDirective): directive is ThreadToolDirective {
+  return isThreadToolName(directive.tool);
+}
 
 export const AGENT_MESSAGE_DURATION_SOURCE = "service_wall_clock" as const;
 
@@ -423,6 +431,7 @@ export function toolNameForConversation(
   | WebTool
   | "data_request_api_key"
   | "data_source_request"
+  | ThreadToolName
   | AutomationToolName
   | typeof ASK_USER_QUESTIONS_TOOL {
   switch (tool) {
@@ -436,6 +445,10 @@ export function toolNameForConversation(
     case "automations_pause":
     case "data_request_api_key":
     case "data_source_request":
+    case "thread_start":
+    case "thread_send":
+    case "thread_wait":
+    case "bud_list":
     case "browser_exec":
     case "browser_request_handoff":
     case "web_search":
@@ -534,6 +547,10 @@ export function buildToolArgs(
     case "automations_pause":
     case "data_request_api_key":
     case "data_source_request":
+    case "thread_start":
+    case "thread_send":
+    case "thread_wait":
+    case "bud_list":
     case "browser_exec":
     case "browser_request_handoff":
     case "web_search":

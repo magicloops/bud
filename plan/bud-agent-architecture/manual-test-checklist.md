@@ -9,7 +9,8 @@ browser (or at a machine) can confirm, add it here in the same change.
 
 ## Setup
 
-- The local `bud` database is migrated to 0074 (2026-12-01). A dump from just
+- The local `bud` database is migrated to 0077 (2026-12-01; 0075 and 0076 are
+  additive, 0077 repairs compaction boundaries). A dump from just
   before is at `/tmp/claude-501/bud-backup/bud-pre-0072.dump`; restore with
   `pg_restore --clean --if-exists -d <url> <file>`. `/tmp` does not survive a
   reboot, so copy it elsewhere if it should be kept.
@@ -98,6 +99,60 @@ browser (or at a machine) can confirm, add it here in the same change.
       `identity.json` is rewritten with `machine_id`, terminals work
 - [ ] After the service is deployed: release the daemon, upgrade each machine,
       then remove the `bud_id` acceptance from the service
+
+## Phase 3: forks, clones and hand-off
+
+### Fork and clone (by a person)
+
+- [ ] Fork a thread from the rail row and from the thread's top bar: a new
+      thread opens on the same Bud, titled "<title> (fork)", with the marker
+      "Forked from <title>" linking back
+- [ ] In the fork, ask about something said earlier in the source: the agent
+      knows it. Ask the source about something said only in the fork: it does
+      not
+- [ ] The fork's first terminal opens in the directory the source's terminal
+      was in, with a new handle (not `t1` if the source used `t1`), and the
+      agent does not assume earlier shell state
+- [ ] Fork a thread on a Bud with no machine, and one whose machine is
+      offline: both succeed; the terminal opens once the machine is back
+- [ ] Fork a fork; delete the source thread and keep using the fork
+- [ ] A long source that has compacted: fork it, and the fork continues
+      sensibly
+- [ ] Live check: a fork's first request reports cached input tokens (look at
+      the provider usage for that call), on OpenAI and on Anthropic
+- [ ] Clone a Bud from its settings: "<name> copy" appears with the same
+      colour, default model and machines; changing one does not change the
+      other
+
+### Hand-off (by an agent)
+
+- [ ] Ask a Bud to do two independent things in parallel: it starts threads
+      (`thread_start`), waits (`thread_wait`), and reports both results
+- [ ] The started threads do not appear in the thread list; the parent shows
+      them with a state, and each opens from there with a "Started by" marker
+- [ ] "Add to list" on a started thread puts it in the list; "Remove from
+      list" takes it out
+- [ ] Ask a Bud to fork itself to try an alternative (`context: "fork"`): the
+      fork knows the conversation and does the task
+- [ ] Ask a Bud to hand work to another Bud, and to a new Bud with one of its
+      machines: the work runs with that Bud's machines
+- [ ] Ask one Bud to message a thread you are using: the message appears under
+      the sending Bud's name and colour, after the current turn ends
+- [ ] While a parent waits, send it a follow-up: the wait ends, the parent
+      answers you, and the started thread keeps running
+- [ ] Stop the parent while children run: they stop too. Start one "that
+      should keep running if I stop you" and Stop: it keeps running
+- [ ] Restart the service while a parent waits; the child then finishes and
+      the parent resumes
+- [ ] A started thread that asks a question shows "Waiting for you" under its
+      parent (known gap: no push and no unseen dot on the parent)
+- [ ] No push notification arrives when a started thread finishes
+
+## Compaction boundary fix
+
+- [ ] Compact a thread (or let it compact), then continue: the turn after the
+      summary does not repeat the last message or tool call from before it
+- [ ] An old thread that compacted before the fix continues sensibly
 
 ## Not planned for manual testing yet
 

@@ -2,7 +2,8 @@ import { useThreadList } from '@/features/threads/use-thread-list'
 import { compareThreads } from '@/lib/thread-order'
 import { latestConversationAt } from '@/lib/thread-order'
 import { createFileRoute, Outlet, useNavigate, useMatches, useRouter } from '@tanstack/react-router'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { v4 as uuidv4 } from 'uuid'
 import { MutationStatus, type MutationStatusTone } from '@/components/ui/mutation-status'
 import { BudRail, type BudProfile, type BudCapabilities } from '@/components/workbench/bud-rail'
 import { ThreadPanel, type ThreadSummary } from '@/components/workbench/thread-panel'
@@ -11,18 +12,17 @@ import { CreateBudDialog } from '@/components/create-bud-dialog'
 import { AddMachineDialog } from '@/components/add-machine-dialog'
 import { deriveBudPalette, withFallbackAccentColors } from '@/lib/theme-colors'
 import { BudRouteContext, type BudRouteContextValue } from '@/contexts/bud-route-context'
-import {
-  apiFetchJson,
-  isApiError,
-} from '@/lib/transport'
+import { isApiError } from '@/lib/transport'
 import { normalizeCapabilities, type ApiBud, type ApiThread } from '@/lib/api-types'
 import { budStatus, defaultMachine } from '@/lib/bud-machine'
+import { describeApiError, loadBudsForRoute } from '@/lib/buds-api'
+import { forkThread } from '@/lib/threads-api'
 import { useBudStatus } from '@/contexts/bud-status-context'
 import { toLoginRedirect } from '@/lib/route-auth'
 import { useLayout } from '@/contexts/layout-context'
 import { useAppHeightVar, useIsCompact, useIsMobile } from '@/lib/use-viewport'
 
-const toThreadSummary = (thread: ApiThread): ThreadSummary => ({
+const toThreadSummary = (thread: ApiThread | ThreadSummary): ThreadSummary => ({
   thread_id: thread.thread_id,
   bud_id: thread.bud_id,
   title: thread.title,
@@ -44,11 +44,22 @@ const toThreadSummary = (thread: ApiThread): ThreadSummary => ({
 const mergeOptional = <T,>(incoming: T | undefined, existing: T | undefined) =>
   incoming === undefined ? existing : incoming
 
+/** Provenance of a list row: the incoming row's when it carries it, else the row already held. */
+const threadProvenance = (existing: ApiThread | undefined, incoming: ApiThread | ThreadSummary) => {
+  const source = 'listed' in incoming ? incoming : existing
+  return {
+    forked_from_thread_id: source?.forked_from_thread_id ?? null,
+    created_by_thread_id: source?.created_by_thread_id ?? null,
+    // Only listed threads are kept in the list (see `upsertThreadSummary`).
+    listed: true,
+  }
+}
+
 const mergeThreadSummary = (
-  existing: ThreadSummary | undefined,
+  existing: ApiThread | undefined,
   incoming: ApiThread | ThreadSummary,
-): ThreadSummary => {
-  const next = toThreadSummary(incoming)
+): ApiThread => {
+  const next = { ...toThreadSummary(incoming), ...threadProvenance(existing, incoming) }
   if (!existing) {
     return next
   }
@@ -73,14 +84,7 @@ const mergeThreadSummary = (
 export const Route = createFileRoute('/$budId')({
   loader: async ({ params, location }) => {
     try {
-      const buds = await apiFetchJson<ApiBud[]>('/api/buds', { redirectOnUnauthorized: false })
-
-      const bud = buds.find(b => b.bud_id === params.budId)
-      if (!bud) {
-        throw new Error('Bud not found')
-      }
-
-      return { buds, bud }
+      return await loadBudsForRoute(params.budId, { redirectOnUnauthorized: false })
     } catch (error) {
       if (isApiError(error, 401)) {
         throw toLoginRedirect(location.href)
@@ -202,6 +206,12 @@ function BudLayout() {
   }, [])
 
   const upsertThreadSummary = useCallback((thread: ApiThread | ThreadSummary) => {
+    // An unlisted thread is opened by id and never joins the list.
+    if ('listed' in thread && thread.listed === false) {
+      setThreads((prev) => prev.some((entry) => entry.thread_id === thread.thread_id)
+        ? prev.filter((entry) => entry.thread_id !== thread.thread_id) : prev)
+      return
+    }
     setThreads((prev) => {
       const index = prev.findIndex((entry) => entry.thread_id === thread.thread_id)
       if (index === -1) {
@@ -225,6 +235,36 @@ function BudLayout() {
     navigate({ to: '/$budId', params: { budId } })
   }, [budId, navigate, removeThreadSummary])
 
+  // One fork at a time. The key is kept per source until the fork succeeds, so
+  // retrying after a lost response returns the same thread instead of a second fork.
+  const [forkingThreadId, setForkingThreadId] = useState<string | null>(null)
+  const forkAttemptRef = useRef<{ threadId: string; creationKey: string; inFlight: boolean } | null>(null)
+  const handleForkThread = useCallback(async (sourceThreadId: string) => {
+    if (forkAttemptRef.current?.inFlight) return
+    if (forkAttemptRef.current?.threadId !== sourceThreadId) {
+      forkAttemptRef.current = { threadId: sourceThreadId, creationKey: uuidv4(), inFlight: false }
+    }
+    const attempt = forkAttemptRef.current
+    attempt.inFlight = true
+    setForkingThreadId(sourceThreadId)
+    setThreadPanelStatus(null)
+    try {
+      const { thread } = await forkThread(sourceThreadId, attempt.creationKey)
+      forkAttemptRef.current = null
+      // Shown at once; the owner feed and the fork's own loader deliver the same row.
+      upsertThreadSummary(thread)
+      await navigate({ to: '/$budId/$threadId', params: { budId: thread.bud_id, threadId: thread.thread_id } })
+    } catch (error) {
+      attempt.inFlight = false
+      setThreadPanelStatus({ tone: 'error', message: describeApiError(error, 'Could not fork the thread.') })
+    } finally {
+      setForkingThreadId(null)
+    }
+  }, [navigate, upsertThreadSummary])
+  const forkThreadFromUi = useCallback((sourceThreadId: string) => {
+    void handleForkThread(sourceThreadId)
+  }, [handleForkThread])
+
   const handleOpenBudSettings = useCallback((tab: BudSettingsTab) => {
     setBudSettings({ open: true, tab })
   }, [])
@@ -240,6 +280,13 @@ function BudLayout() {
 
   const handleBudCreated = useCallback((bud: ApiBud) => {
     setCreatingBud(false)
+    void router.invalidate()
+    void navigate({ to: '/$budId', params: { budId: bud.bud_id } })
+  }, [navigate, router])
+
+  // Same refresh as a created Bud: reload the Buds list, then go to the clone.
+  const handleBudCloned = useCallback((bud: ApiBud) => {
+    setBudSettings((prev) => ({ ...prev, open: false }))
     void router.invalidate()
     void navigate({ to: '/$budId', params: { budId: bud.bud_id } })
   }, [navigate, router])
@@ -274,6 +321,8 @@ function BudLayout() {
         }
       }}
       onThreadDeleted={handleThreadDeleted}
+      onForkThread={forkThreadFromUi}
+      forkingThreadId={forkingThreadId}
       onOpenBudSettings={handleOpenBudSettings}
       onToggleOpen={() => setThreadPanelOpen(false)}
       onStatusChange={setThreadPanelStatus}
@@ -340,6 +389,7 @@ function BudLayout() {
           onClose={handleCloseBudSettings}
           onNavigateToThread={handleNavigateToThread}
           onBudUpdated={handleBudUpdated}
+          onBudCloned={handleBudCloned}
           onBudDeleted={handleBudDeleted}
           onAddMachine={openAddMachine}
         />
@@ -367,11 +417,14 @@ function BudLayout() {
           value={{
             budLabel: activeBudProfile?.label ?? null,
             defaultMachineId: activeApiBud?.default_machine_id ?? null,
+            buds: apiBuds,
             openAddMachine,
             threads,
             upsertThreadSummary,
             patchThreadSummary,
             removeThreadSummary,
+            forkThread: forkThreadFromUi,
+            forkingThreadId,
           } satisfies BudRouteContextValue}
         >
           <Outlet />

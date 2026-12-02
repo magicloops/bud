@@ -336,7 +336,7 @@ test("durable admission: atomic inputs, concurrency, stale fences and ambiguous 
     assert.doesNotMatch(before, /Later instruction/);
     const boundary = await getCurrentContextCheckpointBoundary(threadId);
     assert.equal(boundary.messageId, a.message.messageId);
-    assert.ok(boundary.messageCreatedAt!.getTime() > priorAt.getTime());
+    assert.ok(new Date(boundary.messageCreatedAt!).getTime() > priorAt.getTime());
     await recordCompletedContextCheckpoint({ threadId, trigger: "auto", reason: "context_limit", phase: "pre_turn",
       sourceProvider: "openai", sourceModel: "fixture", summary: "Earlier instruction handled",
       replacementHistory: [{ role: "user", content: "Earlier instruction handled" }], boundaries: boundary, ownerUserId: owners[1] });

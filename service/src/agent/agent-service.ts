@@ -60,6 +60,7 @@ import {
 	  isTerminalManageToolDirective,
 	  isUserQuestionToolDirective,
       isPersonalDataToolDirective,
+      isThreadToolDirective,
       isAutomationToolDirective,
       isSourceRequestToolDirective,
 	} from "./contracts.js";
@@ -72,6 +73,8 @@ import { TerminalToolExecutor, UnknownTerminalError } from "./terminal-tool-exec
 import { AgentTranscriptWriter } from "./transcript-writer.js";
 import { WebViewToolExecutor } from "./web-view-tool-executor.js";
 import { PersonalDataToolExecutor } from "./personal-data-tool-executor.js";
+import { ThreadToolExecutor, threadToolResult, type ExecutedThreadTool } from "./thread-tool-executor.js";
+import { ThreadWaitError } from "./thread-waits.js";
 import {
   AgentUserQuestionRegistry,
   type ResolvedUserQuestionResponse,
@@ -119,6 +122,7 @@ export class AgentService {
   private readonly webRetrievalToolExecutor = new WebRetrievalToolExecutor(undefined,
     metrics => this.logger.info({ component: "web_retrieval", ...metrics }, "Web retrieval completed"));
   private readonly personalDataToolExecutor = new PersonalDataToolExecutor();
+  private readonly threadToolExecutor = new ThreadToolExecutor();
   private readonly transcriptWriter: AgentTranscriptWriter;
   private readonly contextCompactor: AgentContextCompactor;
   private readonly cancellations = new AgentCancellationRegistry();
@@ -281,6 +285,8 @@ export class AgentService {
       sourceRequests: hooks ? Boolean(hooks.parkSourceRequest) : durable,
       automations: this.automationToolsEnabled && (hooks ? Boolean(hooks.executeAutomationTool && hooks.parkAutomationProposal) : durable),
       existingContactReviews: this.existingContactReviewsEnabled && (hooks ? Boolean(hooks.parkBootstrapProposal) : durable),
+      // Handing work to other threads needs a durable invocation: for attribution, and to park a wait.
+      threads: Boolean(ownerUserId) && (hooks ? Boolean(hooks.invocation && hooks.parkThreadWait) : durable),
     });
   }
 
@@ -887,6 +893,30 @@ export class AgentService {
                 sourceRequestFailure = failure;
               }
             }
+            // A wait on another thread parks the turn, unless the work it names has already finished
+            // or the wait is refused; both are ordinary results.
+            let threadWaitSettled: ExecutedThreadTool | null = null;
+            if (isThreadToolDirective(toolCall) && toolCall.tool === "thread_wait") {
+              if (!args.executionHooks?.parkThreadWait) throw new Error("thread_tools_unavailable");
+              await args.executionHooks.beforeTool(toolCall);
+              if (controller.signal.aborted) throw new Error("agent_canceled");
+              const target = typeof toolCall.args.thread === "string" ? toolCall.args.thread.trim() : "";
+              const invocation = typeof toolCall.args.invocation === "string" && toolCall.args.invocation.trim()
+                ? toolCall.args.invocation.trim() : null;
+              try {
+                const result = await args.executionHooks.parkThreadWait(toolCall.callId, toolClientId,
+                  { threadId: target, invocationId: invocation });
+                if (result.kind === "waiting") {
+                  this.transcriptWriter.emitToolCall(threadId, turnId, toolCall, toolClientId, startedAt);
+                  this.cancellations.clear(threadId);
+                  return { status: "waiting_for_user" };
+                }
+                threadWaitSettled = threadToolResult(toolCall, { data: result.outcome, summary: result.outcome.summary });
+              } catch (failure) {
+                if (!(failure instanceof ThreadWaitError)) throw failure;
+                threadWaitSettled = threadToolResult(toolCall, { error: failure.code, message: failure.message });
+              }
+            }
             let effectiveToolCall = toolCall;
             let durableQuestionRequestId: string | null = null;
             let pendingQuestionResponse:
@@ -933,7 +963,7 @@ export class AgentService {
 
 	            if (
 	              isTerminalToolDirective(effectiveToolCall) ||
-	              (!isUserQuestionToolDirective(effectiveToolCall) && !isWebRetrievalToolDirective(effectiveToolCall) && !isPersonalDataToolDirective(effectiveToolCall) && !isAutomationToolDirective(effectiveToolCall) && !isSourceRequestToolDirective(effectiveToolCall))
+	              (!isUserQuestionToolDirective(effectiveToolCall) && !isWebRetrievalToolDirective(effectiveToolCall) && !isPersonalDataToolDirective(effectiveToolCall) && !isAutomationToolDirective(effectiveToolCall) && !isSourceRequestToolDirective(effectiveToolCall) && !isThreadToolDirective(effectiveToolCall))
 	            ) {
 	              const refreshedToolEnvironment = await this.refreshEnvironmentForProviderStep({
 	                threadId,
@@ -957,7 +987,7 @@ export class AgentService {
 	                : null
 	              : null;
 
-            if (!reviewRequestFailure && !bootstrapNoWork && !isSourceRequestToolDirective(effectiveToolCall)) await args.executionHooks?.beforeTool(effectiveToolCall);
+            if (!reviewRequestFailure && !bootstrapNoWork && !isSourceRequestToolDirective(effectiveToolCall) && !threadWaitSettled) await args.executionHooks?.beforeTool(effectiveToolCall);
             if (controller.signal.aborted) throw new Error("agent_canceled");
             if (durableQuestionRequestId && args.executionHooks?.parkQuestion) {
               await args.executionHooks.parkQuestion(effectiveToolCall, durableQuestionRequestId);
@@ -990,6 +1020,10 @@ export class AgentService {
                 result: { kind: "source_access", ok, ...(sourceRequestFailure ? { error: sourceRequestFailure.code } : {}) },
                 payload: { tool: effectiveToolCall.tool, call_id: effectiveToolCall.callId, args: effectiveToolCall.args,
                   kind: "source_access", ok, ...data, summary } };
+            } else if (isThreadToolDirective(effectiveToolCall)) {
+              execution = threadWaitSettled ?? (args.executionHooks?.invocation && ownerUserId
+                ? await this.threadToolExecutor.execute({ threadId, ownerUserId, invocationId: args.executionHooks.invocation.id }, effectiveToolCall)
+                : threadToolResult(effectiveToolCall, { error: "unavailable", message: "Starting and messaging other threads is not available in this turn." }));
             } else if (isWebRetrievalToolDirective(effectiveToolCall)) {
               execution = await this.webRetrievalToolExecutor.execute(threadId, effectiveToolCall, ownerUserId, controller.signal, turnId);
             } else if (isPersonalDataToolDirective(effectiveToolCall)) {
@@ -1947,9 +1981,9 @@ function contextCheckpointBoundaryKey(
   boundaries: Awaited<ReturnType<typeof getCurrentContextCheckpointBoundary>>,
 ): string {
   return [
-    boundaries.messageCreatedAt?.toISOString() ?? "",
+    boundaries.messageCreatedAt ?? "",
     boundaries.messageId ?? "",
-    boundaries.llmCallCreatedAt?.toISOString() ?? "",
+    boundaries.llmCallCreatedAt ?? "",
     boundaries.llmCallId ?? "",
   ].join("|");
 }

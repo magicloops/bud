@@ -6,6 +6,16 @@
 > local mode) were resolved or obsoleted by the stem migration, the grid
 > renderer, and the managed-daemon-lifecycle work. History is in git.
 
+## Started threads that need the owner — UX
+
+A thread an agent started (`thread_start`) is unlisted. When it needs its owner (a question, an
+approval, a review), it shows "Waiting for you" under the thread that started it and nowhere
+else: the parent gets no unseen marker, the rail shows nothing, and no push is sent. Design the
+treatment before building more: how the parent thread, the rail and push show it, and how the
+owner answers without hunting for the thread. Context:
+`plan/bud-agent-architecture/phase-3-threads-forks-clones-and-handoff.md` ("Open items") and
+`service/src/notifications/notifications.spec.md` ("Unlisted threads").
+
 ## Device diagnostics — before public launch
 
 Shared device diagnostics (`device_diagnostic_entry`, bud-mobile `design/diagnostics-upload.md`)

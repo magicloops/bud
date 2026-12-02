@@ -384,7 +384,7 @@ test("load prepends checkpoint replacement history and keeps visible transcript 
         content: [{ type: "text", text: "Checkpoint summary" }],
       },
     ],
-    compactedThroughMessageCreatedAt: new Date("2026-05-23T10:00:00.000Z"),
+    compactedThroughMessageCreatedAt: "2026-05-23 10:00:00+00",
     compactedThroughMessageId: "017dbb12-3865-44fc-8228-17bc55af2cd5",
     compactedThroughLlmCallCreatedAt: null,
     compactedThroughLlmCallId: null,

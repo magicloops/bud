@@ -186,6 +186,7 @@ const byteaColumn = customType<{ data: Buffer }>({
 - `llm_call_item_tool_call_idx` / `llm_call_item_message_idx` - Tool/message joins for diagnostics
 - `agent_context_checkpoint_thread_status_created_idx` - Latest completed checkpoint lookup by thread
 - `agent_context_checkpoint_message_boundary_idx` / `agent_context_checkpoint_llm_boundary_idx` - Compacted-through transcript and provider-ledger replay boundaries
+- The two boundary timestamps (`compacted_through_message_created_at`, `compacted_through_llm_call_created_at`) are declared with `mode: "string"`: they are read and written as PostgreSQL timestamp text so they keep microseconds. A `Date` keeps milliseconds and would place the boundary before the row it names
 - `agent_question_request_thread_call_idx` - One durable question request per provider tool call in a thread
 - `agent_question_request_client_response_idx` - Idempotent response retry lookup by client response id
 - `agent_question_request_thread_status_idx` / `agent_question_request_owner_status_idx` - Pending/answered prompt lookup by thread or owner
@@ -734,3 +735,40 @@ and `answered_at`. A trigger publishes pending-request hints for the thread.
 - `bud.default_model_id`, `bud.default_reasoning_effort`, `bud.deleted_at` (soft delete).
 - `thread_web_view` primary key is `(thread_id, proxied_site_id)`.
 - `device_install_claim.grant_bud_id` (set null on Bud delete).
+
+## Phase 3a schema (migration `0075`)
+
+- `thread.forked_from_thread_id` (no cascade: a source is only ever
+  soft-deleted) with the fork boundary: `fork_message_created_at` and
+  `fork_message_id` (last model-visible message of the source),
+  `fork_llm_call_created_at` and `fork_llm_call_id` (last completed provider
+  call), `fork_source_checkpoint_id` (the source's checkpoint in effect at that
+  moment). All nullable and written once, at creation. A forked thread reads
+  its source's rows in place up to this boundary; nothing is copied.
+- `thread.fork_terminal_machine_id` (set null on machine delete) and
+  `thread.fork_terminal_cwd`: where the source's default terminal was, used for
+  the fork's own first terminal.
+- `thread.created_by_thread_id` (set null on delete) and `thread.listed`
+  (default true). `bud.cloned_from_bud_id` (set null), `bud.created_by_thread_id`
+  (no foreign key; provenance only) and `bud.listed`. These are attributes: no
+  behaviour branches on how a thread or Bud was made.
+- `thread_creation_receipt.bud_id`: the Bud a keyed creation made, so a retry
+  of a clone returns the same Bud.
+
+## Phase 3b schema (migration `0076`)
+
+- `agent_invocation.origin` is `human`, `automation` or `agent`. An `agent`
+  invocation was admitted by another thread's agent and records it in
+  `source_thread_id` and `source_invocation_id` (indexed with `thread_id` and
+  `created_at`: a wait with no invocation named resolves to the latest one a
+  thread admitted on the target).
+- `thread_wait (id, waiting_invocation_id, waiting_thread_id, call_id,
+  target_invocation_id, target_thread_id, status, tool_client_id,
+  created_by_user_id, tenant_id, created_at, resolved_at)`: one turn waiting
+  for one invocation on another thread. `status` is `waiting`, `resolved`,
+  `superseded` or `canceled`. A partial unique index allows one `waiting` row
+  per waiting invocation. Cascades from the waiting invocation; the target has
+  no foreign key, so a deleted target resolves the wait instead of removing it.
+- `thread.fork_call_id`: the `thread_start` call that made an agent's fork.
+  `thread.cancel_with_creator`: whether Stop on the creating thread stops this
+  one.

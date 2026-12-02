@@ -17,7 +17,11 @@ export type ThreadTerminalSummary = {
 };
 
 /** Caller resolves the viewer; every projection repeats owner scope in SQL. */
-export async function loadThreadSummaries(owner: string, options: { budId?: BudId; threadId?: string; limit?: number; cursor?: ThreadListCursor | null } = {}) {
+export async function loadThreadSummaries(owner: string, options: { budId?: BudId; threadId?: string; limit?: number; cursor?: ThreadListCursor | null;
+  /** Lists show listed threads only. A read of one thread by id, or of what a thread started, does not filter. */
+  listedOnly?: boolean;
+  /** Threads this thread's agent started, listed or not. */
+  startedByThreadId?: string } = {}) {
     const threads = await db
       .select({
         threadId: threadTable.threadId,
@@ -30,6 +34,10 @@ export async function loadThreadSummaries(owner: string, options: { budId?: BudI
         messageCount: threadTable.messageCount,
         pinned: threadTable.pinned,
         archived: threadTable.archived,
+        forkedFromThreadId: threadTable.forkedFromThreadId,
+        createdByThreadId: threadTable.createdByThreadId,
+        listed: threadTable.listed,
+        budListed: budTable.listed,
         modelId: threadTable.modelId,
         reasoningEffort: threadTable.reasoningEffort,
         lastAttentionMessageId: threadTable.lastAttentionMessageId,
@@ -64,6 +72,9 @@ export async function loadThreadSummaries(owner: string, options: { budId?: BudI
           eq(threadTable.createdByUserId, owner),
           isNull(threadTable.deletedAt),
           options.threadId ? eq(threadTable.threadId, options.threadId) : undefined,
+          // In SQL, never in memory: an unlisted thread, or one on an unlisted Bud, is not in a list.
+          options.listedOnly ? and(eq(threadTable.listed, true), eq(budTable.listed, true)) : undefined,
+          options.startedByThreadId ? eq(threadTable.createdByThreadId, options.startedByThreadId) : undefined,
           options.budId ? eq(threadTable.budId, options.budId) : undefined,
           options.cursor ? sql`(date_trunc('milliseconds', ${threadTable.lastConversationAt}),
             date_trunc('milliseconds', ${threadTable.createdAt}), ${threadTable.threadId})
@@ -88,6 +99,11 @@ export async function loadThreadSummaries(owner: string, options: { budId?: BudI
       message_count: row.messageCount,
       pinned: row.pinned,
       archived: row.archived,
+      forked_from_thread_id: row.forkedFromThreadId ?? null,
+      created_by_thread_id: row.createdByThreadId ?? null,
+      listed: row.listed ?? true,
+      // Whether it shows in lists: both the thread and its Bud are listed.
+      in_list: (row.listed ?? true) && (row.budListed ?? true),
       ...serializeThreadModelSelection(row),
       has_unseen_attention: hasUnseenAttention({
         lastAttentionMessageId: row.lastAttentionMessageId,
@@ -98,4 +114,43 @@ export async function loadThreadSummaries(owner: string, options: { budId?: BudI
       last_attention_kind: row.lastAttentionKind,
       terminals: row.terminals,
     }));
+}
+
+/** What an agent-started thread is doing, in words a person reads. */
+export type StartedThreadState = "queued" | "working" | "waiting_for_you" | "waiting_on_thread" | "needs_review"
+  | "finished" | "failed" | "stopped" | "idle";
+
+/**
+ * The state of each thread from its latest invocation, and how many threads it
+ * has started itself. `waiting_for_you` is a parked turn that needs the owner
+ * (a question, an approval, a browser hand-off); a turn parked on another
+ * thread is `waiting_on_thread`.
+ */
+export async function loadStartedThreadStates(owner: string, threadIds: string[]):
+  Promise<Map<string, { state: StartedThreadState; started_count: number }>> {
+  const states = new Map<string, { state: StartedThreadState; started_count: number }>();
+  if (!threadIds.length) return states;
+  const ids = sql.join(threadIds.map(id => sql`${id}::uuid`), sql`, `);
+  const rows = (await db.execute<{ thread_id: string; status: string | null; on_thread: boolean; started_count: number }>(sql`
+    select t.thread_id, latest.status,
+      coalesce(latest.on_thread, false) as on_thread,
+      (select count(*)::integer from thread c where c.created_by_thread_id = t.thread_id
+        and c.created_by_user_id = ${owner} and c.deleted_at is null) as started_count
+    from thread t left join lateral (
+      select i.status, exists (select 1 from thread_wait w where w.waiting_invocation_id = i.id and w.status = 'waiting') as on_thread
+      from agent_invocation i where i.thread_id = t.thread_id and i.created_by_user_id = ${owner}
+      order by (i.status in ('succeeded','failed','canceled','expired')) asc, i.created_at desc, i.id desc limit 1
+    ) latest on true
+    where t.created_by_user_id = ${owner} and t.thread_id in (${ids})`)).rows;
+  for (const row of rows) {
+    const state: StartedThreadState = row.status === null ? "idle"
+      : row.status === "waiting_for_user" ? (row.on_thread ? "waiting_on_thread" : "waiting_for_you")
+      : row.status === "running" || row.status === "leased" ? "working"
+      : row.status === "succeeded" ? "finished"
+      : row.status === "failed" || row.status === "expired" ? "failed"
+      : row.status === "canceled" ? "stopped"
+      : row.status === "needs_review" ? "needs_review" : "queued";
+    states.set(row.thread_id, { state, started_count: row.started_count });
+  }
+  return states;
 }

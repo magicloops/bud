@@ -16,7 +16,8 @@ import {
   customType,
   check,
   doublePrecision,
-  smallint
+  smallint,
+  type AnyPgColumn
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
@@ -147,6 +148,15 @@ export const budTable = pgTable(
     // A deleted Bud keeps its row, like a deleted thread: invocations, browser
     // workspaces and review records reference its threads without cascading.
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    // Where this Bud came from. A clone copies its source at that moment and
+    // changes independently afterwards; nothing reads these to decide behaviour.
+    clonedFromBudId: text("cloned_from_bud_id").$type<BudId>()
+      .references((): AnyPgColumn => budTable.budId, { onDelete: "set null" }),
+    // Set when a thread (an agent) created the Bud. No foreign key: `thread`
+    // references `bud`, and this is provenance only.
+    createdByThreadId: uuid("created_by_thread_id"),
+    // False keeps the Bud out of lists, the feed, unseen counts and push.
+    listed: boolean("listed").notNull().default(true),
     tenantId: text("tenant_id"),
     createdByUserId: text("created_by_user_id").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`).notNull(),
@@ -467,6 +477,37 @@ export const threadTable = pgTable(
     // Last terminal handle number issued in this thread (`t<n>`). Only ever
     // increases, so a closed terminal's handle is never given to another.
     terminalHandleSeq: integer("terminal_handle_seq").notNull().default(0),
+    // The thread whose agent started this one. Provenance and the cancel
+    // cascade; behaviour never branches on it.
+    createdByThreadId: uuid("created_by_thread_id")
+      .references((): AnyPgColumn => threadTable.threadId, { onDelete: "set null" }),
+    // A forked thread reads its source's history in place, up to this
+    // boundary, and copies no rows. The boundary is fixed at creation:
+    // the last model-visible message, the last completed provider call, and
+    // the source's checkpoint in effect at that moment (null: none, read the
+    // source from its start, or through its own source if it is a fork).
+    // The source is only ever soft-deleted, so the rows stay readable.
+    forkedFromThreadId: uuid("forked_from_thread_id")
+      .references((): AnyPgColumn => threadTable.threadId),
+    forkMessageCreatedAt: timestamp("fork_message_created_at", { withTimezone: true }),
+    forkMessageId: uuid("fork_message_id"),
+    forkLlmCallCreatedAt: timestamp("fork_llm_call_created_at", { withTimezone: true }),
+    forkLlmCallId: text("fork_llm_call_id"),
+    forkSourceCheckpointId: text("fork_source_checkpoint_id"),
+    // Where the source's default terminal was when this thread was forked:
+    // the starting point for this thread's own first terminal.
+    forkTerminalMachineId: text("fork_terminal_machine_id").$type<MachineId>()
+      .references(() => machineTable.machineId, { onDelete: "set null" }),
+    forkTerminalCwd: text("fork_terminal_cwd"),
+    // Set when an agent forked its own thread: the `thread_start` call that
+    // made this thread. The inherited history ends with that call, and this
+    // thread's first input is replayed as the call's result.
+    forkCallId: text("fork_call_id"),
+    // Stop on the thread that started this one also stops this one, unless
+    // the creating call opted out.
+    cancelWithCreator: boolean("cancel_with_creator").notNull().default(true),
+    // False keeps the thread out of lists, the feed, unseen counts and push.
+    listed: boolean("listed").notNull().default(true),
     tenantId: text("tenant_id"),
     createdByUserId: text("created_by_user_id").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`).notNull()
@@ -474,7 +515,9 @@ export const threadTable = pgTable(
   (table) => ({
     budIdx: index("thread_bud_idx").on(table.budId),
     invocationOwnerKey: unique("thread_invocation_owner_key").on(table.threadId, table.budId, table.createdByUserId),
-    deletedIdx: index("thread_deleted_idx").on(table.deletedAt)
+    deletedIdx: index("thread_deleted_idx").on(table.deletedAt),
+    forkedFromIdx: index("thread_forked_from_idx").on(table.forkedFromThreadId),
+    createdByThreadIdx: index("thread_created_by_thread_idx").on(table.createdByThreadId),
   })
 );
 
@@ -669,12 +712,17 @@ export const agentContextCheckpointTable = pgTable(
       .$type<Record<string, unknown>[]>()
       .notNull()
       .default(sql`'[]'::jsonb`),
+    // Boundary timestamps are read and written as PostgreSQL text. Rows carry
+    // microseconds; a `Date` keeps milliseconds, which would place the boundary
+    // before the row it names and replay that row after the summary.
     compactedThroughMessageCreatedAt: timestamp("compacted_through_message_created_at", {
       withTimezone: true,
+      mode: "string",
     }),
     compactedThroughMessageId: uuid("compacted_through_message_id"),
     compactedThroughLlmCallCreatedAt: timestamp("compacted_through_llm_call_created_at", {
       withTimezone: true,
+      mode: "string",
     }),
     compactedThroughLlmCallId: text("compacted_through_llm_call_id"),
     inputTokensBefore: integer("input_tokens_before"),
@@ -1890,7 +1938,12 @@ export const agentInvocationTable = pgTable("agent_invocation", {
   id: text("id").primaryKey(), turnId: text("turn_id").notNull(),
   threadId: uuid("thread_id").notNull(), budId: text("bud_id").$type<BudId>().notNull(),
   inputMessageId: uuid("input_message_id").notNull(),
-  origin: text("origin", { enum: ["human", "automation"] }).notNull(),
+  // `agent`: another thread's agent sent the input (`thread_start`, `thread_send`).
+  origin: text("origin", { enum: ["human", "automation", "agent"] }).notNull(),
+  // For `agent` origin: the thread and invocation that sent the input. A wait
+  // with no invocation named resolves to the latest one a thread admitted here.
+  sourceThreadId: uuid("source_thread_id"),
+  sourceInvocationId: text("source_invocation_id"),
   idempotencyKey: text("idempotency_key").notNull(),
   model: text("model").notNull(), reasoningEffort: text("reasoning_effort").notNull(),
   status: text("status", { enum: agentInvocationStatusValues }).notNull().default("pending"),
@@ -1921,7 +1974,8 @@ export const agentInvocationTable = pgTable("agent_invocation", {
   threadFk: foreignKey({ name: "agent_invocation_thread_owner_fk", columns: [t.threadId, t.budId, t.createdByUserId], foreignColumns: [threadTable.threadId, threadTable.budId, threadTable.createdByUserId] }).onDelete("cascade"),
   inputFk: foreignKey({ name: "agent_invocation_input_owner_fk", columns: [t.inputMessageId, t.threadId, t.createdByUserId], foreignColumns: [messageTable.messageId, messageTable.threadId, messageTable.createdByUserId] }),
   statusCheck: check("agent_invocation_status_check", sql`${t.status} in ('pending','retry_wait','leased','waiting_for_machine','waiting_for_model','running','waiting_for_user','succeeded','failed','canceled','expired','needs_review')`),
-  originCheck: check("agent_invocation_origin_check", sql`${t.origin} in ('human','automation')`),
+  originCheck: check("agent_invocation_origin_check", sql`${t.origin} in ('human','automation','agent')`),
+  sourceThreadIdx: index("agent_invocation_source_thread_idx").on(t.sourceThreadId, t.threadId, t.createdAt),
   leaseCheck: check("agent_invocation_lease_check", sql`(${t.status} in ('leased','running')) = (${t.workerId} is not null and ${t.leaseExpiresAt} is not null)`),
 }));
 
@@ -1934,6 +1988,8 @@ export const threadCreationReceiptTable = pgTable("thread_creation_receipt", {
   threadId: uuid("thread_id").references(() => threadTable.threadId, { onDelete: "set null" }),
   messageId: uuid("message_id").references(() => messageTable.messageId, { onDelete: "set null" }),
   invocationId: text("invocation_id").references(() => agentInvocationTable.id, { onDelete: "set null" }),
+  // Set when the creation made a Bud (new or cloned), with or without a thread.
+  budId: text("bud_id").$type<BudId>().references(() => budTable.budId, { onDelete: "set null" }),
   createdByUserId: text("created_by_user_id").notNull().references(() => authUserTable.id),
   tenantId: text("tenant_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -1941,6 +1997,36 @@ export const threadCreationReceiptTable = pgTable("thread_creation_receipt", {
   retryKey: unique("thread_creation_receipt_owner_key").on(t.createdByUserId, t.creationKey),
   fingerprintCheck: check("thread_creation_receipt_fingerprint_check", sql`${t.fingerprint} ~ '^[a-f0-9]{64}$'`),
   keyCheck: check("thread_creation_receipt_key_check", sql`length(${t.creationKey}) between 1 and 128`),
+}));
+
+// One turn waiting for one invocation on another thread (`thread_wait`). The
+// row, not a listener in memory, is what parks the turn: the waiting
+// invocation becomes runnable again as soon as the target is in a terminal
+// status, whenever that happened and whether or not the service restarted.
+export const threadWaitTable = pgTable("thread_wait", {
+  id: text("id").primaryKey(),
+  waitingInvocationId: text("waiting_invocation_id").notNull()
+    .references(() => agentInvocationTable.id, { onDelete: "cascade" }),
+  waitingThreadId: uuid("waiting_thread_id").notNull(),
+  callId: text("call_id").notNull(),
+  // No cascade and no foreign key: a deleted target resolves the wait, it does not remove it.
+  targetInvocationId: text("target_invocation_id").notNull(),
+  targetThreadId: uuid("target_thread_id").notNull(),
+  // `waiting` until the target finishes; `superseded` when the user sends a
+  // follow-up to the waiting thread; `canceled` when the waiting turn is stopped.
+  status: text("status", { enum: ["waiting", "resolved", "superseded", "canceled"] }).notNull().default("waiting"),
+  toolClientId: uuid("tool_client_id").notNull(),
+  createdByUserId: text("created_by_user_id").notNull().references(() => authUserTable.id),
+  tenantId: text("tenant_id"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+}, t => ({
+  // One live wait per waiting invocation.
+  liveKey: uniqueIndex("thread_wait_live_idx").on(t.waitingInvocationId).where(sql`${t.status} = 'waiting'`),
+  callKey: unique("thread_wait_call_key").on(t.waitingInvocationId, t.callId),
+  targetIdx: index("thread_wait_target_idx").on(t.targetInvocationId),
+  ownerIdx: index("thread_wait_owner_idx").on(t.createdByUserId, t.status),
+  statusCheck: check("thread_wait_status_check", sql`${t.status} in ('waiting','resolved','superseded','canceled')`),
 }));
 
 export const agentInvocationActionTable = pgTable("agent_invocation_action", {

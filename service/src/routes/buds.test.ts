@@ -9,6 +9,7 @@ import { db } from "../db/client.js";
 import { asBudId, asMachineId, budMachineTable, budTable, machineTable } from "../db/schema.js";
 import { providerRegistry } from "../llm/index.js";
 import { registerBudRoutes } from "./buds.js";
+import { ThreadCreationRepository } from "./threads/creation-repository.js";
 
 type RouteHandler = (request: Record<string, unknown>, reply: TestReply) => Promise<unknown> | unknown;
 type RegisteredRoute = {
@@ -245,6 +246,7 @@ const NO_TERMINALS = createTerminals().manager;
 
 const LIST = "GET /api/buds";
 const CREATE = "POST /api/buds";
+const CLONE = "POST /api/buds/:budId/clone";
 const UPDATE = "PATCH /api/buds/:budId";
 const DELETE_BUD = "DELETE /api/buds/:budId";
 const GRANT = "PUT /api/buds/:budId/machines/:machineId";
@@ -279,7 +281,7 @@ test("bud routes register the agent inventory, lifecycle and grant endpoints", a
   // The device inventory and its sessions live in routes/machines.ts.
   assert.deepEqual(
     server.routes.map(({ method, path }) => `${method} ${path}`).sort(),
-    [LIST, CREATE, UPDATE, DELETE_BUD, GRANT, UNGRANT].sort(),
+    [LIST, CREATE, CLONE, UPDATE, DELETE_BUD, GRANT, UNGRANT].sort(),
   );
 });
 
@@ -323,8 +325,12 @@ test("GET /api/buds lists by creation order and resolves missing accents positio
   assert.equal(response.statusCode, 200);
   // Ordered by created_at asc then bud_id asc.
   assert.equal(calls[0]?.from, budTable);
-  // Owner-filtered in SQL, and a deleted Bud is not listed.
-  assert.deepEqual(calls[0]?.where, and(eq(budTable.createdByUserId, "user-1"), isNull(budTable.deletedAt)));
+  // Owner-filtered in SQL; a deleted Bud is not listed, nor is one an agent created (unlisted).
+  assert.deepEqual(calls[0]?.where, and(eq(budTable.createdByUserId, "user-1"), isNull(budTable.deletedAt), eq(budTable.listed, true)));
+  // `include_unlisted=true` drops only the listed filter, never the owner filter.
+  const all = mockSelects([rows, []]);
+  assert.equal((await invokeRoute(handler, { query: { include_unlisted: "true" } })).statusCode, 200);
+  assert.deepEqual(all[0]?.where, and(eq(budTable.createdByUserId, "user-1"), isNull(budTable.deletedAt), undefined));
   assert.deepEqual(calls[0]?.orderBy, [asc(budTable.createdAt), asc(budTable.budId)]);
   assert.deepEqual(
     (response.payload as Array<{ bud_id: string; accent_color: string }>).map((bud) => [bud.bud_id, bud.accent_color]),
@@ -369,6 +375,8 @@ test("GET /api/buds serializes each Bud with its granted machines, default first
       default_model: "gpt-6-luna",
       default_reasoning_effort: "high",
       created_at: new Date("2026-01-01"),
+      cloned_from_bud_id: null,
+      listed: true,
       default_machine_id: "m_1",
       machines: [
         {
@@ -389,6 +397,8 @@ test("GET /api/buds serializes each Bud with its granted machines, default first
       default_model: null,
       default_reasoning_effort: null,
       created_at: new Date("2026-02-01"),
+      cloned_from_bud_id: null,
+      listed: true,
       default_machine_id: null,
       machines: [],
     },
@@ -903,6 +913,8 @@ test("POST /api/buds with no name creates an owner-stamped Bud named FIRST_BUD_N
     default_model: null,
     default_reasoning_effort: null,
     created_at: new Date("2026-10-01T00:00:00.000Z"),
+    cloned_from_bud_id: null,
+    listed: true,
     default_machine_id: null,
     machines: [],
   });
@@ -1264,4 +1276,56 @@ test("DELETE /api/buds/:budId/machines/:machineId returns 404 when there is no s
   ));
   assert.deepEqual(terminals.closed, []);
   assert.equal(select.mock.callCount(), 0);
+});
+
+test("POST /api/buds/:budId/clone authorizes the source before creating anything", async (t) => {
+  t.after(() => {
+    mock.restoreAll();
+  });
+  const create = mock.method(ThreadCreationRepository.prototype, "createWithoutMessage", async () => {
+    throw new Error("must not create");
+  });
+  const handler = await registerHandler(CLONE);
+
+  mock.method(auth.api, "getSession", async () => null);
+  assert.equal((await invokeRoute(handler, { params: { budId: "bud_1" } })).statusCode, 401);
+
+  // Signed in, but the Bud is another user's: the same 404 as a Bud that does not exist.
+  mock.method(auth.api, "getSession", async () => SECOND_USER as never);
+  mock.method(db.query.budTable, "findFirst", async () => undefined);
+  assert.deepEqual(await invokeRoute(handler, { params: { budId: "bud_1" } }),
+    { statusCode: 404, payload: { error: "bud_not_found" } });
+
+  mock.method(auth.api, "getSession", async () => SESSION as never);
+  mock.method(db.query.budTable, "findFirst", async () => BUD_ROW as never);
+  assert.equal((await invokeRoute(handler, { params: { budId: "bud_1" }, body: { name: "x" } })).statusCode, 400);
+  assert.equal(create.mock.callCount(), 0);
+});
+
+test("POST /api/buds/:budId/clone runs the one creation operation with the clone choice and no thread", async (t) => {
+  t.after(() => {
+    mock.restoreAll();
+  });
+  mock.method(auth.api, "getSession", async () => SESSION as never);
+  mock.method(db.query.budTable, "findFirst", async () => BUD_ROW as never);
+  const clone = { ...BUD_ROW, budId: "bud_2", name: "Bud copy", clonedFromBudId: "bud_1" };
+  mockBudReads(() => [BUD_ROW, clone]);
+  let duplicate = false;
+  const create = mock.method(ThreadCreationRepository.prototype, "createWithoutMessage",
+    async () => ({ bud: clone, thread: null, duplicate }) as never);
+  const handler = await registerHandler(CLONE);
+
+  const first = await invokeRoute(handler, { params: { budId: "bud_1" }, body: { creation_key: "k1" } });
+  assert.equal(first.statusCode, 201);
+  const payload = first.payload as Record<string, unknown>;
+  assert.deepEqual([payload.bud_id, payload.name, payload.cloned_from_bud_id], ["bud_2", "Bud copy", "bud_1"]);
+  const input = create.mock.calls[0]!.arguments[0] as Record<string, unknown>;
+  assert.equal(input.owner, "user-1");
+  assert.deepEqual(input.bud, { kind: "clone", sourceBudId: "bud_1" });
+  assert.equal(input.context, null);
+  assert.equal(input.key, "k1");
+
+  // A retry with the same key returns the same clone, as 200.
+  duplicate = true;
+  assert.equal((await invokeRoute(handler, { params: { budId: "bud_1" }, body: { creation_key: "k1" } })).statusCode, 200);
 });

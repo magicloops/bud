@@ -45,8 +45,18 @@ type SerializedThread = {
   effective_reasoning_effort: ReasoningLevel;
   model_selection_source: "thread" | "service_default";
   model_warning: string | null;
+  /** The thread this one was forked from; null for a thread that is not a fork. */
+  forked_from_thread_id: string | null;
+  /** The thread whose agent started this one; null when a person did. */
+  created_by_thread_id: string | null;
+  /** False keeps the thread out of lists, the feed, unseen counts and push. */
+  listed: boolean;
 };
 
+
+export const ForkThreadSchema = z.object({
+  creation_key: z.string().min(1).max(128).optional(),
+}).strict();
 
 export const BrowserViewportSchema = z.object({
   width: z.number().int().min(240).max(2560),
@@ -143,6 +153,9 @@ export function serializeThread(row: typeof threadTable.$inferSelect): Serialize
     pinned: row.pinned,
     archived: row.archived,
     ...modelSelection,
+    forked_from_thread_id: row.forkedFromThreadId ?? null,
+    created_by_thread_id: row.createdByThreadId ?? null,
+    listed: row.listed ?? true,
   };
 }
 

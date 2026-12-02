@@ -87,6 +87,43 @@ a Bud of its own, named after it. The daemon-facing poll still returns
 - `DELETE /api/buds/:bud_id` deletes the Bud and its threads and removes its
   grants. Machines are not deleted. Returns `{ "ok", "bud_id",
   "threads_deleted" }`.
+- `POST /api/buds/:bud_id/clone` `{ "creation_key"? }` clones a Bud (`201`,
+  or `200` on a retry with the same key): a new Bud with the source's colour,
+  default model and machine grants, named "<name> copy". It has no threads and
+  changes independently afterwards. Buds serialize `cloned_from_bud_id` and
+  `listed`.
+- `POST /api/threads/:thread_id/fork` `{ "creation_key"? }` forks a thread
+  (`201` `{ "thread_id", "thread" }`, `200` on a retry): a new thread on the
+  same Bud whose model context continues from the source's conversation at that
+  moment. No rows are copied and the fork's own transcript starts empty; it has
+  no terminal until it opens one, and it can be created with no machine at
+  all. Threads serialize `forked_from_thread_id`, `created_by_thread_id` and
+  `listed`. "Fork" always means a thread and "clone" always means a Bud.
+- **Agent-started threads (phase 3b, 3c).** A thread an agent starts is a
+  normal thread with `created_by_thread_id` set and `listed: false`; a Bud an
+  agent creates is `listed: false`. Unlisted threads and Buds are absent from
+  `GET /api/threads`, the list feed, unseen counts and push, and from
+  `GET /api/buds` unless `?include_unlisted=true`. They stay reachable by id.
+  - `GET /api/threads/:thread_id/started` returns `{ "threads": [...] }`: the
+    threads that thread's agent started, each a list row plus `state`
+    (`queued`, `working`, `waiting_for_you`, `waiting_on_thread`,
+    `needs_review`, `finished`, `failed`, `stopped`, `idle`) and
+    `started_count`.
+  - `PATCH /api/threads/:thread_id/listed` `{ "listed" }` and
+    `PATCH /api/buds/:bud_id` `{ "listed" }` list or unlist. Listing a thread
+    also lists its Bud, since a listed thread on an unlisted Bud would be in
+    no list. Thread list rows carry `in_list` (thread and Bud both listed).
+  - `POST /api/threads/:thread_id/cancel` (Stop) also stops the threads that
+    thread started, and theirs, except any started with `stop_with_me: false`.
+    A follow-up message does not.
+  - An input from another thread's agent is a message row with `role:
+    "system"`, `display_role` set to the sending Bud's name, and metadata
+    `origin: "agent"`, `source_thread_id`, `source_invocation_id`,
+    `source_bud_id`, `source_bud_name`. `agent_invocation.origin` is `agent`.
+  - Tool rows `thread_start`, `thread_send`, `thread_wait` and `bud_list`
+    carry `kind: "thread"`, `ok`, `summary`; start, send and wait name the
+    other `thread_id`, `bud_id` and `invocation_id`; a wait adds `status`
+    and `final_message`.
 - `PUT /api/buds/:bud_id/machines/:machine_id` `{ "is_default"? }` grants a
   machine the viewer owns to a Bud the viewer owns, or moves the default. A
   Bud's first machine is its default. `DELETE` on the same path removes the

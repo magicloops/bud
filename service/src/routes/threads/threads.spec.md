@@ -38,6 +38,27 @@ retry recovery and post-commit invocation publication. PostgreSQL tests cover
 concurrent retries, rollback at each insert, owner/tenant inheritance, deletion
 tombstones and execution of the exact generated migration.
 
+Every way of starting work is one operation with two independent choices
+(design D8): `BudChoice` (`existing`, `new`, `clone`) and `ThreadContext`
+(`fresh`, or `fork` of a thread at its current end).
+
+- `resolveBudChoice(tx, owner, choice, provenance?)` finds, creates or clones
+  the Bud inside the caller's transaction. A new Bud's `machineIds` must be the
+  owner's.
+- `ThreadCreationRepository.create(…)` is the thread with its first message.
+  It takes an optional `bud` choice, `context`, `origin` and provenance
+  (`createdByThreadId`, `listed`). A creation the caller refuses in `prepare`
+  leaves nothing behind, a Bud made for it included.
+- `ThreadCreationRepository.createWithoutMessage(…)` is the same operation
+  with no first message: a forked thread nobody has typed in yet, or
+  (`context: null`) a cloned Bud with no thread. With a key it is idempotent
+  through the same receipts.
+- A fork is on its source's Bud (`fork_requires_same_bud`), locks the source
+  row while it reads the boundary (`../../agent/fork-context.ts`), starts on the
+  source's model so its first request repeats the source's prefix, continues
+  the source's terminal handle counter, and needs nothing from a machine.
+  Covered against PostgreSQL in `../../agent/fork-context.test.ts`.
+
 `insertThread(tx, …)` is the one place a thread row is inserted. It runs in the
 caller's transaction, checks that the owner owns the Bud, stamps the Bud's
 tenant and admits nothing. Its callers are `ThreadCreationRepository.create`,
@@ -61,6 +82,19 @@ do not re-resolve defaults, validate model availability or generate another titl
 Shared Zod schemas, cursor helpers, model-selection serialization/metadata helpers, ownership-aware thread lookup, and Bud-local model availability validation helpers.
 
 ### `core.ts`
+
+`GET /api/threads` and the list feed return listed threads only (`listed` on
+the thread and on its Bud, filtered in SQL by `loadThreadSummaries({ listedOnly })`;
+the feed ignores an unlisted thread it never showed and removes one that was
+just unlisted). `GET /api/threads/:threadId/started` returns the threads a
+thread's agent started with `state` and `started_count`
+(`loadStartedThreadStates`). `PATCH /api/threads/:threadId/listed` lists or
+unlists a thread. `POST /api/threads/:threadId/cancel` also stops threads the
+thread started (`cancelStartedThreads`).
+
+`POST /api/threads/:threadId/fork` forks an owned thread on its own Bud through
+`createWithoutMessage` and returns `{ thread_id, thread }`. Serialized threads
+carry `forked_from_thread_id`, `created_by_thread_id` and `listed`.
 
 Thread list/create/read/delete routes plus `PATCH /api/threads/:threadId/model-preference` for owned model/reasoning selection persistence.
 

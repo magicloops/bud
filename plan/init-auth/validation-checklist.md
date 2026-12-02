@@ -811,3 +811,29 @@ machine only through its Bud's grant.
 - [ ] `machine_presence` on the owner feed reaches only the machine's owner.
 - [ ] A claim that names another user's Bud approves the machine and grants
   nothing.
+
+## Forks and clones (agent architecture phase 3a)
+
+- [ ] `POST /api/threads/:thread_id/fork` on another user's thread returns
+  `404` and creates nothing.
+- [ ] `POST /api/buds/:bud_id/clone` on another user's Bud returns `404` and
+  creates nothing.
+- [ ] A forked thread is owned by the forking user, is on the source's Bud,
+  and its model context contains nothing from any other thread.
+- [ ] A cloned Bud's grants are stamped with the cloning user and cover only
+  machines the source Bud had.
+
+## Agent hand-off and visibility (agent architecture phase 3b, 3c)
+
+- [ ] An agent's `thread_start`, `thread_send` and `thread_wait` naming another
+  user's Bud or thread return a not-found tool error and create or admit
+  nothing.
+- [ ] `bud_list` returns only the calling thread owner's Buds and threads.
+- [ ] A Bud an agent creates gets only machines its creating Bud holds.
+- [ ] `GET /api/threads/:thread_id/started` and
+  `PATCH /api/threads/:thread_id/listed` return `404` for another user's
+  thread.
+- [ ] Unlisted threads and Buds are absent from `GET /api/threads`, the list
+  feed, unseen counts and push for their owner, and never visible to anyone
+  else.
+- [ ] Stop on a thread cancels only threads of the same owner that it started.

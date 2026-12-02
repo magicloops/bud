@@ -63,7 +63,8 @@ export class TerminalSessionStore {
   async openTerminal(input: OpenTerminalInput): Promise<{ session: TerminalSession; created: boolean }> {
     return db.transaction(async (tx) => {
       const [thread] = await tx
-        .select({ threadId: threadTable.threadId, tenantId: threadTable.tenantId, ownerUserId: threadTable.createdByUserId })
+        .select({ threadId: threadTable.threadId, tenantId: threadTable.tenantId, ownerUserId: threadTable.createdByUserId,
+          forkTerminalMachineId: threadTable.forkTerminalMachineId, forkTerminalCwd: threadTable.forkTerminalCwd })
         .from(threadTable)
         .where(eq(threadTable.threadId, input.threadId))
         .for("update")
@@ -107,12 +108,23 @@ export class TerminalSessionStore {
 
       // The thread's Bud must hold a grant to the machine. With none named, the
       // Bud's default machine is used.
+      // A forked thread's first terminal starts where its source's default
+      // terminal was: that machine, if the Bud still holds a grant to it, and
+      // that directory. Only when the call names neither, and only for the
+      // thread's first terminal.
+      let forkStart: Awaited<ReturnType<typeof getThreadMachine>> = null;
+      if (!input.machineId && thread.forkTerminalMachineId) {
+        const [prior] = await tx.select({ sessionId: terminalSessionTable.sessionId }).from(terminalSessionTable)
+          .where(eq(terminalSessionTable.threadId, input.threadId)).limit(1);
+        if (!prior) forkStart = await getThreadMachine(input.threadId, thread.forkTerminalMachineId, tx);
+      }
       const machine = input.machineId
         ? await getThreadMachine(input.threadId, input.machineId, tx)
-        : await getDefaultMachineForThread(input.threadId, tx);
+        : forkStart ?? await getDefaultMachineForThread(input.threadId, tx);
       if (!machine) {
         throw new TerminalOpenError(input.machineId ? "machine_not_granted" : "no_machine");
       }
+      const startCwd = input.cwd?.trim() || (forkStart ? thread.forkTerminalCwd : null) || null;
 
       const [counter] = await tx
         .update(threadTable)
@@ -130,7 +142,7 @@ export class TerminalSessionStore {
         handle: `t${counter.seq}`,
         isDefault: !live.some((existing) => existing.isDefault),
         label: input.label?.trim() ? input.label.trim().slice(0, 80) : null,
-        cwd: input.cwd?.trim() ? input.cwd.trim() : null,
+        cwd: startCwd,
         openRequestKey: requestKey,
         // A terminal inherits its thread's owner (AGENTS.md §4.6).
         createdByUserId: input.createdByUserId ?? thread.ownerUserId ?? undefined,

@@ -53,6 +53,7 @@ allows opening on any tab. Escape and the backdrop close it;
 - `onNavigateToThread(budId, threadId)` - Sessions tab thread links; `budId` is the session row's `bud_id`,
   since a machine's sessions can belong to another Bud's threads
 - `onBudUpdated(bud)` - fired with the server row after a successful save or grant change
+- `onBudCloned(bud)` - fired with the new Bud after a clone (omitted: no clone section)
 - `onBudDeleted(budId)` - fired after the Bud is deleted (omitted: no delete section)
 - `onAddMachine()` - starts the add-machine flow with this Bud preselected (omitted: no action)
 
@@ -62,7 +63,7 @@ allows opening on any tab. Escape and the backdrop close it;
   (`name`, `accent_color`); the button is disabled until dirty and while the
   name is empty (the service rejects an empty name); Enter in the input saves;
   success/error via the shared mutation-status banner
-- Below it, each with its own save: `BudDefaultModel` and (with `onBudDeleted`) `BudDelete`
+- Below it, each with its own save: `BudDefaultModel`, (with `onBudCloned`) `BudClone` and (with `onBudDeleted`) `BudDelete`
 
 **Machines tab**: `BudMachinesTab` (below).
 
@@ -123,6 +124,16 @@ service does). "Add machine" is a select of account machines not yet granted
 (`GET /api/machines`, `PUT` with `{}`), plus "Set up a new machine…"
 (`onAddMachine`). Every mutation hands the returned Bud to `onBudUpdated`.
 
+### `bud-clone.tsx`
+
+`BudClone({ bud, onBudCloned })`: one button, no confirm (nothing is lost).
+`POST /api/buds/:bud_id/clone` with a fresh `creation_key`; the key is kept
+until the call succeeds, so a retry after a failure returns the same clone.
+The copy says what is copied (name, colour, default model, machines) and that
+conversations are not. A failure shows inline through `describeApiError`; on
+success the new Bud goes to `onBudCloned`, and the caller refreshes the Buds
+list and navigates. "Clone" always means a Bud; "fork" always means a thread.
+
 ### `bud-delete.tsx`
 
 `BudDelete({ bud, onBudDeleted })`: `DELETE /api/buds/:bud_id` behind a
@@ -175,8 +186,8 @@ it renders in tests; the route supplies `SettingsNavigation` and navigation.
 ### `bud-machine-ui.test.tsx`
 
 Render tests (`pnpm test:render`) for `CreateBudDialog`, `AddMachineDialog`,
-`MachinesScreen`, `BudMachinesTab`, `BudDelete` and `BudDefaultModel` with a
-stubbed `fetch`: request bodies, the poll outcomes (added to a Bud, no Bud,
+`MachinesScreen`, `BudMachinesTab`, `BudDelete`, `BudClone` and `BudDefaultModel` with a
+stubbed `fetch`: request bodies, the clone's `creation_key` (sent, and reused on a retry), the poll outcomes (added to a Bud, no Bud,
 grant skipped, expired), that destructive calls wait for their confirm, and the
 confirm copy.
 

@@ -62,6 +62,12 @@ Authenticated install-claim issuance and status routes for one-command Bud setup
 The agent Buds a viewer owns. A Bud is not a device: device facts are on the
 machines it has been granted (see `machines.ts`).
 
+`POST /api/buds/:budId/clone` clones an owned Bud through the thread creation
+repository's `createWithoutMessage` (Bud choice `clone`, no thread), idempotent
+by `creation_key`. Buds serialize `cloned_from_bud_id` and `listed`.
+`GET /api/buds` returns listed Buds only unless `include_unlisted=true`; `PATCH`
+accepts `listed`.
+
 `accent_color` on the wire is never NULL: rows created before colors were
 persisted are resolved with `withFallbackAccentColors` (positionally by
 creation order, skipping persisted colors — the same rule the web mirrors),

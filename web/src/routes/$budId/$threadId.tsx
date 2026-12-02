@@ -13,7 +13,7 @@ import { ChatDataContext } from '@/components/chat-data-context'
  * DO NOT REMOVE THIS COMMENT - it prevents accidental divergence.
  */
 
-import { createFileRoute } from '@tanstack/react-router'
+import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useIsMobile } from '@/lib/use-viewport'
 import { readStoredWorkbenchView, resolveInitialViewMode, writeStoredWorkbenchView } from '@/features/threads/workbench-view'
 import { useState, useCallback, useMemo, useRef, useEffect, type CSSProperties, type FormEvent } from 'react'
@@ -30,6 +30,16 @@ import { WebViewPane } from '@/components/workbench/web-view-pane'
 import { DebugPanel } from '@/components/debug-panel'
 import { usePendingRequests, pendingInventory } from '@/features/threads/use-pending-requests'
 import { useContextBudget } from '@/features/threads/use-context-budget'
+import { useForkSource, useStartedBySource } from '@/features/threads/use-fork-source'
+import { useStartedThreads } from '@/features/threads/use-started-threads'
+import { useThreadListed } from '@/features/threads/use-thread-listed'
+import { isThreadToolName } from '@/features/threads/started-threads'
+import { ThreadLinksContext, type ThreadLinks } from '@/features/threads/thread-links-context'
+import { getThread } from '@/lib/threads-api'
+import { ForkMarker, StartedByMarker } from '@/components/workbench/fork-marker'
+import { StartedThreads } from '@/components/workbench/started-threads'
+import { ThreadListedNotice } from '@/components/workbench/thread-listed-notice'
+import { ForkThreadButton } from '@/components/workbench/fork-thread-button'
 import { useAgentStream } from '@/features/threads/use-agent-stream'
 import { getAgentStateRuntimeErrorMessage } from '@/features/threads/agent-state-error'
 import { useFileViewer } from '@/features/threads/use-file-viewer'
@@ -118,7 +128,28 @@ function ThreadViewContent() {
     agentState: initialAgentState,
     thread: initialThread,
   } = Route.useLoaderData()
-  const { threads, upsertThreadSummary, patchThreadSummary, defaultMachineId, openAddMachine } = useBudRouteContext()
+  const { threads, buds, upsertThreadSummary: upsertListRow, patchThreadSummary, defaultMachineId, openAddMachine, forkThread, forkingThreadId } = useBudRouteContext()
+  const navigate = useNavigate()
+  const openThread = useCallback((targetBudId: string, targetThreadId: string) => {
+    void navigate({ to: '/$budId/$threadId', params: { budId: targetBudId, threadId: targetThreadId } })
+  }, [navigate])
+  const forkSource = useForkSource(initialThread)
+  const forkMarker = useMemo(() => forkSource && <ForkMarker source={forkSource} onOpenThread={openThread} />, [forkSource, openThread])
+  const startedBySource = useStartedBySource(initialThread)
+  const startedByMarker = useMemo(
+    () => startedBySource && <StartedByMarker source={startedBySource} onOpenThread={openThread} />,
+    [startedBySource, openThread],
+  )
+  // Whether this thread is in the thread list. An unlisted thread is opened by
+  // id and must not be put in the list by the upserts below.
+  const threadListed = useThreadListed(initialThread, upsertListRow)
+  const listedRef = useRef(threadListed.listed)
+  listedRef.current = threadListed.listed
+  const upsertThreadSummary = useCallback((thread: Parameters<typeof upsertListRow>[0]) => {
+    if (listedRef.current) upsertListRow(thread)
+  }, [upsertListRow])
+  // The title of a thread that is not in the list has no row to live in.
+  const [liveTitle, setLiveTitle] = useState<string | null>(null)
 
   // Thread panel visibility - from global context (shared across all buds/threads)
   const { threadPanelOpen, toggleThreadPanel } = useLayout()
@@ -172,6 +203,21 @@ function ThreadViewContent() {
   const noteLiveTurn = useCallback((turnId: string) => {
     setLiveTurnId((current) => (current === turnId ? current : turnId))
   }, [])
+  // Threads this thread's agent started: read on open, when a turn starts or
+  // ends, after a thread tool result, and on a timer while any is still moving.
+  const { threads: startedThreads, refresh: refreshStartedThreads } = useStartedThreads(threadId, liveTurnId !== null)
+  const threadLinks = useMemo<ThreadLinks>(() => ({
+    openThread: (targetBudId, targetThreadId) => {
+      if (targetBudId) return openThread(targetBudId, targetThreadId)
+      // A row that names a thread without its Bud (`thread_wait`): read the thread for it.
+      getThread(targetThreadId).then(
+        (row) => openThread(row.bud_id, row.thread_id),
+        (failure) => setError(isApiError(failure, 404) ? 'That thread no longer exists.' : 'Could not open that thread.'),
+      )
+    },
+    budIdForThread: (targetThreadId) => startedThreads.find((thread) => thread.thread_id === targetThreadId)?.bud_id ?? null,
+    budAccentColor: (targetBudId) => buds.find((bud) => bud.bud_id === targetBudId)?.accent_color ?? null,
+  }), [buds, openThread, startedThreads])
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningLevel>('low')
   const isMobile = useIsMobile()
   const { width: chatPaneWidth, setFraction: setChatPaneFraction } = useChatPaneWidth()
@@ -396,15 +442,16 @@ function ThreadViewContent() {
   ])
 
   useEffect(() => {
-    upsertThreadSummary(initialThread)
-  }, [initialThread, upsertThreadSummary])
+    // The loader's `listed` can be older than a change made here; the hook's value is current.
+    if (threadListed.listed) upsertListRow({ ...initialThread, listed: true })
+  }, [initialThread, threadListed.listed, upsertListRow])
 
   const currentThread = useMemo(() => {
     return (
       threads.find((thread) => thread.thread_id === threadId) ?? {
         thread_id: initialThread.thread_id,
         bud_id: initialThread.bud_id,
-        title: initialThread.title,
+        title: liveTitle ?? initialThread.title,
         created_at: initialThread.created_at,
         last_activity_at: initialThread.last_activity_at,
         last_message_preview: initialThread.last_message_preview,
@@ -418,7 +465,7 @@ function ThreadViewContent() {
         model_selection_source: initialThread.model_selection_source,
       }
     )
-  }, [initialThread, threadId, threads])
+  }, [initialThread, liveTitle, threadId, threads])
 
   const refreshAgentState = useCallback(async (targetThreadId: string) => {
     const scope = currentThreadRef.current
@@ -504,8 +551,9 @@ function ThreadViewContent() {
   })
 
   const handleThreadTitleUpdate = useCallback((title: string) => {
+    setLiveTitle(title)
     // The loader's `terminals` may be stale by now; keep the row's own.
-    upsertThreadSummary({ ...initialThread, title, terminals: undefined })
+    upsertThreadSummary({ ...initialThread, title, terminals: undefined, listed: true })
   }, [initialThread, upsertThreadSummary])
 
   const persistThreadModelSelection = useCallback(async (
@@ -580,6 +628,8 @@ function ThreadViewContent() {
 
   const handleToolResultMessage = useCallback((message: Parameters<typeof applyToolResultMessage>[0]) => {
     const resultTool = getToolName(message)
+    // A thread tool may have started a thread or changed what one is doing.
+    if (isThreadToolName(resultTool)) refreshStartedThreads()
     if (resultTool && isTerminalToolName(resultTool)) {
       // `terminal.open` / `close` / `list` results report the live list.
       applyTerminalToolPayload(message.tool_payload)
@@ -599,7 +649,7 @@ function ThreadViewContent() {
       setViewMode('web')
       void refreshThreadWebView()
     }
-  }, [applyTerminalToolPayload, applyToolResultMessage, maybeAutoOpenTerminalForTool, refreshThreadWebView, browserNotice])
+  }, [applyTerminalToolPayload, applyToolResultMessage, maybeAutoOpenTerminalForTool, refreshStartedThreads, refreshThreadWebView, browserNotice])
 
   const handleAssistantMessageStart = applyAssistantMessageStart
   const handleAssistantMessageDelta = applyAssistantMessageDelta
@@ -1058,6 +1108,7 @@ function ThreadViewContent() {
   })
 
   return (
+    <ThreadLinksContext.Provider value={threadLinks}>
     <TerminalTagContext.Provider value={showTerminalTags}>
     <BrowserPaneContext.Provider value={browserPane.open}>
     <BrowserWaitActionsContext.Provider value={{ visibleSessionId: viewMode === 'browser' ? browserPane.sessionId : null, returnAction: browserReturnAction, handoffs: browserPane.handoffs, error: browserControlError, stop: async (invocationId) => {
@@ -1077,7 +1128,14 @@ function ThreadViewContent() {
       fileViewLabel={activeFileEntry ? 'File' : null}
       transcriptMode={transcriptMode}
       onTranscriptModeChange={setTranscriptMode}
-      chatSettings={<ChatDataContext key={threadId} budId={budId} threadId={threadId} />}
+      chatSettings={<>
+        <ForkThreadButton
+          onFork={() => forkThread(threadId)}
+          forking={forkingThreadId === threadId}
+          disabled={forkingThreadId !== null}
+        />
+        <ChatDataContext key={threadId} budId={budId} threadId={threadId} />
+      </>}
       leftPane={(
         <div
           ref={chatPaneRef}
@@ -1104,6 +1162,14 @@ function ThreadViewContent() {
               )}
             </div>
           )}
+          <ThreadListedNotice
+            listed={threadListed.listed}
+            startedByThread={initialThread.created_by_thread_id !== null}
+            pending={threadListed.pending}
+            error={threadListed.error}
+            onSetListed={threadListed.setListed}
+          />
+          <StartedThreads threads={startedThreads} onOpenThread={openThread} />
           {initialThread.model_warning && explicitSelectionThreadRef.current !== threadId && <p role="status" className="px-4 py-2 text-sm text-amber-700">{initialThread.model_warning}</p>}
           {reviewedInvocation && reviewPrompt && (
             <form onSubmit={abandonReviewedInvocation} className="space-y-3 border-b px-4 py-3 text-sm" aria-label="Review interrupted run">
@@ -1144,6 +1210,8 @@ function ThreadViewContent() {
             onOpenFile={handleOpenFile}
             onSubmitQuestionResponse={handleSubmitQuestionResponse}
             questionSubmitError={questionSubmitError}
+            forkMarker={forkMarker}
+            startedByMarker={startedByMarker}
           />
           </div>
           {viewMode !== 'none' && (
@@ -1279,5 +1347,6 @@ function ThreadViewContent() {
     </BrowserWaitActionsContext.Provider>
     </BrowserPaneContext.Provider>
     </TerminalTagContext.Provider>
+    </ThreadLinksContext.Provider>
   )
 }

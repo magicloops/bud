@@ -12,6 +12,8 @@ import { deleteBud, removeGrant, resetRevokedStreams, type RevocationEffects } f
 import type { TerminalSessionManager } from "../runtime/terminal-session-manager.js";
 import { sendLocalModelAvailabilityError, sendModelSelectionError } from "./threads/shared.js";
 import { serializeMachine } from "./machines.js";
+import { InvocationError } from "../agent/invocation-repository.js";
+import { ThreadCreationRepository, creationFingerprint } from "./threads/creation-repository.js";
 
 type BudRow = typeof budTable.$inferSelect;
 type MachineRow = typeof machineTable.$inferSelect;
@@ -29,6 +31,8 @@ const UpdateBudBodySchema = z
   .object({
     name: z.string().trim().min(1).max(BUD_NAME_MAX_LENGTH).optional(),
     accent_color: accentColor.optional(),
+    // List or unlist the Bud. A Bud an agent created starts unlisted.
+    listed: z.boolean().optional(),
     ...defaultModel,
   })
   .strict();
@@ -42,6 +46,8 @@ const CreateBudBodySchema = z
     ...defaultModel,
   })
   .strict();
+
+const CloneBudBodySchema = z.object({ creation_key: z.string().min(1).max(128).optional() }).strict();
 
 const GrantBodySchema = z.object({ is_default: z.boolean().optional() }).strict();
 
@@ -59,6 +65,10 @@ function serializeBud(bud: BudRow, machines: BudMachine[]) {
     default_model: bud.defaultModelId,
     default_reasoning_effort: bud.defaultReasoningEffort,
     created_at: bud.createdAt,
+    // The Bud this one was cloned from, if any. Provenance only.
+    cloned_from_bud_id: bud.clonedFromBudId ?? null,
+    // False keeps the Bud out of lists and the feed.
+    listed: bud.listed ?? true,
     default_machine_id: machines.find((machine) => machine.isDefault)?.machineId ?? null,
     machines: machines.map((machine) => ({ ...serializeMachine(machine), is_default: machine.isDefault })),
   };
@@ -157,10 +167,13 @@ export async function registerBudRoutes(
       return;
     }
 
+    const includeUnlisted = (request.query as { include_unlisted?: string } | undefined)?.include_unlisted === "true";
     const buds = await db
       .select()
       .from(budTable)
-      .where(and(eq(budTable.createdByUserId, viewer.userId), isNull(budTable.deletedAt)))
+      .where(and(eq(budTable.createdByUserId, viewer.userId), isNull(budTable.deletedAt),
+        // Listed Buds only, filtered in SQL. `include_unlisted=true` adds the ones agents created.
+        includeUnlisted ? undefined : eq(budTable.listed, true)))
       // Creation order, which never changes, so the rail does not reshuffle.
       // It also lines rail position up with the positional accent fallback.
       .orderBy(asc(budTable.createdAt), asc(budTable.budId));
@@ -184,12 +197,15 @@ export async function registerBudRoutes(
       return reply.status(400).send({ error: "invalid_bud_update" });
     }
 
-    const patch: { name?: string; accentColor?: string; defaultModelId?: string | null; defaultReasoningEffort?: string | null } = {};
+    const patch: { name?: string; accentColor?: string; defaultModelId?: string | null; defaultReasoningEffort?: string | null; listed?: boolean } = {};
     if (parsed.data.name !== undefined) {
       patch.name = parsed.data.name;
     }
     if (parsed.data.accent_color !== undefined) {
       patch.accentColor = parsed.data.accent_color;
+    }
+    if (parsed.data.listed !== undefined) {
+      patch.listed = parsed.data.listed;
     }
     const wantsModel = parsed.data.default_model !== undefined || parsed.data.default_reasoning_effort !== undefined;
     if (Object.keys(patch).length === 0 && !wantsModel) {
@@ -252,6 +268,36 @@ export async function registerBudRoutes(
       return bud;
     });
     return reply.status(201).send(await loadSerializedBud(viewer, created.budId));
+  });
+
+  // POST /api/buds/:budId/clone - A new Bud with the source's colour, default model and grants
+  server.post("/api/buds/:budId/clone", async (request, reply) => {
+    const viewer = await requireViewer(request, reply);
+    if (!viewer) {
+      return;
+    }
+    const { budId } = request.params as { budId: BudRow["budId"] };
+    const parsed = CloneBudBodySchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.status(400).send({ error: "invalid_clone_request" });
+    }
+    if (!(await getAuthorizedBud(viewer, budId))) {
+      return reply.status(404).send({ error: "bud_not_found" });
+    }
+    try {
+      // The same creation operation as a thread, with the Bud choice "clone"
+      // and no thread: the clone's first thread starts with its first message.
+      const result = await new ThreadCreationRepository().createWithoutMessage({ owner: viewer.userId,
+        bud: { kind: "clone", sourceBudId: budId }, context: null,
+        key: parsed.data.creation_key ?? null, fingerprint: creationFingerprint({ clone_of: budId }) });
+      return reply.status(result.duplicate ? 200 : 201).send(await loadSerializedBud(viewer, result.bud.budId));
+    } catch (error) {
+      if (error instanceof InvocationError) {
+        return reply.status(error.code.endsWith("not_found") ? 404 : error.code.endsWith("conflict") ? 409 : 400)
+          .send({ error: error.code });
+      }
+      throw error;
+    }
   });
 
   // DELETE /api/buds/:budId - Delete a Bud and its threads; machines are untouched

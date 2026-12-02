@@ -93,6 +93,18 @@ just opened, state and cwd. A call still in flight shows what it asked for
 `terminal-tools.test.tsx` covers the tag (shown only with several terminals,
 result handle over requested handle) and the three management renderings.
 
+### `thread-tool-link.tsx`
+
+`ThreadToolLink({ payload })`: "Open thread" for a settled `thread_start`,
+`thread_send` or `thread_wait` result that names another thread
+(`threadToolTarget` in `features/threads/started-threads.ts`); nothing for any
+other payload. It is not a registered renderer: the two generic tool
+renderings (`ChatTimeline` rows and `AgentWorkGroup` item details) place it
+under whatever they already show, so these tools keep the generic rendering.
+The link is a `ThreadLink`; a `thread_wait` result has no `bud_id`, so its
+link uses a Bud the page knows or asks the page to find the thread. Rendered
+in `components/workbench/started-threads.test.tsx`.
+
 ### `ask-user-questions.tsx`
 
 Renders completed `ask_user_questions_tool_result_v1` payloads.

@@ -32,7 +32,7 @@ test("combined creation authorizes before admission and returns current retry st
     admitted++;
     assert.equal(input.owner, "owner");
     if (conflict) throw new InvocationError("creation_key_conflict");
-    const prepared = await prepare({ defaultModelId: null, defaultReasoningEffort: null });
+    const prepared = await prepare({ budId: input.budId, defaultModelId: null, defaultReasoningEffort: null });
     assert.equal(prepared!.admission.model, "gpt-5.6-sol");
     assert.equal(prepared!.admission.metadata?.preferred_cwd, "/workspace");
     assert.deepEqual(prepared!.admission.metadata?.browser_viewport, { width: 390, height: 700 });
@@ -225,6 +225,7 @@ test("GET /api/threads includes unread-attention fields in the serialized respon
       message_count: 4,
       pinned: false,
       archived: false,
+      forked_from_thread_id: null, created_by_thread_id: null, listed: true, in_list: true,
       model: "gpt-5.6-sol",
       reasoning_effort: "low",
       effective_model: "gpt-5.6-sol",
@@ -245,6 +246,7 @@ test("GET /api/threads includes unread-attention fields in the serialized respon
       message_count: 2,
       pinned: false,
       archived: false,
+      forked_from_thread_id: null, created_by_thread_id: null, listed: true, in_list: true,
       model: null,
       reasoning_effort: null,
       effective_model: "gpt-5.6-luna",
@@ -356,7 +358,56 @@ test("PATCH /api/threads/:threadId/model-preference persists resolved thread mod
     effective_model: "gpt-5.6-sol",
     effective_reasoning_effort: "low",
     model_selection_source: "thread", model_warning: null,
+    forked_from_thread_id: null, created_by_thread_id: null, listed: true,
   });
+});
+
+test("POST /api/threads/:threadId/fork authorizes the source and forks on its own Bud", async (t) => {
+  t.after(() => mock.restoreAll());
+  const server = createServer();
+  await registerThreadCoreRoutes(server, {} as never);
+  const handler = server.routes.get("POST /api/threads/:threadId/fork")!;
+  const source = { threadId: "11111111-1111-4111-8111-111111111111", budId: "bud-1", createdByUserId: "user-1", deletedAt: null };
+  const forked = { ...source, threadId: "22222222-2222-4222-8222-222222222222", title: "Deploy work (fork)",
+    forkedFromThreadId: source.threadId, createdByThreadId: null, listed: true, modelId: null, reasoningEffort: null };
+  let duplicate = false;
+  const create = mock.method(ThreadCreationRepository.prototype, "createWithoutMessage",
+    async () => ({ bud: { budId: "bud-1" }, thread: forked, duplicate }) as never);
+  const request = (body?: unknown) => invokeRoute(handler, { params: { threadId: source.threadId }, body, headers: {} });
+
+  mock.method(auth.api, "getSession", async () => null);
+  assert.equal((await request()).statusCode, 401);
+
+  // Signed in, but the thread is another user's: 404, and nothing is created.
+  mock.method(auth.api, "getSession", async () => ({ user: { id: "user-2" },
+    session: { id: "session", expiresAt: new Date(Date.now() + 60000) } }) as never);
+  mock.method(db.query.threadTable, "findFirst", async () => undefined);
+  assert.equal((await request()).statusCode, 404);
+  assert.equal(create.mock.callCount(), 0);
+
+  mock.method(auth.api, "getSession", async () => ({ user: { id: "user-1" },
+    session: { id: "session", expiresAt: new Date(Date.now() + 60000) } }) as never);
+  mock.method(db.query.threadTable, "findFirst", async () => source as never);
+  mock.method(db.query.budTable, "findFirst", async () => ({ budId: "bud-1", createdByUserId: "user-1" }) as never);
+  assert.equal((await request({ bud_id: "bud-2" })).statusCode, 400, "the Bud is never the caller's choice");
+  assert.equal(create.mock.callCount(), 0);
+
+  const created = await request({ creation_key: "k1" });
+  assert.equal(created.statusCode, 201);
+  const payload = created.payload as { thread_id: string; thread: Record<string, unknown> };
+  assert.equal(payload.thread_id, forked.threadId);
+  assert.equal(payload.thread.forked_from_thread_id, source.threadId);
+  const input = create.mock.calls[0]!.arguments[0] as Record<string, unknown>;
+  assert.equal(input.owner, "user-1");
+  assert.deepEqual(input.bud, { kind: "existing", budId: "bud-1" });
+  assert.deepEqual(input.context, { kind: "fork", sourceThreadId: source.threadId });
+  assert.equal(input.key, "k1");
+
+  duplicate = true;
+  assert.equal((await request({ creation_key: "k1" })).statusCode, 200);
+
+  create.mock.mockImplementation(async () => { throw new InvocationError("creation_key_conflict"); });
+  assert.equal((await request({ creation_key: "k1" })).statusCode, 409);
 });
 
 test("PATCH /api/threads/:threadId/model-preference rejects missing model", async (t) => {

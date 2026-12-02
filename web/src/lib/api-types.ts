@@ -84,6 +84,9 @@ export type ApiBud = {
   created_at: string
   default_machine_id: string | null
   machines: ApiBudMachine[]
+  /** The Bud this one was cloned from (`POST /api/buds/:budId/clone`); provenance only. */
+  cloned_from_bud_id: string | null
+  listed: boolean
 }
 
 /** `POST /api/device-install-claims`: a one-time command that installs the daemon and claims the machine. */
@@ -158,7 +161,27 @@ export type ApiThread = {
   effective_reasoning_effort?: ApiReasoningLevel | null
   model_warning?: string | null
   model_selection_source?: 'thread' | 'service_default' | null
+  /** The thread this one was forked from; its conversation carries over as model context. */
+  forked_from_thread_id: string | null
+  /** The thread whose agent started this one; null when a person did. */
+  created_by_thread_id: string | null
+  /** False keeps the thread out of the thread list, unseen counts and push. It stays reachable by id. */
+  listed: boolean
 }
+
+/** What a thread started by an agent is doing (`GET /api/threads/:threadId/started`). */
+export type ApiStartedThreadState =
+  | 'queued' | 'working' | 'waiting_for_you' | 'waiting_on_thread' | 'needs_review'
+  | 'finished' | 'failed' | 'stopped' | 'idle'
+
+/** A thread list row plus its state and how many threads it has started itself. */
+export type ApiStartedThread = ApiThread & { state: ApiStartedThreadState; started_count: number }
+
+/** `GET /api/threads/:threadId/started`: the threads this thread's agent started, listed or not. */
+export type ApiStartedThreadsResponse = { threads: ApiStartedThread[] }
+
+/** `POST /api/threads/:threadId/fork`: 201, or 200 for a retry with the same `creation_key`. */
+export type ApiForkThreadResponse = { thread_id: string; thread: ApiThread }
 
 export type ApiToolPresentation = {
   kind: 'questions' | 'app_permission' | 'automation_activation' | 'bootstrap' | 'browser_handoff' | 'terminal' | 'generic'

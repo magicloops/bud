@@ -4,7 +4,7 @@ import { recordThreadAttentionMetadata, recordThreadMessageMetadata } from "../d
 import { budTable, messageTable, pushNotificationOutboxTable, threadTable } from "../db/schema.js";
 import type { AgentRuntimeStateManager } from "../runtime/agent-runtime-state.js";
 import { ulid } from "ulid";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import {
   buildAgentMessageTiming,
   buildToolArgs,
@@ -289,6 +289,7 @@ export class AgentTranscriptWriter {
           threadTitle: threadTable.title,
           threadOwnerUserId: threadTable.createdByUserId,
           budName: budTable.name,
+          listed: sql<boolean>`${threadTable.listed} and ${budTable.listed}`,
         })
         .from(threadTable)
         .innerJoin(budTable, eq(threadTable.budId, budTable.budId))
@@ -308,7 +309,8 @@ export class AgentTranscriptWriter {
         sent_at: insertedMessage.createdAt.toISOString(),
       } satisfies Record<string, unknown>;
 
-      if (notificationUserId) {
+      // An unlisted thread does not notify: the thread that started it reports the result.
+      if (notificationUserId && threadInfo?.listed !== false) {
         await tx.insert(pushNotificationOutboxTable).values({
           notificationId: ulid(),
           userId: notificationUserId,

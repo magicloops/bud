@@ -373,13 +373,44 @@ satisfy the wider key). Additive otherwise.
 Generated and additive: `device_install_claim.grant_bud_id`, the Bud a claimed
 machine is added to (set null when that Bud's row goes).
 
+### `0075_new_colossus.sql`
+
+Generated and additive (agent architecture phase 3a): `thread.created_by_thread_id`
+(set null on delete), `thread.forked_from_thread_id` with the fork boundary
+(`fork_message_created_at`, `fork_message_id`, `fork_llm_call_created_at`,
+`fork_llm_call_id`, `fork_source_checkpoint_id`), the fork's terminal starting
+point (`fork_terminal_machine_id`, `fork_terminal_cwd`), `thread.listed`;
+`bud.cloned_from_bud_id`, `bud.created_by_thread_id`, `bud.listed`; and
+`thread_creation_receipt.bud_id`. No backfill: existing rows are listed and
+are not forks.
+
+### `0076_uneven_white_tiger.sql`
+
+Generated and additive (agent architecture phase 3b): `agent_invocation.origin`
+gains `agent` (check constraint replaced) with `source_thread_id` and
+`source_invocation_id`; new table `thread_wait`; `thread.fork_call_id` and
+`thread.cancel_with_creator` (default true).
+
+### `0077_compaction_boundary_precision.sql`
+
+Custom data repair, no schema change. Compaction boundaries
+(`agent_context_checkpoint.compacted_through_message_created_at` and
+`compacted_through_llm_call_created_at`) were written through a JavaScript
+`Date` and so cut to milliseconds, which placed each boundary before the row it
+names. The migration sets each boundary to the exact timestamp of the message
+(its model-context timestamp) and provider call it names. It touches only
+boundaries equal to that timestamp cut to milliseconds, leaves a boundary whose
+row is gone, and is safe to run twice.
+
+Applied locally as exact SQL (9 checkpoints, both boundaries each).
+
 ## Subfolder
 
 ### `meta/`
 
 Drizzle Kit metadata tracking migration state. Contains:
 - `_journal.json` - Migration history
-- Snapshot files, one per generated migration; the latest is `0074_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
+- Snapshot files, one per generated migration; the latest is `0077_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
 
 `meta/` is operationally important, not disposable. `drizzle-kit generate` uses the latest snapshot chain as its diff baseline; if `_journal.json` entries exist without matching `*_snapshot.json` files, future migration generation can drift into bogus rename prompts instead of clean SQL diffs.
 

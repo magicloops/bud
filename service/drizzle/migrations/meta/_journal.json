@@ -526,6 +526,27 @@
       "when": 1796115663704,
       "tag": "0074_dark_orphan",
       "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1796161729425,
+      "tag": "0075_new_colossus",
+      "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1796162362696,
+      "tag": "0076_uneven_white_tiger",
+      "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1796171168479,
+      "tag": "0077_compaction_boundary_precision",
+      "breakpoints": true
     }
   ]
 }

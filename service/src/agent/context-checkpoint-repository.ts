@@ -1,5 +1,5 @@
 import { ulid } from "ulid";
-import { and, count, desc, eq } from "drizzle-orm";
+import { and, count, desc, eq, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import {
   agentContextCheckpointTable,
@@ -20,10 +20,16 @@ export type AgentContextCheckpointPhase = "pre_turn" | "mid_turn" | "standalone_
 export type AgentContextCheckpointImplementation = "local_summary";
 export type AgentContextCheckpointStatus = "completed" | "failed" | "canceled";
 
+/**
+ * The last message and provider call a checkpoint covers. Timestamps are
+ * PostgreSQL text at full precision, not `Date`: rows carry microseconds, and a
+ * boundary rounded to milliseconds falls before the row it names, so that row
+ * would be replayed after the summary.
+ */
 export type AgentContextCheckpointBoundary = {
-  messageCreatedAt: Date | null;
+  messageCreatedAt: string | null;
   messageId: string | null;
-  llmCallCreatedAt: Date | null;
+  llmCallCreatedAt: string | null;
   llmCallId: string | null;
 };
 
@@ -86,6 +92,21 @@ export async function getLatestCompletedContextCheckpoint(
   return row ? normalizeCheckpointRow(row) : null;
 }
 
+/** One completed checkpoint by id: the one a source had when a thread was forked from it. */
+export async function getCompletedContextCheckpoint(
+  checkpointId: string,
+): Promise<AgentContextCheckpoint | null> {
+  const [row] = await db
+    .select()
+    .from(agentContextCheckpointTable)
+    .where(and(
+      eq(agentContextCheckpointTable.checkpointId, checkpointId),
+      eq(agentContextCheckpointTable.status, "completed"),
+    ))
+    .limit(1);
+  return row ? normalizeCheckpointRow(row) : null;
+}
+
 /** Completed compactions for a thread — surfaced as `compaction_count` on context budget snapshots. */
 export async function countCompletedContextCheckpoints(threadId: string): Promise<number> {
   const [row] = await db
@@ -104,7 +125,7 @@ export async function getCurrentContextCheckpointBoundary(
   const [message] = await db
     .select({
       messageId: messageTable.messageId,
-      createdAt: modelContextMessageCreatedAt,
+      createdAt: sql<string>`(${modelContextMessageCreatedAt})::text`,
     })
     .from(messageTable)
     .where(and(eq(messageTable.threadId, threadId), modelContextMessageVisible))
@@ -114,7 +135,7 @@ export async function getCurrentContextCheckpointBoundary(
   const [llmCall] = await db
     .select({
       llmCallId: llmCallTable.llmCallId,
-      createdAt: llmCallTable.createdAt,
+      createdAt: sql<string>`${llmCallTable.createdAt}::text`,
     })
     .from(llmCallTable)
     .where(eq(llmCallTable.threadId, threadId))

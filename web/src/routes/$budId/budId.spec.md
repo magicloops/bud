@@ -154,6 +154,7 @@ return { messagePage, agentState, thread }
 4. **Bud-Level Thread State**
    - Parent `/$budId` route now owns mutable `threads` state rather than treating loader data as immutable
    - Child routes receive `threads`, `upsertThreadSummary(...)`, `patchThreadSummary(...)`, and `removeThreadSummary(...)` through a Bud-route React context
+   - The same context carries `forkThread(threadId)` and `forkingThreadId`; the parent route makes the call and navigates to the fork
    - Thread-detail upserts merge canonical fields like `title` and `last_message_preview` without clobbering `terminals`, which only list, `/open` and owner-feed rows carry (mutation responses omit it; the live title update passes `terminals: undefined` so the loader's older copy cannot overwrite the feed's)
 
 5. **Connection Management**
@@ -473,3 +474,41 @@ optional reads; those reads never apply agent lifecycle or stream cursors.
 Failures retain the last known meter. Explicit refreshes after send, model
 change, cancel and final start independent `/context-budget` reads; pending-inventory
 recovery is event-driven. Browser notices use structured tool payloads only.
+
+## Fork
+
+`$threadId.tsx` puts `ForkThreadButton` in the top bar's `chatSettings` slot
+(beside `ChatDataContext`); it calls the Bud route's `forkThread(threadId)`.
+`useForkSource(initialThread)` resolves the thread this one was forked from and
+the route passes a `ForkMarker` to `ChatTimeline` (`forkMarker`), whose link
+navigates to the source thread. A fork's own transcript starts empty: the
+inherited conversation is model context only, so the marker and
+`FORK_EMPTY_NOTE` are all the empty fork shows. The fork appears in the thread
+list three ways: the parent route upserts the fork response, the fork's loader
+upserts its `/open` row, and the owner feed publishes the inserted thread row.
+`new.tsx` is unchanged and stays the "New chat" entry in the thread panel.
+
+## Threads an agent starts
+
+Ownership: the open thread is the viewer's (the loader's `/open` 404s
+otherwise). `GET /api/threads/:thread_id/started` and
+`PATCH /api/threads/:thread_id/listed` are authorized by the service through
+that thread, and links to other threads go through their own loaders.
+
+- **Started list**: `useStartedThreads(threadId, liveTurnId !== null)` feeds
+  `StartedThreads`, a collapsed strip at the top of the chat pane. The route
+  calls `refresh()` when a thread tool result (`isThreadToolName`) arrives.
+- **Markers**: `useStartedBySource(initialThread)` gives the "Started by"
+  marker (`startedByMarker`), above the fork marker; a thread can have both.
+- **Links**: the route provides `ThreadLinksContext`: `openThread` navigates
+  to `/$budId/$threadId` (with a null Bud it reads `GET /api/threads/:id`
+  first and reports a missing thread in the error line), `budIdForThread`
+  answers from the started list, `budAccentColor` from the route context's `buds`.
+- **Listed**: `useThreadListed(initialThread, upsertThreadSummary)` drives
+  `ThreadListedNotice` at the top of the chat pane. Adding to the list upserts
+  the returned row; removing passes a `listed: false` row, which the Bud route
+  removes. While the thread is unlisted the route does not upsert it (the
+  loader row, title updates and model-preference responses are all skipped),
+  so it never shows in the thread panel; its title then comes from the loader
+  row and the live `thread.title` event (`liveTitle`).
+- **Unlisted Bud**: see `routes.spec.md` (`loadBudsForRoute`).

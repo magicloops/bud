@@ -18,12 +18,31 @@ export type UpdateBudInput = {
   /** null clears the Bud's default, so new threads use the service default. */
   default_model?: string | null
   default_reasoning_effort?: string | null
+  /** False keeps the Bud out of `GET /api/buds`; a Bud an agent created starts unlisted. */
+  listed?: boolean
 }
 
 export const listBuds = (init?: ApiRequestInit) => apiFetchJson<ApiBud[]>('/api/buds', init)
+/**
+ * The Buds for the `/$budId` layout: the listed ones, plus the route's own Bud
+ * when it is unlisted (a Bud an agent created), so a thread on it still opens.
+ * The second read happens only when the Bud is missing from the listed ones.
+ */
+export async function loadBudsForRoute(budId: string, init?: ApiRequestInit): Promise<{ buds: ApiBud[]; bud: ApiBud }> {
+  const buds = await listBuds(init)
+  const listed = buds.find((entry) => entry.bud_id === budId)
+  if (listed) return { buds, bud: listed }
+  const unlisted = (await apiFetchJson<ApiBud[]>('/api/buds?include_unlisted=true', init))
+    .find((entry) => entry.bud_id === budId)
+  if (!unlisted) throw new Error('Bud not found')
+  return { buds: [...buds, unlisted], bud: unlisted }
+}
 export const createBud = (input: CreateBudInput) => apiFetchJson<ApiBud>('/api/buds', json('POST', input))
 export const updateBud = (budId: string, input: UpdateBudInput) =>
   apiFetchJson<ApiBud>(`/api/buds/${id(budId)}`, json('PATCH', input))
+/** A new Bud with the source's name (plus " copy"), accent colour, default model and machines; no threads. */
+export const cloneBud = (budId: string, creationKey: string) =>
+  apiFetchJson<ApiBud>(`/api/buds/${id(budId)}/clone`, json('POST', { creation_key: creationKey }))
 export const deleteBud = (budId: string) =>
   apiFetchJson<{ ok: true; bud_id: string; threads_deleted: number }>(`/api/buds/${id(budId)}`, json('DELETE'))
 
@@ -44,6 +63,7 @@ export const getInstallClaim = (installClaimId: string) =>
 
 const ERROR_COPY: Record<string, string> = {
   bud_not_found: 'That Bud no longer exists.',
+  thread_not_found: 'That thread no longer exists.',
   machine_not_found: 'That machine is no longer in your account.',
   grant_not_found: 'That Bud no longer uses that machine.',
   invalid_bud: 'The service did not accept those values.',

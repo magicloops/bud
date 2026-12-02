@@ -980,3 +980,78 @@ The feed sends changes only, never a snapshot. In the `/$budId` layout a
 change missed during a feed gap stays stale until the Buds are reloaded.
 <!-- SPEC:TODO --> Reload the Buds in the `/$budId` layout when the owner feed
 reconnects (as `/machines` does), or have the feed send a presence snapshot on `ready`.
+
+## Fork source
+
+`use-fork-source.ts` exports `useThreadSource(sourceThreadId)` and the
+`ThreadSource` type (`ForkSource` is the same type) for the provenance markers
+at the top of a transcript. It reads the source with
+`GET /api/threads/:source_id`: `found` (id, Bud, title), `deleted` on 404, or
+`unavailable` on any other failure. It returns null while loading and when
+there is no source id (no request is made). Requests abort on unmount and when
+the id changes. Two wrappers pick the id off the opened thread, which always
+carries both fields: `useForkSource(thread)` (`forked_from_thread_id`) and
+`useStartedBySource(thread)` (`created_by_thread_id`).
+
+`use-fork-source.test.tsx` mounts the hooks with the markers over a stubbed
+`fetch`: titled, untitled, deleted and unreadable sources, the link and its
+click handling, a thread with both markers, and threads with no source (no request).
+
+## Threads an agent started
+
+Ownership: every call here names the open thread, and the service authorizes
+it through that owned thread (404 for another user's). Nothing is cached
+across threads; the route mounts these hooks per owner and thread.
+
+### `started-threads.ts`
+
+Pure helpers, Node-tested in `started-threads.test.ts`:
+
+- `startedThreadStateLabel(state)`: plain words per `ApiStartedThreadState`
+  ("Queued", "Working", "Waiting for you", "Waiting on another thread",
+  "Needs review", "Finished", "Failed", "Stopped", "Idle"); a state this build
+  does not know reads as its own name in words
+- `isSettledStartedThreadState(state)` / `startedThreadsNeedRefresh(threads)`:
+  `finished`, `failed`, `stopped` and `idle` change only when something new is
+  sent; any other state (including an unknown one) keeps the list refreshing
+- `summarizeStartedThreads(threads)`: the collapsed line, a count per state
+  with what needs the person first ("1 waiting for you · 2 working · 3 finished")
+- `isThreadToolName(tool)`: `thread_start`, `thread_send`, `thread_wait`, `bud_list`
+- `threadToolTarget(payload)`: `{ threadId, budId }` for a settled
+  (`kind: "thread"`, `ok: true`) `thread_start` / `thread_send` / `thread_wait`
+  result with a `thread_id`; `budId` is null when the payload has no `bud_id`
+  (`thread_wait` results do not). Null for a call in flight, a refusal, a wait
+  whose `status` is `deleted`, and any other tool
+
+### `use-started-threads.ts`
+
+`useStartedThreads(threadId, parentActive, pollMs = 5000)` returns
+`{ threads, refresh }` from `GET /api/threads/:thread_id/started`. It reads on
+mount, whenever `parentActive` flips (the route passes "a turn is live"), on
+`refresh()` (the route calls it when a thread tool result arrives), and every
+`pollMs` while `startedThreadsNeedRefresh(threads)`; a hidden tab skips its
+polls. Once every started thread is settled nothing is read until one of the
+other triggers. A failed read keeps the last list; a stale response is dropped.
+
+### `use-thread-listed.ts`
+
+`useThreadListed(thread, onChanged)` returns `{ listed, pending, error, setListed }`.
+`listed` starts from the opened row and follows a reloaded one.
+`setListed(next)` sends `PATCH /api/threads/:thread_id/listed`, one at a time;
+on success it adopts the returned row's `listed` and hands the row to
+`onChanged`; a failure becomes `error` through `describeApiError`.
+
+`use-started-threads.test.tsx` mounts both hooks over a stubbed `fetch`: the
+read on open, polling while a thread is moving and none after all settle, the
+re-read on a turn change and on `refresh()`, a failed read keeping the list,
+and the PATCH bodies, the returned row and a refusal for listing.
+
+### `thread-links-context.ts`
+
+`ThreadLinksContext` / `useThreadLinks()`: what transcript rows need to link
+to other threads, provided by the thread route. All three are optional, and
+the default is empty, so rows render in tests and outside the route:
+`openThread(budId | null, threadId)` (in-app navigation; a null Bud asks the
+route to find the thread), `budIdForThread(threadId)` (the Bud of a thread in
+the started list, else null) and `budAccentColor(budId)` (a loaded Bud's
+accent, else null).

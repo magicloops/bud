@@ -1,7 +1,7 @@
 # Phase 3: Threads, forks, clones and hand-off
 
 **Parent plan**: [implementation-spec.md](./implementation-spec.md)
-**Status**: Planned
+**Status**: Built, not committed or deployed. See "Implementation notes" and "Open items" at the end.
 
 ## Objective
 
@@ -204,3 +204,115 @@ A thread started by an agent is a normal thread with an origin and
 - [ ] No behaviour branches on whether a thread or Bud was made by an agent,
       beyond `listed` defaults and attribution.
 - [ ] A parent waiting on children never stalls the worker pool.
+
+## Implementation notes
+
+Written while building, so a later reader does not have to rediscover them.
+
+**Slice 3a (migration `0075`)**
+
+- One creation operation: `BudChoice` (`existing`, `new`, `clone`) and
+  `ThreadContext` (`fresh`, `fork`) in
+  `service/src/routes/threads/creation-repository.ts`. `create` is the thread
+  with its first message; `createWithoutMessage` is the same with none (a fork
+  nobody has typed in, or a cloned Bud with no thread). Both are idempotent by
+  creation key through `thread_creation_receipt`, which gained `bud_id`.
+- A fork is always made at the source's current end. Forking at an earlier
+  point is not built.
+- The loader builds a conversation from segments, one per thread in the fork
+  chain (`conversation-loader.ts`, `fork-context.ts`). A fork reads its source
+  from the checkpoint the source had at the fork point, not from one written
+  later, so its inherited prefix never changes.
+- The fork-point note is a system message the loader places after the
+  inherited history. It is not a stored row, so nothing is added to the fork's
+  transcript, message count or preview.
+- A fork starts on its source's model and reasoning effort (not the Bud
+  default) so its first request repeats the source's prefix.
+- **Compaction boundary precision (existing bug, fixed here).** Compaction
+  checkpoints stored their boundaries through a `Date` (milliseconds), so each
+  boundary fell before the row it names and the last compacted message and
+  provider call were replayed after the summary. Boundaries are now read,
+  written and compared as PostgreSQL timestamp text, and migration `0077`
+  restores existing checkpoints. See
+  [`debug/compaction-boundary-precision.md`](../../debug/compaction-boundary-precision.md).
+- **Boundary precision.** Fork boundaries are captured, stored and compared as
+  PostgreSQL timestamps at full precision. A `Date` round trip drops the
+  microseconds and puts the boundary before the row it names; the hand-off
+  test caught this (the provider call holding `thread_start` was missing from
+  an agent's fork).
+- Clone copies name ("<name> copy", then "copy 2"), colour, default model and
+  grants including the default. It does not copy `origin_machine_id`.
+- Web: fork button on the rail row and the thread top bar, fork marker, clone
+  in Bud settings.
+
+**Slice 3b (migration `0076`)**
+
+- `thread_wait` does not wake anything. The wait is a row, and `claim` treats
+  a parked turn as runnable when its wait ended or its target is finished or
+  deleted. That makes a lost completion impossible by construction and needs
+  no startup sweep: the worker's one-second poll is the sweep. The owner
+  advisory lock is still taken, for the cycle check.
+- The cycle check follows two kinds of edge: an invocation waits for its wait
+  target, and a queued invocation waits for whatever holds its thread. The
+  second is what catches "B messaged A and waits for the reply; A now waits
+  on B".
+- A parked wait keeps its thread reserved and holds no worker. A follow-up
+  from the user supersedes it: the turn resumes with `superseded`, finishes,
+  and the follow-up runs; the other thread keeps running.
+- Sibling tool calls queued behind a `thread_wait` in the same model step are
+  answered `not_executed_due_to_thread_wait` on resume, as for the other parks.
+- An agent's fork: the fork point is the `thread_start` call
+  (`thread.fork_call_id`). The fork's first input is replayed as that call's
+  result and carries the fork note; the source gets its own result row.
+- Only automation runs are held to an automation data ceiling
+  (`automation-policy.ts`): an `agent`-origin turn reads personal data under
+  the owner's normal agent permissions. It cannot ask for a data source or
+  manage automations (those stay human-only: nobody is present to answer).
+- Per-Bud automation concurrency applies to automation origin only.
+- **An automation run is not offered the thread tools**, and the executor
+  refuses it (`automation_origin_denied`). It is held to its rule's data
+  ceiling and fed untrusted event input; a thread it started would run with
+  the owner's full agent permissions and outside the automation cap. Found in
+  review.
+- **Lock order for a wait** is owner advisory lock, the caller's own lease row,
+  then the target row. The first version locked the lease row first, which
+  could deadlock two turns waiting at the same moment, one on the other. Found
+  in review.
+- **An agent's fork after a model or provider switch.** The creating call is
+  in the source's provider ledger, which is not replayed across a provider
+  switch. The loader then replays the fork's task as plain input rather than
+  as a tool result with no call (`pairForkCallResults`). An agent's fork
+  starts on, and keeps, the model its creating turn ran on. Found in review.
+- Caps: depth 3, eight live threads per person-started root
+  (`thread-tool-executor.ts`).
+- Agent-created Buds are unlisted, like agent-started threads.
+
+**Slice 3c**
+
+- `listed` is filtered in SQL in the list query, unseen counts and the Buds
+  list; the list feed ignores unlisted threads; a finished turn on an unlisted
+  thread queues no push.
+- `GET /api/threads/:id/started` and `PATCH /api/threads/:id/listed`;
+  `PATCH /api/buds/:id` takes `listed`.
+
+## Open items
+
+- **TODO: UX for a started thread that needs its owner (3b task 11).** Today
+  such a thread shows as `waiting_for_you` in the list of threads its parent
+  started, and nothing else: the parent's unseen marker does not light and no
+  push is sent. This needs a designed treatment (how the parent, the rail and
+  push show it, and how the owner answers) before more is built. Tracked in
+  [`TODO.md`](../../TODO.md).
+- **A wait can last as long as a person takes.** If the target is queued
+  behind a turn that needs its owner (a question, or `needs_review`), the
+  waiting turn stays parked until the owner acts there or sends the waiting
+  thread a follow-up, which ends the wait. Nothing is lost and no worker is
+  held, but it is not bounded by time.
+- **Live provider check not run:** that a fork's first request reports cached
+  input tokens. The prefix identity is tested; the cache hit needs a real
+  provider call.
+- **Fork at an earlier point** in the source is not built (always the current
+  end).
+- **No UI for unlisted Buds** beyond opening their threads.
+- Mobile and Anthropic prompt caching are deferred until the whole plan is
+  done.

@@ -16,6 +16,7 @@ const { AddMachineDialog } = await import('./add-machine-dialog')
 const { MachinesScreen } = await import('./machines-screen')
 const { BudMachinesTab } = await import('./bud-machines-tab')
 const { BudDelete } = await import('./bud-delete')
+const { BudClone } = await import('./bud-clone')
 const { BudDefaultModel } = await import('./bud-default-model')
 import type { ApiBud, ApiBudMachine, ApiMachineInventoryEntry } from '@/lib/api-types'
 
@@ -28,6 +29,7 @@ const bud = (id: string, name: string, machines: ApiBudMachine[] = []): ApiBud =
   bud_id: id, name, accent_color: 'oklch(0.70 0.25 330)', default_model: null, default_reasoning_effort: null,
   created_at: '2026-01-01T00:00:00.000Z',
   default_machine_id: machines.find((entry) => entry.is_default)?.machine_id ?? null, machines,
+  cloned_from_bud_id: null, listed: true,
 })
 const laptop = machine('m_laptop', 'laptop', 'online')
 const server = machine('m_server', 'build-server')
@@ -316,6 +318,37 @@ const models = { models: [
   { id: 'model-b', provider: 'anthropic', provider_model: 'b', display_name: 'Model B', is_default: false,
     reasoning: { kind: 'none', levels: [{ value: 'none', label: 'Fast' }], default_level: 'none' } },
 ] }
+
+test('clone Bud: one click posts a creation key and hands back the clone, with no confirm', async () => fixture(async f => {
+  const cloned: ApiBud[] = []
+  const copy = { ...bud('bud_copy', 'Research copy', research.machines), cloned_from_bud_id: research.bud_id }
+  f.setResponse((request) => request.method === 'POST' && request.url === '/api/buds/bud_research/clone'
+    ? Response.json(copy, { status: 201 }) : undefined)
+  await f.render(createElement(BudClone, { bud: research, onBudCloned: (row) => cloned.push(row) }))
+  assert.match(f.text(), /Conversations are not copied/)
+  await f.click('Clone Bud')
+  assert.equal(f.dialogs().length, 0)
+  assert.equal(f.writes().length, 1)
+  assert.equal(f.writes()[0]!.url, '/api/buds/bud_research/clone')
+  assert.deepEqual(Object.keys(f.writes()[0]!.body!), ['creation_key'])
+  assert.match(String(f.writes()[0]!.body!.creation_key), /^[\w-]{1,128}$/)
+  assert.deepEqual(cloned.map((row) => row.bud_id), ['bud_copy'])
+}))
+
+test('clone Bud: a refusal is shown, and the retry reuses the creation key', async () => fixture(async f => {
+  const cloned: ApiBud[] = []
+  let attempts = 0
+  f.setResponse((request) => request.method !== 'POST' ? undefined
+    : ++attempts === 1 ? Response.json({ error: 'internal_error' }, { status: 500 })
+      : Response.json(bud('bud_copy', 'Research copy'), { status: 200 }))
+  await f.render(createElement(BudClone, { bud: research, onBudCloned: (row) => cloned.push(row) }))
+  await f.click('Clone Bud')
+  assert.match(f.text(), /Could not clone the Bud/)
+  assert.equal(cloned.length, 0)
+  await f.click('Clone Bud')
+  assert.equal(f.writes()[1]!.body!.creation_key, f.writes()[0]!.body!.creation_key)
+  assert.equal(cloned[0]?.bud_id, 'bud_copy')
+}))
 
 test('default model: choosing one saves it with its reasoning; Service default clears it', async () => fixture(async f => {
   const saved: ApiBud[] = []
