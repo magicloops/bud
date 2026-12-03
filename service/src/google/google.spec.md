@@ -1,6 +1,8 @@
 # google
 
 Direct Google OAuth and Calendar/Gmail/Drive tools for owner-scoped human chats.
+Read-only importance previews assess Gmail and Calendar evidence without starting
+a watcher, changing Google data or delivering notifications.
 
 ## Files and responsibilities
 
@@ -93,6 +95,39 @@ Direct Google OAuth and Calendar/Gmail/Drive tools for owner-scoped human chats.
   origin. Caller-supplied return URLs are rejected. Account mismatch has explicit
   callback status. Successful callbacks and duplicate Add attempts that need more
   access return the verified, owner-scoped connection ID. Invalid state falls back to Settings.
+- `importance-classifier.ts`: one tool-free model call with a fixed importance
+  rubric and bounded untrusted evidence. Strict completion/schema validation,
+  cancellation and a 20-second deadline yield an explicit deferred result on
+  failure. Default threshold is high; assessments must also be directly relevant
+  and have `attention:action_required|time_sensitive`. Passive updates with
+  `attention:none` stay quiet at every threshold. No confidence score, recipient
+  choice or delivery side effect.
+- `importance-input.ts`: validates and normalizes Gmail MIME, provider dates and
+  Calendar before/after evidence; skips excluded mail and non-material/past/declined
+  event changes, and defers incomplete/truncated content or missing baselines.
+- `importance.ts`: reads one item from the selected owned account and evaluates
+  it. `connections.readAuthorization` pins the grant epoch and rechecks current
+  service access before model use and after completion. The preview API rejects
+  foreign accounts and caller-supplied content/baselines/model/delivery fields;
+  one preview per owner/process bounds concurrent work. No rows are created.
+- `importance-classifier.test.ts`, `importance-input.test.ts`,
+  `importance.test.ts` and `importance-authorization.test.ts`: strict output,
+  timeouts, normalization, API ownership, account routing and revocation checks,
+  including real PostgreSQL grant checkpoints. These use simulated provider responses;
+  the opt-in script in `service/scripts/` evaluates semantic quality separately.
+
+## Importance preview
+
+`POST /api/google/importance/preview` accepts an owned `connection_id`,
+`service:"gmail"` and `message_id`, or `service:"calendar"`, `calendar_id`,
+`event_id` and `change` (created/updated/cancelled). Optional `threshold` is
+normal/high/urgent, default high. Better Auth and cookie Origin checks run first.
+The no-store response identifies the account and item, `preview:true`, and either
+a classified importance/attention/summary/reason/notify decision or skipped/deferred reason
+with `notify:false`. The API cannot send an alert. Calendar updates/cancellations
+need a previous snapshot supplied by trusted ingestion code; browser previews
+currently defer these. See [policy and API](../../../docs/google-importance.md).
+No schema, scope, daemon or web change is required for previews.
 
 ## Chat contract
 
