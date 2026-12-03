@@ -4,6 +4,7 @@ import { getAuthorizedBud, getAuthorizedThread, requireViewer, type Viewer } fro
 import { config } from "../config.js";
 import { GoogleCallbackError, googleConnections, type GoogleConnections } from "./connections.js";
 import { googleConfigured, validateGoogleRedirectUri, GoogleError, GOOGLE_SERVICES } from "./config.js";
+import { GoogleImportanceEvaluator } from "./importance.js";
 
 function failure(reply: FastifyReply, error: unknown) {
   const code = error instanceof GoogleError ? error.code : error instanceof z.ZodError ? "google_invalid_request" : "google_connection_failed";
@@ -15,7 +16,8 @@ async function returnThread(actor: Viewer, threadId: string) {
   return { threadId: thread.threadId, budId: thread.budId };
 }
 export async function registerGoogleRoutes(server: FastifyInstance, manager: GoogleConnections = googleConnections,
-  resolveViewer = requireViewer, configured = googleConfigured, resolveReturnThread = returnThread): Promise<void> {
+  resolveViewer = requireViewer, configured = googleConfigured, resolveReturnThread = returnThread,
+  importance = new GoogleImportanceEvaluator(manager)): Promise<void> {
   async function viewer(request: FastifyRequest, reply: FastifyReply, mutation = false) {
     reply.header("Cache-Control", "no-store"); reply.header("Referrer-Policy", "no-referrer");
     const actor = await resolveViewer(request, reply);
@@ -29,6 +31,15 @@ export async function registerGoogleRoutes(server: FastifyInstance, manager: Goo
     const actor = await viewer(request, reply); if (!actor) return;
     try { return { configured: configured(), connections: await manager.list(actor.userId) }; }
     catch (error) { return failure(reply, error); }
+  });
+  server.post("/api/google/importance/preview", { bodyLimit: 2048 }, async (request, reply) => {
+    const actor = await viewer(request, reply, true); if (!actor) return;
+    const controller = new AbortController();
+    const cancel = () => { if (!reply.raw.writableEnded) controller.abort(); };
+    reply.raw.once("close", cancel);
+    try { return await importance.evaluate(actor.userId, request.body, AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)])); }
+    catch (error) { return failure(reply, error); }
+    finally { reply.raw.removeListener("close", cancel); }
   });
   server.post("/api/google/connect", { bodyLimit: 1024 }, async (request, reply) => {
     const actor = await viewer(request, reply, true); if (!actor) return;

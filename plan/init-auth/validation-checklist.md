@@ -854,3 +854,29 @@ owner. Thread/Bud/invocation authority is rechecked for agent access.
 - [x] The upload authority binds each ticket to the viewer and file. Local integration
   covers foreign download issuance and deletion, transfer replay, Origin and agent fences.
 - [ ] Run the opt-in AWS test for denied GET/PUT/DELETE with a second STS owner tag.
+
+## Google importance preview
+
+- [x] Injected-viewer Fastify tests: anonymous preview returns 401, missing or
+  hostile cookie Origin returns 403, and another owner's connection returns 404
+  before Google or model calls. Successful replies use no-store/no-referrer.
+- [x] Preview bodies reject supplied owner, email, content, previous event,
+  model, recipient and notify fields, plus invalid item IDs and oversized bodies.
+  The server reads the requested item through the selected account with GET only.
+- [x] PostgreSQL fixtures verify owner-filtered authorization and read-only grant
+  intersection, including narrowed provider scopes, locally revoked access,
+  another owned Google account and a different Bud owner's connection.
+- [x] Revocation after reading prevents classification; revoke, disconnect or
+  a replacement grant during classification withholds the old decision. Failed
+  or cancelled assessments release the per-owner preview admission slot.
+- [x] Missing Calendar update baselines defer without classifying; only trusted
+  internal callers can supply prior event state. Deferred results never notify.
+- [ ] Repeat preview with actual cookie/mobile bearer sessions for two Bud users,
+  including sign-out during an in-flight assessment. These fixtures inject the
+  viewer and simulate Google/model responses; they do not prove live consent or
+  semantic model accuracy.
+
+The preview reads an existing Google connection owned by the authenticated
+viewer. It creates no rows, transcript messages, notification outbox items or
+monitoring subscription. Grant epoch and effective service access are checked
+before Google dispatch, before classification and before returning evidence.
