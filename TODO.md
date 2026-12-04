@@ -16,6 +16,63 @@ owner answers without hunting for the thread. Context:
 `plan/bud-agent-architecture/phase-3-threads-forks-clones-and-handoff.md` ("Open items") and
 `service/src/notifications/notifications.spec.md` ("Unlisted threads").
 
+## Drizzle schema check
+
+`pnpm db:push` cannot show whether a database matches `schema.ts`, because drizzle-kit 0.31.6
+proposes changes even when they match (checked 2026-12-03 on a database built by `db:migrate`;
+README step 5):
+
+- **PostgreSQL 17:** 152 statements that drop and re-add 76 composite unique and foreign-key
+  constraints, each identical to the one in the database (compared with `pg_get_constraintdef`).
+  Every one has two or more columns and a name under 63 bytes, so this is not the cause fixed
+  in [plan/fix-drizzle-push-mismatch](./plan/fix-drizzle-push-mismatch/implementation-spec.md)
+  (May 2026: overlong foreign-key names and a one-column primary key). 70 of the 76 include
+  `created_by_user_id`: the composite ownership keys and foreign keys, such as
+  `agent_invocation_owner_key (id, created_by_user_id)`.
+- **PostgreSQL 18 and later:** also a drop for every `NOT NULL`, which 18 stores as named
+  constraints (about 800 statements on 19). Accepting would remove them.
+
+Production is on 17 (`render.yaml`) and deploys use `db:migrate`, so neither problem touches
+production today. They do mean a schema change can't be checked locally with `db:push`, and local
+development has to stay on 17 until the second is fixed.
+
+- [ ] Try drizzle-kit 0.31.11 (latest stable) and 1.0 (beta.22) against 17 and 18 and see which
+      of the two problems each fixes.
+- [ ] If neither fixes them, find what makes the 76 constraints look different to drizzle (they
+      are declared in `schema.ts` and created by the migrations) and change
+      the declarations or migrations so a matching database reports no changes.
+- [ ] Then add a check that a freshly migrated database matches `schema.ts` (the May plan's
+      phase 3 guardrail covers only name length), and update AGENTS.md §6.1, `bud.spec.md` and
+      `service/README.md`, which still tell local development to use `db:push`.
+- [ ] Before production moves past PostgreSQL 17, confirm the drizzle-kit in use reads 18's
+      `NOT NULL` constraints.
+
+## Toolchain versions — bring up to date
+
+Pinned versions lag the current releases (checked 2026-12-03). Upgrade each locally and in
+production together, so the two stay the same:
+
+| Tool | Pinned | Where pinned | Latest |
+|---|---|---|---|
+| pnpm | 10.34.9 | `packageManager` in root, `service/`, `web/` `package.json` | 12.26.0 |
+| PostgreSQL | 17 | `render.yaml` (`postgresMajorVersion`); README prerequisites | 19 |
+| Node | 22.12.0 | `render.yaml` (`NODE_VERSION`); CI uses `22` | 26.14.0 (LTS) |
+| drizzle-kit / drizzle-orm | 0.31.6 / 0.44.7 | `service/package.json` | 0.31.11 / 0.45.4; 1.0 in beta |
+
+- [ ] **pnpm 12:** it fails an install when a dependency's build script isn't approved (today
+      esbuild and protobufjs), where 10 only warns. Decide which builds to allow and record that
+      in config, regenerate the lockfiles, then move the `packageManager` pin. Confirm Render's
+      build uses the pinned version.
+- [ ] **PostgreSQL 19:** blocked by "Drizzle schema check" above (`db:push` drops `NOT NULL` on 18
+      and later). Then upgrade the Render database, which is a major-version upgrade of a managed
+      instance: plan the downtime and a backup, and test the migration chain on 19 first.
+- [ ] **Node 26:** update `NODE_VERSION` in `render.yaml`, the CI `node-version`, and `engines`;
+      run the service and web test suites on it.
+- [ ] **drizzle:** done with the "Drizzle schema check" work; check the 1.0 migration notes before
+      leaving 0.x.
+- [ ] Rust uses unpinned `stable` (no `rust-toolchain.toml`; CI installs `stable`). Decide whether
+      to pin it so local and release builds use the same compiler.
+
 ## Device diagnostics — before public launch
 
 Shared device diagnostics (`device_diagnostic_entry`, bud-mobile `design/diagnostics-upload.md`)

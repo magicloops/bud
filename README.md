@@ -74,9 +74,12 @@ directives.
 ## Prereqs
 
 - Node `20.19+` or `22.12+` for the Vite 7 web toolchain
-- `pnpm`
+- `pnpm` 10, pinned by `packageManager` in each `package.json`; pnpm and
+  corepack switch to the pinned version on their own
 - Rust stable toolchain
-- PostgreSQL
+- PostgreSQL 17, the version production runs (`render.yaml`). Do not use 18
+  or later locally: drizzle-kit 0.31's `db:push` misreads their named `NOT NULL`
+  constraints and proposes dropping every one (see step 5)
 - Optional for the local HTTPS profile: `mkcert`, `caddy`, and local wildcard
   DNS for `*.bud-show.test`
 
@@ -118,13 +121,29 @@ cp bud/.env.example bud/.env
 
 If you are testing from another machine or a phone, replace `localhost` with your LAN host everywhere: `APP_BASE_URL`, `BETTER_AUTH_URL`, `BETTER_AUTH_TRUSTED_ORIGINS`, the OAuth callback URLs, `VITE_API_PROXY_TARGET`, and `BUD_SERVER_URL`.
 
-5. Create the database and push schema:
+5. Create the database and build the schema from the checked-in migrations:
 
 ```bash
-createdb bud
+./setup_bud_db.sh   # creates the bud role and database; prints DATABASE_URL
 cd service
-pnpm db:push
+pnpm db:migrate
 ```
+
+Use `db:migrate` for a new database, not `db:push`: some triggers and
+functions exist only in hand-written migrations, and `db:push` creates only
+what `schema.ts` declares.
+
+`db:push` is not clean even on a database that matches `schema.ts` (drizzle-kit
+0.31.6, checked 2026-12-03). Read what it proposes before accepting:
+
+- On PostgreSQL 17 it proposes dropping and re-adding 76 composite unique and
+  foreign-key constraints (152 statements). Each is identical to the one in
+  the database, so accepting would only recreate them, but a real difference
+  would be hidden among them.
+- On PostgreSQL 18 and later it also proposes dropping every `NOT NULL`
+  constraint (about 800 statements on 19). Never accept that.
+
+Tracked in [TODO.md](./TODO.md) ("Drizzle schema check").
 
 6. Start the backend:
 
