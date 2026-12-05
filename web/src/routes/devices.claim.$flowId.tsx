@@ -22,6 +22,11 @@ export const Route = createFileRoute('/devices/claim/$flowId')({
 const FLOW_REFRESH_INTERVAL_MS = 1500
 const AUTO_REDIRECT_DELAY_MS = 800
 
+// The page's main action: a bright green that reads as active on the light and dark
+// backgrounds alike (the shared accent token is a dark gray in dark mode).
+const PRIMARY_ACTION_CLASS =
+  'inline-flex rounded-2xl border-4 border-black bg-green-400 px-5 py-3 font-semibold text-black shadow-[6px_6px_0px_rgba(0,0,0,1)] transition hover:-translate-y-0.5 hover:bg-green-300 disabled:translate-y-0 disabled:cursor-wait disabled:opacity-60'
+
 type ClaimErrorDetails = {
   code: string | null
   description: string
@@ -468,7 +473,7 @@ function DeviceClaimView() {
                     type="button"
                     onClick={() => void approve(selectedBudId || null)}
                     disabled={buds === null || approving}
-                    className="inline-flex rounded-2xl border-4 border-black bg-[var(--bud-accent-soft)] px-5 py-3 font-semibold text-black shadow-[6px_6px_0px_rgba(0,0,0,1)] disabled:opacity-50"
+                    className={PRIMARY_ACTION_CLASS}
                   >
                     {approving ? 'Approving…' : 'Approve machine'}
                   </button>
@@ -478,7 +483,7 @@ function DeviceClaimView() {
               {!currentUser && flow.status === 'pending' && (
                 <a
                   href={loginHref}
-                  className="inline-flex rounded-2xl border-4 border-black bg-[var(--bud-accent-soft)] px-5 py-3 font-semibold shadow-[6px_6px_0px_rgba(0,0,0,1)]"
+                  className={PRIMARY_ACTION_CLASS}
                 >
                   Continue to sign in
                 </a>
@@ -490,7 +495,7 @@ function DeviceClaimView() {
                     <Link
                       to="/$budId"
                       params={{ budId: approvedBudId }}
-                      className="inline-flex rounded-2xl border-4 border-black bg-[var(--bud-accent-soft)] px-5 py-3 font-semibold shadow-[6px_6px_0px_rgba(0,0,0,1)]"
+                      className={PRIMARY_ACTION_CLASS}
                     >
                       Open Bud
                     </Link>
