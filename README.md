@@ -77,6 +77,9 @@ directives.
 - `pnpm` 10, pinned by `packageManager` in each `package.json`; pnpm and
   corepack switch to the pinned version on their own
 - Rust stable toolchain
+- `protoc`, which the daemon build needs (`brew install protobuf` on macOS,
+  `apt-get install protobuf-compiler` on Debian/Ubuntu), as in the release
+  workflow
 - PostgreSQL 17, the version production runs (`render.yaml`). Do not use 18
   or later locally: drizzle-kit 0.31's `db:push` misreads their named `NOT NULL`
   constraints and proposes dropping every one (see step 5)

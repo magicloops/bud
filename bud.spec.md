@@ -420,7 +420,7 @@ The service refactor's final cleanup removes the old standalone `run` / `run_ste
 ### Prerequisites
 
 - Node.js 20.19+ or 22.12+
-- Rust (stable)
+- Rust (stable) and `protoc` (`brew install protobuf`), which the daemon build needs
 - PostgreSQL 17, as in production (drizzle-kit's `db:push` misreads 18 and later)
 - pnpm 10 (for web/service), pinned by `packageManager` in each `package.json`
 

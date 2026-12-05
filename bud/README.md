@@ -4,6 +4,10 @@ Rust device daemon that connects to the service over `/ws` or the opt-in Phase 2
 
 ## Setup
 
+The build compiles protobuf definitions and needs `protoc` on the PATH
+(`brew install protobuf` on macOS, `apt-get install protobuf-compiler` on
+Debian/Ubuntu).
+
 ```bash
 cd bud
 cargo fmt
