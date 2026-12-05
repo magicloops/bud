@@ -70,23 +70,20 @@ Checked-in template for local frontend setup.
 Recommended local development:
 - set `VITE_API_BASE_URL=http://localhost:3000`
 - optionally keep `VITE_API_PROXY_TARGET=http://localhost:3000` if you still want proxied `/.well-known/*` / `/api/*` routes available through the Vite origin for targeted auth-topology checks
-- prefer direct backend-origin API/SSE traffic locally because each open thread view holds both agent and terminal SSE streams, and proxy-mode same-browser multi-tab testing can starve short-lived fetches
+- prefer direct backend-origin API/SSE traffic locally because each open thread view holds both agent and terminal SSE streams, and proxy-mode same-browser multi-tab testing can starve short-lived fetches. Direct HTTP/1.1 still allows only six connections per host, so two tabs with terminals can exhaust it; `pnpm dev:https` serves the API over HTTP/2 to avoid that
 - local iOS auth still treats `http://localhost:5173` as the public auth origin; use the proxy path only when you explicitly need browser/mobile-visible `5173` routing parity for auth and discovery flows
 - the prototype deployment recommendation is to keep `VITE_API_BASE_URL` unset there as well and rely on one public origin that routes `/api/*`, `/.well-known/*`, and `/ws` to the service
 
 ### `.env.https.example`
 
-Optional local HTTPS parity template for the mkcert+Caddy profile. It keeps
-Vite on its normal `http://localhost:5173` dev server, exposes the browser app
-through `https://localhost:3443`, and leaves `VITE_API_BASE_URL` unset so
-browser API/SSE calls stay same-origin through Caddy. Generated HTTPS proxy
-endpoint hosts use `https://<slug>.bud-show.test:3443`, which requires local
-wildcard DNS outside the web package.
-
-The repo-root `pnpm dev:https` launcher owns the web dev server, service dev
-server, and Caddy for this profile. It starts Vite with `VITE_API_BASE_URL`
-forced to an empty value so a developer's normal direct-service HTTP setting
-does not leak into HTTPS parity testing.
+Values for `pnpm dev:https`, for running Vite on its own: the app at
+`https://localhost:3443` with the local mkcert certificate
+(`BUD_DEV_TLS_CERT_FILE`, `BUD_DEV_TLS_KEY_FILE`), `VITE_API_BASE_URL` and
+`VITE_API_PROXY_TARGET` at `https://localhost:3000`, where the service speaks
+HTTP/2, so a tab's API calls and event streams share one connection. The
+repo-root launcher sets these itself. The Caddy front door behind
+`pnpm dev:ngrok` keeps Vite on `http://localhost:5173` with
+`VITE_API_BASE_URL` unset.
 
 ### `vite.config.ts`
 
@@ -95,6 +92,9 @@ Vite build configuration with:
 - TanStack Router plugin (`@tanstack/router-plugin`)
 - Tailwind CSS plugin (`@tailwindcss/vite`)
 - Path aliases (`@/` → `src/`)
+- TLS for the dev server when `BUD_DEV_TLS_CERT_FILE` and `BUD_DEV_TLS_KEY_FILE`
+  are set (`pnpm dev:https`). Vite stays on HTTP/1.1 because it proxies; the
+  browser's API traffic goes straight to the service's HTTP/2 port
 - Development proxy for `/v1/events/*` mobile ingestion and `/v1/diagnostics(/*)` device diagnostics alongside existing API/discovery proxies
 - HTTP and WebSocket forwarding for `/ws`, including the daemon's
   `/ws/browser-media` connection through the public HTTP development origin.

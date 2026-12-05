@@ -4,14 +4,15 @@
   "description": "Bud repo-level developer scripts and release/installer tests.",
   "scripts": {
     "dev:https": "node dev/local-dev.mjs https",
-    "dev:https:setup": "node dev/local-https.mjs setup",
-    "dev:https:check": "node dev/local-https.mjs check",
-    "dev:https:provision-ios": "node dev/local-https.mjs provision-ios",
+    "dev:https:setup": "node dev/local-certs.mjs setup",
     "test:bud-release": "node --test scripts/bud-release.test.mjs",
     "test:get-bud-dev": "node --test deploy/get-bud-dev/worker.test.mjs",
     "test:install-sh": "node --test deploy/get-bud-dev/install-sh.test.mjs",
     "dev": "node dev/local-dev.mjs http",
-    "dev:ngrok": "node dev/local-dev.mjs ngrok"
+    "dev:ngrok": "node dev/local-dev.mjs ngrok",
+    "dev:ngrok:setup": "node dev/local-ngrok.mjs setup",
+    "dev:ngrok:check": "node dev/local-ngrok.mjs check",
+    "dev:ngrok:provision-ios": "node dev/local-ngrok.mjs provision-ios"
   },
   "engines": {
     "node": ">=20.19.0 || >=22.12.0"

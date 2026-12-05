@@ -169,8 +169,27 @@ export function resolveBlobStoreKind(value: string | undefined, nodeEnv: string 
   return production ? "unconfigured" : "local";
 }
 
+/**
+ * Local development only (`pnpm dev:https`): a certificate and key for the
+ * service to serve HTTPS itself, with HTTP/2 for browsers and HTTP/1.1 for
+ * WebSocket upgrades. Both or neither; deployments leave them unset because
+ * TLS ends at the edge.
+ */
+export type HttpsListenerFiles = { certFile: string; keyFile: string };
+export function resolveHttpsListenerFiles(
+  certFile: string | undefined,
+  keyFile: string | undefined,
+): HttpsListenerFiles | null {
+  const cert = toNullable(certFile);
+  const key = toNullable(keyFile);
+  if (!cert && !key) return null;
+  if (!cert || !key) throw new Error("Set both HTTPS_CERT_FILE and HTTPS_KEY_FILE, or neither");
+  return { certFile: cert, keyFile: key };
+}
+
 export const config = {
   port: defaultPort,
+  https: resolveHttpsListenerFiles(process.env.HTTPS_CERT_FILE, process.env.HTTPS_KEY_FILE),
   blob: {
     kind: resolveBlobStoreKind(process.env.BLOB_STORE, process.env.NODE_ENV),
     dir: process.env.BLOB_DIR ?? new URL("../.data/blobs", import.meta.url).pathname,

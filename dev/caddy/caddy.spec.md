@@ -1,12 +1,13 @@
 # caddy
 
-Optional Caddy configuration for local HTTPS parity testing.
+Caddy configuration for the `pnpm dev:ngrok` stack.
 
 ## Purpose
 
 This folder lets developers run the existing web and service dev servers behind
-a locally trusted HTTPS front door. The profile is additive: default Bud
-development continues to use direct HTTP ports without Caddy or mkcert.
+a locally trusted HTTPS front door, which ngrok forwards a public URL to. The
+profile is additive: `pnpm dev` uses direct HTTP ports, and `pnpm dev:https`
+has the service and Vite serve TLS themselves without Caddy.
 
 ## Files
 
@@ -23,8 +24,8 @@ Local HTTPS reverse-proxy profile for:
 - `https://*.bud-show.test:3443` -> Fastify proxy gateway at
   `127.0.0.1:3000`, preserving the endpoint `Host` header for proxied-site
   routing
-- `https://*.bud-proxy.localhost:3443` -> desktop compatibility alias for the
-  earlier local HTTPS profile; mobile validation should use `.test`
+- `https://*.bud-proxy.localhost:3443` -> desktop compatibility alias; mobile
+  validation should use `.test`
 
 The high local port avoids requiring sudo/root privileges while preserving the
 browser semantics needed for secure cookies, cross-site iframes, and WebSocket
@@ -41,7 +42,7 @@ dev server is running at `http://localhost:5173`.
 Generate those files from the repo root with:
 
 ```bash
-pnpm dev:https:setup
+pnpm dev:ngrok:setup
 ```
 
 The setup command also checks local wildcard DNS for
@@ -52,7 +53,7 @@ the `/etc/resolver/test` scoped resolver path.
 Run this Caddy profile through the repo-root launcher:
 
 ```bash
-pnpm dev:https
+pnpm dev:ngrok
 ```
 
 The launcher owns service, web, and Caddy together and injects mkcert CA trust

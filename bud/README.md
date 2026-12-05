@@ -17,7 +17,8 @@ cargo build
 Prepare an isolated development environment from `bud/`:
 
 ```bash
-source ../dev/daemon-env.sh https   # or http for ws://localhost:3000/ws
+source ../dev/daemon-env.sh https   # pnpm dev:https: wss://localhost:3000/ws
+# or: http (pnpm dev, ws://localhost:3000/ws), ngrok (pnpm dev:ngrok, wss://localhost:3443/ws)
 BUD_BROWSER_TRACE=1 cargo run -- --terminal-enabled
 ```
 
@@ -70,11 +71,12 @@ Release artifacts include the package version, build commit, target triple, and 
 | `BUD_DEBUG` | `--debug` | Extra Bud logging |
 | `BUD_ENROLLMENT_TOKEN` | `--token` | Legacy/manual enrollment fallback |
 
-For the optional local HTTPS profile, copy
-[bud/.env.https.example](./.env.https.example) to `.env` or set
-`BUD_SERVER_URL=wss://localhost:3443/ws`. The daemon run command is
-unchanged; Caddy forwards that WSS connection to the same service `/ws`
-endpoint.
+For `pnpm dev:https`, copy [bud/.env.https.example](./.env.https.example) to
+`.env` or set `BUD_SERVER_URL=wss://localhost:3000/ws`: the service serves TLS
+itself and accepts the WebSocket upgrade on its HTTP/2 port. The daemon trusts
+the local mkcert root through the system trust store. For `pnpm dev:ngrok`, use
+`wss://localhost:3443/ws`, where Caddy forwards to the service `/ws` endpoint.
+The daemon run command is unchanged.
 
 Bud also persists a stable non-secret installation identity beside the configured identity file. For development this is `~/.bud-dev/installation-id`; production defaults to `~/.bud/installation-id`.
 
@@ -110,6 +112,9 @@ sharing the Chrome executable does not share Chrome profiles.
 If older development runs used `~/.bud`, preserve that state. Do not install over
 it or copy its identity into production without first establishing which backend
 owns it. A stored identity from another service origin is rejected and retained.
+For local development only, the same loopback host and port count as one service
+with or without TLS, so one claim works under both `pnpm dev`
+(`ws://localhost:3000/ws`) and `pnpm dev:https` (`wss://localhost:3000/ws`).
 A second daemon using the same base, identity directory or terminal directory is
 refused; aliases through symlinks do not create another instance. Detached
 terminal holders survive daemon exit and do not retain the daemon lock.

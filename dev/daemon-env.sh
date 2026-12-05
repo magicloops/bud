@@ -1,4 +1,4 @@
-# Source from the repo root or bud/: source ../dev/daemon-env.sh https
+# Source from the repo root or bud/: source ../dev/daemon-env.sh https  (or http, ngrok)
 # Compute everything before changing the calling shell; failure preserves it.
 bud_dev_environment() {
   local bud_dev_settings bud_dev_script

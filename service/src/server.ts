@@ -1,13 +1,14 @@
 import { subscribeTurnTimings, subscribeInvocationChanges } from "./agent/invocation-timing.js";
 import { invocationEvents } from "./agent/invocation-events.js";
 import { registerAccessLog } from "./access-log.js";
+import { fillHostFromAuthority, httpsListenerOptions } from "./http-listener.js";
 import { retrievalAvailable } from "./web-retrieval/config.js";
 import { BrowserBroker } from "./browser/broker.js";
 import { BrowserMedia } from "./browser/media.js";
 import { registerBrowserRoutes } from "./browser/routes.js";
 import { BrowserToolExecutor } from "./agent/browser-tool-executor.js";
 import { RetrievalRepository } from "./web-retrieval/repository.js";
-import Fastify, { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import Fastify, { FastifyInstance, FastifyReply, FastifyRequest, FastifyServerOptions } from "fastify";
 import websocketPlugin from "@fastify/websocket";
 import fastifySseV2 from "fastify-sse-v2";
 import { authPool, registerAuthRoutes } from "./auth/auth.js";
@@ -86,9 +87,17 @@ function selectProxyWebSocketSubprotocol(
   return false;
 }
 
+/** Plain HTTP, or HTTPS with HTTP/2 when a local development certificate is configured. */
+function createFastify(options: FastifyServerOptions): FastifyInstance {
+  if (!config.https) return Fastify(options);
+  // The HTTP/2 instance type differs only in its raw request and response
+  // classes, which Node keeps compatible with the HTTP/1.1 ones the routes use.
+  return Fastify({ ...options, ...httpsListenerOptions(config.https) }) as unknown as FastifyInstance;
+}
+
 export async function buildServer(): Promise<FastifyInstance> {
   const invocationSettings = readInvocationSettings();
-  const server = Fastify({
+  const server = createFastify({
     disableRequestLogging: true,
     bodyLimit: config.proxySessionMaxRequestBodyBytes,
     logger: {
@@ -106,6 +115,11 @@ export async function buildServer(): Promise<FastifyInstance> {
           : undefined
     }
   });
+  if (config.https) {
+    server.addHook("onRequest", async request => {
+      fillHostFromAuthority(request.headers);
+    });
+  }
   registerAccessLog(server);
 
   // OAuth token and revoke requests arrive as form-encoded bodies.
@@ -405,7 +419,7 @@ async function start() {
 
   try {
     await server.listen({ port: config.port, host: config.host });
-    server.log.info({ port: config.port }, "service listening");
+    server.log.info({ port: config.port, tls: Boolean(config.https) }, "service listening");
   } catch (err) {
     server.log.error({ err }, "Failed to start service");
     await server.close();

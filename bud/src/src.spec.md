@@ -21,7 +21,7 @@ Crate root for the daemon runtime.
 
 - declares the internal modules
 - re-exports `BudArgs`, `BudCommand`, `ServiceCommand`, and `setup_tracing()`
-- fences foreground run/claim with per-state-directory locks and rejects stored identity/service-origin mismatch before connecting
+- fences foreground run/claim with per-state-directory locks and rejects stored identity/service-origin mismatch before connecting (`identity::validate_server`; `ws`/`wss` read as `http`/`https`, and for local development the same loopback host and explicit port match with or without TLS, never a deployed host)
 - exposes `run(args)` as the single high-level entry used by `main.rs`, dispatching subcommands (`doctor`, `claim`, lifecycle verbs `start|stop|restart|status|logs`, `service install|uninstall`) before entering the long-running daemon loop; `run` or no subcommand = foreground daemon
 
 ### `config.rs`
@@ -386,7 +386,7 @@ Local device identity persistence.
 - keeps the stable sibling `installation-id` file separate from the secret-bearing identity file
 - clears invalid identity state when the backend rejects stored credentials
 - writes private files with `0600` permissions
-- validates stored service origin before run/claim (HTTP/WS and HTTPS/WSS equivalents accepted); mismatch preserves credentials and requires a separate base
+- validates stored service origin before run/claim (HTTP/WS and HTTPS/WSS equivalents accepted); mismatch preserves credentials and requires a separate base. Local development only: the same loopback host (`localhost`, `127.0.0.1`, `::1`) and explicit port is one service with or without TLS, so a dev claim works under both `pnpm dev` and `pnpm dev:https`; deployed hosts and default ports are never relaxed
 
 ### `claim.rs`
 

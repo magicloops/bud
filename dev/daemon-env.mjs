@@ -13,14 +13,21 @@ export function canonicalPath(value) {
   }
 }
 
+// Where each launcher profile serves the daemon WebSocket.
+const SERVER_URLS = {
+  http: 'ws://localhost:3000/ws', // pnpm dev
+  https: 'wss://localhost:3000/ws', // pnpm dev:https: the service's own TLS
+  ngrok: 'wss://localhost:3443/ws', // pnpm dev:ngrok: through Caddy
+};
+
 export function developmentEnvironment(env, mode = 'https', home = homedir()) {
-  if (!['http', 'https'].includes(mode)) throw new Error('Use http or https');
+  if (!Object.hasOwn(SERVER_URLS, mode)) throw new Error('Use http, https or ngrok');
   const base = canonicalPath(env.BUD_DEV_BASE_DIR || path.join(home, '.bud-dev'));
   const production = canonicalPath(path.join(home, '.bud'));
   if (base === production || base.startsWith(production + path.sep) || production.startsWith(base + path.sep)) {
     throw new Error('Development base must not overlap ~/.bud');
   }
-  const server = env.BUD_DEV_SERVER_URL || (mode === 'https' ? 'wss://localhost:3443/ws' : 'ws://localhost:3000/ws');
+  const server = env.BUD_DEV_SERVER_URL || SERVER_URLS[mode];
   const url = new URL(server);
   if (!['ws:', 'wss:'].includes(url.protocol) || url.username || url.password || ['app.bud.dev', 'api.bud.dev'].includes(url.hostname)) {
     throw new Error('BUD_DEV_SERVER_URL must be a development WebSocket endpoint without credentials');

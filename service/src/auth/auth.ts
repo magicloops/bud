@@ -8,6 +8,7 @@ import {
 } from "@better-auth/oauth-provider";
 import { oauthProviderResourceClient } from "@better-auth/oauth-provider/resource-client";
 import { config } from "../config.js";
+import { webHeadersFromRequest } from "../http-listener.js";
 import { Pool } from "pg";
 
 export const AUTH_BASE_PATH = config.betterAuthBasePath;
@@ -195,20 +196,7 @@ function buildForwardedHeaders(
   requestHeaders: FastifyRequest["headers"],
   overrideHeaders?: HeadersInit,
 ): Headers {
-  const headers = new Headers();
-
-  for (const [key, value] of Object.entries(requestHeaders)) {
-    if (value === undefined) {
-      continue;
-    }
-    if (Array.isArray(value)) {
-      for (const entry of value) {
-        headers.append(key, entry);
-      }
-      continue;
-    }
-    headers.set(key, String(value));
-  }
+  const headers = webHeadersFromRequest(requestHeaders);
 
   if (overrideHeaders) {
     const extraHeaders = new Headers(overrideHeaders);

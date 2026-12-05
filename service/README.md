@@ -69,44 +69,40 @@ If you are testing from another machine or phone, replace `localhost` with your 
 
 ## Optional Local HTTPS
 
-Local HTTPS is not required for day-to-day service development. Use
-[service/.env.https.example](./.env.https.example) only when validating the
-web-proxy or mobile OAuth parity path through Caddy and mkcert.
+Local HTTPS is not required for day-to-day service development. The repo-root
+`pnpm dev:https` runs the service over TLS itself, with no Caddy:
 
-In the HTTPS profile:
-
-- Fastify still listens on `http://127.0.0.1:3000`.
-- Caddy exposes app/auth/API/SSE/Bud WebSocket traffic at
-  `https://localhost:3443`.
-- Caddy exposes proxy endpoint hosts at
-  `https://<slug>.bud-show.test:3443`.
-- The proxy endpoint base domain requires local wildcard DNS:
-  `*.bud-show.test -> 127.0.0.1`.
-- `PROXY_PUBLIC_SCHEME=https` and `PROXY_PUBLIC_PORT=3443` make generated
-  proxied-site URLs and viewer cookies match the Caddy front door.
-- `PROXY_VIEWER_COOKIE_NAME=__Host-bud_proxy_viewer` keeps private viewer
-  cookies host-only for each endpoint host.
+- With `HTTPS_CERT_FILE` and `HTTPS_KEY_FILE` set (local development only; both
+  or neither), Fastify serves `https://localhost:3000` with HTTP/2 for browsers
+  and HTTP/1.1 on the same port for WebSocket upgrades (the daemon's `/ws`, the
+  browser viewer). An `onRequest` hook copies HTTP/2's `:authority` into `host`,
+  which the preview gateway and auth URLs read.
+- The app, sign-in and OAuth callbacks are at `https://localhost:3443` (Vite).
+- Proxy endpoint hosts are `https://<slug>.bud-proxy.localhost:3000`
+  (`PROXY_PUBLIC_SCHEME=https`, `PROXY_PUBLIC_PORT=3000`,
+  `PROXY_VIEWER_COOKIE_NAME=__Host-bud_proxy_viewer`).
 
 OAuth callback URLs for local HTTPS:
 
 - GitHub: `https://localhost:3443/api/auth/callback/github`
 - Google: `https://localhost:3443/api/auth/callback/google`
 
-The package-local `pnpm dev` command is unchanged for normal HTTP service work.
-For the HTTPS profile, prefer the repo-root launcher:
-
 ```bash
+brew install mkcert
 pnpm dev:https:setup
 pnpm dev:https
 ```
 
-`pnpm dev:https:setup` also checks that `smoke.bud-show.test` resolves to
-`127.0.0.1` and prints the dnsmasq runbook if local DNS is missing. `pnpm
-dev:https` owns the service dev server, the web dev server, and Caddy. It also
-injects `NODE_EXTRA_CA_CERTS="$(mkcert -CAROOT)/rootCA.pem"` before starting
-Node so service-side OAuth/JWKS verification trusts the local mkcert CA. Do
-not rely on adding `NODE_EXTRA_CA_CERTS` only to `service/.env`; Node reads
-that variable during process startup, before application dotenv loading.
+The launcher also injects `NODE_EXTRA_CA_CERTS="$(mkcert -CAROOT)/rootCA.pem"`
+before starting Node so service-side OAuth/JWKS verification trusts the local
+mkcert CA. Do not rely on adding `NODE_EXTRA_CA_CERTS` only to `service/.env`;
+Node reads that variable during process startup, before application dotenv
+loading. [service/.env.https.example](./.env.https.example) lists the profile
+values for running the service on its own.
+
+`pnpm dev:ngrok` instead keeps Fastify on plain `http://127.0.0.1:3000` behind
+Caddy (`https://localhost:3443`, previews on `*.bud-show.test:3443`) and an
+ngrok tunnel; see the root README.
 
 ## Prototype Deployment Contract
 
@@ -186,19 +182,19 @@ Auth and Bud claim testing do not require an LLM provider key, and the service n
 Local development for this repo uses `db:push`. Staging uses `db:migrate` against the checked-in migration chain.
 
 `pnpm oauth:provision:ios-local` prints the bundle from the active
-`service/.env`. For the optional mkcert+Caddy HTTPS profile, prefer the
-repo-root wrapper so mkcert trust and public-origin values are applied before
-Node starts:
+`service/.env`. For a phone against the ngrok stack, prefer the repo-root
+wrapper so mkcert trust and the ngrok origin (`BUD_DEV_NGROK_URL`) are applied
+before Node starts:
 
 ```bash
-pnpm dev:https:provision-ios
+pnpm dev:ngrok:provision-ios
 ```
 
-Confirm the printed bundle uses:
+Confirm the printed bundle uses your ngrok URL:
 
-- `app_origin: https://localhost:3443`
-- `issuer: https://localhost:3443/api/auth`
-- `audience: https://localhost:3443/api`
+- `app_origin: https://<your-domain>.ngrok.app`
+- `issuer: https://<your-domain>.ngrok.app/api/auth`
+- `audience: https://<your-domain>.ngrok.app/api`
 
 `pnpm oauth:provision:ios-production` loads an ignored
 `service/.env.production` file with Node's `--env-file` flag. The production

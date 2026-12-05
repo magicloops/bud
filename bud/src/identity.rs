@@ -115,23 +115,46 @@ async fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
 /// Refuse cross-environment reuse before auth failures can clear credentials.
 pub async fn validate_server(path: &Path, server: &str) -> Result<()> {
     if let Some(identity) = load_identity(path).await? {
-        let origin = |value: &str| -> Result<String> {
-            let mut url = url::Url::parse(value)?;
-            let scheme = match url.scheme() {
-                "ws" => "http",
-                "wss" => "https",
-                other => other,
-            }
-            .to_owned();
-            url.set_scheme(&scheme)
-                .map_err(|_| anyhow::anyhow!("invalid service scheme"))?;
-            Ok(url.origin().ascii_serialization())
-        };
-        if origin(&identity.server_url)? != origin(server)? {
+        if !same_service(&identity.server_url, server)? {
             bail!("stored Bud identity belongs to a different service origin; select a separate --base-dir and claim it (existing identity preserved)");
         }
     }
     Ok(())
+}
+
+/// Same origin, with `ws`/`wss` read as `http`/`https`. For local development
+/// only, the same loopback host and port also count as one service with or
+/// without TLS: the local service serves both from one port (`pnpm dev` and
+/// `pnpm dev:https`). A deployed service is never on loopback, so this does not
+/// relax the check anywhere else.
+fn same_service(stored: &str, configured: &str) -> Result<bool> {
+    let (stored, configured) = (http_url(stored)?, http_url(configured)?);
+    if stored.origin() == configured.origin() {
+        return Ok(true);
+    }
+    let loopback = |url: &url::Url| match url.host() {
+        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
+    };
+    Ok(loopback(&stored)
+        && stored.host() == configured.host()
+        && stored.port().is_some()
+        && stored.port() == configured.port())
+}
+
+fn http_url(value: &str) -> Result<url::Url> {
+    let mut url = url::Url::parse(value)?;
+    let scheme = match url.scheme() {
+        "ws" => "http",
+        "wss" => "https",
+        other => other,
+    }
+    .to_owned();
+    url.set_scheme(&scheme)
+        .map_err(|_| anyhow::anyhow!("invalid service scheme"))?;
+    Ok(url)
 }
 
 #[cfg(test)]
@@ -157,6 +180,22 @@ mod tests {
             .await
             .is_err());
         assert_eq!(fs::read(&path).await.unwrap(), before);
+    }
+
+    #[test]
+    fn local_service_is_the_same_with_or_without_tls_on_one_port() {
+        // `pnpm dev` and `pnpm dev:https` both serve the daemon on :3000.
+        assert!(same_service("ws://localhost:3000/ws", "wss://localhost:3000/ws").unwrap());
+        assert!(same_service("wss://127.0.0.1:3000/ws", "ws://127.0.0.1:3000/ws").unwrap());
+        assert!(same_service("ws://[::1]:3000/ws", "wss://[::1]:3000/ws").unwrap());
+        // A different local port is another service (Caddy on :3443), and the
+        // host must match as written.
+        assert!(!same_service("ws://localhost:3000/ws", "wss://localhost:3443/ws").unwrap());
+        assert!(!same_service("ws://localhost:3000/ws", "wss://127.0.0.1:3000/ws").unwrap());
+        // Never relaxed off loopback, nor on default ports.
+        assert!(!same_service("ws://app.bud.dev/ws", "wss://app.bud.dev/ws").unwrap());
+        assert!(!same_service("ws://bud.lan:3000/ws", "wss://bud.lan:3000/ws").unwrap());
+        assert!(!same_service("ws://localhost/ws", "wss://localhost/ws").unwrap());
     }
 
     #[tokio::test]

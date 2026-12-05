@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { and, eq, ne, or } from "drizzle-orm";
-import { fromNodeHeaders } from "better-auth/node";
+import { webHeadersFromRequest } from "../http-listener.js";
 import { z } from "zod";
 import { config } from "../config.js";
 import {
@@ -367,7 +367,7 @@ export async function registerMeRoutes(server: FastifyInstance): Promise<void> {
     const result =
       currentUser.viewer.authType === "cookie"
         ? await auth.api.linkSocialAccount({
-            headers: fromNodeHeaders(request.headers),
+            headers: webHeadersFromRequest(request.headers),
             body: {
               provider,
               callbackURL: callback_url,

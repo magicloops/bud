@@ -1,6 +1,6 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { and, eq, isNull } from "drizzle-orm";
-import { fromNodeHeaders } from "better-auth/node";
+import { webHeadersFromRequest } from "../http-listener.js";
 import { db } from "../db/client.js";
 import {
   authAccountTable,
@@ -185,7 +185,7 @@ async function generateUsername(user: AuthUserLike): Promise<string> {
 
 export async function getAuthSession(request: FastifyRequest): Promise<AuthSession | null> {
   const session = await auth.api.getSession({
-    headers: fromNodeHeaders(request.headers),
+    headers: webHeadersFromRequest(request.headers),
   });
 
   return session ?? null;

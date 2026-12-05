@@ -1,4 +1,5 @@
 import { execSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import path from 'path'
 import tailwindcss from '@tailwindcss/vite'
 import { defineConfig, loadEnv } from 'vite'
@@ -29,6 +30,12 @@ function gitDescribe(): string {
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
   const proxyTarget = env.VITE_API_PROXY_TARGET ?? 'http://localhost:3000'
+  // `pnpm dev:https` serves the app over TLS with the local mkcert certificate.
+  // Vite stays on HTTP/1.1 because it proxies; the API and event streams go
+  // straight to the service, which speaks HTTP/2 (VITE_API_BASE_URL).
+  const tls = env.BUD_DEV_TLS_CERT_FILE && env.BUD_DEV_TLS_KEY_FILE
+    ? { cert: readFileSync(env.BUD_DEV_TLS_CERT_FILE), key: readFileSync(env.BUD_DEV_TLS_KEY_FILE) }
+    : undefined
 
   return {
     define: {
@@ -49,6 +56,7 @@ export default defineConfig(({ mode }) => {
       }
     },
     server: {
+      ...(tls ? { https: tls } : {}),
       proxy: {
         '/.well-known': {
           target: proxyTarget,

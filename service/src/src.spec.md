@@ -19,7 +19,9 @@ The service acts as the central hub:
 Application entry point and thin Fastify composition root.
 
 **Key Responsibilities**:
-- Initialize Fastify with WebSocket and SSE plugins
+- Initialize Fastify with WebSocket and SSE plugins; when `config.https` is set
+  (local `pnpm dev:https`), create it with HTTP/2 over TLS through
+  `http-listener.ts` and fill `host` from `:authority` on every request
 - Configure Fastify's body limit from `PROXY_SESSION_MAX_REQUEST_BODY_BYTES`
   so proxy mutation requests can be buffered before daemon forwarding
 - Configure the WebSocket plugin to select a safe browser-requested subprotocol for proxy endpoint hosts, including trusted Cloudflare-forwarded `*.bud.show` hosts, enabling Vite-style `Sec-WebSocket-Protocol` handshakes without changing the daemon `/ws` route
@@ -63,6 +65,26 @@ Thread-scoped SSE is mounted in route modules (`/api/threads/:thread_id/agent/st
 **Exports**:
 - `buildServer()` - Create configured Fastify instance
 - `start()` - Entry point when run directly
+
+### `http-listener.ts` / `http-listener.test.ts`
+
+Serving HTTPS directly, for local development only. `httpsListenerOptions(files)`
+returns Fastify's `http2: true` with `https: { allowHTTP1: true, cert, key }`:
+browsers use HTTP/2, so a tab's requests and event streams share one connection
+instead of exhausting HTTP/1.1's six per host, while WebSocket upgrades (the
+daemon's `/ws`, the browser viewer) and HTTP/1.1 clients use the same port.
+`fillHostFromAuthority(headers)` copies HTTP/2's `:authority` into a missing
+`host`, which the preview gateway (`proxy/proxied-site.ts`) and auth URL
+building read. `webHeadersFromRequest(headers)` builds web `Headers` for Better
+Auth (session lookup, account linking, the auth handler) without the HTTP/2
+pseudo-headers (`:authority`, `:path`, …), which are invalid header names and
+made every authenticated route fail with 500 under HTTP/2; use it, not Better
+Auth's `fromNodeHeaders`. The proxy and file edges copy only allowlisted
+headers in both directions, so neither pseudo-headers nor HTTP/1-only
+connection headers cross them. Tests cover the setting pair, the host fallback,
+the header conversion, and one real port serving an HTTP/2 event stream that
+converts its headers and a WebSocket upgrade (certificate from `openssl`;
+skipped without it).
 
 ### `server.test.ts`
 
@@ -128,6 +150,7 @@ Environment-based configuration with defaults.
 | Key | Env Variable | Default | Description |
 |-----|--------------|---------|-------------|
 | `port` | `PORT` | 3000 | HTTP server port |
+| `https` | `HTTPS_CERT_FILE`, `HTTPS_KEY_FILE` | unset | Local development only: serve HTTPS with HTTP/2 (see `http-listener.ts`). Both or neither (`resolveHttpsListenerFiles` throws otherwise); deployments leave them unset because TLS ends at the edge |
 | `host` | `HOST` | 0.0.0.0 | Bind address |
 | `logLevel` | `LOG_LEVEL` | info | Pino log level |
 | `databaseUrl` | `DATABASE_URL` | postgres://postgres:postgres@localhost:5432/bud | PostgreSQL connection string |

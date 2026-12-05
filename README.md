@@ -213,32 +213,38 @@ Run from the repo root (stop the current launcher with Ctrl+C before switching):
 
 | Command | Browser / OAuth origin | Starts |
 | --- | --- | --- |
-| `pnpm dev` | `http://localhost:5173` | Service + Vite; direct API traffic to :3000 |
-| `pnpm dev:https` | `https://localhost:3443` | Service + Vite + Caddy |
-| `pnpm dev:ngrok` | Your configured ngrok HTTPS URL | HTTPS stack + new or reused ngrok tunnel |
+| `pnpm dev` | `http://localhost:5173` | Service + Vite; direct API traffic to :3000 over HTTP/1.1 |
+| `pnpm dev:https` | `https://localhost:3443` | Service + Vite, both over TLS; API and event streams over HTTP/2 at `https://localhost:3000` |
+| `pnpm dev:ngrok` | Your configured ngrok HTTPS URL | Service + Vite + Caddy on `https://localhost:3443` + new or reused ngrok tunnel |
 
 These commands override origin/auth/audience settings without rewriting
-`service/.env` secrets. HTTPS still needs the one-time setup below. Existing
-package-local `pnpm dev` commands remain available. The Bud daemon is separate.
-OAuth providers must allow `/api/auth/callback/google` and
+`service/.env` secrets. `dev:https` and `dev:ngrok` need the one-time setups
+below. Existing package-local `pnpm dev` commands remain available. The Bud
+daemon is separate: `source dev/daemon-env.sh http|https|ngrok` points it at the
+matching address. OAuth providers must allow `/api/auth/callback/google` and
 `/api/auth/callback/github` under the selected origin; launchers do not change
 provider registrations or mobile OAuth provisioning.
+
+Use `pnpm dev:https` when several tabs stay open. Over plain HTTP the browser
+allows six connections per host, and every tab holds several event streams (the
+thread list, the agent stream, one per terminal), so two tabs with terminals use
+them all and a sent message waits in the browser. HTTP/2 carries them all over
+one connection.
 
 Optional machine settings go in gitignored `dev/.env.local` (shell values win):
 
 ```dotenv
 BUD_DEV_NGROK_URL=https://your-domain.ngrok.app
-# Optional independent Cloudflare preview domain; requires its running tunnel:
+# Optional public Cloudflare preview domain (dev:ngrok only); requires its tunnel config:
 BUD_DEV_PROXY_BASE_DOMAIN=bud.systems
 BUD_DEV_PROXY_PUBLIC_PORT=
 ```
 
-Without preview overrides, HTTPS uses `*.bud-show.test:3443`. Ngrok requires
-its CLI to be installed/authenticated when starting a new tunnel. A matching
-existing tunnel on its default localhost:4040 inspector is reused and left
-running when the launcher exits. Independently running Cloudflare tunnels are
-also left alone. App ports already in use cause a clear error, not port drift.
-To inspect a preset without starting anything: `pnpm dev:https --print-env`
+Ngrok requires its CLI to be installed/authenticated when starting a new tunnel.
+A matching existing tunnel on its default localhost:4040 inspector is reused and
+left running when the launcher exits. Independently running Cloudflare tunnels
+are also left alone. App ports already in use cause a clear error, not port
+drift. To inspect a preset without starting anything: `pnpm dev:https --print-env`
 (or `pnpm dev --print-env`, `pnpm dev:ngrok --print-env`).
 
 ## Local Run Order
@@ -247,25 +253,63 @@ To inspect a preset without starting anything: `pnpm dev:https --print-env`
 - Terminal 2: `cd web && pnpm dev`
 - Terminal 3: `cd bud && set -a; source .env; set +a && cargo run -- --terminal-enabled`
 
-## Optional Local HTTPS
+## Local HTTPS (`pnpm dev:https`)
 
-The default local setup does not require Caddy or mkcert. Use this optional
-profile when you need production-like browser behavior for proxied web views,
-especially secure iframe cookies, split app/proxy sites, and WSS upgrades.
+The service serves HTTPS itself, with HTTP/2 for the browser and HTTP/1.1 on the
+same port for WebSocket upgrades, and Vite serves the app over TLS. The only
+tool needed is mkcert; no Caddy or local DNS.
 
-The checked-in HTTPS profile uses literal `localhost` for the app/auth/API
-origin because Google OAuth accepts localhost but rejects arbitrary
-`.localhost` hostnames as authorized origins. Proxied sites use a separate
-reserved `.test` site with explicit local DNS so Safari and iOS WKWebView do
-not depend on browser-specific wildcard `.localhost` behavior.
+- App, sign-in and OAuth callbacks: `https://localhost:3443` (Vite, which
+  proxies `/api`, `/.well-known`, `/ws` and `/v1/*` to the service)
+- API and event streams from the browser: `https://localhost:3000` (HTTP/2)
+- Daemon: `wss://localhost:3000/ws`
+- Previews: `https://<slug>.bud-proxy.localhost:3000` (Chrome and Firefox
+  resolve `*.localhost` without DNS setup)
 
-- App/auth/API/SSE/Bud WebSocket origin: `https://localhost:3443`
-- Proxy endpoint hosts: `https://<slug>.bud-show.test:3443`
-
-Install the local HTTPS tools once:
+Set up once:
 
 ```bash
-brew install mkcert caddy dnsmasq
+brew install mkcert
+pnpm dev:https:setup
+```
+
+Setup installs the mkcert root into the system trust store, which may prompt for
+your macOS password; run it in an interactive terminal. It then writes
+`.certs/bud-local.pem` and its key (gitignored), which `dev:ngrok` also uses.
+
+Start it, then the daemon in another terminal:
+
+```bash
+pnpm dev:https
+cd bud && source ../dev/daemon-env.sh https && cargo run -- --terminal-enabled
+```
+
+The launcher passes the certificate to the service (`HTTPS_CERT_FILE`,
+`HTTPS_KEY_FILE`) and to Vite (`BUD_DEV_TLS_CERT_FILE`, `BUD_DEV_TLS_KEY_FILE`),
+and sets `NODE_EXTRA_CA_CERTS="$(mkcert -CAROOT)/rootCA.pem"` so the service's
+JWKS checks and Vite's proxy trust it. The daemon trusts the mkcert root through
+the system store. Open `https://localhost:3443`; GitHub and Google need
+`https://localhost:3443/api/auth/callback/<provider>` registered. To switch back
+to HTTP, stop the launcher and run `pnpm dev`; no env-file edits are needed.
+
+## Ngrok and Caddy (`pnpm dev:ngrok`)
+
+For a phone or another machine: Caddy serves `https://localhost:3443` (app, API
+and daemon WebSocket on one origin, previews on `*.bud-show.test`) and ngrok
+forwards `BUD_DEV_NGROK_URL` to it. The service and Vite stay plain HTTP behind
+Caddy. When `BUD_DEV_PROXY_BASE_DOMAIN` is set, the launcher also starts the
+Cloudflare preview tunnel.
+
+The app origin uses literal `localhost` behind ngrok because Google OAuth
+accepts localhost but rejects arbitrary `.localhost` hostnames as authorized
+origins. Proxied sites use a separate reserved `.test` site with explicit local
+DNS so Safari and iOS WKWebView do not depend on browser-specific wildcard
+`.localhost` behavior.
+
+Install the tools once:
+
+```bash
+brew install mkcert caddy dnsmasq ngrok
 ```
 
 Configure local wildcard DNS for proxy endpoints:
@@ -284,68 +328,31 @@ this setup. Do not point it at dnsmasq running on a non-53 localhost port. If
 `127.0.0.1:53` is unavailable, bind dnsmasq to a loopback alias on port 53 and
 put that alias in `/etc/resolver/test`.
 
-Verify DNS before continuing:
+Verify DNS, then run setup (mkcert root and certificate as for `dev:https`, plus
+Caddy and DNS checks):
 
 ```bash
 dscacheutil -q host -a name smoke.bud-show.test
+pnpm dev:ngrok:setup
 ```
 
-Then run the repo-root setup command:
+Set `BUD_DEV_NGROK_URL` in `dev/.env.local`, then start the stack and the daemon:
 
 ```bash
-pnpm dev:https:setup
+pnpm dev:ngrok
+cd bud && source ../dev/daemon-env.sh ngrok && cargo run -- --terminal-enabled
 ```
 
-That command runs mkcert setup, generates the Caddy cert files in `.certs/`,
-and checks that `smoke.bud-show.test` resolves to `127.0.0.1`. `mkcert
--install` may prompt for your macOS password because it adds a local CA to the
-system trust store. Run setup in an interactive terminal if your editor or
-agent shell cannot show the sudo prompt.
-
-Use the HTTPS env examples as opt-in replacements or copy their values into
-your existing local env files:
+Check the running stack through the ngrok URL (protected-resource metadata, OIDC
+metadata and JWKS), and provision the local iOS OAuth client for that URL:
 
 ```bash
-cp service/.env.https.example service/.env
-cp web/.env.https.example web/.env
-cp bud/.env.https.example bud/.env
+pnpm dev:ngrok:check
+pnpm dev:ngrok:provision-ios
 ```
 
-Fill provider secrets in `service/.env`, then start the HTTPS profile from the
-repo root:
-
-```bash
-pnpm dev:https
-```
-
-`pnpm dev:https` owns the service dev server, the web dev server, and Caddy. It
-also injects `NODE_EXTRA_CA_CERTS="$(mkcert -CAROOT)/rootCA.pem"` before
-starting Node child processes so service-side OAuth/JWKS verification trusts
-the local mkcert CA.
-
-In another terminal, start the Bud daemon with the HTTPS env:
-
-```bash
-cd bud && set -a; source .env; set +a && cargo run -- --terminal-enabled
-```
-
-Check an already-running HTTPS profile with:
-
-```bash
-pnpm dev:https:check
-```
-
-Provision the local iOS OAuth client for the HTTPS profile with:
-
-```bash
-pnpm dev:https:provision-ios
-```
-
-Open `https://localhost:3443`. To switch back to HTTP, stop
-`pnpm dev:https` and run `pnpm dev` at the repo root; no env-file edits are needed.
 If Caddy returns a 502 for `/`, confirm the Vite web dev server is running at
-`http://localhost:5173`; the HTTPS front door proxies app routes to that
-server.
+`http://localhost:5173`; Caddy proxies app routes to that server.
 
 ## Package Docs
 
