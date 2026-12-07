@@ -180,17 +180,31 @@ From now on, always use pnpm in this repo, never npm.
 - "View this change" opens History with the change expanded, both in the app
   and opened in a new tab.
 
-#### Step 1.7: read its instructions
+#### Step 1.7: read instructions it cannot see
 
-**Send**
+A thread already knows its instructions from two places: the `BUD.md` in its
+prompt (as it was when the thread started, until it compacts) and its own
+edits in the transcript. It only needs `bud_read` for a change made somewhere
+else, such as by you on the Bud page.
+
+**Do**: On Alpha's Bud page, add this line to `BUD.md` by hand and save:
+
+```markdown
+Prefer TypeScript over JavaScript for new files.
+```
+
+**Send** (in the same thread as step 1.6)
 
 ```text
-What are your instructions?
+I just changed your instructions on the Bud page. What do they say now?
 ```
 
 **Check**
 
-- It calls `bud_read` and quotes both lines.
+- It calls `bud_read` instead of answering from its prompt.
+- The answer includes the TypeScript line and the pnpm line.
+- In History, the TypeScript change is "by you" and the pnpm change is by
+  the Bud, with a link to the thread.
 
 #### Step 1.8: replace an instruction
 

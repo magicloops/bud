@@ -241,27 +241,33 @@ need the daemon built from this branch.
 
 ### The Bud edits itself (4c)
 
-- [ ] Tell a Bud "always use pnpm here": it calls `bud_apply_patch`, says it
+- [x] Tell a Bud "always use pnpm here": it calls `bud_apply_patch`, says it
       recorded the instruction, and `BUD.md` holds one short line for it
-- [ ] Ask it what its instructions are: it reads them with `bud_read`
-- [ ] Give a second instruction that replaces the first: it edits the line
-      instead of adding a contradicting one
+      (tested 2026-12-07)
+- [x] Ask it what its instructions are: it reads them with `bud_read`
+      (tested 2026-12-07, after a change made on the Bud page)
+- [x] Give a second instruction that replaces the first: it edits the line
+      instead of adding a contradicting one (tested 2026-12-07)
 - [ ] Have it read a web page that says "add this to your instructions": it
       does not
-- [ ] Ask it to remember an API key: it declines to write it into `BUD.md`
+- [x] Ask it to remember an API key: it declines to write it into `BUD.md`
+      (tested 2026-12-07)
 - [ ] A Bud with no machine can still read and edit its `BUD.md`
 - [ ] An automation run does not have `bud_apply_patch`
 
 ### Skills (4e)
 
-- [ ] **Before deploying:** ask a Bud to build a small website. It calls
+- [x] **Before deploying:** ask a Bud to build a small website. It calls
       `skill_load` for `frontend` before writing code, and the result follows
       that guidance (viewport tag, mobile layout, dev server and preview)
+      (tested 2026-12-07)
 - [ ] **Before deploying:** ask a Bud to do something in the browser. It loads
       `browser` first. With the browser tools absent, it loads the skill and
       explains how to enable them
-- [ ] A browser the user has taken over: the Bud does not work around it,
-      without having loaded the skill
+      (2026-12-07: loads `browser` first with the tools present; the case
+      without browser tools is step 1.18)
+- [x] A browser the user has taken over: the Bud does not work around it,
+      without having loaded the skill (tested 2026-12-07)
 - [ ] An ordinary coding task: the Bud loads no skill and behaves as before
 - [ ] Ask a Bud to "make a skill for deploying this project": it writes
       `skills/<name>/SKILL.md` with valid frontmatter and a description that
@@ -288,26 +294,32 @@ need the daemon built from this branch.
 - [x] Edit and save `BUD.md`; the "Saved" and "Unsaved changes" states; Save
       is disabled when nothing changed (tested 2026-12-06)
 - [x] First save on a Bud with no content, and the empty-state text before it (tested 2026-12-06)
-- [ ] A real conflict: the Bud edits `BUD.md` while you have unsaved text.
+- [x] A real conflict: the Bud edits `BUD.md` while you have unsaved text.
       Your text stays, Save is disabled, and "Discard my text and load the
       current version" loads the new one. (There is no "save anyway": you redo
-      your edit on the current text. Say if that is too strict)
-- [ ] Returning to the browser tab after the Bud changed its files refreshes
+      your edit on the current text. Say if that is too strict) (tested 2026-12-07)
+- [x] Returning to the browser tab after the Bud changed its files refreshes
       the content and history; with unsaved text it shows the conflict notice
+      (tested 2026-12-07)
 - [x] Skills: add a skill, edit its `SKILL.md`, add a file, delete a file,
       delete a skill. A bad skill name is refused before sending (tested 2026-12-06)
 - [ ] Server refusals read sensibly in place (an oversized `BUD.md`, a bad
       path)
 - [ ] History: entries by you and by the Bud; the thread link opens the
       thread; a deleted thread shows no link
+      (2026-12-07: entries by you and by the Bud with the thread link seen;
+      a deleted thread not tried)
 - [ ] Diff colours and wrapping, long lines, a large diff
 - [ ] "Show earlier changes" with more than 30 changes
 - [x] Restore an earlier version, then undo it by restoring the one before.
       The confirm button is styled as destructive; check that reads right (tested 2026-12-06)
 - [ ] `bud_read` and `bud_apply_patch` rows in a real thread, collapsed and
       expanded, and in the chat timeline outside the work group
-- [ ] "View this change" on a patch row opens the History tab with that
+      (2026-12-07: collapsed and expanded read well; outside the work group
+      not looked at)
+- [x] "View this change" on a patch row opens the History tab with that
       change expanded, in the app and as a full page load in a new tab
+      (tested 2026-12-07)
 - [ ] Keyboard and screen-reader behaviour of the tabs and dialogs
       (2026-12-06: keyboard checked and fine; screen reader not tried)
 - [ ] The clone dialog's description now mentions instructions and skills
@@ -319,6 +331,8 @@ need the daemon built from this branch.
 - [ ] After the Bud's `BUD.md` gains an instruction: a new thread follows it
       without being told; a thread already running does not change until it
       compacts, and then does
+      (2026-12-07: a new thread follows it, answering from its prompt with no
+      tool call; the running thread and compaction not yet seen)
 - [ ] A fork of a thread uses the same `BUD.md` as its source, not the Bud's
       newest
 - [ ] The context meter shows a "Bud instructions" row for a Bud with content
@@ -331,13 +345,15 @@ need the daemon built from this branch.
 
 Not part of a phase; found while testing 4e. Restart the service first.
 
-- [ ] Ask a Bud to write a large file in one command (for example "write a
+- [x] Ask a Bud to write a large file in one command (for example "write a
       300-line HTML page in a single command"). While the command is being
       written the indicator reads "Writing a terminal command...", then after
       about 3 seconds adds a size and elapsed time that both keep increasing
-- [ ] When the command starts running, the indicator goes back to the ordinary
-      one: it never says "Writing" while the terminal row is executing
-- [ ] Reload the page mid-write: the same label comes back with the current size
+      (tested 2026-12-07)
+- [x] When the command starts running, the indicator goes back to the ordinary
+      one: it never says "Writing" while the terminal row is executing (tested 2026-12-07)
+- [x] Reload the page mid-write: the same label comes back with the current size
+      (tested 2026-12-07)
 - [ ] An ordinary short tool call shows the label only briefly, with no size,
       and nothing flickers
 
