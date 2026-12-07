@@ -47,8 +47,8 @@ items further down; tick it here when those pass, with the date.
   whose pre-0072 dump was kept only in that machine's `/tmp`).
 - Bud ids changed in the migration, so bookmarked `/buds/<id>/…` URLs from
   before it no longer resolve. Machine ids did not change.
-- [manual-test-session.md](./manual-test-session.md) is a script for covering
-  most of this list in one sitting.
+- [manual-test-session.md](./manual-test-session.md) has scripts for covering
+  most of this list in three sessions.
 - Items marked **new daemon** need the daemon built from this branch
   (`cargo run` in `bud/`). The rest work with the released v0.1.29.
 
@@ -113,10 +113,10 @@ need the daemon built from this branch.
 
 ### Buds
 
-- [ ] Create a Bud from the rail: it appears with no machine, and a thread can
-      be started in it
-- [ ] A turn in a Bud with no machine: the agent says plainly that it has no
-      machine, and no terminal tools are offered
+- [x] Create a Bud from the rail: it appears with no machine, and a thread can
+      be started in it (tested 2026-12-06)
+- [x] A turn in a Bud with no machine: the agent says plainly that it has no
+      machine, and no terminal tools are offered (tested 2026-12-06)
 - [ ] Rename a Bud and change its accent colour
 - [ ] Set a Bud's default model: a new thread starts on it; existing threads
       keep theirs
@@ -278,37 +278,38 @@ need the daemon built from this branch.
 
 ### The Bud page (4d)
 
-- [ ] The page opens from Bud settings → General → "Open instructions and
-      skills", and "← Threads" returns
-- [ ] Layout and readability of the three tabs (Instructions, Skills,
+- [x] The page opens from Bud settings → General → "Open instructions and
+      skills", and "← Threads" returns (tested 2026-12-06)
+- [x] Layout and readability of the three tabs (Instructions, Skills,
       History), light and dark, desktop and narrow widths; the page scrolls
-      inside the Bud layout
-- [ ] On a compact or mobile width the page can be reached and left (it has
-      no thread-list toggle of its own)
-- [ ] Edit and save `BUD.md`; the "Saved" and "Unsaved changes" states; Save
-      is disabled when nothing changed
-- [ ] First save on a Bud with no content, and the empty-state text before it
+      inside the Bud layout (tested 2026-12-06)
+- [x] On a compact or mobile width the page can be reached and left (it has
+      no thread-list toggle of its own) (tested 2026-12-06)
+- [x] Edit and save `BUD.md`; the "Saved" and "Unsaved changes" states; Save
+      is disabled when nothing changed (tested 2026-12-06)
+- [x] First save on a Bud with no content, and the empty-state text before it (tested 2026-12-06)
 - [ ] A real conflict: the Bud edits `BUD.md` while you have unsaved text.
       Your text stays, Save is disabled, and "Discard my text and load the
       current version" loads the new one. (There is no "save anyway": you redo
       your edit on the current text. Say if that is too strict)
 - [ ] Returning to the browser tab after the Bud changed its files refreshes
       the content and history; with unsaved text it shows the conflict notice
-- [ ] Skills: add a skill, edit its `SKILL.md`, add a file, delete a file,
-      delete a skill. A bad skill name is refused before sending
+- [x] Skills: add a skill, edit its `SKILL.md`, add a file, delete a file,
+      delete a skill. A bad skill name is refused before sending (tested 2026-12-06)
 - [ ] Server refusals read sensibly in place (an oversized `BUD.md`, a bad
       path)
 - [ ] History: entries by you and by the Bud; the thread link opens the
       thread; a deleted thread shows no link
 - [ ] Diff colours and wrapping, long lines, a large diff
 - [ ] "Show earlier changes" with more than 30 changes
-- [ ] Restore an earlier version, then undo it by restoring the one before.
-      The confirm button is styled as destructive; check that reads right
+- [x] Restore an earlier version, then undo it by restoring the one before.
+      The confirm button is styled as destructive; check that reads right (tested 2026-12-06)
 - [ ] `bud_read` and `bud_apply_patch` rows in a real thread, collapsed and
       expanded, and in the chat timeline outside the work group
 - [ ] "View this change" on a patch row opens the History tab with that
       change expanded, in the app and as a full page load in a new tab
 - [ ] Keyboard and screen-reader behaviour of the tabs and dialogs
+      (2026-12-06: keyboard checked and fine; screen reader not tried)
 - [ ] The clone dialog's description now mentions instructions and skills
 
 ### Prompt and reload (4b)

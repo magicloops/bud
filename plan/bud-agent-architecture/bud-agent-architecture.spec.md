@@ -77,10 +77,11 @@ when. Updated in the same change as any behaviour only a person can confirm.
 
 ### `manual-test-session.md`
 
-A script for covering most of the checklist in one sitting: two threads (the
-Bud editing itself, skills, lost terminals and compaction; then forks and
-hand-off) plus short browser passes, each step naming the items it covers, and
-what the session cannot reach (machine restart, existing data, S3, released
+Scripts for covering most of the checklist in three sessions: Bud content and
+skills (one daemon), then terminals, forks and hand-off (one daemon), then a
+second machine. Each step separates what to do and the message to paste from
+what should happen, and names the checklist items it covers. Ends with what
+the sessions cannot reach (machine restart, existing data, S3, released
 daemon, Anthropic).
 
 ### `phase-2a-post-migration-checks.sql`
