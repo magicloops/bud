@@ -1,8 +1,8 @@
 # Phase 1b: Terminals whose shell is gone
 
 **Parent plan**: [implementation-spec.md](./implementation-spec.md)
-**Status**: Built 2026-12-01 (all slices); uncommitted, not deployed, daemon
-not released. Covered by automated tests only; nothing has been run against a
+**Status**: Built 2026-12-01 (all slices) and committed (`6500c92`); not
+deployed, daemon not released. Covered by automated tests only; nothing has been run against a
 restarted machine, a browser or a real model (see the manual test checklist).
 Follows phase 1 (many terminals); independent of phases 4 and 5.
 

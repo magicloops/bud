@@ -1,7 +1,7 @@
 # Phase 4: Bud content and instruction-only skills
 
 **Parent plan**: [implementation-spec.md](./implementation-spec.md)
-**Status**: All slices (4a to 4e) built 2026-12-01; uncommitted, not deployed, and largely unverified outside automated tests (see the manual test checklist). Design drafted for review ([design/bud-content-and-skills.md](../../design/bud-content-and-skills.md), 2026-12-01). Reviewed the same day; its choices are confirmed. Nothing built.
+**Status**: All slices (4a to 4e) built 2026-12-01 and committed (`66251cf`); not deployed, and largely unverified outside automated tests (see the manual test checklist). Design: [design/bud-content-and-skills.md](../../design/bud-content-and-skills.md) (`0f95b65`), reviewed 2026-12-01 with its choices confirmed.
 
 ## Objective
 

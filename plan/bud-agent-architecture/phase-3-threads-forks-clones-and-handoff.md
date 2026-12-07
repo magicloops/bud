@@ -1,7 +1,7 @@
 # Phase 3: Threads, forks, clones and hand-off
 
 **Parent plan**: [implementation-spec.md](./implementation-spec.md)
-**Status**: Built, not committed or deployed. See "Implementation notes" and "Open items" at the end.
+**Status**: Built and committed (`7bd6b06`); not deployed. See "Implementation notes" and "Open items" at the end.
 
 ## Objective
 

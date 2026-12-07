@@ -61,9 +61,9 @@ visibility; cancel rules and caps.
 
 ### `phase-4-bud-content-and-skills.md`
 
-Scoped, pending a detailed design: `BUD.md`, the git-backed Bud repository in
-a blob store, the `apply_patch`-style edit tool, reload at compaction, the Bud
-page, and instruction-only skills.
+Built and committed (design in `design/bud-content-and-skills.md`): `BUD.md`,
+the git-backed Bud repository in a blob store, the `apply_patch`-style edit
+tool, reload at compaction, the Bud page, and instruction-only skills.
 
 ### `phase-5-machine-mirror.md`
 
@@ -74,6 +74,14 @@ repository on its machines, sync and readiness, and skills with scripts.
 
 What has to be checked by hand, by phase, with what has been ticked off and
 when. Updated in the same change as any behaviour only a person can confirm.
+
+### `manual-test-session.md`
+
+A script for covering most of the checklist in one sitting: two threads (the
+Bud editing itself, skills, lost terminals and compaction; then forks and
+hand-off) plus short browser passes, each step naming the items it covers, and
+what the session cannot reach (machine restart, existing data, S3, released
+daemon, Anthropic).
 
 ### `phase-2a-post-migration-checks.sql`
 
@@ -90,6 +98,5 @@ report 0.
 ## TODOs
 
 <!-- SPEC:TODO -->
-- Write `design/bud-content-and-skills.md` (phase 4, slice 4.0).
 - Write `design/bud-repository-mirror.md` (phase 5, slice 5.0).
 - Plan MCP and its credential layer once skills have shipped.

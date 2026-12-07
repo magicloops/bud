@@ -1,7 +1,7 @@
 # Phase 0: Groundwork
 
 **Parent plan**: [implementation-spec.md](./implementation-spec.md)
-**Status**: Implemented, not yet committed or deployed (2026-11-30)
+**Status**: Implemented and committed (`5ed6e1d`, with phase 1); not deployed
 
 ## Objective
 

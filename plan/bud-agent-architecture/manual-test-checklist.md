@@ -40,13 +40,15 @@ items further down; tick it here when those pass, with the date.
 
 ## Setup
 
-- The local `bud` database is migrated to 0079 (2026-12-01; 0075, 0076, 0078
-  and 0079 are additive, 0077 repairs compaction boundaries). A dump from just
-  before is at `/tmp/claude-501/bud-backup/bud-pre-0072.dump`; restore with
-  `pg_restore --clean --if-exists -d <url> <file>`. `/tmp` does not survive a
-  reboot, so copy it elsewhere if it should be kept.
+- The current development machine's database was built fresh from all
+  checked-in migrations (2026-12-05), so it holds no data from before the
+  phase 2 migration. The "After the migration (existing data)" items need a
+  copy of a database from before it (production, or the earlier machine's,
+  whose pre-0072 dump was kept only in that machine's `/tmp`).
 - Bud ids changed in the migration, so bookmarked `/buds/<id>/…` URLs from
   before it no longer resolve. Machine ids did not change.
+- [manual-test-session.md](./manual-test-session.md) is a script for covering
+  most of this list in one sitting.
 - Items marked **new daemon** need the daemon built from this branch
   (`cargo run` in `bud/`). The rest work with the released v0.1.29.
 

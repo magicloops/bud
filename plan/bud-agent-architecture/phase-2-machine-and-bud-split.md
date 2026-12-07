@@ -1,7 +1,7 @@
 # Phase 2: Machine and Bud split
 
 **Parent plan**: [implementation-spec.md](./implementation-spec.md)
-**Status**: Built, not committed or deployed (2026-12-01). Slices 2a, 2b and 2c are implemented except the file viewer widening (see "Open items"). The daemon changes are not released.
+**Status**: Built and committed (`f43244c`; the file viewer widening in `94edfa0`); not deployed. Slices 2a, 2b and 2c are all implemented. The daemon changes are not released.
 
 ## Objective
 

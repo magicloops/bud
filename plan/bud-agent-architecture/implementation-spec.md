@@ -1,6 +1,6 @@
 # Plan: Bud agent architecture (parent implementation spec)
 
-**Status**: Phases 0 and 1 are committed. Phase 2 is built and not yet committed or deployed (2026-12-01). Phases 3 to 5 have not started.
+**Status**: Phases 0 to 4 and 1b are committed on `feature/bud-agent-architecture` and not deployed; the daemon changes are not released. Almost nothing is tested by hand yet ([manual-test-checklist.md](./manual-test-checklist.md), [manual-test-session.md](./manual-test-session.md)). Phase 5 has not started (2026-12-06).
 **Date**: 2026-11-30
 
 ## Context
@@ -39,10 +39,10 @@ shipped (skills). MCP is deferred and has no phase file.
 |---|---|---|---|
 | 0 | [phase-0-groundwork.md](./phase-0-groundwork.md) | Stale docs and duplicate paths cleared; two facts verified | Implemented and committed |
 | 1 | [phase-1-many-terminals.md](./phase-1-many-terminals.md) | A thread can have several terminals | Implemented, committed and tested by hand |
-| 1b | [phase-1b-lost-terminals.md](./phase-1b-lost-terminals.md) | A terminal whose shell is gone is detected, shown as ended, and restarted in place on first use | Built 2026-12-01; uncommitted; daemon not released; manual testing in [manual-test-checklist.md](./manual-test-checklist.md) |
-| 2 | [phase-2-machine-and-bud-split.md](./phase-2-machine-and-bud-split.md) | `machine` and `bud` are separate; grants; a Bud with no machine | Built and committed except the file viewer widening (built, uncommitted); local database migrated; daemon not released; manual testing in [manual-test-checklist.md](./manual-test-checklist.md) |
-| 3 | [phase-3-threads-forks-clones-and-handoff.md](./phase-3-threads-forks-clones-and-handoff.md) | Fork a thread, clone a Bud, agent hand-off and messaging | Built and committed; open items in the phase doc |
-| 4 | [phase-4-bud-content-and-skills.md](./phase-4-bud-content-and-skills.md) | `BUD.md`, a git-backed Bud repository, the Bud page, instruction-only skills | Designed and built (slices 4a to 4e); uncommitted; manual testing in progress |
+| 1b | [phase-1b-lost-terminals.md](./phase-1b-lost-terminals.md) | A terminal whose shell is gone is detected, shown as ended, and restarted in place on first use | Built and committed (`6500c92`); daemon not released; manual testing in [manual-test-checklist.md](./manual-test-checklist.md) |
+| 2 | [phase-2-machine-and-bud-split.md](./phase-2-machine-and-bud-split.md) | `machine` and `bud` are separate; grants; a Bud with no machine | Built and committed (`f43244c`; file viewer widening `94edfa0`); daemon not released; manual testing in [manual-test-checklist.md](./manual-test-checklist.md) |
+| 3 | [phase-3-threads-forks-clones-and-handoff.md](./phase-3-threads-forks-clones-and-handoff.md) | Fork a thread, clone a Bud, agent hand-off and messaging | Built and committed (`7bd6b06`); open items in the phase doc |
+| 4 | [phase-4-bud-content-and-skills.md](./phase-4-bud-content-and-skills.md) | `BUD.md`, a git-backed Bud repository, the Bud page, instruction-only skills | Designed (`0f95b65`), built and committed (`66251cf`, slices 4a to 4e); manual testing not started |
 | 5 | [phase-5-machine-mirror.md](./phase-5-machine-mirror.md) | The Bud's repository mirrored one way to its machines | Direction set; needs a detailed design first |
 
 Order is strict for 0 to 3. Phase 4 needs only the Bud entity from phase 2, so
