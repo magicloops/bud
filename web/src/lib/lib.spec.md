@@ -234,11 +234,15 @@ Shared model-list loading for workbench routes.
 - `getReasoningOptionsForModel(models, selectedModel)`
 - `getDefaultReasoningForModel(models, selectedModel)`
 - `normalizeReasoningForModel(models, selectedModel, currentReasoning)`
-- `useAvailableModels(budId?)`
+- `useAvailableModels(budId?, refreshKey?)`
 
 **Behavior**:
 - Loads `/api/models` globally or `/api/models?bud_id=...` for Bud-scoped
   workbench routes
+- Starts the selection on the response's `default_model` (for a Bud, its
+  default model). `refreshKey` (the new-thread page passes the Bud's saved
+  default) refetches when it changes; the selection then follows the new
+  default unless a different model was chosen. Covered by `models.test.tsx`
 - Consumes catalog-backed product models directly
 - Consumes machine-local model metadata (`request_mode`, `compatibility`, and
   `source: { kind: 'bud_local', machine_id }`; ids are `machine-local:<machine_id>:<served id>`) without exposing endpoint or compatibility-mode selectors

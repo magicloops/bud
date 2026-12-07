@@ -17,6 +17,7 @@ import { ChatTimeline, type ChatMessage } from '@/components/workbench/chat-time
 import { CommandComposer } from '@/components/workbench/command-composer'
 import { DebugPanel } from '@/components/debug-panel'
 import { useLayout } from '@/contexts/layout-context'
+import { useBudRouteContext } from '@/contexts/bud-route-context'
 import {
   normalizeReasoningForModel,
   useAvailableModels,
@@ -59,7 +60,10 @@ function NewThreadView() {
   const handleViewChange = useCallback((view: ViewMode) => {
     setViewMode((current) => (view === current && view !== 'chat' ? 'none' : view))
   }, [])
-  const { models, selectedModel, setSelectedModel, defaultReasoningEffort } = useAvailableModels(budId)
+  // The picker starts on the Bud's default model and follows a change to it in Bud settings.
+  const bud = useBudRouteContext().buds.find((entry) => entry.bud_id === budId)
+  const { models, selectedModel, setSelectedModel, defaultReasoningEffort } = useAvailableModels(
+    budId, `${bud?.default_model ?? ''} ${bud?.default_reasoning_effort ?? ''}`)
 
   // Terminal state (no connection in "new thread" mode)
   const [terminalState] = useState<string>('idle')

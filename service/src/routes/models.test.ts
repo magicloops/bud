@@ -323,8 +323,12 @@ test("GET /api/models excludes Bud-local ds4 when no Bud scope is provided", asy
 });
 
 /** The Bud the viewer owns, and the machines it has been granted (as `listGrantedMachines` reads them). */
-function mockBudWithMachines(machines: Array<{ machineId: string; status: string; isDefault: boolean; capabilities: unknown }>) {
-  mock.method(db.query.budTable, "findFirst", async () => ({ budId: "bud-1", name: "Bud", createdByUserId: "user-1" }) as never);
+function mockBudWithMachines(
+  machines: Array<{ machineId: string; status: string; isDefault: boolean; capabilities: unknown }>,
+  bud: { defaultModelId?: string | null; defaultReasoningEffort?: string | null } = {},
+) {
+  mock.method(db.query.budTable, "findFirst", async () => ({ budId: "bud-1", name: "Bud", createdByUserId: "user-1",
+    defaultModelId: null, defaultReasoningEffort: null, ...bud }) as never);
   const select = mock.method(db, "select", () => {
     const chain = {
       from: () => chain, innerJoin: () => chain, where: () => chain,
@@ -496,4 +500,44 @@ test("GET /api/models offers ds4 only from the Bud's default machine, and only w
     { machineId: "machine-2", status: "online", isDefault: false, capabilities: ds4Capabilities(128000) },
   ]);
   assert.equal(await hasDs4(), false);
+});
+
+test("GET /api/models starts a Bud's picker on the Bud's default model, else the service default", async (t) => {
+  t.after(() => {
+    mock.restoreAll();
+  });
+  const previousDefaultModel = config.defaultModel;
+  config.defaultModel = "gpt-6-luna";
+  t.after(() => {
+    config.defaultModel = previousDefaultModel;
+  });
+  registerTestProviders(t);
+
+  const server = createServer();
+  await registerModelsRoutes(server);
+  const handler = server.routes.get("GET /api/models");
+  assert.ok(handler, "expected models route to register");
+  const defaultsFor = async (bud: { defaultModelId?: string | null; defaultReasoningEffort?: string | null }) => {
+    mock.restoreAll();
+    mock.method(auth.api, "getSession", async () => SESSION as never);
+    mockBudWithMachines([], bud);
+    const reply = new TestReply();
+    const result = await handler({ headers: {}, query: { bud_id: "bud-1" } }, reply);
+    assert.equal(reply.statusCode, 200);
+    const payload = (reply.sent ? reply.payload : result) as ModelsPayload;
+    return {
+      model: payload.default_model,
+      reasoning: payload.default_reasoning_effort,
+      service: payload.service_default_model,
+      flagged: payload.models.filter((model) => model.is_default).map((model) => model.id),
+    };
+  };
+
+  assert.deepEqual(await defaultsFor({ defaultModelId: "gpt-5.6-luna", defaultReasoningEffort: "medium" }),
+    { model: "gpt-5.6-luna", reasoning: "medium", service: "gpt-6-luna", flagged: ["gpt-5.6-luna"] });
+  // No Bud default: the service default, as before.
+  assert.deepEqual(await defaultsFor({}),
+    { model: "gpt-6-luna", reasoning: "high", service: "gpt-6-luna", flagged: ["gpt-6-luna"] });
+  // A Bud default that is not offered now (a machine-local model with its machine offline).
+  assert.equal((await defaultsFor({ defaultModelId: "machine-local:m_1:qwen" })).model, "gpt-6-luna");
 });

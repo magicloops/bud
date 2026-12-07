@@ -466,6 +466,12 @@ Available LLM model listing for authenticated product clients.
 | `GET` | `/api/models` | Return model inventory for the authenticated viewer |
 | `GET` | `/api/models?bud_id=<owned-bud-id>` | Return global model inventory plus healthy Bud-local model options for one owned Bud |
 
+With `bud_id`, `default_model`, `default_reasoning_effort` and each model's
+`is_default` name the Bud's default model when it has one that is offered now,
+matching what a new thread with no model of its own starts on
+(`threads/creation-repository.ts`); otherwise the service default.
+`service_default_model` is always the service's.
+
 ### `models.test.ts`
 
 Route-level coverage for the catalog-backed model inventory.
@@ -478,6 +484,9 @@ Route-level coverage for the catalog-backed model inventory.
   context profile
 - global inventory excludes Bud-local ds4 when direct service-local ds4 is not
   configured
+- a Bud's defaults name its own default model and reasoning, fall back to the
+  service default when it has none or its model is not offered now, and keep
+  `service_default_model` as the service's
 - owned Bud-scoped inventory adds healthy Responses-backed Bud-local ds4 with a
   `bud_local` source marker
 - signed-in non-owner Bud-scoped inventory returns `404`

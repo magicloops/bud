@@ -92,6 +92,34 @@ function resolveModelsResponseDefaults(providerNames: string[]): ModelsResponseD
   }
 }
 
+/**
+ * The defaults for a Bud: a new thread with no model of its own starts on the
+ * Bud's default (`threads/creation-repository.ts`), so the picker starts there
+ * too. Falls back to the service default when the Bud has none, or when its
+ * model is not offered now (a machine-local model whose machine is offline).
+ */
+function resolveBudModelDefaults(
+  bud: { defaultModelId: string | null; defaultReasoningEffort: string | null },
+  offered: ModelInfo[],
+  serviceDefaults: ModelsResponseDefaults,
+): ModelsResponseDefaults {
+  if (!bud.defaultModelId || !offered.some((model) => model.id === bud.defaultModelId)) {
+    return serviceDefaults;
+  }
+  try {
+    const selection = resolveEffectiveModelSelection({
+      threadModel: bud.defaultModelId,
+      threadReasoning: bud.defaultReasoningEffort,
+      serviceDefaultModel: config.defaultModel,
+      validateAvailability: false,
+    });
+    if (selection.source !== "thread") return serviceDefaults;
+    return { ...serviceDefaults, defaultModel: selection.model, defaultReasoningEffort: selection.reasoningEffort };
+  } catch {
+    return serviceDefaults;
+  }
+}
+
 const ModelsQuerySchema = z.object({
   bud_id: z.string().min(1).optional(),
 });
@@ -115,7 +143,7 @@ export async function registerModelsRoutes(server: FastifyInstance): Promise<voi
 
     const query = ModelsQuerySchema.parse(request.query ?? {});
     const providerNames = listGloballyVisibleProviders();
-    const defaults = resolveModelsResponseDefaults(providerNames);
+    let defaults = resolveModelsResponseDefaults(providerNames);
     const models: ModelInfo[] = listCatalogEntriesForProviders(providerNames).map((entry) => {
       const contextPolicy = resolveModelContextPolicy(entry);
       return {
@@ -252,6 +280,9 @@ export async function registerModelsRoutes(server: FastifyInstance): Promise<voi
           existingIds.add(entry.id);
         }
       }
+
+      defaults = resolveBudModelDefaults(bud, models, defaults);
+      for (const model of models) model.is_default = model.id === defaults.defaultModel;
     }
 
     return reply.send({
