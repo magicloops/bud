@@ -1047,7 +1047,9 @@ fn ensure_profiles_stopped(paths: &LifecyclePaths) -> Result<()> {
 
 fn unload_launchd(paths: &LifecyclePaths) -> Result<bool> {
     let target = gui_domain_target(paths);
-    let state = Command::new("launchctl").args(["print", &target]).output()
+    let state = Command::new("launchctl")
+        .args(["print", &target])
+        .output()
         .context("cannot inspect selected launchd job")?;
     if !state.status.success() {
         return Ok(false);
@@ -1055,7 +1057,11 @@ fn unload_launchd(paths: &LifecyclePaths) -> Result<bool> {
     // A job can be starting (or auto-restarted) before it acquires the instance
     // lock. Do not bootout an unverified live PID and invoke its old short timer.
     for line in String::from_utf8_lossy(&state.stdout).lines() {
-        if let Some(pid) = line.trim().strip_prefix("pid = ").and_then(|v| v.parse::<u32>().ok()) {
+        if let Some(pid) = line
+            .trim()
+            .strip_prefix("pid = ")
+            .and_then(|v| v.parse::<u32>().ok())
+        {
             anyhow::ensure!(pid > 1 && pid <= i32::MAX as u32 && !process_alive(pid),
                 "selected launchd job is still running without confirmed shutdown; no replacement started");
         }
