@@ -59,6 +59,15 @@ One creation operation for new threads, forks and clones; cache-preserving
 fork by loader read-through; agent hand-off, messaging and waiting; list
 visibility; cancel rules and caps.
 
+### `phase-3b-delegated-waits.md`
+
+Designed, not built: `thread_wait` registers a delivery and ends the turn
+instead of parking it; the results of all (or the first of) the threads it
+names arrive in the waiting thread as one quiet attributed message; user
+messages in the meantime are ordinary turns; `thread_stop` stops a started
+thread. Replaces phase 3's parking contract, its supersede rule and its cycle
+check.
+
 ### `phase-4-bud-content-and-skills.md`
 
 Built and committed (design in `design/bud-content-and-skills.md`): `BUD.md`,

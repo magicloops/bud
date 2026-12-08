@@ -86,7 +86,9 @@ A thread started by an agent is a normal thread with an origin and
 5. A message to a thread that is mid-turn queues to its next turn boundary
    using the existing ordering for queued input.
 6. A message naming a Bud and no thread starts a new unlisted thread there.
-7. `thread_wait` contract:
+7. `thread_wait` contract (**replaced by
+   [phase 3b](./phase-3b-delegated-waits.md)**: a wait no longer parks the
+   turn; it registers a delivery and ends it):
    - Target. It waits for one invocation to reach a terminal status
      (`succeeded`, `failed`, `canceled`, `expired`, `needs_review`). With
      `invocation` omitted, the target is the latest invocation this thread
@@ -247,6 +249,8 @@ Written while building, so a later reader does not have to rediscover them.
 
 **Slice 3b (migration `0076`)**
 
+- (The parking notes below are replaced by
+  [phase 3b](./phase-3b-delegated-waits.md).)
 - `thread_wait` does not wake anything. The wait is a row, and `claim` treats
   a parked turn as runnable when its wait ended or its target is finished or
   deleted. That makes a lost completion impossible by construction and needs
@@ -303,6 +307,10 @@ Written while building, so a later reader does not have to rediscover them.
   push is sent. This needs a designed treatment (how the parent, the rail and
   push show it, and how the owner answers) before more is built. Tracked in
   [`TODO.md`](../../TODO.md).
+- **A follow-up while a thread waits is answered only after the wait** (found
+  in manual test step 2.6): the superseded turn resumes without seeing the
+  follow-up and waits again. Redesigned in
+  [phase 3b](./phase-3b-delegated-waits.md).
 - **A wait can last as long as a person takes.** If the target is queued
   behind a turn that needs its owner (a question, or `needs_review`), the
   waiting turn stays parked until the owner acts there or sends the waiting

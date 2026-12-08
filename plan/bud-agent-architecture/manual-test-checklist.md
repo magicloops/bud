@@ -70,32 +70,37 @@ need the daemon built from this branch.
 - [ ] **New daemon**: the same, without opening the thread first. After the
       daemon connects, the rows are `lost` with reason `machine_restarted`
       (`select handle, state, lost_reason from terminal_session where closed_at is null`)
-- [ ] Restart in a pane: a new shell in the directory the old one was last
+- [x] Restart in a pane: a new shell in the directory the old one was last
       in, the same tab and handle. **New daemon**: the earlier output is
       still above a dim "[bud] Shell restarted: the machine restarted…" line
+      (tested 2026-12-07 after a killed holder, where the line gives that
+      reason; after a machine restart not tried)
 - [ ] Restart a terminal that was inside vim or another full-screen program
       when the machine went down (**new daemon**): the new prompt is on the
       normal screen, not drawn inside the dead program's screen
-- [ ] Close in a lost pane closes it without the "Close terminal?" confirm,
-      and the next terminal becomes the selected one
+- [x] Close in a lost pane closes it without the "Close terminal?" confirm,
+      and the next terminal becomes the selected one (tested 2026-12-07)
 - [ ] Restart with the machine offline: the card says the machine is offline
       and the terminal stays lost
-- [ ] **New daemon**: kill one holder while everything is running
+- [x] **New daemon**: kill one holder while everything is running
       (`pkill -f "term-hold --dir .*<session id>"`). Its open pane switches to
       the lost view on its own, reason "its shell is gone"; the others are
-      untouched
-- [ ] Exit a shell with `exit`: still a normal close, not "lost"
-- [ ] The agent, on a thread with a lost terminal: its first `terminal_send`
+      untouched (tested 2026-12-07)
+- [x] Exit a shell with `exit`: still a normal close, not "lost" (tested 2026-12-07)
+- [x] The agent, on a thread with a lost terminal: its first `terminal_send`
       fails with "Input not sent…", a new shell is running afterwards, the
       open pane comes back by itself, and the agent's next command runs
+      (tested 2026-12-07: it restarted the server and checked again)
 - [ ] The agent's `terminal_list` shows the lost terminal as `lost`;
       `terminal_observe` on it says the shell is gone and starts nothing
+      (2026-12-07: `terminal_list` shows `lost`; `terminal_observe` on a lost
+      terminal not tried)
 - [ ] A machine restart while an agent turn is running a command: the turn
       ends or reports the disconnect (existing behaviour), and the next turn
       meets the lost terminal as above
-- [ ] Restart only the daemon (not the machine): terminals reattach with
-      their programs still running and nothing is marked lost
-- [ ] Restart only the service: the same
+- [x] Restart only the daemon (not the machine): terminals reattach with
+      their programs still running and nothing is marked lost (tested 2026-12-07)
+- [x] Restart only the service: the same (tested 2026-12-07)
 
 ## Phase 2: Buds and machines
 
@@ -147,8 +152,8 @@ need the daemon built from this branch.
 
 ### Presence
 
-- [ ] Stop the daemon: the rail dot and thread header go offline without a
-      reload; start it: they return and the terminal re-attaches
+- [x] Stop the daemon: the rail dot and thread header go offline without a
+      reload; start it: they return and the terminal re-attaches (tested 2026-12-07)
 - [ ] Known gap: after a feed gap the rail dot can stay stale until Buds
       reload. Note here if it shows up in practice
 
@@ -198,12 +203,12 @@ need the daemon built from this branch.
 
 ### Hand-off (by an agent)
 
-- [ ] Ask a Bud to do two independent things in parallel: it starts threads
-      (`thread_start`), waits (`thread_wait`), and reports both results
-- [ ] The started threads do not appear in the thread list; the parent shows
-      them with a state, and each opens from there with a "Started by" marker
-- [ ] "Add to list" on a started thread puts it in the list; "Remove from
-      list" takes it out
+- [x] Ask a Bud to do two independent things in parallel: it starts threads
+      (`thread_start`), waits (`thread_wait`), and reports both results (tested 2026-12-07)
+- [x] The started threads do not appear in the thread list; the parent shows
+      them with a state, and each opens from there with a "Started by" marker (tested 2026-12-07)
+- [x] "Add to list" on a started thread puts it in the list; "Remove from
+      list" takes it out (tested 2026-12-07)
 - [ ] Ask a Bud to fork itself to try an alternative (`context: "fork"`): the
       fork knows the conversation and does the task
 - [ ] Ask a Bud to hand work to another Bud, and to a new Bud with one of its
@@ -212,6 +217,11 @@ need the daemon built from this branch.
       the sending Bud's name and colour, after the current turn ends
 - [ ] While a parent waits, send it a follow-up: the wait ends, the parent
       answers you, and the started thread keeps running
+      (2026-12-07: fails. The started thread keeps running, but the parent
+      waited again and answered only when it finished, about 70 s later;
+      [debug note](../../debug/thread-wait-superseded-turn-waits-again.md).
+      Redesigned in [phase 3b](./phase-3b-delegated-waits.md); retest after
+      it is built)
 - [ ] Stop the parent while children run: they stop too. Start one "that
       should keep running if I stop you" and Stop: it keeps running
 - [ ] Restart the service while a parent waits; the child then finishes and

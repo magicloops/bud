@@ -42,6 +42,7 @@ shipped (skills). MCP is deferred and has no phase file.
 | 1b | [phase-1b-lost-terminals.md](./phase-1b-lost-terminals.md) | A terminal whose shell is gone is detected, shown as ended, and restarted in place on first use | Built and committed (`6500c92`); daemon not released; manual testing in [manual-test-checklist.md](./manual-test-checklist.md) |
 | 2 | [phase-2-machine-and-bud-split.md](./phase-2-machine-and-bud-split.md) | `machine` and `bud` are separate; grants; a Bud with no machine | Built and committed (`f43244c`; file viewer widening `94edfa0`); daemon not released; manual testing in [manual-test-checklist.md](./manual-test-checklist.md) |
 | 3 | [phase-3-threads-forks-clones-and-handoff.md](./phase-3-threads-forks-clones-and-handoff.md) | Fork a thread, clone a Bud, agent hand-off and messaging | Built and committed (`7bd6b06`); open items in the phase doc |
+| 3b | [phase-3b-delegated-waits.md](./phase-3b-delegated-waits.md) | `thread_wait` delivers results to the waiting thread instead of parking it; waits on several threads; `thread_stop` | Designed 2026-12-07 (from manual test step 2.6); not built |
 | 4 | [phase-4-bud-content-and-skills.md](./phase-4-bud-content-and-skills.md) | `BUD.md`, a git-backed Bud repository, the Bud page, instruction-only skills | Designed (`0f95b65`), built and committed (`66251cf`, slices 4a to 4e); manual testing not started |
 | 5 | [phase-5-machine-mirror.md](./phase-5-machine-mirror.md) | The Bud's repository mirrored one way to its machines | Direction set; needs a detailed design first |
 
