@@ -2160,7 +2160,12 @@ Rules:
 `outcome` mirrors the terminating `terminal_event` when `await` was requested,
 `null` otherwise; `await:"command"` may also terminate with the synthetic
 `{ "event": "input_absorbed", "data": { "signal": "settled"|"prompt_ready", ... } }`
-outcome (§6.1). Await failures use canonical codes (`TIMEOUT`, `CANCELED`);
+outcome (§6.1), or with the synthetic
+`{ "event": "command_running", "data": { "mode", "static_ms", "command_id"? } }`
+outcome when the command is still running but the visible grid has been
+static for the daemon's 10s cap (a server or watcher gone idle, or a silent
+step): the active-hold rule of the awaited observe's `no_activity`, applied to
+command sends. The service reports it as `status: "still_running"`. Await failures use canonical codes (`TIMEOUT`, `CANCELED`);
 validation failures use descriptive strings (`ambiguous_interaction`,
 `session_not_found`, …). Screen/delta payloads are not part of send results;
 `terminal_observe` is the inspection surface, and byte-exact history is a
@@ -2943,6 +2948,14 @@ If the Bud reconnects before a later provider step, the service refreshes enviro
 
 - **Current**
   - Inline-TUI misroute fixes (codex endgame; debug/terminal-send-codex-endgame-misclassification.md, plan/terminal-send-codex-misroute-fix.md). Daemon: per-attachment facts (open command, real-marker evidence) are seeded from ring replay on (re)attach; a bracketed-paste enable with no open command and no boundary within 1 s marks `interactive_foreground`, which `await:"auto"` treats as "not at a prompt"; sentinel command-awaits resolve `input_absorbed` (`data.bracketed_paste: true`) at a quiet point while `?2004` is enabled instead of riding the service budget; every auto resolution logs its decision inputs. Service (effective for all daemon versions): a durable open `terminal_command` row forces `await:"settled"` (reattach-amnesia override); still-running send reports attach a capped current-screen observation; the `terminal_send` tool description routes interrupts through `key` gestures. No frame shape changes.
+  - Active hold for command sends: `terminal_send` `await:"command"` (and
+    `auto` resolved to a command) resolves a new `command_running` outcome
+    (`data.mode`, `data.static_ms`, `data.command_id` when started) once the
+    visible grid has been static for the 10s cap, instead of holding to the
+    service's 2-minute send budget (a foreground server returned only at the
+    budget; debug/terminal-send-server-holds-budget.md). The service maps it
+    to `status: "still_running"` with the current screen. Deploy the service
+    first: an older service would treat the unknown outcome as program input.
   - Active-hold wait (v0.1.17): an awaited `terminal_observe` holds only while the visible grid is CHANGING; a screen static for the daemon's 10s cap resolves a new `no_activity` outcome (`data.static_ms`) instead of holding to the service budget (design/terminal-launch-proof-and-active-wait.md). Service-side launch proof: `status:"interactive"` and `input_absorbed` send results now attach the settled screen `delta` (send-plus-proof for launches — the trust-prompt incident, debug/terminal-send-interactive-launch-blind-screen.md).
   - `terminal_send` `await:"settled"` (and `auto` inside a program) resolves on the program's settled REACTION (stall window from the last change since dispatch, boundaries win, `data.reacted`) instead of the first quiet point after the echo.
   - `terminal_send` `await:"auto"` (daemon-resolved: command boundary at an idle shell prompt, settle otherwise) with `resolved_await`, `gated_ms`, `program_ready` on the result; input into an open command is gated on readiness (painted + quiet, 10 s cap); `interactive_started` is held until ready and carries `ready`/`painted`; the `command_in_flight` refusal is retired. Model-facing: `terminal.send { text | key, submit? }` is the single input tool (`terminal.run` retired).

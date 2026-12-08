@@ -87,6 +87,14 @@ Module composition; re-exports `TerminalConfig` and `TerminalManager`.
   with `bracketed_paste: true` — a misrouted send into an inline TUI fails
   in seconds with delta proof instead of riding the service budget; a fast
   real sentinel `D` still wins within the grace.
+  Command-awaits also hold actively: `await_outcome` samples the visible grid
+  every `COMMAND_STATIC_POLL` (250ms) and, when it has been static for
+  `WAIT_STATIC_CAP` (10s, the knobless wait's `no_activity` cap) with no
+  input-absorbed or interactive-readiness candidate pending, resolves
+  `command_running` (`mode`, `static_ms`, `command_id` when a start marker
+  arrived). A server or watcher gone idle returns in seconds instead of riding
+  the service's send budget; a command whose screen keeps changing holds to
+  its real `command_finished` (debug/terminal-send-server-holds-budget.md).
 - Sentinel fallback (design D6c): submitted `await:"command"` text with no
   genuine OSC 133 evidence gets `; printf '\033]133;D;%s\a' "$?"` appended
   and `mark_sentinel_integration()`. The wrap decision keys off live `A`/`C`
@@ -221,8 +229,10 @@ are written under `<session dir>/shim/` at ensure.
   zsh/bash shim marker flows (skipped when the shell is absent), awaited
   observes (`awaited_observe_resolves_immediately_when_already_quiet`,
   `awaited_observe_resolves_on_the_open_commands_finish` incl. the extra
-  quiet window), and `input_absorbed`
-  (`command_await_reports_input_absorbed_when_nothing_starts`)
+  quiet window), `input_absorbed`
+  (`command_await_reports_input_absorbed_when_nothing_starts`), and the
+  command active hold (`command_send_returns_command_running_when_the_screen_goes_static`,
+  `command_send_holds_while_the_screen_keeps_changing`)
 
 
 ## Busy guard (declared-intent enforcement)

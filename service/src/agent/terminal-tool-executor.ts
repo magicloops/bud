@@ -143,6 +143,13 @@ const STILL_RUNNING_NOTE =
   "Do not treat this as success or failure. Use terminal.wait to wait for it to finish (terminal.observe " +
   'only to glance at progress), or terminal.send with key "ctrl+c" to interrupt it.';
 
+const COMMAND_IDLE_NOTE =
+  "The command is still running, and the terminal has shown no change for 10 seconds: most likely a " +
+  "server or watcher waiting for work, or a step that prints nothing. Do not treat this as success or " +
+  "failure. A server you started is running now; carry on, and use another terminal for other " +
+  'commands. Otherwise use terminal.wait to wait for it, or terminal.send with key "ctrl+c" to stop it. ' +
+  "The output below is the current screen.";
+
 const INPUT_ABSORBED_NOTE =
   "The text was typed, but no shell command started: the shell ran nothing (or a foreground program " +
   "consumed the input). Nothing is being awaited. The delta shows what the terminal shows now; " +
@@ -664,7 +671,7 @@ export class TerminalToolExecutor {
 
   private async buildStillRunningResult(
     sessionId: string,
-    options: { includeScreen?: boolean } = {},
+    options: { includeScreen?: boolean; note?: string; commandId?: string | null } = {},
   ): Promise<TerminalCallResult> {
     // Screen proof on the awaited-send budget burn (codex misroute
     // incident): a still-running report used to be screenless, leaving the
@@ -697,11 +704,12 @@ export class TerminalToolExecutor {
     return {
       kind: "command",
       status: "still_running",
-      commandId: await this.resolveLatestRunningCommandId(sessionId),
+      commandId: options.commandId ?? (await this.resolveLatestRunningCommandId(sessionId)),
       note:
-        observed.output !== undefined
+        options.note ??
+        (observed.output !== undefined
           ? `${STILL_RUNNING_NOTE} The output below is the current screen.`
-          : STILL_RUNNING_NOTE,
+          : STILL_RUNNING_NOTE),
       ...this.sessionContextFacts(sessionId),
       ...observed,
       openCommand: await this.resolveOpenCommand(sessionId),
@@ -901,6 +909,21 @@ export class TerminalToolExecutor {
         ...this.sessionContextFacts(sessionId),
         ...proof.observeFacts,
         openCommand: await this.resolveOpenCommand(sessionId),
+      };
+    }
+    if (outcome && outcome.event === "command_running") {
+      // The daemon's active hold (debug/terminal-send-server-holds-budget.md):
+      // the command is still running but its screen stayed static for the
+      // static cap — a server or watcher gone idle. Same result as the budget
+      // expiring, minutes sooner.
+      const data = (outcome.data ?? {}) as { command_id?: string };
+      return {
+        ...(await this.buildStillRunningResult(sessionId, {
+          includeScreen: true,
+          note: COMMAND_IDLE_NOTE,
+          commandId: typeof data.command_id === "string" ? data.command_id : null,
+        })),
+        ...gateFacts,
       };
     }
     if (outcome && outcome.event === "input_absorbed") {

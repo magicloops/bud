@@ -3034,6 +3034,99 @@ async fn unified_send_into_program_waits_for_its_reply_to_settle() {
     let _ = send_auto_result(&manager, &mut rx, session_id, "req-quit", "quit").await;
 }
 
+/// Active hold for commands (debug/terminal-send-server-holds-budget.md): a
+/// foreground server prints its banner and goes idle. The send must not ride
+/// the service budget waiting for a `command_finished` that never comes: it
+/// resolves `command_running` once the screen has been static for
+/// WAIT_STATIC_CAP (10 s).
+#[tokio::test]
+async fn command_send_returns_command_running_when_the_screen_goes_static() {
+    let tmp = TestDir::new();
+    let (manager, mut rx) = manager_with_sender(&tmp).await;
+    let session_id = "sess-cmd-static";
+    ensure_bash_prompt(&manager, &mut rx, &tmp, session_id).await;
+    // Establish genuine OSC 133 markers first, as a real session would have.
+    let (first, _) = send_auto_result(&manager, &mut rx, session_id, "req-true", "true").await;
+    assert_eq!(first["outcome"]["event"], "command_finished", "{first}");
+
+    let (result, elapsed) = send_auto_result(
+        &manager,
+        &mut rx,
+        session_id,
+        "req-server",
+        "echo serving-on-8123; sleep 120",
+    )
+    .await;
+    assert_eq!(
+        result.pointer("/outcome/event").and_then(Value::as_str),
+        Some("command_running"),
+        "{result:?}"
+    );
+    assert!(
+        elapsed >= Duration::from_millis(9500) && elapsed < Duration::from_secs(16),
+        "an idle command must return at ~WAIT_STATIC_CAP, took {elapsed:?}"
+    );
+    assert!(
+        result
+            .pointer("/outcome/data/static_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            >= 10_000,
+        "{result:?}"
+    );
+    assert!(
+        result
+            .pointer("/outcome/data/command_id")
+            .and_then(Value::as_str)
+            .is_some(),
+        "{result:?}"
+    );
+
+    manager
+        .handle_send(TerminalSendFrame {
+            envelope: envelope("terminal_send"),
+            session_id: session_id.to_string(),
+            request_id: "req-ctrl-c".to_string(),
+            text: None,
+            submit: None,
+            key: Some("ctrl+c".to_string()),
+            r#await: None,
+        })
+        .await
+        .unwrap();
+}
+
+/// The static cap never cuts off a command that keeps printing: a command
+/// whose screen changes at least every few seconds holds past
+/// WAIT_STATIC_CAP and resolves on its real `command_finished`.
+#[tokio::test]
+async fn command_send_holds_while_the_screen_keeps_changing() {
+    let tmp = TestDir::new();
+    let (manager, mut rx) = manager_with_sender(&tmp).await;
+    let session_id = "sess-cmd-busy";
+    ensure_bash_prompt(&manager, &mut rx, &tmp, session_id).await;
+    let (first, _) = send_auto_result(&manager, &mut rx, session_id, "req-true", "true").await;
+    assert_eq!(first["outcome"]["event"], "command_finished", "{first}");
+
+    let (result, elapsed) = send_auto_result(
+        &manager,
+        &mut rx,
+        session_id,
+        "req-ticks",
+        "for i in $(seq 1 13); do echo tick-$i; sleep 1; done",
+    )
+    .await;
+    assert_eq!(
+        result.pointer("/outcome/event").and_then(Value::as_str),
+        Some("command_finished"),
+        "{result:?}"
+    );
+    assert!(
+        elapsed >= Duration::from_secs(12),
+        "held until the end: {elapsed:?}"
+    );
+}
+
 /// Active-hold wait: a wait against an open program whose screen is visually
 /// static cedes control with `no_activity` after WAIT_STATIC_CAP (10 s) —
 /// the long wait budget is for a CHANGING terminal, never a static one.

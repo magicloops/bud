@@ -1263,6 +1263,48 @@ test("terminal.send maps the daemon's input_absorbed outcome to an honest status
   assert.match(String(execution.payload.note), /no shell command started/);
 });
 
+test("terminal.send reports an idle running command (the daemon's command_running) as still running", async () => {
+  const terminalSessionManager = {
+    getSessionContext() {
+      return { mode: "shell", integration: "osc133", cwd: "/repo" };
+    },
+    async getLatestCommandForSession() {
+      return { commandId: "cmd_from_rows", commandFinishedAt: null };
+    },
+    async sendInteraction() {
+      return {
+        dispatched: true,
+        outcome: { event: "command_running", data: { mode: "shell", static_ms: 10_100, command_id: "cmd_server" } },
+      };
+    },
+    async observeTerminal() {
+      return {
+        view: "screen",
+        output: "$ python3 -m http.server 8123\nServing HTTP on :: port 8123 ...",
+        linesCaptured: 2,
+        mode: "shell",
+        integration: "osc133",
+        altScreen: false,
+      };
+    },
+  };
+
+  const execution = await createExecutor(terminalSessionManager).execute("thread_test", {
+    type: "tool_call",
+    tool: "terminal.send",
+    text: "python3 -m http.server 8123",
+    callId: "call_server",
+  });
+
+  assert.equal(execution.result.kind, "command");
+  assert.equal(execution.result.status, "still_running");
+  assert.equal(execution.result.commandId, "cmd_server");
+  assert.equal(execution.result.error, undefined);
+  assert.match(String(execution.result.output), /Serving HTTP/);
+  assert.match(String(execution.payload.note), /no change for 10 seconds/);
+  assert.doesNotMatch(String(execution.payload.note), /wait budget/);
+});
+
 test("terminal.observe output is tail-capped for the model", async () => {
   const big = Array.from({ length: 4000 }, (_, i) => `line ${i} ${"x".repeat(20)}`).join("\n");
   const terminalSessionManager = {

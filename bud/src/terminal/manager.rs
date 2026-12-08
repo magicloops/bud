@@ -81,6 +81,9 @@ const STALL_QUIET_MS: u64 = 1500;
 /// a program redrawing identical content is static; cursor blink is not
 /// content. Must comfortably exceed STALL_QUIET_MS and normal repaint gaps.
 const WAIT_STATIC_CAP: Duration = Duration::from_secs(10);
+/// How often a command-await samples the visible grid for the static cap
+/// (`command_running`). Coarse on purpose: the cap is 10 s.
+const COMMAND_STATIC_POLL: Duration = Duration::from_millis(250);
 /// Fresh-session grace: how long a command-await will wait for the shell's
 /// FIRST prompt before falling back to the visible sentinel trailer. Only
 /// applies when a shim was installed and no marker has arrived yet (the shell
@@ -1504,12 +1507,26 @@ async fn await_outcome(
     // (painted + quiet) or the readiness cap expires — the tool result must
     // mean "you can drive it now", not "it emitted its first escape".
     let mut interactive: Option<(tokio::time::Instant, Value)> = None;
+    // Active hold for commands (debug/terminal-send-server-holds-budget.md):
+    // a command-await holds while the visible grid changes and resolves
+    // `command_running` once it has been static for WAIT_STATIC_CAP — a
+    // server or watcher that went idle returns in seconds instead of riding
+    // the service's send budget. Same rule and cap as the knobless wait's
+    // `no_activity`; judged on the grid, not damage.
+    let static_hold = kind == TerminalSendAwait::Command;
+    let mut last_screen = entry.session.lock().await.screen_lines();
+    let mut static_since = tokio::time::Instant::now();
     loop {
-        let deadline = match (absorbed.as_ref(), interactive.as_ref()) {
+        let candidate_deadline = match (absorbed.as_ref(), interactive.as_ref()) {
             (Some((a, _)), Some((b, _))) => Some((*a).min(*b)),
             (Some((a, _)), None) => Some(*a),
             (None, Some((b, _))) => Some(*b),
             (None, None) => None,
+        };
+        let poll_deadline = static_hold.then(|| tokio::time::Instant::now() + COMMAND_STATIC_POLL);
+        let deadline = match (candidate_deadline, poll_deadline) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         };
         let received = match deadline {
             Some(deadline) => match tokio::time::timeout_at(deadline, rx.recv()).await {
@@ -1523,10 +1540,36 @@ async fn await_outcome(
                             "data": data,
                         }));
                     }
-                    if let Some((_, data)) = interactive.take() {
+                    if interactive.as_ref().is_some_and(|(d, _)| *d <= now) {
+                        let (_, data) = interactive.take().expect("interactive pending");
                         let screen = entry.session.lock().await.screen_lines();
                         let painted = program_painted(&entry.shared.facts.lock().unwrap(), &screen);
                         return interactive_result(data, false, painted);
+                    }
+                    if static_hold {
+                        let (mode, screen) = {
+                            let session = entry.session.lock().await;
+                            (session.mode(), session.screen_lines())
+                        };
+                        if screen != last_screen {
+                            last_screen = screen;
+                            static_since = now;
+                        } else if absorbed.is_none()
+                            && interactive.is_none()
+                            && static_since.elapsed() >= WAIT_STATIC_CAP
+                        {
+                            let mut data = json!({
+                                "mode": mode_str(mode),
+                                "static_ms": static_since.elapsed().as_millis() as u64,
+                            });
+                            if let Some(command_id) = started_after_dispatch.iter().next() {
+                                data["command_id"] = Value::String(command_id.clone());
+                            }
+                            return AwaitResult::Outcome(json!({
+                                "event": "command_running",
+                                "data": data,
+                            }));
+                        }
                     }
                     continue;
                 }
