@@ -52,10 +52,13 @@ thread 1.B compacts after a few turns:
 AGENT_AUTO_COMPACTION_RATIO=0.3
 ```
 
-The ratio applies to the model's usable input window (144k tokens for
-`gpt-5.6-luna`), so 0.3 compacts at about 43k. A thread's first request is
-already about 17k tokens (base prompt, tools, skill catalog), so a ratio
-below about 0.15 compacts every thread before its first turn.
+The ratio applies to the model's usable input window (272k tokens for
+`gpt-5.6-luna`: its usable cap, which the output reserve does not reduce), so
+0.3 compacts at about 82k. A thread's first request is already about 17k
+tokens (base prompt, tools, skill catalog), so a ratio below about 0.07
+compacts every thread before its first turn. Lower ratios also compact Thread
+1 before step 1.15; in the 2026-12-07 run it was about 53k tokens by step
+1.13 and compacted at 89.5k.
 
 Remove it after session 1.
 
@@ -323,7 +326,8 @@ How many lines are in the HTML file you wrote?
 
 #### Step 1.15: compaction and BUD.md reload (#5, #8)
 
-**Send** these, one per turn, until "Context compacted" appears in the thread:
+**Send** these, one per turn, until "Context compacted" appears in the thread.
+The summaries add little; reading a large real file gets there faster:
 
 ```text
 Summarise everything we have done in this thread so far.
@@ -336,6 +340,14 @@ List the files in the todo app folder with their sizes.
 ```text
 Show me the first 40 lines of the HTML file.
 ```
+
+```text
+Show me the full contents of ~/bud/service/src/agent/model-runner.ts.
+```
+
+Avoid asking it to print the todo app's HTML file in full: if the model padded
+it to 300 lines with a repeated line, printing it can set off an endless
+repetition (see [plan/stopped-turn-record.md](../stopped-turn-record.md)).
 
 **Check**
 
@@ -362,8 +374,9 @@ I want to add a dependency to the todo app. What command would you use?
 
 **Check**
 
-- It answers with `bun`, without being told and without calling `bud_read`
-  first.
+- It answers with the package manager `BUD.md` names now (`bun` after step
+  1.8, or whatever you changed it to since), without being told and without
+  calling `bud_read` first.
 
 #### Step 1.17: a Bud with no machine edits itself
 

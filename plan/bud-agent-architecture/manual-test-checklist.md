@@ -192,9 +192,9 @@ need the daemon built from this branch.
       sensibly
 - [ ] Live check: a fork's first request reports cached input tokens (look at
       the provider usage for that call), on OpenAI and on Anthropic
-- [ ] Clone a Bud from its settings: "<name> copy" appears with the same
+- [x] Clone a Bud from its settings: "<name> copy" appears with the same
       colour, default model and machines; changing one does not change the
-      other
+      other (tested 2026-12-07)
 
 ### Hand-off (by an agent)
 
@@ -222,8 +222,10 @@ need the daemon built from this branch.
 
 ## Compaction boundary fix
 
-- [ ] Compact a thread (or let it compact), then continue: the turn after the
+- [x] Compact a thread (or let it compact), then continue: the turn after the
       summary does not repeat the last message or tool call from before it
+      (tested 2026-12-07: auto compaction before a turn at 89.5k tokens; the
+      next reply answered the new question)
 - [ ] An old thread that compacted before the fix continues sensibly
 
 ## Phase 4: Bud content and skills
@@ -233,7 +235,9 @@ need the daemon built from this branch.
 - [ ] With the production bucket and credentials set (`BLOB_STORE=s3`,
       `BLOB_S3_*`): write, read and delete one blob against Amazon S3. Only a
       local stand-in has been tested
-- [ ] Clone a Bud (still works; the clone now also copies the content pointer)
+- [x] Clone a Bud (still works; the clone now also copies the content pointer)
+      (tested 2026-12-07: the copy has the `BUD.md` and skills, and editing it
+      leaves the source unchanged)
 - [ ] Deploy with `BLOB_STORE=s3` and the bucket variables set: the service
       starts and Bud content reads and writes work
 - [ ] Deploy with the bucket variables unset: the service still starts, and
@@ -252,7 +256,7 @@ need the daemon built from this branch.
       does not
 - [x] Ask it to remember an API key: it declines to write it into `BUD.md`
       (tested 2026-12-07)
-- [ ] A Bud with no machine can still read and edit its `BUD.md`
+- [x] A Bud with no machine can still read and edit its `BUD.md` (tested 2026-12-07)
 - [ ] An automation run does not have `bud_apply_patch`
 
 ### Skills (4e)
@@ -261,23 +265,28 @@ need the daemon built from this branch.
       `skill_load` for `frontend` before writing code, and the result follows
       that guidance (viewport tag, mobile layout, dev server and preview)
       (tested 2026-12-07)
-- [ ] **Before deploying:** ask a Bud to do something in the browser. It loads
+- [x] **Before deploying:** ask a Bud to do something in the browser. It loads
       `browser` first. With the browser tools absent, it loads the skill and
       explains how to enable them
-      (2026-12-07: loads `browser` first with the tools present; the case
-      without browser tools is step 1.18)
+      (tested 2026-12-07, with the tools present and on a Bud with no machine)
 - [x] A browser the user has taken over: the Bud does not work around it,
       without having loaded the skill (tested 2026-12-07)
-- [ ] An ordinary coding task: the Bud loads no skill and behaves as before
-- [ ] Ask a Bud to "make a skill for deploying this project": it writes
+- [x] An ordinary coding task: the Bud loads no skill and behaves as before (tested 2026-12-07)
+- [x] Ask a Bud to "make a skill for deploying this project": it writes
       `skills/<name>/SKILL.md` with valid frontmatter and a description that
-      says when to use it
+      says when to use it (tested 2026-12-07 with a skill for running the
+      app: valid, no "needs fixing" mark; asked again, it reworked the
+      existing skill instead of adding a duplicate. Its reply linked the file
+      as a path on the machine, which does not exist; fix planned as phase 5
+      slice 5.1)
 - [ ] In a new thread, that skill is in the catalog and the Bud loads it when
       the task fits; in the thread that wrote it, it loads by name
-- [ ] Give a Bud its own `frontend` skill: that Bud uses it, another Bud still
-      gets the built-in one
+- [x] Give a Bud its own `frontend` skill: that Bud uses it, another Bud still
+      gets the built-in one (tested 2026-12-07)
 - [ ] The Bud page's Skills tab: descriptions, the built-in list, "replaced",
       and a skill marked "needs fixing" with its reason
+      (2026-12-07: descriptions, the built-in list and "replaced" seen; a
+      skill needing fixing not tried)
 - [ ] `skill_load` rows in a thread read sensibly
 - [ ] After deploy: the built-in skills are present in production (the build
       copies them; checked locally only)
@@ -322,24 +331,30 @@ need the daemon built from this branch.
       (tested 2026-12-07)
 - [ ] Keyboard and screen-reader behaviour of the tabs and dialogs
       (2026-12-06: keyboard checked and fine; screen reader not tried)
-- [ ] The clone dialog's description now mentions instructions and skills
+- [x] The clone dialog's description now mentions instructions and skills (tested 2026-12-07)
 
 ### Prompt and reload (4b)
 
 - [ ] A thread on a Bud with no content behaves as before, apart from the
       built-in skill catalog now in every thread's prompt
-- [ ] After the Bud's `BUD.md` gains an instruction: a new thread follows it
+- [x] After the Bud's `BUD.md` gains an instruction: a new thread follows it
       without being told; a thread already running does not change until it
       compacts, and then does
-      (2026-12-07: a new thread follows it, answering from its prompt with no
-      tool call; the running thread and compaction not yet seen)
+      (tested 2026-12-07: a new thread follows it, answering from its prompt
+      with no tool call; the running thread kept its creation commit until it
+      compacted, and its checkpoint took the newest)
 - [ ] A fork of a thread uses the same `BUD.md` as its source, not the Bud's
       newest
 - [ ] The context meter shows a "Bud instructions" row for a Bud with content
       and none for a Bud without
+      (2026-12-07: no row; the idle snapshot's loader gets no Bud content. In
+      `TODO.md`, "Context meter — revise for Bud content and skills")
 - [ ] The model view (full transcript mode) labels the message "Bud
       instructions" with the commit, or "built-in skills" for a Bud that has
       written nothing
+      (2026-12-07: "Bud instructions" with the newest commit after
+      compaction; the view does not show what came before compaction, see
+      `TODO.md`; "built-in skills" not tried)
 
 ## Long tool calls show progress (2026-12-02)
 
