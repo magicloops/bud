@@ -36,6 +36,7 @@ import {
 } from "./terminal/terminal-command-store.js";
 import { TerminalRuntimeState, type TerminalRuntimeContext } from "./terminal/runtime-state.js";
 import { TerminalSessionStore, type OpenTerminalInput } from "./terminal/session-store.js";
+import { commandOutputText } from "./terminal/command-output-text.js";
 export { MAX_OPEN_TERMINALS_PER_THREAD, TerminalOpenError } from "./terminal/session-store.js";
 export type { OpenTerminalInput } from "./terminal/session-store.js";
 import { TERMINAL_LOST, type SessionState, type TerminalLostReason, type TerminalSession } from "./terminal/session-types.js";
@@ -90,7 +91,7 @@ export type TerminalPathContext = {
 
 export type TerminalCommandOutput = {
   command: TerminalCommandRecord;
-  /** Lossy UTF-8 decode of the command's output byte range. */
+  /** The command's output byte range as plain text (lossy UTF-8, then `commandOutputText`). */
   output: string;
   /** Number of bytes represented by `output` (before UTF-8 decoding). */
   outputBytes: number;
@@ -814,7 +815,9 @@ export class TerminalSessionManager {
 
     return {
       command,
-      output: read.data.toString("utf-8"),
+      // Plain text for the agent: escape sequences, CR overwrites and the
+      // closing OSC 133 marker resolved. outputBytes stays the raw byte count.
+      output: commandOutputText(read.data.toString("utf-8")),
       outputBytes: read.data.length,
       truncated: truncatedByCap || read.truncated
     };

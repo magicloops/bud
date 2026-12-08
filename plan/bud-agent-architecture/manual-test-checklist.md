@@ -212,8 +212,10 @@ need the daemon built from this branch.
       them with a state, and each opens from there with a "Started by" marker (tested 2026-12-07)
 - [x] "Add to list" on a started thread puts it in the list; "Remove from
       list" takes it out (tested 2026-12-07)
-- [ ] Ask a Bud to fork itself to try an alternative (`context: "fork"`): the
-      fork knows the conversation and does the task
+- [x] Ask a Bud to fork itself to try an alternative (`context: "fork"`): the
+      fork knows the conversation and does the task (tested 2026-12-08: fork
+      `a7863657` of `e3851e63` named the earlier method and total, recounted
+      with Python, and its final reply was delivered to the waiting parent)
 - [ ] Ask a Bud to hand work to another Bud, and to a new Bud with one of its
       machines: the work runs with that Bud's machines
 - [ ] Ask one Bud to message a thread you are using: the message appears under
@@ -254,6 +256,14 @@ need the daemon built from this branch.
 - [ ] A started thread that asks a question shows "Waiting for you" under its
       parent (known gap: no push and no unseen dot on the parent)
 - [ ] No push notification arrives when a started thread finishes
+
+## Command output as plain text
+
+- [x] A command's output in the agent's tool result is plain text: no colour
+      codes, no zsh `%` partial-line mark, no `]133;D;0` finish marker
+      (tested 2026-12-08: fork `11d1b053` of `e3851e63` received just
+      `120216 lines across 486 files`; before the fix, fork `a7863657` got
+      both leftovers)
 
 ## Compaction boundary fix
 

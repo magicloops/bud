@@ -77,6 +77,10 @@ Persists `terminal_command` rows from `terminal_event` `command_started` / `comm
 - `getLatestCommandForSession(sessionId)` returns the session's most recent command row (by `command_started_at`, `command_id` ULID tie-break); the manager exposes it so a timed-out/interrupted `terminal.run` can report the command_id it dispatched.
 - Uses a `TerminalCommandPersistence` seam (Drizzle by default, in-memory in tests).
 
+### `command-output-text.ts`
+
+`commandOutputText(raw)`: a command's raw output range as the plain text a person would read, for agent tool results (applied by the manager's `getCommandOutput`). Drops escape sequences whole (OSC/DCS/APC/PM/SOS strings, including the closing OSC 133 `D` marker and ones cut off by the range end; CSI; two-byte `ESC x`) and other control characters; applies `\r` (overwrite from the line start), `\b`, CSI `K` (erase in line) and `G` (column); trims trailing spaces and blank edge lines. Not an emulator: cursor moves between lines (multi-line progress displays) are ignored. Tests: `command-output-text.test.ts` (zsh partial-line mark plus the `D` marker from a real command, colour, progress redraws, cut-off sequences, unicode).
+
 ### `runtime-state.ts`
 
 Owns per-session daemon-reported runtime facts: `mode` (`shell|tui|repl|unknown`), `integration` (`osc133|sentinel|none`), and the latest `cwd`. Updated from `mode_changed` / `prompt_ready` terminal events, `terminal_status.info`, and observe results. The 0.2 readiness cache, pending-REPL-command tracking, and known-program heuristics are deleted.

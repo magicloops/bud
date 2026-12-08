@@ -675,3 +675,26 @@ test("interruptRunningCommands sends ctrl+c only to open terminals of the thread
   assert.deepEqual(listed, ["thread-1"]);
   assert.deepEqual(interrupted, ["sess_running"]);
 });
+
+test("getCommandOutput returns the command's byte range as plain text, with raw byte counts", async () => {
+  const manager = createManager();
+  const raw = Buffer.from("ok\r\n\u001b[1m\u001b[7m%\u001b[27m\u001b[1m\u001b[0m   \r \r\u001b]133;D;0\u0007\n");
+  Reflect.set(manager, "commandStore", {
+    async getCommand(commandId: string) {
+      return { commandId, terminalSessionId: "sess_test", outputByteStart: 100, outputByteEnd: 100 + raw.length };
+    },
+  });
+  const reads: Array<{ startOffset: number; endOffset: number }> = [];
+  Reflect.set(manager, "outputStore", {
+    async readRange(_sessionId: string, range: { startOffset: number; endOffset: number }) {
+      reads.push(range);
+      return { data: raw, truncated: false };
+    },
+  });
+
+  const result = await manager.getCommandOutput("cmd_1");
+  assert.deepEqual(reads, [{ startOffset: 100, endOffset: 100 + raw.length, maxBytes: 64 * 1024 }]);
+  assert.equal(result?.output, "ok");
+  assert.equal(result?.outputBytes, raw.length);
+  assert.equal(result?.truncated, false);
+});

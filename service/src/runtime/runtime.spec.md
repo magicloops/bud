@@ -177,7 +177,7 @@ Thread-scoped terminal session composition root.
 | `tailOutput(sessionId, maxBytes)` | Most recent stored output (byte-budget paginated) |
 | `readOutputRange(sessionId, { startOffset, endOffset?, maxBytes })` | Offset-exact range read with covering-chunk trim and explicit truncation/continuation |
 | `getStoredOutputBytes(sessionId)` | Total durably stored output bytes |
-| `getCommandOutput(commandId, { maxBytes? })` | Internal API for agent tools: `terminal_command` row plus lossy-UTF-8 output slice by byte range (tail-kept when capped) |
+| `getCommandOutput(commandId, { maxBytes? })` | Internal API for agent tools: `terminal_command` row plus output slice by byte range (tail-kept when capped), as plain text via `terminal/command-output-text.ts`; `outputBytes` counts raw bytes |
 | `getLatestCommandForSession(sessionId)` | Most recent `terminal_command` row for a session (started_at order, command_id tie-break); lets still-running `terminal.run` reports carry the dispatched command_id |
 | `handleTerminalGrid(budId, sessionId, payload)` | Grid-sync (§6.8): ownership-checked live forward of `terminal_grid` frames to SSE `terminal.grid`, unbuffered, through the per-session ingest queue (generation order preserved); no storage |
 | `addGridViewer(sessionId)` / `removeGridViewer(sessionId)` / `hasGridViewers(sessionId)` | Grid viewer refcount: EVERY join re-arms `terminal_grid_watch enabled:true` (a newcomer to an already-watched session needs the fresh full frame — browser-E2E finding), 1→0 sends `enabled:false`; every `ready` status also re-arms while viewers exist (daemon watch state dies with its attachment) |

@@ -2264,7 +2264,9 @@ did).
 - `terminal.run { command }` → send with `await: "command"` → tool result
   `{ exit_code, duration_ms, command_id, output, truncated?, mode,
   integration, cwd }` (output sliced by the command byte range, tail-kept at
-  64 KiB). On service timeout (~2 minutes) the result reports still-running —
+  64 KiB of raw bytes, then rendered as plain text: escape sequences dropped,
+  `\r`/`\b` and CSI `K`/`G` line edits applied, CRLF to LF, trailing spaces
+  and blank edge lines trimmed; `output_bytes` counts the raw bytes). On service timeout (~2 minutes) the result reports still-running —
   never a fabricated failure. A non-zero exit code is a normal result, not an
   error. While a command is already open the result is `status:
   "terminal_busy"` with guidance (nothing is typed). Every terminal tool
@@ -2984,6 +2986,7 @@ If the Bud reconnects before a later provider step, the service refreshes enviro
 ## 12. Changelog
 
 - **Current**
+  - Command output in terminal tool results is plain text (`commandOutputText`): no colour codes, no OSC 133 `D` marker or zsh partial-line mark, carriage-return redraws resolved to their last state. Service only.
   - The task a fresh thread is started with carries `metadata.kind: "thread_task"` (the model sees it labelled as a task from the user's own agent).
   - Stopping a thread from another thread (`thread_stop`, the waiting strip, Stop's cascade) sends ctrl+c to its running terminal commands. Deliveries for stopped, failed or expired work suggest retrying in the same thread with `thread_send`.
   - A repeated `thread_wait` for the same work returns the pending wait (`already_waiting: true`) instead of a second delivery.
