@@ -50,9 +50,14 @@ services:
         - service/README.md
     envVars:
       - key: NODE_VERSION
-        value: "22.12.0"
+        value: "22.23.2"
       - key: NODE_ENV
         value: production
+      # Main service authorizes transfers. The upload host owns all S3 settings.
+      - key: UPLOADS_API_ORIGIN
+        sync: false
+      - key: UPLOADS_SERVICE_SECRET
+        sync: false
       - key: HOST
         value: "0.0.0.0"
       - key: LOG_LEVEL

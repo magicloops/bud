@@ -1,6 +1,7 @@
 import { GoogleAgentExecutor } from "../google/agent-executor.js";
 import { googleConfigured } from "../google/config.js";
 import { isGoogleToolDirective } from "./contracts.js";
+import { executeFileTool } from "../uploads/agent.js";
 import { captureContextBaseline } from "./context-accounting.js";
 import { loadLatestContextUsageAnchor } from "../llm/provider-ledger.js";
 import { BrowserToolExecutor, BrowserToolWait, type BrowserAgentContext } from "./browser-tool-executor.js";
@@ -942,7 +943,7 @@ export class AgentService {
 
 	            if (
 	              isTerminalToolDirective(effectiveToolCall) ||
-	              (!isGoogleToolDirective(effectiveToolCall) && !isUserQuestionToolDirective(effectiveToolCall) && !isWebRetrievalToolDirective(effectiveToolCall) && !isPersonalDataToolDirective(effectiveToolCall) && !isAutomationToolDirective(effectiveToolCall) && !isSourceRequestToolDirective(effectiveToolCall))
+	              (!isGoogleToolDirective(effectiveToolCall) && effectiveToolCall.tool !== "files_read" && !isUserQuestionToolDirective(effectiveToolCall) && !isWebRetrievalToolDirective(effectiveToolCall) && !isPersonalDataToolDirective(effectiveToolCall) && !isAutomationToolDirective(effectiveToolCall) && !isSourceRequestToolDirective(effectiveToolCall))
 	            ) {
 	              const refreshedToolEnvironment = await this.refreshEnvironmentForProviderStep({
 	                threadId,
@@ -995,6 +996,8 @@ export class AgentService {
                   kind: "source_access", ok, ...data, summary } };
             } else if (isGoogleToolDirective(effectiveToolCall)) {
               execution = await this.googleToolExecutor.execute(threadId, effectiveToolCall, ownerUserId, controller.signal, args.executionHooks);
+            } else if (effectiveToolCall.tool === "files_read") {
+              execution = await executeFileTool(browserContext(), effectiveToolCall);
             } else if (isWebRetrievalToolDirective(effectiveToolCall)) {
               execution = await this.webRetrievalToolExecutor.execute(threadId, effectiveToolCall, ownerUserId, controller.signal, turnId);
             } else if (isPersonalDataToolDirective(effectiveToolCall)) {

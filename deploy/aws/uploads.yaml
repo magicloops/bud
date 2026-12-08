@@ -1,0 +1,109 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Bud private upload API for one existing S3 bucket and environment
+Parameters:
+  BucketName: {Type: String, AllowedPattern: '[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]'}
+  Image: {Type: String, Description: 'Private ECR image URI pinned by digest, built for linux/amd64'}
+  VpcId: {Type: 'AWS::EC2::VPC::Id'}
+  Subnets: {Type: 'List<AWS::EC2::Subnet::Id>', Description: 'Two public subnets in different availability zones'}
+  CertificateArn: {Type: String, Description: Regional ACM certificate for the upload hostname}
+  SecretArn: {Type: String, Description: Secrets Manager ARN containing the raw shared upload service secret}
+  AuthorityOrigin: {Type: String, AllowedPattern: 'https://[^/]+', Description: Public Bud API origin for grant redemption}
+  WebOrigins: {Type: String, Description: Comma-separated allowed web origins}
+  RuntimeRoleArn: {Type: String, Description: RuntimeRoleArn output from the upload roles stack}
+  UserRoleArn: {Type: String, Description: UserRoleArn output from the upload roles stack}
+Resources:
+  Execution:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - {Effect: Allow, Principal: {Service: ecs-tasks.amazonaws.com}, Action: 'sts:AssumeRole'}
+      ManagedPolicyArns: [!Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy']
+      Policies:
+        - PolicyName: ReadUploadSecret
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - {Effect: Allow, Action: 'secretsmanager:GetSecretValue', Resource: !Ref SecretArn}
+  Logs:
+    Type: AWS::Logs::LogGroup
+    Properties: {RetentionInDays: 7}
+  Cluster: {Type: 'AWS::ECS::Cluster'}
+  PublicIngress:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId: !Ref VpcId
+      GroupDescription: HTTPS requests to the upload load balancer
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0}
+  TaskIngress:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId: !Ref VpcId
+      GroupDescription: Only the load balancer can reach the upload container
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 3100, ToPort: 3100, SourceSecurityGroupId: !Ref PublicIngress}
+  Balancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Type: application
+      Subnets: !Ref Subnets
+      SecurityGroups: [!Ref PublicIngress]
+      LoadBalancerAttributes: [{Key: idle_timeout.timeout_seconds, Value: '150'}]
+  Targets:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties: {Port: 3100, Protocol: HTTP, TargetType: ip, VpcId: !Ref VpcId, HealthCheckPath: /health}
+  Listener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref Balancer
+      Port: 443
+      Protocol: HTTPS
+      SslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
+      Certificates: [{CertificateArn: !Ref CertificateArn}]
+      DefaultActions: [{Type: forward, TargetGroupArn: !Ref Targets}]
+  Task:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Cpu: '1024'
+      Memory: '3072'
+      NetworkMode: awsvpc
+      RequiresCompatibilities: [FARGATE]
+      ExecutionRoleArn: !GetAtt Execution.Arn
+      TaskRoleArn: !Ref RuntimeRoleArn
+      ContainerDefinitions:
+        - Name: uploads
+          Essential: true
+          Image: !Ref Image
+          LinuxParameters: {Capabilities: {Drop: [ALL]}}
+          PortMappings: [{ContainerPort: 3100}]
+          Environment:
+            - {Name: AWS_REGION, Value: !Ref 'AWS::Region'}
+            - {Name: UPLOADS_BUCKET, Value: !Ref BucketName}
+            - {Name: UPLOADS_USER_ROLE_ARN, Value: !Ref UserRoleArn}
+            - {Name: BUD_AUTHORITY_ORIGIN, Value: !Ref AuthorityOrigin}
+            - {Name: UPLOADS_WEB_ORIGINS, Value: !Ref WebOrigins}
+          Secrets: [{Name: UPLOADS_SERVICE_SECRET, ValueFrom: !Ref SecretArn}]
+          LogConfiguration:
+            LogDriver: awslogs
+            Options: {awslogs-region: !Ref 'AWS::Region', awslogs-group: !Ref Logs, awslogs-stream-prefix: uploads}
+  Service:
+    Type: AWS::ECS::Service
+    DependsOn: Listener
+    Properties:
+      Cluster: !Ref Cluster
+      TaskDefinition: !Ref Task
+      DesiredCount: 1
+      LaunchType: FARGATE
+      DeploymentConfiguration:
+        DeploymentCircuitBreaker: {Enable: true, Rollback: true}
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          Subnets: !Ref Subnets
+          SecurityGroups: [!Ref TaskIngress]
+      LoadBalancers: [{ContainerName: uploads, ContainerPort: 3100, TargetGroupArn: !Ref Targets}]
+Outputs:
+  LoadBalancerDNS: {Value: !GetAtt Balancer.DNSName}
+  UserRoleArn: {Value: !Ref UserRoleArn}

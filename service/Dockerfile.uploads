@@ -1,0 +1,26 @@
+FROM node:22.23.5-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS base
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*
+
+FROM base AS build
+WORKDIR /app
+RUN npm install -g pnpm@10.30.3
+COPY package.json pnpm-lock.yaml ./
+COPY tsconfig.json ./
+COPY src ./src
+RUN pnpm install --frozen-lockfile && pnpm build && rm -rf node_modules /root/.local/share/pnpm/store
+
+FROM base AS runtime-dependencies
+WORKDIR /app
+RUN npm install -g pnpm@10.30.3
+COPY uploads-runtime/package.json uploads-runtime/pnpm-lock.yaml ./
+RUN pnpm install --prod --frozen-lockfile --ignore-scripts
+
+FROM base
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=3100
+WORKDIR /app
+COPY --from=runtime-dependencies /app/node_modules ./node_modules
+COPY --from=build /app/dist/uploads ./dist/uploads
+COPY --from=runtime-dependencies /app/package.json ./
+USER node
+EXPOSE 3100
+CMD ["node", "dist/uploads/start.js"]

@@ -1,0 +1,9 @@
+**
+!package.json
+!pnpm-lock.yaml
+!tsconfig.json
+!src/
+!src/**
+!uploads-runtime/
+!uploads-runtime/package.json
+!uploads-runtime/pnpm-lock.yaml
