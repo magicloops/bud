@@ -1750,3 +1750,13 @@ form field. It parks the turn the way `data_request_api_key` and
   `push_notification_outbox`, due 10 seconds later. See `../notifications/notifications.spec.md`.
 - `default-system-prompt.md` (PERSONAL DATA ACCESS): when to ask, once, and what each outcome
   means.
+
+## Uploaded documents
+
+The canonical `files_read` tool executes through uploads/agent.ts and
+remains available offline. Model parsing, replay and generic executed-tool payloads
+retain paired file results. Conversation loading supplies untrusted attachment
+metadata; originals remain outside model JSON. Document-page IDs hydrate only
+at provider invocation, with shared newest-two-page context estimates/anchors.
+Browser tools accept file_ids and use the existing fenced browser broker. See
+[uploads spec](../uploads/uploads.spec.md) for ownership, formats and bounds.

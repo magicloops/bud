@@ -29,7 +29,7 @@ The service is the central hub of the Bud system:
 
 Package manifest:
 - **Name**: `@bud/service`
-- **Engine**: Node.js 20.19+ or 22.12+
+- **Engine**: Node.js ^22.13.0 or >=24.0.0
 - **Type**: ES Modules
 
 **Key Dependencies**:
@@ -94,6 +94,12 @@ process starts, which lets bearer verification fetch the public HTTPS JWKS URL.
 Local copy derived from `.env.example`.
 
 ## Subfolders
+
+### `uploads-runtime/` → [uploads-runtime.spec.md](./uploads-runtime/uploads-runtime.spec.md)
+
+Minimal frozen dependencies for the standalone AWS upload image. The upload
+gateway uses Fastify 5 via `fastify-uploads`, and upload contracts use patched
+Zod 4 via `zod-uploads`; the main API keeps its existing framework and plugins.
 
 ### `src/` → [src/src.spec.md](./src/src.spec.md)
 
@@ -346,3 +352,13 @@ Migrations 0048/0049 precede the matching service/web/mobile release. Current
 single-instance production was confirmed; this does not provide distributed replay
 or cross-instance wake guarantees. Native adoption and production measurements
 remain external validation. See [handoff](../plan/backend-mobile-performance/mobile-api-handoff.md).
+
+## Uploaded files
+
+Bud issues owner-scoped transfer tickets. The separate upload service receives
+originals directly from the browser, stores them in private S3 using tagged STS
+sessions, and parses documents. The AWS SDK clients for S3 and STS live in that
+process. PDF.js, canvas and mammoth run in its document worker. Dockerfile.uploads
+builds the service image; its dedicated ignore file excludes local environment and
+data files. See the [upload contract](src/uploads/uploads.spec.md) and
+[AWS deployment instructions](../deploy/aws/aws.spec.md).
