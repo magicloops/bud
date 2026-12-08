@@ -2,6 +2,32 @@
 
 Validation uses Node 22, pnpm, isolated local PostgreSQL databases, synthetic Google responses for write and failure tests, and two real Google accounts for read-only acceptance. The branch builds on the Google services changes in PR 182 and the concurrency changes in PR 185.
 
+## PR 186 merge conflict resolution — December 8
+
+GitHub reported conflicts against main after PR 182 was squash-merged. Local
+`git merge-tree --write-tree --name-only HEAD 01da0a9` reproduced 28 conflicts,
+including add/add conflicts for the Google service and connected-apps UI.
+
+Main `01da0a9` and this branch's pre-feature ancestor `8c197cf` have the identical
+repository tree `436a2f0b0d1db4d8ea4ee4d7f535e6e624d8dd51`. The conflict is
+therefore Git ancestry, with no incoming code changes to transplant. Resolve it
+by recording main as a merge parent while retaining the multi-account files.
+Migration 0072 already follows main's unchanged 0071 snapshot and journal;
+neither migration regeneration nor an additional database change is needed.
+
+Validate the unchanged feature tree with service/web builds, Google integration
+and migration tests in isolated local PostgreSQL schemas, and web unit/render
+tests. Automated checks use synthetic provider responses.
+
+Results: all 83 Google/migration/schema tests passed with `BUD_DATA_DB_TEST=1`,
+all 285 web unit tests and 140 mounted tests passed, and both package builds
+passed with `pnpm run build`. The web build retains its existing large-chunk
+warning. The initial service `pnpm build` command under pnpm 12.5.1 attempted
+dependency preparation and failed before compilation with
+`ERR_PNPM_IGNORED_BUILDS` for esbuild and protobufjs. Explicit `pnpm run build`
+ran the existing package script successfully; no dependency approval or package
+changes were needed. Removed the generated placeholder `pnpm-workspace.yaml`.
+
 ## Updated PR 182: `8c197cf` (November 17)
 
 - **Database upgrade:** Applied PR 182's migrations through `0071`, seeded an existing Google connection and an active Drive write lease, then applied `0072`. Both survived. A second migrate made no changes. A separate fresh database built with `db:push` had the same owner/subject unique constraint and Drive lease primary key. The Google-enabled service refused to start on `0071` and returned HTTP 200 from `/readyz` after `0072`.
