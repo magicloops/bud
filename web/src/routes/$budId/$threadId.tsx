@@ -32,12 +32,14 @@ import { usePendingRequests, pendingInventory } from '@/features/threads/use-pen
 import { useContextBudget } from '@/features/threads/use-context-budget'
 import { useForkSource, useStartedBySource } from '@/features/threads/use-fork-source'
 import { useStartedThreads } from '@/features/threads/use-started-threads'
+import { useThreadWaits } from '@/features/threads/use-thread-waits'
 import { useThreadListed } from '@/features/threads/use-thread-listed'
 import { isThreadToolName } from '@/features/threads/started-threads'
 import { ThreadLinksContext, type ThreadLinks } from '@/features/threads/thread-links-context'
 import { getThread } from '@/lib/threads-api'
 import { ForkMarker, StartedByMarker } from '@/components/workbench/fork-marker'
 import { StartedThreads } from '@/components/workbench/started-threads'
+import { ThreadWaitsStrip } from '@/components/workbench/thread-waits-strip'
 import { ThreadListedNotice } from '@/components/workbench/thread-listed-notice'
 import { ForkThreadButton } from '@/components/workbench/fork-thread-button'
 import { useAgentStream } from '@/features/threads/use-agent-stream'
@@ -206,6 +208,9 @@ function ThreadViewContent() {
   // Threads this thread's agent started: read on open, when a turn starts or
   // ends, after a thread tool result, and on a timer while any is still moving.
   const { threads: startedThreads, refresh: refreshStartedThreads } = useStartedThreads(threadId, liveTurnId !== null)
+  // What this thread is waiting for (`thread_wait`), shown above the composer with Stop.
+  const threadWaits = useThreadWaits(threadId, liveTurnId !== null)
+  const refreshThreadWaits = threadWaits.refresh
   const threadLinks = useMemo<ThreadLinks>(() => ({
     openThread: (targetBudId, targetThreadId) => {
       if (targetBudId) return openThread(targetBudId, targetThreadId)
@@ -633,7 +638,10 @@ function ThreadViewContent() {
   const handleToolResultMessage = useCallback((message: Parameters<typeof applyToolResultMessage>[0]) => {
     const resultTool = getToolName(message)
     // A thread tool may have started a thread or changed what one is doing.
-    if (isThreadToolName(resultTool)) refreshStartedThreads()
+    if (isThreadToolName(resultTool)) {
+      refreshStartedThreads()
+      refreshThreadWaits()
+    }
     if (resultTool && isTerminalToolName(resultTool)) {
       // `terminal.open` / `close` / `list` results report the live list.
       applyTerminalToolPayload(message.tool_payload)
@@ -653,7 +661,7 @@ function ThreadViewContent() {
       setViewMode('web')
       void refreshThreadWebView()
     }
-  }, [applyTerminalToolPayload, applyToolResultMessage, maybeAutoOpenTerminalForTool, refreshStartedThreads, refreshThreadWebView, browserNotice])
+  }, [applyTerminalToolPayload, applyToolResultMessage, maybeAutoOpenTerminalForTool, refreshStartedThreads, refreshThreadWaits, refreshThreadWebView, browserNotice])
 
   const handleAssistantMessageStart = applyAssistantMessageStart
   const handleAssistantMessageDelta = applyAssistantMessageDelta
@@ -1322,6 +1330,9 @@ function ThreadViewContent() {
         </div>
       )}
       composer={(
+        <>
+        <ThreadWaitsStrip waits={threadWaits.waits} stopping={threadWaits.stopping} error={threadWaits.error}
+          onStop={(awaited) => { void threadWaits.stop(awaited) }} onOpenThread={openThread} alignToPaneRef={chatPaneRef} />
         <CommandComposer
           messageText={messageText}
           onMessageChange={setMessageText}
@@ -1346,6 +1357,7 @@ function ThreadViewContent() {
           alignToPaneRef={chatPaneRef}
           autoFocusKey={threadId}
         />
+        </>
       )}
       debugPanel={(
         <DebugPanel

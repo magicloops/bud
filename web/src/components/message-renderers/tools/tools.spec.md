@@ -107,14 +107,15 @@ text itself stays behind the generic "Show payload".
 ### `thread-tool-link.tsx`
 
 `ThreadToolLink({ payload })`: "Open thread" for a settled `thread_start`,
-`thread_send` or `thread_wait` result that names another thread
-(`threadToolTarget` in `features/threads/started-threads.ts`); nothing for any
-other payload. It is not a registered renderer: the two generic tool
-renderings (`ChatTimeline` rows and `AgentWorkGroup` item details) place it
-under whatever they already show, so these tools keep the generic rendering.
-The link is a `ThreadLink`; a `thread_wait` result has no `bud_id`, so its
-link uses a Bud the page knows or asks the page to find the thread. Rendered
-in `components/workbench/started-threads.test.tsx`.
+`thread_send`, `thread_stop` or single-thread `thread_wait` result; for a wait
+on several threads, one link per thread labelled with its title (or
+"Thread N") (`threadToolTargets` in `features/threads/started-threads.ts`);
+nothing for any other payload. It is not a registered renderer: the two
+generic tool renderings (`ChatTimeline` rows and `AgentWorkGroup` item
+details) place it under whatever they already show, so these tools keep the
+generic rendering. The link is a `ThreadLink`; a target without a `bud_id`
+uses a Bud the page knows or asks the page to find the thread. Rendered in
+`components/workbench/started-threads.test.tsx`.
 
 ### `ask-user-questions.tsx`
 

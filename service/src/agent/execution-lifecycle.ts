@@ -21,7 +21,8 @@ export interface AgentExecutionHooks {
   parkQuestion?(directive: AgentToolCallDirective, questionRequestId: string): Promise<void>;
   parkAppDataRequest?(callId: string, clientId: string, input: unknown): ReturnType<InvocationRepository["parkAppDataRequest"]>;
   parkSourceRequest?(callId: string, clientId: string, input: unknown): ReturnType<InvocationRepository["parkSourceRequest"]>;
-  parkThreadWait?(callId: string, clientId: string, target: { threadId: string; invocationId?: string | null }): ReturnType<InvocationRepository["parkThreadWait"]>;
+  /** A delegated wait on other threads. Never parks; the turn ends after the step that registered one. */
+  registerThreadWait?(callId: string, clientId: string, input: Parameters<InvocationRepository["registerThreadWait"]>[3]): ReturnType<InvocationRepository["registerThreadWait"]>;
   parkAutomationProposal?(callId: string, clientId: string, input: unknown): ReturnType<InvocationRepository["parkAutomationProposal"]>;
   parkBootstrapProposal?(callId: string, clientId: string, input: unknown): ReturnType<InvocationRepository["parkBootstrapProposal"]>;
   executeAutomationTool?(name: Exclude<AutomationToolName, "automations_request_activation" | "automations_request_existing_contacts">, callId: string, input: unknown): Promise<Record<string, unknown>>;

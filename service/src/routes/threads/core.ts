@@ -305,6 +305,9 @@ export async function registerThreadCoreRoutes(
       .update(threadTable)
       .set({ deletedAt: new Date() })
       .where(eq(threadTable.threadId, params.threadId));
+    // Its own pending waits are canceled, and a wait for work on it counts that
+    // work as finished and is delivered now.
+    await agentService?.durableInvocations?.threadDeleted(access.viewer.userId, params.threadId);
 
     return { ok: true, deleted_at: new Date().toISOString() };
   });

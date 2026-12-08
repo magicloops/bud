@@ -1,6 +1,6 @@
-/** Calls for a single thread: its row, forking it, what it started, and listing it. */
+/** Calls for a single thread: its row, forking it, what it started, what it waits for, and listing it. */
 import { apiFetchJson, type ApiRequestInit } from '@/lib/transport'
-import type { ApiForkThreadResponse, ApiStartedThreadsResponse, ApiThread } from '@/lib/api-types'
+import type { ApiForkThreadResponse, ApiStartedThreadsResponse, ApiThread, ApiThreadWaitsResponse } from '@/lib/api-types'
 
 const id = encodeURIComponent
 
@@ -29,4 +29,19 @@ export const setThreadListed = (threadId: string, listed: boolean) =>
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ listed }),
+  })
+
+/** The thread's pending `thread_wait`s, with each awaited thread's state. */
+export const getThreadWaits = (threadId: string, init?: ApiRequestInit) =>
+  apiFetchJson<ApiThreadWaitsResponse>(`/api/threads/${id(threadId)}/waits`, init)
+
+/**
+ * Stop threads this thread is waiting on, outright: the one named, or every
+ * unfinished one. Returns the waits as they are afterwards.
+ */
+export const stopAwaitedThreads = (threadId: string, awaitedThreadId?: string) =>
+  apiFetchJson<ApiThreadWaitsResponse>(`/api/threads/${id(threadId)}/waits/stop`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(awaitedThreadId ? { thread_id: awaitedThreadId } : {}),
   })

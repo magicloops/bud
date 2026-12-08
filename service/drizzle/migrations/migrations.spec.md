@@ -433,13 +433,35 @@ it is used or its machine reconnects.
 
 Applied locally as exact SQL.
 
+### `0081_retire_parked_thread_waits.sql`
+
+Phase 3b (delegated waits). Generated drop of the old `thread_wait` table, with
+two data statements added before it: any invocation still parked on a
+`thread_wait` (`waiting_for_user` with a `waiting_for_user` action of kind
+`thread_wait`) is canceled with `outcome_code = 'thread_wait_retired'` and its
+thread released, and those actions are completed with
+`evidence.retired = "thread_wait_parking"`. Existing waits are development data;
+nothing is delivered for them. Generated as a separate step from `0082` so
+drizzle-kit had no table or column rename to ask about.
+
+Applied locally as exact SQL.
+
+### `0082_delegated_thread_waits.sql`
+
+Phase 3b. Generated and additive: the new `thread_wait` (a delegated wait:
+`until`, `status` `pending | delivered | canceled`, the delivered invocation and
+message) and `thread_wait_target` (its targets, composite owner foreign key to
+the wait). Apply after `0081`.
+
+Applied locally as exact SQL.
+
 ## Subfolder
 
 ### `meta/`
 
 Drizzle Kit metadata tracking migration state. Contains:
 - `_journal.json` - Migration history
-- Snapshot files, one per generated migration; the latest is `0079_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
+- Snapshot files, one per generated migration; the latest is `0082_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
 
 `meta/` is operationally important, not disposable. `drizzle-kit generate` uses the latest snapshot chain as its diff baseline; if `_journal.json` entries exist without matching `*_snapshot.json` files, future migration generation can drift into bogus rename prompts instead of clean SQL diffs.
 

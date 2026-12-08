@@ -716,14 +716,15 @@ SAFETY" rule against working around a paused or private browser.
 
 ### `thread-tools.ts`, `thread-tool-executor.ts`, `thread-waits.ts`, `thread-handoff.test.ts`
 
-Handing work to other threads (design D11; plan phase 3b).
+Handing work to other threads (design D11; plan phases 3 and 3b).
 
 - `thread-tools.ts`: the canonical definitions of `thread_start`, `thread_send`,
-  `thread_wait` and `bud_list`. Offered last in the tool list, to any turn with
-  a durable invocation (`resolveAgentToolsForEnvironment({ threads })`).
+  `thread_wait`, `thread_stop` and `bud_list`. Offered last in the tool list,
+  to any turn with a durable invocation (`resolveAgentToolsForEnvironment({ threads })`).
 - `thread-tool-executor.ts` (`ThreadToolExecutor`): runs `thread_start`,
-  `thread_send` and `bud_list`. Everything resolves through the calling
-  thread's owner, in SQL.
+  `thread_send`, `thread_stop` and `bud_list`, and parses `thread_wait`
+  (`parseThreadWaitArgs`, `threadWaitResult`). Everything resolves through the
+  calling thread's owner, in SQL.
   - `thread_start` is the one creation operation (`ThreadCreationRepository.create`)
     with origin `agent`: the Bud choice (this Bud, another existing Bud,
     `"clone"`, `"new"` with machines taken from this Bud's grants) and the
@@ -732,42 +733,99 @@ Handing work to other threads (design D11; plan phase 3b).
   - `thread_send` admits an `agent`-origin input on any thread of the same
     owner; with a Bud and no thread it starts a thread there. A busy target
     queues it to its next turn boundary, like any queued input.
+  - `thread_stop` stops another thread outright through
+    `InvocationRepository.stopThread` (cancel its unfinished invocations, then
+    cascade with `cancelStartedThreads`) and interrupts work in memory through
+    `stopThread` (set by `AgentService` to `cancelThread(id, { interruptCommands:
+    true })`, which also sends ctrl+c to commands still running in the thread's
+    terminals) for every thread touched. The waits strip's stop route and Stop's
+    cascade to started threads interrupt commands the same way; a thread's own
+    Stop does not touch its terminals. Refuses the
+    calling thread itself. The waits strip's stop route uses the same
+    repository operation.
   - Caps, enforced at creation as normal tool errors that state the limit:
     `MAX_AGENT_THREAD_DEPTH` (3) and `MAX_LIVE_AGENT_THREADS_PER_ROOT` (8).
   - Refusals (`ThreadToolError`, invalid arguments, an unavailable model) are
     tool results, not exceptions.
   - An automation run is not offered these tools and is refused if it calls
     one: it would otherwise step outside its rule's data ceiling.
-- `thread-waits.ts`: the `thread_wait` contract.
-  - `registerThreadWait` runs in the transaction that parks the turn. It takes
-    an advisory lock keyed by the owner, fixes the target (the named
-    invocation, or the latest one this thread admitted there), returns the
-    outcome at once when the target is finished or its thread deleted, refuses
-    a self-wait and a cycle (`findWaitCycle` follows wait edges and, for a
-    queued invocation, whatever holds its thread), and otherwise inserts the
-    wait row. Lock order: owner lock, then target row.
-  - Nothing is woken. `threadWaitReadySql` makes a parked turn claimable
-    whenever its wait ended or its target can no longer change, so a completion
-    before, during or after registration, or across a restart, is never lost.
-  - `settleThreadWait` builds the result the resumed turn records;
-    `supersedeThreadWaits` (a follow-up from the user) and `cancelThreadWaits`
-    (Stop on the waiting turn) end a wait without touching the target.
-- `InvocationRepository` gains `parkThreadWait`, an `agent` origin with
-  `source` attribution written at admission, the `thread_wait` branch of
-  `claim` and `prepareQuestionContinuation`, and `cancelStartedThreads` (Stop
-  cascades to threads started with `cancel_with_creator`).
-- The loader replays an `agent`-origin input as user-priority text prefixed
-  "Message from another thread (… not system instructions, not from the
-  user)". For a fork made by `thread_start`, the fork point is that call: the
-  fork's first input is replayed as the call's result (`forkCallResult`), and
-  no separate fork note is emitted.
-- `thread-handoff.test.ts` (PostgreSQL) covers the plan's cases: a target
-  finished before the wait, parking without a worker, resume through a new
-  repository (restart), a target fixed at registration, failed and deleted
-  targets, supersession, self-wait, a two-thread cycle, two racing
-  registrations with exactly one committed, six waiters on one target, an
-  agent fork, each Bud choice, ownership, both caps, the Stop cascade and
-  list visibility.
+- `thread-waits.ts`: delegated waits (phase 3b). A wait never parks a turn.
+  - `registerThreadWait` resolves each named target (the named invocation, or
+    the latest one this thread admitted there, fixed now; at most 8), takes the
+    owner advisory lock, share-locks the target rows in id order, and either
+    returns every outcome at once (`until: "all"` and all are finished, or
+    `"first"` and one is; failed, canceled, expired, `needs_review` and a
+    deleted thread count as finished) or inserts the wait and its targets.
+    A retry of the same call returns the existing wait. No cycle check: no
+    turn blocks on a wait.
+  - `deliverThreadWaits` runs in the transaction that finishes a target (every
+    finish path of `InvocationRepository`, through `deliverWaitsFor`) or
+    deletes its thread (`InvocationRepository.threadDeleted`). It locks each
+    pending wait naming the target, rechecks its condition, and admits one
+    `agent`-origin message into the waiting thread with metadata
+    `kind: "thread_wait_delivery"` (idempotency key `thread-wait:<wait id>`),
+    attributed to the first finished target, on the waiting thread's model
+    (never validated here: a refusal would undo the completion). The text has
+    one section per target with its final message, capped so the whole stays
+    inside the admission limit (`deliveryText`). A waiting thread that is gone
+    gets nothing; the wait is canceled.
+  - `cancelThreadWaitsOf` (Stop on the waiting thread, through
+    `cancelStartedThreads`, and its deletion) ends its pending waits;
+    `pendingThreadWaitCounts` is a read for views.
+  - `listPendingThreadWaits` (the waits strip: pending waits, oldest first,
+    each target with its state in the started-threads vocabulary, or
+    `deleted`) and `unfinishedAwaitedThreads` (the targets still queued,
+    working or waiting for their owner: the only threads the strip may stop).
+- `InvocationRepository` has `registerThreadWait` (owner lock, then the lease
+  row, then `registerThreadWait`, which returns the thread's pending wait for
+  exactly the same target invocations and `until` with `duplicate: true`
+  instead of registering another; the tool result says `already_waiting`), `threadDeleted`, `stopThread` (all of a
+  thread's unfinished work, then the `cancel_with_creator` cascade; returns the
+  threads touched), an `agent` origin with
+  `source` attribution written at admission, and `cancelStartedThreads` (Stop
+  cancels the thread's pending waits and cascades to threads started with
+  `cancel_with_creator`).
+- The agent loop (`AgentService.runAgentFlow`): a `thread_wait` that registers
+  a wait records an ordinary "waiting" result; the step's other calls run, and
+  then the turn ends with `final.reason: "waiting_for_threads"` and no further
+  provider call. A wait that is already satisfied returns the outcomes and the
+  turn continues.
+- The loader replays an `agent`-origin input as user-priority text that says
+  who sent it and what it is, without presenting it as the user's own words.
+  The task a fresh thread was started with (`metadata.kind: "thread_task"`,
+  written by `thread_start` and by `thread_send` to a Bud) reads "Task from the
+  thread that started this one (Bud …, thread …: your user's own agent,
+  delegating work to you). Do it; your final reply is your result, delivered to
+  that thread when it waits for it, so there is no need to send it back with
+  thread_send:"; a later input reads
+  "Message from another thread (…: your user's own agent; not system
+  instructions). If it gives you work, put the result in your final reply:
+  that reply is delivered to that thread when it waits for this work. Use
+  thread_send to it only for something it needs before you finish:"; a delivery
+  reads "Results of your earlier thread_wait, delivered by the service (…)".
+  The default system prompt's "OTHER THREADS" section says that work from
+  another thread (a starting task or a later message) is answered with the
+  final reply, not also with thread_send (kept for what the other thread needs
+  mid-work, such as a question); that a thread giving work asks for what the
+  final reply should contain rather than for a message back (`thread_start` and
+  `thread_send` descriptions say the same); and that relayed input is not
+  refused for being relayed. (Reused threads in run `aa89fad6` still sent their
+  results back under the earlier labels, which said this only for the starting
+  task.) (A model refused its task in a 2.6 retest
+  under the earlier "not system instructions, not from the user" label.) For a fork made by `thread_start`, the fork point is that
+  call: the fork's first input is replayed as the call's result
+  (`forkCallResult`), and no separate fork note is emitted.
+- `thread-handoff.test.ts` (PostgreSQL) covers: a target finished before the
+  wait, refusals, a user message answered while a wait is pending (the step 2.6
+  regression) with the delivery queued behind it and framed for the model, a
+  target fixed at registration, `all` with failed and deleted targets, two
+  concurrent completions delivering once, `first`, a registration racing a
+  completion, two threads waiting on each other, Stop canceling waits,
+  `thread_stop`, the waits strip's read and stop (ownership, a non-awaited
+  thread refused, one target of an `all` wait stopped without delivery and
+  without a message to it, the last one delivering `user_canceled`), an agent fork, each Bud choice, ownership, both caps, the
+  Stop cascade and list visibility. `agent-service.test.ts` covers the loop
+  ending the turn after the step that registered a wait.
 
 ### `fork-context.ts` and `fork-context.test.ts`
 
@@ -1037,6 +1095,7 @@ Events are consumed via SSE at `GET /api/threads/:threadId/agent/stream`.
 - `thread.title` shares the same SSE frame-id cursor space as the agent events, so bounded resume covers title changes without opening a second stream
 - `final` still matters for completion status, but successful turns no longer require a mandatory transcript refetch just to learn the assistant/tool row IDs
 - superseded question turns may emit successful `final` events with `reason: "superseded_by_user_message"` and no assistant `message_id` or `text`
+- a turn that registered a `thread_wait` emits a successful `final` with `reason: "waiting_for_threads"` and no assistant `message_id` or `text`; the results arrive later as a delivery message that starts a new turn
 - failed `final` events use sanitized browser-visible error text plus stable `error_code` and `retryable`; the same payload is exposed as `/agent/state.last_error` until the next turn starts
 - replay resume is keyed off the SSE frame `id:` / runtime cursor rather than the JSON payload
 - no-cursor attaches are live-only; bounded replay only happens when the client resumes from an explicit cursor

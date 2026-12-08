@@ -774,13 +774,29 @@ and `answered_at`. A trigger publishes pending-request hints for the thread.
   `source_thread_id` and `source_invocation_id` (indexed with `thread_id` and
   `created_at`: a wait with no invocation named resolves to the latest one a
   thread admitted on the target).
-- `thread_wait (id, waiting_invocation_id, waiting_thread_id, call_id,
-  target_invocation_id, target_thread_id, status, tool_client_id,
-  created_by_user_id, tenant_id, created_at, resolved_at)`: one turn waiting
-  for one invocation on another thread. `status` is `waiting`, `resolved`,
-  `superseded` or `canceled`. A partial unique index allows one `waiting` row
-  per waiting invocation. Cascades from the waiting invocation; the target has
-  no foreign key, so a deleted target resolves the wait instead of removing it.
+- `thread_wait`: replaced in migrations `0081`/`0082`; see "Delegated waits" below.
 - `thread.fork_call_id`: the `thread_start` call that made an agent's fork.
   `thread.cancel_with_creator`: whether Stop on the creating thread stops this
   one.
+
+## Delegated waits (migrations `0081`, `0082`)
+
+- `thread_wait (id, waiting_thread_id, waiting_invocation_id, call_id,
+  tool_client_id, until, status, delivered_invocation_id, delivered_message_id,
+  created_by_user_id, tenant_id, created_at, resolved_at)`: a request that the
+  outcomes of some invocations on other threads be delivered to the waiting
+  thread as one message. `until` is `all` or `first`; `status` is `pending`,
+  `delivered` or `canceled` (Stop on the waiting thread, or its deletion).
+  Unique per `(waiting_invocation_id, call_id)`; `(id, created_by_user_id)` is
+  the owner key its targets reference. Cascades from the registering
+  invocation. Indexed by owner, waiting thread and status.
+- `thread_wait_target (wait_id, position, target_invocation_id,
+  target_thread_id, created_by_user_id, tenant_id)`: one invocation a wait is
+  for, in the order the model named them. Composite foreign key
+  `(wait_id, created_by_user_id)` to the wait, cascading. No foreign key to the
+  target: a deleted thread counts its work as finished. Indexed by target
+  invocation (completion looks waits up by it) and target thread (deletion).
+- Delivery is written in the transaction that makes the wait's condition true
+  (a target's completion or its thread's deletion): the wait row is locked,
+  the message and its invocation are admitted, and the wait is marked
+  `delivered` with their ids.

@@ -16,6 +16,34 @@ owner answers without hunting for the thread. Context:
 `plan/bud-agent-architecture/phase-3-threads-forks-clones-and-handoff.md` ("Open items") and
 `service/src/notifications/notifications.spec.md` ("Unlisted threads").
 
+## bud-mobile — accept `agent`-origin invocation events
+
+The web client dropped `agent.invocation_changed` events with `origin: "agent"` (thread_wait
+deliveries, `thread_send` inputs), so a delivery turn stayed "running" and the composer kept
+showing Stop after it finished (fixed in `web/src/features/threads/invocation-state.ts`,
+2026-12-08). Check bud-mobile's invocation-event parsing for the same `human | automation` check.
+
+## `terminal_wait` calls a running command "idle"
+
+While a quiet command runs at a shell prompt with OSC 133 integration (`sleep 60 && echo done`),
+each `terminal_wait` that times out says "Waited 10s; nothing happened — the program looks
+idle", though the command is known to be running (no command-finished mark yet). It should say
+the command is still running. The model kept waiting correctly, but the wording invites it to
+give up or poke the terminal. Found in manual test step 2.6 (thread `bb344d43`, 2026-12-08).
+
+A command that finishes between two waits loses its exit code. In thread `9e7a86e1` (2026-12-08)
+a wait timed out with the command at `running_ms: 59990` ("nothing happened — the program looks
+idle"); the command ended 10 ms later with exit 0, and the next wait returned at once as
+"output stopped changing — look at it" (`outcome: "stalled"`, `open_command: null`), with the
+output `done` but no exit code. The thread reported exit 0, which was right, but it had to infer
+it. When the last command finished since the previous observation, the wait should report
+"command finished (exit N)" from `terminal_command`.
+
+Design: [design/terminal-wait-command-facts.md](./design/terminal-wait-command-facts.md)
+(service-side: a `command_running` outcome, and a durable `terminal_command.reported_at` so a
+finish the model was not told about is reported by the next wait). Pick up after the agent
+architecture refactor.
+
 ## Stopped turns lose what they said
 
 When the user presses Stop, the reply streamed so far is shown, then gone after a refresh: the

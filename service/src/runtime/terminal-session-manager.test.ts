@@ -645,3 +645,33 @@ test("restartTerminal starts a shell only for a lost terminal on an online machi
   // It is no longer lost, so a second restart is refused.
   assert.deepEqual(await manager.restartTerminal("sess_test"), { ok: false, error: "not_lost" });
 });
+
+test("interruptRunningCommands sends ctrl+c only to open terminals of the thread with a command still running", async () => {
+  const manager = new TerminalSessionManager(
+    createLogger() as never,
+    { emit() { /* noop */ } } as never,
+    { isMachineOnline: (machineId: string) => machineId !== "machine-off", sendFrameToMachine: () => true, getTransportStatus: () => ({}) } as never,
+  );
+  const sessions = [
+    createSession({ sessionId: "sess_running" }),
+    createSession({ sessionId: "sess_finished", handle: "t2", isDefault: false }),
+    createSession({ sessionId: "sess_idle", handle: "t3", isDefault: false }),
+    createSession({ sessionId: "sess_lost", handle: "t4", isDefault: false, state: "lost", lostAt: new Date(), lostReason: "holder_gone" }),
+    createSession({ sessionId: "sess_closed", handle: "t5", isDefault: false, closedAt: new Date() }),
+    createSession({ sessionId: "sess_offline", handle: "t6", isDefault: false, machineId: "machine-off" }),
+  ];
+  const listed: string[] = [];
+  Reflect.set(manager, "sessionStore", { async listSessionsForThread(threadId: string) { listed.push(threadId); return sessions; } });
+  const started = new Date();
+  Reflect.set(manager, "commandStore", {
+    async getLatestCommandForSession(sessionId: string) {
+      if (sessionId === "sess_idle") return null;
+      return { commandId: `cmd_${sessionId}`, commandStartedAt: started, commandFinishedAt: sessionId === "sess_finished" ? new Date() : null };
+    },
+  });
+  const interrupted: string[] = [];
+  Reflect.set(manager, "interruptSession", async (sessionId: string) => { interrupted.push(sessionId); return { ok: true, sessionId }; });
+  assert.equal(await manager.interruptRunningCommands("thread-1"), 1);
+  assert.deepEqual(listed, ["thread-1"]);
+  assert.deepEqual(interrupted, ["sess_running"]);
+});

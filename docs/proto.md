@@ -158,16 +158,51 @@ a Bud of its own, named after it. The daemon-facing poll still returns
     also lists its Bud, since a listed thread on an unlisted Bud would be in
     no list. Thread list rows carry `in_list` (thread and Bud both listed).
   - `POST /api/threads/:thread_id/cancel` (Stop) also stops the threads that
-    thread started, and theirs, except any started with `stop_with_me: false`.
-    A follow-up message does not.
+    thread started, and theirs, except any started with `stop_with_me: false`,
+    and cancels that thread's pending `thread_wait`s (nothing is delivered
+    after Stop). A follow-up message does neither. A thread stopped this way, by another thread or by the waiting strip, also
+    has ctrl+c sent to each of its terminals with a command still running; the
+    thread's own Stop leaves its own terminals alone. `DELETE /api/threads/:id`
+    cancels the thread's pending waits, and a wait for work on it delivers
+    that work as `deleted`.
   - An input from another thread's agent is a message row with `role:
     "system"`, `display_role` set to the sending Bud's name, and metadata
     `origin: "agent"`, `source_thread_id`, `source_invocation_id`,
     `source_bud_id`, `source_bud_name`. `agent_invocation.origin` is `agent`.
-  - Tool rows `thread_start`, `thread_send`, `thread_wait` and `bud_list`
-    carry `kind: "thread"`, `ok`, `summary`; start, send and wait name the
-    other `thread_id`, `bud_id` and `invocation_id`; a wait adds `status`
-    and `final_message`.
+  - Tool rows `thread_start`, `thread_send`, `thread_wait`, `thread_stop` and
+    `bud_list` carry `kind: "thread"`, `ok`, `summary`; start, send and stop
+    name the other `thread_id` and `bud_id` (start and send also
+    `invocation_id`). A wait carries `status` (`finished`: the results are in
+    the row; `waiting`: they will be delivered), `until` (`all` | `first`),
+    `thread_wait_id` when waiting, and `threads`: per target `thread_id`,
+    `bud_id`, `title`, `invocation_id`, `status` (a finished invocation status,
+    `deleted`, or `running`), `reason`, `summary` and `final_message`. A wait
+    for exactly the same target invocations with the same `until` as one of the
+    thread's pending waits returns that wait (same `thread_wait_id`) with
+    `already_waiting: true`, and its results are delivered once; a wait that
+    only overlaps is a wait of its own.
+  - A delivery (phase 3b) is an `agent`-origin message row in the waiting
+    thread (attributed to the first finished target) with metadata
+    `kind: "thread_wait_delivery"`, `thread_wait_id`, `call_id`, `until` and
+    `threads` (per target `thread_id`, `bud_id`, `title`, `invocation_id`,
+    `status`, `reason`; the final messages are in the content). It starts a
+    turn like any other input. A thread that is idle with a pending wait has
+    the started-thread state `waiting_on_thread`.
+  - `GET /api/threads/:thread_id/waits` returns `{ "waits": [{ wait_id,
+    call_id, until, created_at, threads: [{ thread_id, bud_id, title,
+    invocation_id, state }] }] }`: the thread's pending waits, oldest first.
+    `state` is `queued`, `working`, `waiting_for_you`, `needs_review`,
+    `finished`, `failed`, `stopped` or `deleted`.
+  - `POST /api/threads/:thread_id/waits/stop` `{ "thread_id"? }` stops one
+    awaited thread, or with no `thread_id` every unfinished one, outright: its
+    unfinished work is canceled (running work interrupted) and the threads it
+    started with `stop_with_me` stop too, and a command still running in
+    any of their terminals gets ctrl+c. Nothing is sent to it. Only a thread
+    still queued, working or waiting for its owner in one of this thread's
+    pending waits can be named; anything else is `404
+    awaited_thread_not_found`. Returns the waits as `GET` does. The wait
+    delivers as usual once its condition is met, reporting stopped threads as
+    `canceled` with reason `user_canceled`.
 - `PUT /api/buds/:bud_id/machines/:machine_id` `{ "is_default"? }` grants a
   machine the viewer owns to a Bud the viewer owns, or moves the default. A
   Bud's first machine is its default. `DELETE` on the same path removes the
@@ -259,7 +294,8 @@ measurements remain pending.
 
 The existing owner-authorized thread agent stream emits `agent.invocation_changed`.
 Its JSON data is exactly one public `/agent/state.invocations[]` row, including
-`invocation_id`, `turn_id`, `input_message_id`, `origin`, `status`, `model`,
+`invocation_id`, `turn_id`, `input_message_id`, `origin` (`human`, `automation`
+or `agent`), `status`, `model`,
 `reasoning_effort`, `reserves_thread`, `attempt`, `outcome_code`, scheduling/cancel
 timestamps, `created_at`, `updated_at` and optional settled `work_duration_ms`.
 Worker IDs, leases, fences and owner IDs remain private.
@@ -2541,7 +2577,8 @@ All browser-facing streams must authorize the viewer before attaching listeners 
 - `agent.resync_required`
   - `{ "error": "resync_required", "provided_cursor": "01CUR..." }`
 - `final`
-  - `{ "turn_id": "01TURN...", "status": "succeeded|failed|canceled", "message_id"?: "uuid", "text"?: "...", "reason"?: "superseded_by_user_message", "error"?: "..." }`
+  - `{ "turn_id": "01TURN...", "status": "succeeded|failed|canceled", "message_id"?: "uuid", "text"?: "...", "reason"?: "superseded_by_user_message" | "waiting_for_threads", "error"?: "..." }`
+  - `reason: "waiting_for_threads"`: the turn registered a `thread_wait` and ended without a final answer; the results arrive later as a delivery message (§ agent-started threads) that starts a new turn
 - `heartbeat`
 
 Resume rules:
@@ -2947,6 +2984,11 @@ If the Bud reconnects before a later provider step, the service refreshes enviro
 ## 12. Changelog
 
 - **Current**
+  - The task a fresh thread is started with carries `metadata.kind: "thread_task"` (the model sees it labelled as a task from the user's own agent).
+  - Stopping a thread from another thread (`thread_stop`, the waiting strip, Stop's cascade) sends ctrl+c to its running terminal commands. Deliveries for stopped, failed or expired work suggest retrying in the same thread with `thread_send`.
+  - A repeated `thread_wait` for the same work returns the pending wait (`already_waiting: true`) instead of a second delivery.
+  - Waits strip (phase 3b.4): `GET /api/threads/:thread_id/waits` and `POST /api/threads/:thread_id/waits/stop`.
+  - Delegated thread waits (phase 3b, plan/bud-agent-architecture/phase-3b-delegated-waits.md): `thread_wait` takes `threads: [{ thread, invocation? }]` and `until: "all" | "first"`, never parks, and ends the turn (`final.reason: "waiting_for_threads"`) when the results are not ready; they arrive as one `thread_wait_delivery` message. New `thread_stop` tool row. Service and web together, with migrations `0081`/`0082`; no daemon change.
   - Inline-TUI misroute fixes (codex endgame; debug/terminal-send-codex-endgame-misclassification.md, plan/terminal-send-codex-misroute-fix.md). Daemon: per-attachment facts (open command, real-marker evidence) are seeded from ring replay on (re)attach; a bracketed-paste enable with no open command and no boundary within 1 s marks `interactive_foreground`, which `await:"auto"` treats as "not at a prompt"; sentinel command-awaits resolve `input_absorbed` (`data.bracketed_paste: true`) at a quiet point while `?2004` is enabled instead of riding the service budget; every auto resolution logs its decision inputs. Service (effective for all daemon versions): a durable open `terminal_command` row forces `await:"settled"` (reattach-amnesia override); still-running send reports attach a capped current-screen observation; the `terminal_send` tool description routes interrupts through `key` gestures. No frame shape changes.
   - Active hold for command sends: `terminal_send` `await:"command"` (and
     `auto` resolved to a command) resolves a new `command_running` outcome

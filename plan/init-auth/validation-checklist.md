@@ -846,6 +846,12 @@ machine only through its Bud's grant.
   user's Bud or thread return a not-found tool error and create or admit
   nothing.
 - [ ] `bud_list` returns only the calling thread owner's Buds and threads.
+- [ ] `GET /api/threads/:id/waits` for another user's thread is `404`, and
+  lists only the viewer's waits and targets.
+- [ ] `POST /api/threads/:id/waits/stop` for another user's thread is `404`;
+  naming a thread that is not an unfinished target of this thread's pending
+  waits (another user's, or one of the viewer's own) is `404` and stops
+  nothing.
 - [ ] A Bud an agent creates gets only machines its creating Bud holds.
 - [ ] `GET /api/threads/:thread_id/started` and
   `PATCH /api/threads/:thread_id/listed` return `404` for another user's

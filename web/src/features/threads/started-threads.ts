@@ -42,21 +42,38 @@ export function summarizeStartedThreads(threads: ReadonlyArray<Pick<ApiStartedTh
     .join(' · ')
 }
 
-const THREAD_LINK_TOOLS: ReadonlySet<string> = new Set(['thread_start', 'thread_send', 'thread_wait'])
+const THREAD_LINK_TOOLS: ReadonlySet<string> = new Set(['thread_start', 'thread_send', 'thread_wait', 'thread_stop'])
 
-/** `thread_start` / `thread_send` / `thread_wait` / `bud_list`: a change in what this thread started may follow. */
+/** `thread_start` / `thread_send` / `thread_wait` / `thread_stop` / `bud_list`: a change in what this thread started may follow. */
 export const isThreadToolName = (tool: string | null | undefined): boolean =>
   typeof tool === 'string' && (THREAD_LINK_TOOLS.has(tool) || tool === 'bud_list')
 
+export type ThreadToolTarget = { threadId: string; budId: string | null; title: string | null }
+
+const targetOf = (value: Record<string, unknown>): ThreadToolTarget | null => {
+  if (typeof value.thread_id !== 'string' || !value.thread_id || value.status === 'deleted') return null
+  return {
+    threadId: value.thread_id,
+    budId: typeof value.bud_id === 'string' && value.bud_id ? value.bud_id : null,
+    title: typeof value.title === 'string' && value.title.trim() ? value.title.trim() : null,
+  }
+}
+
 /**
- * The other thread a settled `thread_start` / `thread_send` / `thread_wait`
- * result names. `bud_id` is null when the result does not carry it
- * (`thread_wait`). Null for a call still in flight, a refused call, and a
- * thread the result reports deleted.
+ * The other threads a settled `thread_start` / `thread_send` / `thread_wait` /
+ * `thread_stop` result names: one, or each thread of a wait. Empty for a call
+ * still in flight, a refused call, and a thread the result reports deleted.
  */
-export function threadToolTarget(payload: Record<string, unknown> | null | undefined): { threadId: string; budId: string | null } | null {
-  if (!payload || payload.kind !== 'thread' || payload.ok !== true) return null
-  if (typeof payload.tool !== 'string' || !THREAD_LINK_TOOLS.has(payload.tool)) return null
-  if (typeof payload.thread_id !== 'string' || !payload.thread_id || payload.status === 'deleted') return null
-  return { threadId: payload.thread_id, budId: typeof payload.bud_id === 'string' && payload.bud_id ? payload.bud_id : null }
+export function threadToolTargets(payload: Record<string, unknown> | null | undefined): ThreadToolTarget[] {
+  if (!payload || payload.kind !== 'thread' || payload.ok !== true) return []
+  if (typeof payload.tool !== 'string' || !THREAD_LINK_TOOLS.has(payload.tool)) return []
+  if (payload.tool === 'thread_wait') {
+    const threads = Array.isArray(payload.threads) ? payload.threads : []
+    return threads.flatMap((entry) => {
+      const target = entry && typeof entry === 'object' ? targetOf(entry as Record<string, unknown>) : null
+      return target ? [target] : []
+    })
+  }
+  const target = targetOf(payload)
+  return target ? [target] : []
 }

@@ -2019,34 +2019,53 @@ export const threadCreationReceiptTable = pgTable("thread_creation_receipt", {
   keyCheck: check("thread_creation_receipt_key_check", sql`length(${t.creationKey}) between 1 and 128`),
 }));
 
-// One turn waiting for one invocation on another thread (`thread_wait`). The
-// row, not a listener in memory, is what parks the turn: the waiting
-// invocation becomes runnable again as soon as the target is in a terminal
-// status, whenever that happened and whether or not the service restarted.
+// A delegated wait (`thread_wait`): a request that the outcomes of one or more
+// invocations on other threads be delivered to the waiting thread as one
+// message. It never parks a turn. Delivery is written in the transaction that
+// makes the wait's condition true (`all` targets finished, or the `first`), so
+// it happens once and survives restarts.
 export const threadWaitTable = pgTable("thread_wait", {
   id: text("id").primaryKey(),
+  waitingThreadId: uuid("waiting_thread_id").notNull(),
+  // The turn that called `thread_wait`. Its deletion takes the wait with it.
   waitingInvocationId: text("waiting_invocation_id").notNull()
     .references(() => agentInvocationTable.id, { onDelete: "cascade" }),
-  waitingThreadId: uuid("waiting_thread_id").notNull(),
   callId: text("call_id").notNull(),
-  // No cascade and no foreign key: a deleted target resolves the wait, it does not remove it.
-  targetInvocationId: text("target_invocation_id").notNull(),
-  targetThreadId: uuid("target_thread_id").notNull(),
-  // `waiting` until the target finishes; `superseded` when the user sends a
-  // follow-up to the waiting thread; `canceled` when the waiting turn is stopped.
-  status: text("status", { enum: ["waiting", "resolved", "superseded", "canceled"] }).notNull().default("waiting"),
   toolClientId: uuid("tool_client_id").notNull(),
+  until: text("until", { enum: ["all", "first"] }).notNull().default("all"),
+  // `pending` until delivered; `canceled` by Stop on the waiting thread or its deletion.
+  status: text("status", { enum: ["pending", "delivered", "canceled"] }).notNull().default("pending"),
+  // The invocation the delivered message started on the waiting thread.
+  deliveredInvocationId: text("delivered_invocation_id"),
+  deliveredMessageId: uuid("delivered_message_id"),
   createdByUserId: text("created_by_user_id").notNull().references(() => authUserTable.id),
   tenantId: text("tenant_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   resolvedAt: timestamp("resolved_at", { withTimezone: true }),
 }, t => ({
-  // One live wait per waiting invocation.
-  liveKey: uniqueIndex("thread_wait_live_idx").on(t.waitingInvocationId).where(sql`${t.status} = 'waiting'`),
   callKey: unique("thread_wait_call_key").on(t.waitingInvocationId, t.callId),
-  targetIdx: index("thread_wait_target_idx").on(t.targetInvocationId),
-  ownerIdx: index("thread_wait_owner_idx").on(t.createdByUserId, t.status),
-  statusCheck: check("thread_wait_status_check", sql`${t.status} in ('waiting','resolved','superseded','canceled')`),
+  ownerKey: unique("thread_wait_owner_key").on(t.id, t.createdByUserId),
+  waitingIdx: index("thread_wait_waiting_idx").on(t.createdByUserId, t.waitingThreadId, t.status),
+  statusCheck: check("thread_wait_status_check", sql`${t.status} in ('pending','delivered','canceled')`),
+  untilCheck: check("thread_wait_until_check", sql`${t.until} in ('all','first')`),
+}));
+
+// One invocation a delegated wait is for. No foreign key to the target: a
+// deleted thread counts as finished, it does not remove the target.
+export const threadWaitTargetTable = pgTable("thread_wait_target", {
+  waitId: text("wait_id").notNull(),
+  position: integer("position").notNull(),
+  targetInvocationId: text("target_invocation_id").notNull(),
+  targetThreadId: uuid("target_thread_id").notNull(),
+  createdByUserId: text("created_by_user_id").notNull(),
+  tenantId: text("tenant_id"),
+}, t => ({
+  pk: primaryKey({ columns: [t.waitId, t.position] }),
+  targetKey: unique("thread_wait_target_key").on(t.waitId, t.targetInvocationId),
+  invocationIdx: index("thread_wait_target_invocation_idx").on(t.targetInvocationId),
+  threadIdx: index("thread_wait_target_thread_idx").on(t.targetThreadId),
+  waitFk: foreignKey({ name: "thread_wait_target_wait_owner_fk", columns: [t.waitId, t.createdByUserId],
+    foreignColumns: [threadWaitTable.id, threadWaitTable.createdByUserId] }).onDelete("cascade"),
 }));
 
 export const agentInvocationActionTable = pgTable("agent_invocation_action", {

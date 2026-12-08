@@ -210,6 +210,8 @@ Ownership-focused thread submodules:
 | `GET` | `/api/threads/:thread_id/agent/stream` | SSE for owned agent events |
 | `POST` | `/api/threads/:thread_id/agent/question-requests/:request_id/responses` | Submit an owner-scoped response to a pending `ask_user_questions` tool request |
 | `POST` | `/api/threads/:thread_id/cancel` | Cancel an owned running agent |
+| `GET` | `/api/threads/:thread_id/waits` | The owned thread's pending `thread_wait`s, with each awaited thread's state |
+| `POST` | `/api/threads/:thread_id/waits/stop` | Stop one awaited thread (`{ thread_id }`) or every unfinished one, outright |
 
 **Thread File Viewer Endpoint**:
 

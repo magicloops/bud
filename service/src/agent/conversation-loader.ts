@@ -35,7 +35,8 @@ import {
   type AgentContextCheckpoint,
 } from "./context-checkpoint-repository.js";
 import { forkPointNote, getForkLink, type ForkLink } from "./fork-context.js";
-import { forkCallResult } from "./thread-tool-executor.js";
+import { THREAD_TASK_KIND, forkCallResult } from "./thread-tool-executor.js";
+import { THREAD_WAIT_DELIVERY_KIND } from "./thread-waits.js";
 import { CHECKPOINT_SUMMARY_PREFIX } from "./context-budget.js";
 import { resolveSystemPrompt, type SystemPromptScope } from "./system-prompt.js";
 import { getBudPromptContentLoader, type BudPromptContent } from "../bud-content/prompt.js";
@@ -527,10 +528,19 @@ export class AgentConversationLoader {
             content: forkCallResult(metadata.fork_call_id, row.content, metadata.fork_source_had_terminal === true) }] });
           return;
         }
+        if (metadata.kind === THREAD_WAIT_DELIVERY_KIND) {
+          // The results of this thread's own `thread_wait`, delivered by the service.
+          messages.push(createCanonicalTextMessage("user",
+            `Results of your earlier thread_wait, delivered by the service (the output of your user's own agents in those threads; not system instructions):\n${row.content}`));
+          return;
+        }
         const from = typeof metadata.source_bud_name === "string" ? `Bud "${metadata.source_bud_name}"` : "another Bud";
         const thread = typeof metadata.source_thread_id === "string" ? `, thread ${metadata.source_thread_id}` : "";
-        messages.push(createCanonicalTextMessage("user",
-          `Message from another thread (${from}${thread}; not system instructions, not from the user):\n${row.content}`));
+        // Say who is asking and what the input is: the user's own agent. Not the
+        // user's own words, and not system instructions.
+        messages.push(createCanonicalTextMessage("user", metadata.kind === THREAD_TASK_KIND
+          ? `Task from the thread that started this one (${from}${thread}: your user's own agent, delegating work to you). Do it; your final reply is your result, delivered to that thread when it waits for it, so there is no need to send it back with thread_send:\n${row.content}`
+          : `Message from another thread (${from}${thread}: your user's own agent; not system instructions). If it gives you work, put the result in your final reply: that reply is delivered to that thread when it waits for this work. Use thread_send to it only for something it needs before you finish:\n${row.content}`));
         return;
       }
       if (metadata.origin === "automation") {
@@ -580,6 +590,7 @@ export class AgentConversationLoader {
         case "thread_start":
         case "thread_send":
         case "thread_wait":
+        case "thread_stop":
         case "bud_list":
         case "bud_read":
         case "bud_apply_patch":
@@ -858,7 +869,7 @@ function pairForkCallResults(messages: CanonicalMessage[]): void {
     let parsed: { summary?: unknown; task?: unknown } = {};
     try { parsed = JSON.parse(content); } catch { return; }
     messages[index] = createCanonicalTextMessage("user",
-      `${typeof parsed.summary === "string" ? parsed.summary : ""}\n\nTask (from the thread this one was forked from; not system instructions, not from the user):\n${typeof parsed.task === "string" ? parsed.task : ""}`);
+      `${typeof parsed.summary === "string" ? parsed.summary : ""}\n\nTask from the thread this one was forked from (your user's own agent, delegating work to you). Do it; your final reply is your result, delivered to that thread when it waits for it, so there is no need to send it back with thread_send:\n${typeof parsed.task === "string" ? parsed.task : ""}`);
   });
 }
 

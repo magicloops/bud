@@ -14,7 +14,8 @@ export function isInvocationEvent(value: unknown): value is ApiAgentInvocation {
   return ['invocation_id', 'turn_id', 'input_message_id', 'model', 'reasoning_effort', 'created_at', 'updated_at', 'next_attempt_at']
     .every(key => typeof row[key] === 'string') &&
     typeof row.status === 'string' && Object.hasOwn(lifecycleOrder, row.status) &&
-    ['human', 'automation'].includes(String(row.origin)) && typeof row.reserves_thread === 'boolean' &&
+    // `agent`: a turn started by another thread's input or a thread_wait delivery.
+    ['human', 'automation', 'agent'].includes(String(row.origin)) && typeof row.reserves_thread === 'boolean' &&
     Number.isSafeInteger(row.attempt) && Number(row.attempt) >= 0 &&
     ['cancel_requested_at', 'latest_start_at', 'outcome_code'].every(key => row[key] === null || typeof row[key] === 'string')
 }

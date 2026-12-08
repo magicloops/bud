@@ -123,8 +123,9 @@ export type StartedThreadState = "queued" | "working" | "waiting_for_you" | "wai
 /**
  * The state of each thread from its latest invocation, and how many threads it
  * has started itself. `waiting_for_you` is a parked turn that needs the owner
- * (a question, an approval, a browser hand-off); a turn parked on another
- * thread is `waiting_on_thread`.
+ * (a question, an approval, a browser hand-off). A thread with no turn in
+ * progress that has a pending `thread_wait` is `waiting_on_thread`: its
+ * results are still to be delivered.
  */
 export async function loadStartedThreadStates(owner: string, threadIds: string[]):
   Promise<Map<string, { state: StartedThreadState; started_count: number }>> {
@@ -133,18 +134,21 @@ export async function loadStartedThreadStates(owner: string, threadIds: string[]
   const ids = sql.join(threadIds.map(id => sql`${id}::uuid`), sql`, `);
   const rows = (await db.execute<{ thread_id: string; status: string | null; on_thread: boolean; started_count: number }>(sql`
     select t.thread_id, latest.status,
-      coalesce(latest.on_thread, false) as on_thread,
+      exists (select 1 from thread_wait w where w.waiting_thread_id = t.thread_id
+        and w.created_by_user_id = ${owner} and w.status = 'pending') as on_thread,
       (select count(*)::integer from thread c where c.created_by_thread_id = t.thread_id
         and c.created_by_user_id = ${owner} and c.deleted_at is null) as started_count
     from thread t left join lateral (
-      select i.status, exists (select 1 from thread_wait w where w.waiting_invocation_id = i.id and w.status = 'waiting') as on_thread
+      select i.status
       from agent_invocation i where i.thread_id = t.thread_id and i.created_by_user_id = ${owner}
       order by (i.status in ('succeeded','failed','canceled','expired')) asc, i.created_at desc, i.id desc limit 1
     ) latest on true
     where t.created_by_user_id = ${owner} and t.thread_id in (${ids})`)).rows;
   for (const row of rows) {
-    const state: StartedThreadState = row.status === null ? "idle"
-      : row.status === "waiting_for_user" ? (row.on_thread ? "waiting_on_thread" : "waiting_for_you")
+    const settled = row.status === null || ["succeeded", "failed", "canceled", "expired"].includes(row.status);
+    const state: StartedThreadState = settled && row.on_thread ? "waiting_on_thread"
+      : row.status === null ? "idle"
+      : row.status === "waiting_for_user" ? "waiting_for_you"
       : row.status === "running" || row.status === "leased" ? "working"
       : row.status === "succeeded" ? "finished"
       : row.status === "failed" || row.status === "expired" ? "failed"

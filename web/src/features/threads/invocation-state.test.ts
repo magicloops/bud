@@ -150,7 +150,13 @@ test('lifecycle replay cannot rewind a newer snapshot even within one millisecon
 
 test('invocation events validate their public identity and preserve reservation priority', () => {
   assert.equal(isInvocationEvent(invocation()), true)
-  for (const row of [null, {}, invocation({status: 'unknown'}), invocation({attempt: -1}), {...invocation(), reserves_thread: 'yes'}]) {
+  assert.equal(isInvocationEvent(invocation({ origin: 'agent' })), true)
+  // An agent turn read as running, then finished on the stream: the composer's Stop goes away.
+  const agentRunning = invocation({ origin: 'agent', status: 'running', attempt: 1, reserves_thread: true })
+  const agentDone = invocation({ origin: 'agent', status: 'succeeded', attempt: 1, reserves_thread: false, updated_at: '2026-09-04T00:01:00Z' })
+  assert.equal(invocationSummary(state({ invocations: [agentRunning] }))?.canCancel, true)
+  assert.equal(invocationSummary(mergeInvocationEvent(state({ invocations: [agentRunning] }), agentDone))?.canCancel, false)
+  for (const row of [null, {}, invocation({status: 'unknown'}), {...invocation(), origin: 'robot'}, invocation({attempt: -1}), {...invocation(), reserves_thread: 'yes'}]) {
     assert.equal(isInvocationEvent(row), false)
   }
   const running = invocation({status: 'running', attempt: 1, reserves_thread: true})

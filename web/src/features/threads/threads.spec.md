@@ -915,6 +915,10 @@ the stream cursor and fencing in-flight snapshots without inferring model output
 reservation priority and rejecting older attempts/lifecycle stages, including
 same-millisecond replay over a newer snapshot. Claim always advances attempt;
 waiting/retry to leased therefore remains valid. Unknown events are ignored.
+`origin` is `human`, `automation` or `agent` (a turn started by another
+thread's input or a `thread_wait` delivery); before 2026-12-08 `agent` events
+were rejected, so a delivery turn read as running stayed running and the
+composer kept showing Stop.
 The route updates durable notices/cancellation/progress directly. Existing
 transcript recovery remains until the Phase 3 writer/replay gates are complete.
 
@@ -1034,12 +1038,13 @@ Pure helpers, Node-tested in `started-threads.test.ts`:
   sent; any other state (including an unknown one) keeps the list refreshing
 - `summarizeStartedThreads(threads)`: the collapsed line, a count per state
   with what needs the person first ("1 waiting for you · 2 working · 3 finished")
-- `isThreadToolName(tool)`: `thread_start`, `thread_send`, `thread_wait`, `bud_list`
-- `threadToolTarget(payload)`: `{ threadId, budId }` for a settled
-  (`kind: "thread"`, `ok: true`) `thread_start` / `thread_send` / `thread_wait`
-  result with a `thread_id`; `budId` is null when the payload has no `bud_id`
-  (`thread_wait` results do not). Null for a call in flight, a refusal, a wait
-  whose `status` is `deleted`, and any other tool
+- `isThreadToolName(tool)`: `thread_start`, `thread_send`, `thread_wait`, `thread_stop`, `bud_list`
+- `threadToolTargets(payload)`: `{ threadId, budId, title }[]` for a settled
+  (`kind: "thread"`, `ok: true`) thread tool result: the one `thread_id` of a
+  `thread_start` / `thread_send` / `thread_stop`, or each entry of a
+  `thread_wait`'s `threads`. A target whose `status` is `deleted` is left out;
+  `budId` is null when the entry has none. Empty for a call in flight, a
+  refusal and any other tool
 
 ### `use-started-threads.ts`
 
@@ -1050,6 +1055,29 @@ mount, whenever `parentActive` flips (the route passes "a turn is live"), on
 `pollMs` while `startedThreadsNeedRefresh(threads)`; a hidden tab skips its
 polls. Once every started thread is settled nothing is read until one of the
 other triggers. A failed read keeps the last list; a stale response is dropped.
+
+### `thread-waits.ts`
+
+Pure helpers for the waits strip: `threadWaitHeading(wait)` ("Waiting for 1
+thread", "Waiting for 2 threads", "Waiting for the first of 3"),
+`isUnfinishedWaitTarget(state)` (queued, working, waiting for you: only these
+can be stopped), `unfinishedWaitTargetCount(waits)` (distinct threads; "Stop
+all" shows from two), and
+`threadWaitTargetLabel(state)` (the started-threads labels). Node-tested in
+`thread-waits.test.ts`.
+
+### `use-thread-waits.ts`
+
+`useThreadWaits(threadId, parentActive, pollMs = 5000)` returns
+`{ waits, refresh, stop, stopping, error }` from `GET
+/api/threads/:thread_id/waits`. It reads on mount, whenever `parentActive`
+flips (a turn starting or ending, including the turn a delivery starts), on
+`refresh()` (the route calls it after a thread tool result), and every `pollMs`
+while any wait is pending; a hidden tab skips its polls. `stop(threadId?)`
+posts to `…/waits/stop` and takes the waits it returns; `stopping` is the
+thread id or `'all'` while it runs, and a refusal sets `error` and reads again.
+A failed read keeps the last value; a stale response is dropped. Tested in
+`use-thread-waits.test.tsx`.
 
 ### `use-thread-listed.ts`
 

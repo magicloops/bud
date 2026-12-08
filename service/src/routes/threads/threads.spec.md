@@ -141,9 +141,10 @@ Focused route-handler coverage for the thread read-watermark route.
 
 ### `agent.ts`
 
-Agent runtime routes for `/agent/state`, `/agent/stream`, `/cancel`, and `ask_user_questions` response submission.
+Agent runtime routes for `/agent/state`, `/agent/stream`, `/cancel`, `/waits`, and `ask_user_questions` response submission.
 
 **Behavior**:
+- `GET /waits` returns the thread's pending `thread_wait`s with each awaited thread's state (`listPendingThreadWaits`, owner-scoped in SQL). `POST /waits/stop` `{ thread_id? }` stops one awaited thread or every unfinished one outright (`InvocationRepository.stopThread`, then `AgentService.cancelThread` for each thread touched); only unfinished targets of this thread's pending waits can be named (`unfinishedAwaitedThreads`), anything else is `404 awaited_thread_not_found`. Nothing is admitted to the stopped threads; their running terminal commands get ctrl+c (`cancelThread(…, { interruptCommands: true })`), as do those of threads stopped by `/cancel`'s cascade (the cancelled thread's own terminals are left alone)
 - authorizes the owning thread before state reads, SSE attach, cancel, or question-response submission
 - enriches `/agent/state` with the owning Bud's current `environment` snapshot on idle and active responses
 - enriches `/agent/state` with a best-effort `context_budget` snapshot after authorization, using only a runtime decision for the matching active turn; idle reconstruction moved to GET `/context-budget`

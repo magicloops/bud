@@ -531,7 +531,11 @@ In parallel, start one thread to count the lines of TypeScript in service/src an
 
 **Check**
 
-- Two `thread_start` calls and a `thread_wait`; a summary of both results.
+- Two `thread_start` calls and one `thread_wait` naming both; the turn ends
+  there ("waiting for 2 threads").
+- When both finish, a quiet "2 threads finished" row appears (expand it: each
+  thread, linked, with its result), and the parent then writes a summary of
+  both.
 - The started threads are not in the thread list.
 - The parent shows them with their state, and each opens with a "Started by"
   marker.
@@ -553,8 +557,17 @@ How's it going?
 
 **Check**
 
-- The wait ends and it answers you.
+- The first turn ends after the `thread_wait` (phase 3b: it does not park).
+- It answers "How's it going?" within seconds.
 - The started thread keeps running and finishes.
+- While it waits, a "Waiting for 1 thread" strip sits above the composer,
+  listing the started thread as working.
+- About a minute later a "1 thread finished" row appears, the strip goes, and
+  the parent reports "done" on its own, once.
+- Repeat, and this time press Stop on the strip: the started thread stops (it
+  receives no message), and the parent gets a delivery saying it was stopped.
+- Repeat step 2.5 and stop one of the two: nothing is delivered until the
+  other finishes; then one delivery reports one result and one stopped.
 
 #### Step 2.7: fork itself
 

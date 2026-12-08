@@ -111,6 +111,26 @@ are left to the browser. With `budId` null it first asks
 calls `openThread(null, threadId)`, and it renders nothing when there is no
 page to ask.
 
+### `thread-waits-strip.tsx`
+
+`ThreadWaitsStrip({ waits, stopping, error, onStop, onOpenThread, alignToPaneRef })`: what this
+thread is waiting for (`thread_wait`), above the composer; an empty hidden
+`div` when no wait is pending, and the composer stays usable. It is a rounded box
+inset to the transcript column with `useComposerColumnAlignment` (from
+`chat-pane-resize.tsx`, as the composer aligns its text), or `px-4` before the
+pane is measured. The wrapper stays mounted while empty because that hook
+measures from mount only (its effect re-runs only when its refs change). A header ("Waiting for 2 threads",
+"Waiting for the first of 3"; with several waits it counts every thread and
+each group gets its own heading) with a spinner, a collapse toggle (open by
+default) and "Stop all" while two or more threads can still be stopped (with
+one, its own Stop does the same). One row per
+awaited thread: its title linked to the thread ("Untitled thread" otherwise),
+its state label, and "Stop" on threads still queued, working or waiting for
+their owner. Stop buttons are disabled while a stop runs ("Stopping…"); an
+error shows under the strip. Stop ends that thread's work outright; the
+results still arrive in the transcript once the wait's condition is met.
+Rendered in `started-threads.test.tsx`.
+
 ### `started-threads.tsx`
 
 `StartedThreads({ threads, onOpenThread })`: the threads this thread's agent
@@ -138,14 +158,25 @@ failure shows under it.
 another thread's agent sent here (`role: "system"`, `metadata.origin ===
 "agent"`), else null. The name is `source_bud_name`, then `display_role`, then
 "Another Bud"; ids come from `source_bud_id` and `source_thread_id`. Nothing
-is read from the message text. Node-tested in `agent-message-attribution.test.ts`.
+is read from the message text.
+
+`threadWaitDelivery(message)`: `{ until, threads }` for the results of this
+thread's own `thread_wait` (an `agent`-origin system row with
+`metadata.kind === "thread_wait_delivery"`), else null; each thread is
+`{ threadId, budId, title, status, reason }` from metadata.
+`threadWaitDeliverySummary` is the collapsed line ("2 threads finished",
+"1 of 3 threads finished"). `ChatTimeline` renders a delivery as
+`ThreadWaitDeliveryRow`, a quiet collapsed row listing each thread (linked)
+and how it ended, expandable to the delivered text, instead of a message from
+a Bud. Node-tested in `agent-message-attribution.test.ts`.
 
 `started-threads.test.tsx` renders `StartedThreads`, `ThreadListedNotice`,
 `ThreadLink`, `ThreadToolLink` and agent message rows in `ChatTimeline`: the
 collapsed summary and opened rows with each row's own Bud in its link, the
 waiting-for-you mark, both notice forms, the tool link with and without a Bud,
-click handling, and the agent message's name, accent, link and lack of
-user/system styling.
+click handling, the agent message's name, accent, link and lack of
+user/system styling, one link per thread for a wait on several, and the
+collapsed `thread_wait` delivery row.
 
 ### `chat-timeline.tsx`
 
@@ -238,7 +269,7 @@ Drag-to-resize for the chat-pane ↔ terminal/web/file divider (md+ only).
   keeps the drag alive over the terminal/iframe; double-click resets to
   the defaults; arrow keys nudge ±24px when focused (`role="separator"`).
 - `useComposerColumnAlignment(paneRef, elementRef)` — ResizeObserver-backed
-  alignment of a full-width element (composer, top bar) with the transcript
+  alignment of a full-width element (composer, top bar, waiting strip) with the transcript
   column: `paddingLeft` (820px centering + 8/15/30px gutter tiers + 3px
   rail) and `controlsRight` (column text edge when chat is the only view;
   classic 12px when a viewer is open).

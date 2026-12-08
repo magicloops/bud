@@ -309,13 +309,13 @@ Written while building, so a later reader does not have to rediscover them.
   [`TODO.md`](../../TODO.md).
 - **A follow-up while a thread waits is answered only after the wait** (found
   in manual test step 2.6): the superseded turn resumes without seeing the
-  follow-up and waits again. Redesigned in
-  [phase 3b](./phase-3b-delegated-waits.md).
+  follow-up and waits again. Redesigned and built in
+  [phase 3b](./phase-3b-delegated-waits.md) (2026-12-07); retest step 2.6.
 - **A wait can last as long as a person takes.** If the target is queued
-  behind a turn that needs its owner (a question, or `needs_review`), the
-  waiting turn stays parked until the owner acts there or sends the waiting
-  thread a follow-up, which ends the wait. Nothing is lost and no worker is
-  held, but it is not bounded by time.
+  behind a turn that needs its owner (a question), the delivery waits until
+  the owner acts there. Since phase 3b nothing is parked meanwhile: the
+  waiting thread is idle and takes other messages. Not bounded by time; the
+  escape is `thread_stop`.
 - **Live provider check not run:** that a fork's first request reports cached
   input tokens. The prefix identity is tested; the cache hit needs a real
   provider call.

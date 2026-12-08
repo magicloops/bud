@@ -172,6 +172,7 @@ Thread-scoped terminal session composition root.
 | `closeSession(sessionId, reason)` | Close session |
 | `observeTerminal(sessionId, { view, lines })` | Explicit grid-backed delta/screen/history observation request-response (results may carry the `ringNextOffset` stream watermark) |
 | `sendInteraction(sessionId, { text?, submit?, key?, await? }, options)` | Request-response gesture dispatch; resolves `{ dispatched, outcome }` |
+| `interruptRunningCommands(threadId)` | Send `ctrl+c` (through `interruptSession`) to each of the thread's open, not-lost terminals on an online machine whose latest `terminal_command` has not finished; returns how many. Used when a thread is stopped from another thread (`AgentService.cancelThread(…, { interruptCommands: true })`) |
 | `interruptSession(sessionId)` | Send `ctrl+c` to one terminal as a dispatch-only send, reject the older waits pending on it as `interrupted`, and return dispatch metadata. `rejectPendingRequestsForThread(threadId, …)` (agent cancel, lease loss, follow-up supersession) rejects across every live terminal of the thread and only touches those with a pending request; `closeSessionsForThread` closes them all on thread delete |
 | `tailOutput(sessionId, maxBytes)` | Most recent stored output (byte-budget paginated) |
 | `readOutputRange(sessionId, { startOffset, endOffset?, maxBytes })` | Offset-exact range read with covering-chunk trim and explicit truncation/continuation |

@@ -568,6 +568,20 @@
       "when": 1796192096383,
       "tag": "0080_naive_longshot",
       "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "7",
+      "when": 1796711765662,
+      "tag": "0081_retire_parked_thread_waits",
+      "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1796711788425,
+      "tag": "0082_delegated_thread_waits",
+      "breakpoints": true
     }
   ]
 }

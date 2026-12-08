@@ -61,7 +61,7 @@ visibility; cancel rules and caps.
 
 ### `phase-3b-delegated-waits.md`
 
-Designed, not built: `thread_wait` registers a delivery and ends the turn
+Built, not yet tested by hand: `thread_wait` registers a delivery and ends the turn
 instead of parking it; the results of all (or the first of) the threads it
 names arrive in the waiting thread as one quiet attributed message; user
 messages in the meantime are ordinary turns; `thread_stop` stops a started

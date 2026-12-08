@@ -75,7 +75,7 @@ import { TerminalToolExecutor, UnknownTerminalError } from "./terminal-tool-exec
 import { AgentTranscriptWriter } from "./transcript-writer.js";
 import { WebViewToolExecutor } from "./web-view-tool-executor.js";
 import { PersonalDataToolExecutor } from "./personal-data-tool-executor.js";
-import { ThreadToolExecutor, threadToolResult, type ExecutedThreadTool } from "./thread-tool-executor.js";
+import { ThreadToolExecutor, parseThreadWaitArgs, threadToolResult, threadWaitResult, type ExecutedThreadTool } from "./thread-tool-executor.js";
 import { BudToolExecutor, budToolResult } from "./bud-tool-executor.js";
 import { ThreadWaitError } from "./thread-waits.js";
 import {
@@ -125,7 +125,8 @@ export class AgentService {
   private readonly webRetrievalToolExecutor = new WebRetrievalToolExecutor(undefined,
     metrics => this.logger.info({ component: "web_retrieval", ...metrics }, "Web retrieval completed"));
   private readonly personalDataToolExecutor = new PersonalDataToolExecutor();
-  private readonly threadToolExecutor = new ThreadToolExecutor();
+  // `thread_stop` interrupts work running in memory on the stopped thread, as the Stop button does.
+  private readonly threadToolExecutor = Object.assign(new ThreadToolExecutor(), { stopThread: (id: string) => this.cancelThread(id, { interruptCommands: true }) });
   private readonly budToolExecutor = new BudToolExecutor();
   private readonly transcriptWriter: AgentTranscriptWriter;
   private readonly contextCompactor: AgentContextCompactor;
@@ -289,21 +290,28 @@ export class AgentService {
       sourceRequests: hooks ? Boolean(hooks.parkSourceRequest) : durable,
       automations: this.automationToolsEnabled && (hooks ? Boolean(hooks.executeAutomationTool && hooks.parkAutomationProposal) : durable),
       existingContactReviews: this.existingContactReviewsEnabled && (hooks ? Boolean(hooks.parkBootstrapProposal) : durable),
-      // Handing work to other threads needs a durable invocation: for attribution, and to park a wait.
-      threads: Boolean(ownerUserId) && (hooks ? Boolean(hooks.invocation && hooks.parkThreadWait) : durable),
+      // Handing work to other threads needs a durable invocation: for attribution, and to register a wait.
+      threads: Boolean(ownerUserId) && (hooks ? Boolean(hooks.invocation && hooks.registerThreadWait) : durable),
       // The Bud's own files need a durable invocation, for attribution.
       budContent: Boolean(ownerUserId) && (hooks ? Boolean(hooks.invocation) : durable),
       budContentEdit: hooks ? hooks.budContentEdit === true : durable,
     });
   }
 
-  async cancelThread(threadId: string): Promise<void> {
+  /**
+   * Stop the thread's in-memory work. With `interruptCommands` (a thread stopped
+   * from another thread: `thread_stop`, the waiting strip, or Stop's cascade to
+   * the threads it started), commands still running in its terminals get
+   * ctrl+c too; the thread's own Stop leaves its terminals alone.
+   */
+  async cancelThread(threadId: string, options: { interruptCommands?: boolean } = {}): Promise<void> {
     await this.withThreadTransition(threadId, async () => {
       this.cancellations.cancel(threadId);
       this.userQuestions.rejectThread(threadId, new Error("agent_canceled"));
       await markPendingAgentQuestionRequestsCanceled({ threadId });
       await this.terminalSessionManager.rejectPendingRequestsForThread(threadId, "agent_canceled");
     });
+    if (options.interruptCommands) await this.terminalSessionManager.interruptRunningCommands(threadId);
   }
 
   isThreadActive(threadId: string): boolean {
@@ -819,6 +827,8 @@ export class AgentService {
           });
 
           const toolResultBlocks: CanonicalContentBlock[] = [];
+          // Set when a `thread_wait` in this step registered a delivery: the turn ends after the step.
+          let waitingForThreads = false;
 
           for (const toolCall of toolCalls) {
             if(await parkForUserBrowser(toolCall))return {status:"waiting_for_user"};
@@ -900,25 +910,19 @@ export class AgentService {
                 sourceRequestFailure = failure;
               }
             }
-            // A wait on another thread parks the turn, unless the work it names has already finished
-            // or the wait is refused; both are ordinary results.
+            // A wait on other threads is delegation: it returns their results at once if they
+            // are already done, or registers a delivery and ends the turn after this step.
             let threadWaitSettled: ExecutedThreadTool | null = null;
             if (isThreadToolDirective(toolCall) && toolCall.tool === "thread_wait") {
-              if (!args.executionHooks?.parkThreadWait) throw new Error("thread_tools_unavailable");
+              if (!args.executionHooks?.registerThreadWait) throw new Error("thread_tools_unavailable");
               await args.executionHooks.beforeTool(toolCall);
               if (controller.signal.aborted) throw new Error("agent_canceled");
-              const target = typeof toolCall.args.thread === "string" ? toolCall.args.thread.trim() : "";
-              const invocation = typeof toolCall.args.invocation === "string" && toolCall.args.invocation.trim()
-                ? toolCall.args.invocation.trim() : null;
+              const parsed = parseThreadWaitArgs(toolCall.args);
               try {
-                const result = await args.executionHooks.parkThreadWait(toolCall.callId, toolClientId,
-                  { threadId: target, invocationId: invocation });
-                if (result.kind === "waiting") {
-                  this.transcriptWriter.emitToolCall(threadId, turnId, toolCall, toolClientId, startedAt);
-                  this.cancellations.clear(threadId);
-                  return { status: "waiting_for_user" };
-                }
-                threadWaitSettled = threadToolResult(toolCall, { data: result.outcome, summary: result.outcome.summary });
+                if ("error" in parsed) throw new ThreadWaitError("invalid_arguments", parsed.error);
+                const result = await args.executionHooks.registerThreadWait(toolCall.callId, toolClientId, parsed);
+                if (result.kind === "waiting") waitingForThreads = true;
+                threadWaitSettled = threadToolResult(toolCall, threadWaitResult(result));
               } catch (failure) {
                 if (!(failure instanceof ThreadWaitError)) throw failure;
                 threadWaitSettled = threadToolResult(toolCall, { error: failure.code, message: failure.message });
@@ -1189,6 +1193,18 @@ export class AgentService {
               role: "user",
               content: toolResultBlocks,
             });
+          }
+
+          if (waitingForThreads) {
+            // The results arrive later as a message in this thread, which starts
+            // the next turn. Nothing more to do now: no further provider call.
+            this.runtime.emit(threadId, {
+              event: "final",
+              data: { turn_id: turnId, status: "succeeded", reason: "waiting_for_threads" },
+            });
+            this.runtime.finishTurn(threadId);
+            this.cancellations.clear(threadId);
+            return { status: "succeeded", reason: "waiting_for_threads" };
           }
 
           steps += toolCalls.length;

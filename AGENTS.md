@@ -277,7 +277,8 @@ The LLM agent has these tools (defined in `service/src/agent/`):
 | `terminal_open` / `terminal_close` / `terminal_list` | Open another terminal in the thread (`cwd?`, `label?`; returns its handle), close one by handle, list the open ones |
 | `thread_start` | Start a new thread with a task: on this Bud (fresh, or `context: "fork"` to inherit this conversation), another existing Bud, a `"clone"` of this Bud, or a `"new"` Bud with machines taken from this one's grants. Returns the thread and invocation ids; does not wait |
 | `thread_send` | Send a message to another thread of the same owner as attributed input, or to a Bud to start a thread there. A busy thread reads it at its next turn boundary |
-| `thread_wait` | Park the turn until one invocation on another thread finishes, then return its status and final message. Returns at once if it already finished; refuses self-waits and cycles; holds no worker while parked |
+| `thread_wait` | Have the results of work on other threads (up to 8; `until: "all"` by default, or `"first"`) delivered to this thread as one message. Returns the results at once if they are ready; otherwise it ends the turn after the current step, and the delivery starts a new turn. The user's messages in between are ordinary turns. Failed, stopped and deleted work counts as finished |
+| `thread_stop` | Stop another thread of the same owner, as the Stop button does (and the threads it started with `stop_with_me`), and interrupt (ctrl+c) any command still running in their terminals; a wait on it reports it as canceled |
 | `bud_list` | The owner's Buds with their machines and recent listed threads |
 | `bud_read` | Read the Bud's own files (`BUD.md`, and files under `skills/<name>/`): a listing, or one file at the current commit or an earlier one. Needs no machine |
 | `skill_load` | Load a skill's instructions by name: the Bud's own skill, or else the built-in one. The prompt lists only names and descriptions. Reads the Bud's current content, so a skill written a moment ago loads |
@@ -329,7 +330,7 @@ Row stamping rules:
 - `run.created_by_user_id` is set from the owning thread or acting user.
 - `run.canceled_by_user_id` is set when a human-triggered cancel path is added or updated.
 - A change to a Bud's content is a commit attributed by the service: to the thread, invocation and tool call for the Bud's own edit, or to the acting user for an edit in the product. No person's name or email goes into a commit.
-- A thread or Bud an agent creates is stamped with the creating thread's owner and `created_by_thread_id`. An input an agent sends to another thread is stamped with that owner and attributed to the sending thread and Bud in message metadata, written by the service at admission and never taken from model text.
+- A thread or Bud an agent creates is stamped with the creating thread's owner and `created_by_thread_id`. An input an agent sends to another thread is stamped with that owner and attributed to the sending thread and Bud in message metadata, written by the service at admission and never taken from model text. A `thread_wait` delivery is such an input, written by the service in the transaction that finishes the awaited work and attributed to a target thread.
 - `terminal_session.created_by_user_id` is set from the owning thread/user.
 - `terminal_session_input_log.user_id` is set for human-originated terminal input.
 

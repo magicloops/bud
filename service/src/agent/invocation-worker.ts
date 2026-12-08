@@ -1,4 +1,3 @@
-import { ThreadWaitError } from "./thread-waits.js";
 import { isModelSelectionError } from "../llm/reasoning-policy.js";
 import { randomUUID } from "node:crypto";
 import { InvocationError, InvocationRepository, type Invocation } from "./invocation-repository.js";
@@ -6,7 +5,7 @@ import type { AgentExecutionHooks, AgentTurnOutcome } from "./execution-lifecycl
 import { AutomationManagement } from "../personal-data/automation-management.js";
 import { DataRequestError } from "../personal-data/contracts.js";
 
-type Repository = Partial<Pick<InvocationRepository, "parkBrowserHandoff" | "parkUserBrowserHandoff" | "parkSourceRequest" | "parkThreadWait">>
+type Repository = Partial<Pick<InvocationRepository, "parkBrowserHandoff" | "parkUserBrowserHandoff" | "parkSourceRequest" | "registerThreadWait">>
   & Pick<InvocationRepository,
     | "claim" | "recoverExpired" | "expireQueued" | "heartbeat" | "start" | "defer" | "recordAction" | "completeAction"
     | "parkQuestion" | "parkAppDataRequest" | "parkAutomationProposal" | "parkBootstrapProposal"
@@ -230,28 +229,11 @@ export class InvocationWorker {
         // Not for an automation run. It is held to its rule's data ceiling and
         // fed untrusted event input; a thread it started would run with the
         // owner's full agent permissions and outside the automation cap.
-        ...(invocation.origin !== "automation" && this.repository.parkThreadWait ? { parkThreadWait: async (callId: string, clientId: string, target: { threadId: string; invocationId?: string | null }) => {
+        ...(invocation.origin !== "automation" && this.repository.registerThreadWait ? { registerThreadWait: async (callId: string, clientId: string,
+          input: Parameters<InvocationRepository["registerThreadWait"]>[3]) => {
+          // Registration never parks: the lease stays this worker's and the turn ends after this step.
           await renew();
-          ended = true;
-          if (heartbeat) clearTimeout(heartbeat);
-          try {
-            const result = await this.repository.parkThreadWait!(invocation, callId, clientId, target);
-            if (result.kind === "waiting") {
-              // The wait row and the reserved invocation now own the continuation; the worker slot is free.
-              parked = true;
-            } else {
-              ended = false;
-              scheduleHeartbeat();
-            }
-            return result;
-          } catch (error) {
-            // A refused wait (self, cycle, nothing to wait for) commits nothing: the lease is still ours.
-            if (error instanceof ThreadWaitError && !controller.signal.aborted) {
-              ended = false;
-              scheduleHeartbeat();
-            }
-            throw error;
-          }
+          return this.repository.registerThreadWait!(invocation, callId, clientId, input);
         } } : {}),
         parkAutomationProposal: async (callId, clientId, input) => {
           await renew();

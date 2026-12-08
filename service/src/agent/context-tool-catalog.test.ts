@@ -31,7 +31,7 @@ test("browser catalog is available for durable execution and idle accounting wit
     // A turn the user started can ask for a data source, as the idle catalog assumes.
     async parkSourceRequest() { throw new Error("catalog lookup must not park"); },
     // And any durable turn can wait on another thread.
-    async parkThreadWait() { throw new Error("catalog lookup must not park"); },
+    async registerThreadWait() { throw new Error("catalog lookup must not register a wait"); },
   };
   const service = makeService(true);
   const live = await service.getContextTools(environment, "thread", "owner", hooks);

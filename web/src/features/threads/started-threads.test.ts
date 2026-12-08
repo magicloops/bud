@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   isSettledStartedThreadState, isThreadToolName, startedThreadStateLabel, startedThreadsNeedRefresh,
-  summarizeStartedThreads, threadToolTarget,
+  summarizeStartedThreads, threadToolTargets,
 } from './started-threads.ts'
 
 test('every service state has a plain label, and an unknown one reads as its own words', () => {
@@ -32,25 +32,30 @@ test('the summary counts by state, with what needs the person first', () => {
   assert.equal(summarizeStartedThreads([]), '')
 })
 
-test('a settled thread tool result names the other thread; anything else does not', () => {
+test('a settled thread tool result names the other threads; anything else does not', () => {
   const result = { kind: 'thread', ok: true, tool: 'thread_start', thread_id: 't_other', bud_id: 'bud_b', invocation_id: 'inv' }
-  assert.deepEqual(threadToolTarget(result), { threadId: 't_other', budId: 'bud_b' })
-  assert.deepEqual(threadToolTarget({ ...result, tool: 'thread_send' }), { threadId: 't_other', budId: 'bud_b' })
-  // `thread_wait` results carry no Bud.
-  assert.deepEqual(threadToolTarget({ kind: 'thread', ok: true, tool: 'thread_wait', thread_id: 't_other', status: 'succeeded', final_message: 'Done' }),
-    { threadId: 't_other', budId: null })
-  assert.equal(threadToolTarget({ kind: 'thread', ok: true, tool: 'thread_wait', thread_id: 't_other', status: 'deleted' }), null)
-  assert.equal(threadToolTarget({ ...result, ok: false, error: 'thread_not_found' }), null)
-  assert.equal(threadToolTarget({ ...result, tool: 'bud_list' }), null)
-  assert.equal(threadToolTarget({ ...result, thread_id: undefined }), null)
+  const other = { threadId: 't_other', budId: 'bud_b', title: null }
+  assert.deepEqual(threadToolTargets(result), [other])
+  assert.deepEqual(threadToolTargets({ ...result, tool: 'thread_send' }), [other])
+  assert.deepEqual(threadToolTargets({ ...result, tool: 'thread_stop' }), [other])
+  // A wait names each of its threads; a deleted one is not linked.
+  assert.deepEqual(threadToolTargets({ kind: 'thread', ok: true, tool: 'thread_wait', status: 'waiting', threads: [
+    { thread_id: 't_one', bud_id: 'bud_b', title: 'Research A', status: 'running' },
+    { thread_id: 't_two', bud_id: null, title: null, status: 'succeeded' },
+    { thread_id: 't_gone', bud_id: 'bud_b', status: 'deleted' },
+  ] }), [{ threadId: 't_one', budId: 'bud_b', title: 'Research A' }, { threadId: 't_two', budId: null, title: null }])
+  assert.deepEqual(threadToolTargets({ kind: 'thread', ok: true, tool: 'thread_wait', threads: 'nope' }), [])
+  assert.deepEqual(threadToolTargets({ ...result, ok: false, error: 'thread_not_found' }), [])
+  assert.deepEqual(threadToolTargets({ ...result, tool: 'bud_list' }), [])
+  assert.deepEqual(threadToolTargets({ ...result, thread_id: undefined }), [])
   // A call still in flight has arguments only.
-  assert.equal(threadToolTarget({ tool: 'thread_send', args: { thread: 't_other', text: 'hi' } }), null)
-  assert.equal(threadToolTarget({ ...result, kind: 'terminals' }), null)
-  assert.equal(threadToolTarget(null), null)
+  assert.deepEqual(threadToolTargets({ tool: 'thread_send', args: { thread: 't_other', text: 'hi' } }), [])
+  assert.deepEqual(threadToolTargets({ ...result, kind: 'terminals' }), [])
+  assert.deepEqual(threadToolTargets(null), [])
 })
 
 test('thread tool names', () => {
-  for (const tool of ['thread_start', 'thread_send', 'thread_wait', 'bud_list']) assert.equal(isThreadToolName(tool), true)
+  for (const tool of ['thread_start', 'thread_send', 'thread_wait', 'thread_stop', 'bud_list']) assert.equal(isThreadToolName(tool), true)
   assert.equal(isThreadToolName('terminal.send'), false)
   assert.equal(isThreadToolName(null), false)
 })

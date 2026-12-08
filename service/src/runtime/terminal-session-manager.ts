@@ -851,6 +851,25 @@ export class TerminalSessionManager {
     return this.requestDispatcher.sendInteraction(sessionId, interaction, options);
   }
 
+  /**
+   * Send ctrl+c to each of a thread's terminals that has a command still
+   * running (its latest `terminal_command` has no finish), so stopping a thread
+   * from elsewhere does not leave work running in a terminal nobody watches.
+   * Closed and lost terminals and those on an offline machine are skipped.
+   * Returns how many were interrupted; failures are logged, not thrown.
+   */
+  async interruptRunningCommands(threadId: string): Promise<number> {
+    let interrupted = 0;
+    for (const session of await this.sessionStore.listSessionsForThread(threadId)) {
+      if (session.closedAt || session.state === "lost" || !this.isMachineOnline(session.machineId)) continue;
+      const latest = await this.commandStore.getLatestCommandForSession(session.sessionId).catch(() => null);
+      if (!latest || latest.commandFinishedAt !== null) continue;
+      const result = await this.interruptSession(session.sessionId);
+      if (result.ok) interrupted += 1;
+    }
+    return interrupted;
+  }
+
   /** Send ctrl+c to one terminal and reject the requests pending on it. */
   async interruptSession(sessionId: string): Promise<{
     ok: boolean;

@@ -68,6 +68,12 @@ This is what `terminal_wait` already does.
 
 ## Decision (2026-12-07)
 
+**Built (2026-12-07), retest step 2.6 by hand.** The regression is covered by
+`service/src/agent/thread-handoff.test.ts` (a user message during a wait runs
+at once, the delivery queues behind it) and
+`service/src/agent/agent-service.test.ts` (the turn ends after the step that
+registered the wait, with no further provider call).
+
 Not fixed on the resume path. Waiting for another thread is delegation, so
 the design changes instead: `thread_wait` registers a delivery and ends the
 turn, the results arrive in the waiting thread as one message when the work is

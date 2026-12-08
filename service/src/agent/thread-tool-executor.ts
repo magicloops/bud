@@ -17,7 +17,7 @@ import { isModelSelectionError, resolveEffectiveModelSelection } from "../llm/in
 import { ThreadCreationRepository, creationFingerprint, type BudChoice, type ThreadContext } from "../routes/threads/creation-repository.js";
 import { forkPointNote } from "./fork-context.js";
 import { InvocationError, InvocationRepository, type InvocationSource } from "./invocation-repository.js";
-import { FINISHED_INVOCATION_STATUSES } from "./thread-waits.js";
+import { FINISHED_INVOCATION_STATUSES, MAX_THREAD_WAIT_TARGETS, type ThreadWaitRegistration, type ThreadWaitUntil } from "./thread-waits.js";
 import type { ThreadToolName } from "./thread-tools.js";
 
 /** How deep agent-started threads may nest: a thread a person started is depth 0. */
@@ -43,6 +43,50 @@ const sendSchema = z.object({
   bud: optional(z.string().trim().min(1).max(128)),
   text: z.string().trim().min(1).max(50_000),
 }).strict();
+
+const waitSchema = z.object({
+  threads: z.array(z.object({
+    thread: z.string().trim().min(1).max(128),
+    invocation: optional(z.string().trim().min(1).max(128)),
+  }).strict()).min(1).max(MAX_THREAD_WAIT_TARGETS),
+  until: optional(z.enum(["all", "first"])),
+}).strict();
+const stopSchema = z.object({ thread: z.string().trim().min(1).max(128) }).strict();
+
+/** `thread_wait` arguments, or why they are not valid. */
+export function parseThreadWaitArgs(args: Record<string, unknown>):
+  { targets: Array<{ threadId: string; invocationId: string | null }>; until: ThreadWaitUntil } | { error: string } {
+  const parsed = waitSchema.safeParse(args);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    return { error: `Invalid arguments: ${issue?.path.join(".") || "input"}: ${issue?.message ?? "invalid"}` };
+  }
+  return { targets: parsed.data.threads.map(entry => ({ threadId: entry.thread, invocationId: entry.invocation ?? null })),
+    until: parsed.data.until ?? "all" };
+}
+
+/** The `thread_wait` result: the outcomes now, or a registered delivery. */
+export function threadWaitResult(result: ThreadWaitRegistration): { data: Record<string, unknown>; summary: string } {
+  const count = result.outcomes.length;
+  const noun = count === 1 ? "thread" : "threads";
+  if (result.kind === "settled") {
+    const done = result.outcomes.filter(outcome => outcome.status !== "running").length;
+    return { data: { status: "finished", until: result.until, threads: result.outcomes },
+      summary: done === count ? (count === 1 ? "The thread has finished." : `All ${count} threads have finished.`)
+        : `${done} of ${count} threads have finished; the others are still running.` };
+  }
+  if (result.duplicate) {
+    return { data: { status: "waiting", until: result.until, thread_wait_id: result.wait.id, already_waiting: true, threads: result.outcomes },
+      summary: `Already waiting for ${count === 1 ? "this thread" : `these ${count} threads`}: this is the same wait as before, `
+        + "and its results will arrive in this thread once, as one message. This turn ends after this step; "
+        + "there is no need to wait again for the same work." };
+  }
+  return { data: { status: "waiting", until: result.until, thread_wait_id: result.wait.id, threads: result.outcomes },
+    summary: `Waiting for ${count} ${noun}. ${result.until === "first" ? "When the first one finishes" : count === 1 ? "When it finishes" : "When all of them have finished"}, `
+      + "the results arrive in this thread as one message, and you continue from there. This turn ends after this step, "
+      + "so anything the user should read now must be in this step. The user can keep talking to you meanwhile; "
+      + "do not wait again for the same work." };
+}
 
 export type ThreadToolDirective = { type: "tool_call"; tool: ThreadToolName; args: Record<string, unknown>; callId: string };
 export type ExecutedThreadTool = {
@@ -78,6 +122,9 @@ export function threadToolResult(directive: ThreadToolDirective, outcome: { data
 }
 
 export class ThreadToolExecutor {
+  /** Interrupts work running in memory on a stopped thread; set by the agent service. */
+  stopThread?: (threadId: string) => Promise<void>;
+
   constructor(private readonly database: Database = db,
     private readonly creation = new ThreadCreationRepository(database),
     private readonly invocations = new InvocationRepository(database)) {}
@@ -87,6 +134,7 @@ export class ThreadToolExecutor {
       const outcome = directive.tool === "bud_list" ? await this.listBuds(context)
         : directive.tool === "thread_start" ? await this.start(context, directive)
         : directive.tool === "thread_send" ? await this.send(context, directive)
+        : directive.tool === "thread_stop" ? await this.stop(context, directive)
         : (() => { throw new ThreadToolError("unsupported_tool", "This tool is not handled here."); })();
       return threadToolResult(directive, outcome);
     } catch (error) {
@@ -184,7 +232,7 @@ export class ThreadToolExecutor {
         where t.deleted_at is null and exists (select 1 from agent_invocation i where i.thread_id = d.thread_id
           and i.status not in (${sql.join(FINISHED_INVOCATION_STATUSES.map(status => sql`${status}`), sql`, `)}))`)).rows;
     if ((live?.live ?? 0) >= MAX_LIVE_AGENT_THREADS_PER_ROOT) {
-      throw new ThreadToolError("live_thread_limit", `${MAX_LIVE_AGENT_THREADS_PER_ROOT} threads started from this conversation are still working, which is the limit. Wait for one to finish (thread_wait) before starting another.`);
+      throw new ThreadToolError("live_thread_limit", `${MAX_LIVE_AGENT_THREADS_PER_ROOT} threads started from this conversation are still working, which is the limit. Let one finish (thread_wait delivers its result) or stop one (thread_stop) before starting another.`);
     }
   }
 
@@ -233,12 +281,13 @@ export class ThreadToolExecutor {
       const explicit = selection.source === "explicit_request" || fork;
       return { title: args.title, modelId: explicit ? selection.model : null, reasoningEffort: explicit ? selection.reasoningEffort : null,
         admission: { text: args.task, model: selection.model, reasoningEffort: selection.reasoningEffort,
-          metadata: fork ? { fork_call_id: directive.callId, fork_source_had_terminal: Boolean(terminal) } : {} } };
+          // A fresh thread's first input is the task it was started for; the loader labels it as such.
+          metadata: fork ? { fork_call_id: directive.callId, fork_source_had_terminal: Boolean(terminal) } : { kind: THREAD_TASK_KIND } } };
     });
     if (!result) throw new ThreadToolError("not_created", "The thread could not be created.");
     const data = { thread_id: result.thread.threadId, invocation_id: result.invocation.id, bud_id: result.thread.budId,
       context: fork ? "fork" : "fresh", status: result.invocation.status,
-      next: "The new thread is working on its own. Call thread_wait with this thread id when you need its result." };
+      next: "The new thread is working on its own. Call thread_wait with this thread id (with any others you start) to have its result delivered here." };
     return { data, summary: fork ? "Forked this thread; the fork is working on the task." : "Started a new thread on the task." };
   }
 
@@ -255,6 +304,27 @@ export class ThreadToolExecutor {
         `This Bud has no machine "${name}", so it cannot give it to another Bud. Its machines: ${granted.map(machine => machine.name).join(", ") || "none"}.`);
       return match.machineId;
     }))];
+  }
+
+  /**
+   * Stop another thread of this owner, as the Stop button would: its queued
+   * and running work, and the threads it started with `stop_with_me`. A wait
+   * on it then delivers it as canceled.
+   */
+  private async stop(context: ThreadToolContext, directive: ThreadToolDirective) {
+    const args = stopSchema.parse(directive.args);
+    const owner = context.ownerUserId;
+    const caller = await this.caller(context);
+    if (!UUID.test(args.thread)) throw new ThreadToolError("thread_not_found", "No such thread. Use bud_list to see thread ids.");
+    if (args.thread === caller.thread.threadId) throw new ThreadToolError("self_stop", "A thread cannot stop itself; finish this turn instead.");
+    const [target] = await this.database.select({ threadId: threadTable.threadId, budId: threadTable.budId }).from(threadTable)
+      .where(and(eq(threadTable.threadId, args.thread), eq(threadTable.createdByUserId, owner), isNull(threadTable.deletedAt))).limit(1);
+    if (!target) throw new ThreadToolError("thread_not_found", "No such thread. Use bud_list to see thread ids.");
+    const stopped = await this.invocations.stopThread(owner, target.threadId);
+    for (const touched of stopped.threadIds) await this.stopThread?.(touched);
+    return { summary: stopped.stoppedInvocations ? "Stopped that thread's work." : "That thread had no work running.",
+      data: { thread_id: target.threadId, bud_id: target.budId, stopped_invocations: stopped.stoppedInvocations,
+        stopped_started_threads: stopped.threadIds.length - 1 } };
   }
 
   private async send(context: ThreadToolContext, directive: ThreadToolDirective) {
@@ -285,7 +355,7 @@ export class ThreadToolExecutor {
     return { summary: busy ? "Message queued; that thread reads it when its current turn ends." : "Message sent.",
       data: { thread_id: target.thread.threadId, invocation_id: admitted.invocation.id, bud_id: target.thread.budId,
         queued_behind_current_turn: Boolean(busy), status: admitted.invocation.status,
-        next: "Call thread_wait with this thread id to get the reply." } };
+        next: "Call thread_wait with this thread id to have the reply delivered here." } };
   }
 }
 
@@ -293,8 +363,11 @@ export class ThreadToolExecutor {
  * How a fork made by `thread_start` reads that call: the inherited history
  * ends with the call, and the fork's first input is its result.
  */
+/** `message.metadata.kind` of the task a fresh thread was started with (`thread_start`, or `thread_send` to a Bud). */
+export const THREAD_TASK_KIND = "thread_task";
+
 export function forkCallResult(callId: string, task: string, sourceHadTerminal: boolean): string {
   return JSON.stringify({ tool: "thread_start", call_id: callId, kind: "thread", ok: true, you_are: "the new thread",
-    summary: `${forkPointNote({ sourceHadTerminal })} You are the new thread this call created, not the thread that made the call. Do the task below and finish with a report of the result; the original thread is carrying on separately.`,
+    summary: `${forkPointNote({ sourceHadTerminal })} You are the new thread this call created, not the thread that made the call. Do the task below and make your final reply the result (it is delivered to the original thread when that thread waits for it, so there is no need to send it back with thread_send); the original thread is carrying on separately.`,
     task });
 }

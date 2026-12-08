@@ -6,7 +6,7 @@ import { Check, ChevronDown, ChevronRight, Copy } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { config } from '@/lib/config'
 import { automationAttribution } from './automation-attribution'
-import { agentMessageAttribution } from './agent-message-attribution'
+import { agentMessageAttribution, threadWaitDelivery, threadWaitDeliverySummary } from './agent-message-attribution'
 import { ThreadLink } from './thread-link'
 import { ThreadToolLink } from '@/components/message-renderers/tools/thread-tool-link'
 import { useThreadLinks } from '@/features/threads/thread-links-context'
@@ -578,6 +578,11 @@ const ChatTimelineMessage = memo(function ChatTimelineMessage({
     )
   }
 
+  const delivery = threadWaitDelivery(message)
+  if (delivery) {
+    return <ThreadWaitDeliveryRow message={message} delivery={delivery} />
+  }
+
   const fromBud = agentMessageAttribution(message)
   if (fromBud) {
     return <AgentMessageRow message={message} attribution={fromBud} />
@@ -757,6 +762,48 @@ function AgentMessageRow({ message, attribution }: {
           </div>
           {Renderer ? <Renderer content={message.content} /> : <p className="whitespace-pre-wrap break-words">{message.content}</p>}
         </div>
+      </div>
+    </article>
+  )
+}
+
+/**
+ * The results of this thread's own `thread_wait`, delivered when the threads
+ * it named finished: a quiet collapsed row ("2 threads finished") listing each
+ * thread and how it ended, expandable to the delivered text.
+ */
+function ThreadWaitDeliveryRow({ message, delivery }: {
+  message: ChatMessage
+  delivery: NonNullable<ReturnType<typeof threadWaitDelivery>>
+}) {
+  const Renderer = getRoleRenderer('assistant')
+  return (
+    <article aria-label="Results from other threads" className="group/message font-mono text-xs text-muted-foreground">
+      <div className={TRANSCRIPT_COLUMN_CLASSES}>
+        <details className="group border-l-[3px] border-transparent px-4 py-1.5">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 hover:text-foreground">
+            <span className="flex min-w-0 items-center gap-1.5">
+              <ChevronRight className="h-3 w-3 shrink-0 group-open:hidden" />
+              <ChevronDown className="hidden h-3 w-3 shrink-0 group-open:block" />
+              <span className="truncate">{threadWaitDeliverySummary(delivery)}</span>
+            </span>
+            <MessageTimestamp createdAt={message.created_at} />
+          </summary>
+          <ul className="mt-1 space-y-0.5 pl-[18px]">
+            {delivery.threads.map((thread, index) => (
+              <li key={thread.threadId} className="flex min-w-0 items-baseline gap-2">
+                <ThreadLink budId={thread.budId} threadId={thread.threadId}
+                  className="min-w-0 truncate text-foreground underline-offset-2 hover:underline">
+                  {thread.title ?? `Thread ${index + 1}`}
+                </ThreadLink>
+                <span className="shrink-0">{thread.status === 'running' ? 'still running' : thread.status}</span>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-2 text-sm text-foreground">
+            {Renderer ? <Renderer content={message.content} /> : <p className="whitespace-pre-wrap break-words">{message.content}</p>}
+          </div>
+        </details>
       </div>
     </article>
   )

@@ -62,6 +62,8 @@ test("split thread route modules register the expected unique endpoint set", asy
     "PATCH /api/threads/:threadId/model-preference",
     "POST /api/threads",
     "POST /api/threads/:threadId/cancel",
+    "GET /api/threads/:threadId/waits",
+    "POST /api/threads/:threadId/waits/stop",
     "POST /api/threads/:threadId/files/open",
     "POST /api/threads/:threadId/fork",
     "POST /api/threads/:threadId/agent/invocations/:invocationId/abandon",

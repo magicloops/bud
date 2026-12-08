@@ -222,6 +222,22 @@ export type ApiStartedThread = ApiThread & { state: ApiStartedThreadState; start
 /** `GET /api/threads/:threadId/started`: the threads this thread's agent started, listed or not. */
 export type ApiStartedThreadsResponse = { threads: ApiStartedThread[] }
 
+/** An awaited thread's state on the waiting thread's page; `deleted` when its thread is gone. */
+export type ApiThreadWaitTargetState =
+  | 'queued' | 'working' | 'waiting_for_you' | 'needs_review' | 'finished' | 'failed' | 'stopped' | 'deleted'
+
+/** One pending `thread_wait` of a thread, with each awaited thread's live state. */
+export type ApiThreadWait = {
+  wait_id: string
+  call_id: string
+  until: 'all' | 'first'
+  created_at: string
+  threads: Array<{ thread_id: string; bud_id: string | null; title: string | null; invocation_id: string; state: ApiThreadWaitTargetState }>
+}
+
+/** `GET /api/threads/:threadId/waits` and `POST …/waits/stop`: the thread's pending waits, oldest first. */
+export type ApiThreadWaitsResponse = { waits: ApiThreadWait[] }
+
 /** `POST /api/threads/:threadId/fork`: 201, or 200 for a retry with the same `creation_key`. */
 export type ApiForkThreadResponse = { thread_id: string; thread: ApiThread }
 
@@ -564,7 +580,7 @@ export type ApiAgentInvocation = {
   invocation_id: string
   turn_id: string
   input_message_id: string
-  origin: 'human' | 'automation'
+  origin: 'human' | 'automation' | 'agent'
   status: string
   model: string
   reasoning_effort: string

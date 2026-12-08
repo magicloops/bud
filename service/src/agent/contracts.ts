@@ -464,6 +464,7 @@ export function toolNameForConversation(
     case "thread_start":
     case "thread_send":
     case "thread_wait":
+    case "thread_stop":
     case "bud_list":
     case "bud_read":
     case "bud_apply_patch":
@@ -569,6 +570,7 @@ export function buildToolArgs(
     case "thread_start":
     case "thread_send":
     case "thread_wait":
+    case "thread_stop":
     case "bud_list":
     case "bud_read":
     case "bud_apply_patch":

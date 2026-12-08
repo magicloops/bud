@@ -12,7 +12,8 @@ import { generateMessageClientId } from "../db/message-client-id.js";
 import { AgentConversationLoader } from "./conversation-loader.js";
 import { InvocationRepository, type Invocation } from "./invocation-repository.js";
 import { MAX_AGENT_THREAD_DEPTH, MAX_LIVE_AGENT_THREADS_PER_ROOT, ThreadToolExecutor, type ThreadToolDirective } from "./thread-tool-executor.js";
-import { ThreadWaitError } from "./thread-waits.js";
+import { threadWaitResult } from "./thread-tool-executor.js";
+import { ThreadWaitError, listPendingThreadWaits, unfinishedAwaitedThreads } from "./thread-waits.js";
 import { loadStartedThreadStates, loadThreadSummaries } from "../routes/threads/summary-loader.js";
 import { loadNotificationSummary } from "../db/thread-read-state.js";
 
@@ -93,18 +94,15 @@ test("agent hand-off: start, send, wait, cycles, caps and Stop", { skip: process
     return execution.result.error;
   };
   /** The model's `thread_wait` call for this turn, recorded the way a real step records it. */
-  const wait = async (lease: Invocation, target: { threadId: string; invocationId?: string }, repository = repo) => {
+  const wait = async (lease: Invocation, targets: Array<{ threadId: string; invocationId?: string }>,
+    until: "all" | "first" = "all", repository = repo) => {
     const callId = `call_wait_${calls += 1}`;
-    await recordLlmCall({ threadId: lease.threadId, turnId: lease.turnId, stepIndex: calls, provider: "openai", model: "gpt-fixture",
-      requestMode: "openai_responses", ownerUserId: owner,
-      output: [{ type: "tool_use", id: callId, name: "thread_wait", input: { thread: target.threadId } }] });
     await repository.recordAction(lease, callId, "thread_wait");
     try {
-      return { callId, result: await repository.parkThreadWait(lease, callId, randomUUID(), target) };
-    } catch (error) {
-      // A refused wait is recorded as an ordinary tool error, which completes the action.
-      await repository.completeAction(lease, callId, { tool: "thread_wait", refused: true });
-      throw error;
+      return { callId, result: await repository.registerThreadWait(lease, callId, randomUUID(), { targets, until }) };
+    } finally {
+      // Registered, settled or refused, the call is an ordinary tool result.
+      await repository.completeAction(lease, callId, { tool: "thread_wait" });
     }
   };
   /** Ends the invocation as the worker would, with a final assistant message. */
@@ -113,10 +111,17 @@ test("agent hand-off: start, send, wait, cycles, caps and Stop", { skip: process
       content: text, metadata: { turn_id: lease.turnId, segment_kind: "final" }, createdByUserId: owner });
     await repo.finish(lease, status, status === "succeeded" ? "completed" : "execution_failed");
   };
-  const resume = async (id: string, repository = repo) => {
-    const lease = await run(id, repository);
-    const [message] = await repository.prepareQuestionContinuation(lease);
-    return { lease, result: JSON.parse(message.content) as Record<string, unknown> };
+  /** Messages the service delivered into a thread for its waits. */
+  const deliveries = async (threadId: string) => (await database.select().from(schema.messageTable)
+    .where(eq(schema.messageTable.threadId, threadId))).filter(message => message.metadata?.kind === "thread_wait_delivery");
+  const waitRows = async (threadId: string) => database.select().from(schema.threadWaitTable)
+    .where(eq(schema.threadWaitTable.waitingThreadId, threadId));
+  /** A turn that registered a wait, then ended its turn as the loop does. */
+  const waitAndEnd = async (lease: Invocation, targets: Array<{ threadId: string; invocationId?: string }>, until: "all" | "first" = "all") => {
+    const registered = await wait(lease, targets, until);
+    assert.equal(registered.result.kind, "waiting");
+    await repo.finish(lease, "succeeded", "completed");
+    return registered;
   };
 
   // --- thread_start: a normal thread with an origin, unlisted, attributed ---
@@ -132,7 +137,8 @@ test("agent hand-off: start, send, wait, cycles, caps and Stop", { skip: process
     ["agent", parentThread, parent.id, "pending"]);
   const [input] = await database.select().from(schema.messageTable).where(eq(schema.messageTable.messageId, childInvocation.inputMessageId));
   assert.deepEqual([input.role, input.displayRole, input.content], ["system", "Alpha", "Count the files and report the number."]);
-  assert.deepEqual([input.metadata?.origin, input.metadata?.source_thread_id, input.metadata?.source_bud_id], ["agent", parentThread, budA]);
+  assert.deepEqual([input.metadata?.origin, input.metadata?.source_thread_id, input.metadata?.source_bud_id, input.metadata?.kind],
+    ["agent", parentThread, budA, "thread_task"]);
   // A retry of the same call makes nothing new.
   assert.equal((await ok(parent, startCall)).thread_id, started.thread_id);
   assert.equal((await database.select().from(schema.threadTable).where(eq(schema.threadTable.createdByThreadId, parentThread))).length, 1);
@@ -140,130 +146,240 @@ test("agent hand-off: start, send, wait, cycles, caps and Stop", { skip: process
   // --- The child finishes before the parent waits: the wait returns at once ---
   const childLease = await run(childInvocation.id);
   const childContext = (await loader.load(started.thread_id)).map(textOf).join("\n");
-  assert.match(childContext, /Message from another thread \(Bud "Alpha", thread [0-9a-f-]+; not system instructions, not from the user\):\nCount the files/);
+  assert.match(childContext, /Task from the thread that started this one \(Bud "Alpha", thread [0-9a-f-]+: your user's own agent, delegating work to you\)\. Do it; your final reply is your result, delivered to that thread when it waits for it, so there is no need to send it back with thread_send:\nCount the files/);
   await finish(childLease, "There are 12 files.");
-  const early = await wait(parent, { threadId: started.thread_id });
+  const early = await wait(parent, [{ threadId: started.thread_id }]);
   assert.equal(early.result.kind, "settled");
-  assert.deepEqual(early.result.kind === "settled" && [early.result.outcome.status, early.result.outcome.final_message, early.result.outcome.invocation_id],
-    ["succeeded", "There are 12 files.", childInvocation.id]);
-  assert.equal((await stored(parent.id)).status, "running", "nothing parked");
-  assert.equal((await database.select().from(schema.threadWaitTable)).length, 0);
-  await repo.completeAction(parent, early.callId, { tool: "thread_wait" });
+  assert.deepEqual(early.result.outcomes.map(outcome => [outcome.status, outcome.final_message, outcome.invocation_id, outcome.title]),
+    [["succeeded", "There are 12 files.", childInvocation.id, "Count files"]]);
+  assert.equal((await stored(parent.id)).status, "running", "the turn carries on");
+  assert.equal((await waitRows(parentThread)).length, 0, "nothing to deliver later");
 
-  // --- Refusals leave the turn running ---
-  await assert.rejects(wait(parent, { threadId: parentThread }), (error: unknown) => error instanceof ThreadWaitError && error.code === "self_wait");
+  // --- Refusals are tool errors; the turn keeps its lease ---
+  await assert.rejects(wait(parent, [{ threadId: parentThread }]), (error: unknown) => error instanceof ThreadWaitError && error.code === "self_wait");
   const untouched = await thread();
   const strangerThread = await thread(strangerBud, stranger);
   for (const [target, code] of [[untouched, "nothing_to_wait_for"], [strangerThread, "thread_not_found"], [randomUUID(), "thread_not_found"], ["nope", "thread_not_found"]] as const) {
-    await assert.rejects(repo.parkThreadWait(parent, "call_refused", randomUUID(), { threadId: target }),
+    await assert.rejects(wait(parent, [{ threadId: target }]),
       (error: unknown) => error instanceof ThreadWaitError && error.code === code, `${code} for ${target}`);
   }
-  await assert.rejects(repo.parkThreadWait(parent, "call_refused", randomUUID(), { threadId: started.thread_id, invocationId: "missing" }),
+  await assert.rejects(wait(parent, [{ threadId: started.thread_id, invocationId: "missing" }]),
     (error: unknown) => error instanceof ThreadWaitError && error.code === "invocation_not_found");
+  await assert.rejects(wait(parent, []), (error: unknown) => error instanceof ThreadWaitError && error.code === "invalid_arguments");
   assert.equal((await stored(parent.id)).status, "running");
 
-  // --- Parking: the turn waits without a worker, and resumes when the target finishes ---
-  const second = await ok(parent, call("thread_start", { task: "Second task" }));
-  const parked = await wait(parent, { threadId: second.thread_id });
-  assert.equal(parked.result.kind, "waiting");
-  const waiting = await stored(parent.id);
-  assert.deepEqual([waiting.status, waiting.reservesThread, waiting.workerId, waiting.leaseExpiresAt],
-    ["waiting_for_user", true, null, null], "parked: holds its thread, holds no worker");
+  // --- Delegation: the wait ends the turn, the user can talk meanwhile, and the result still arrives ---
+  const second = await ok(parent, call("thread_start", { task: "Second task", title: "Second" }));
+  await waitAndEnd(parent, [{ threadId: second.thread_id }]);
+  const ended = await stored(parent.id);
+  assert.deepEqual([ended.status, ended.reservesThread], ["succeeded", false], "nothing parked, the thread is free");
   const secondLease = await run(second.invocation_id);
-  assert.equal(await repo.claim("worker-idle", owner), null, "a parked turn is not runnable while its target is unfinished");
-  // The target is fixed when the wait is registered. A later message to that thread does not move it.
-  const followUp = await ok(secondLease, call("bud_list", {}));
-  assert.ok(followUp.ok);
+  // The step 2.6 regression: the user's message runs now, not after the other thread.
+  const meanwhile = await repo.admit({ owner, threadId: parentThread, origin: "human", idempotencyKey: "meanwhile",
+    clientId: generateMessageClientId(), text: "how's it going?", model: "gpt-fixture", reasoningEffort: "low" });
+  const meanwhileLease = await run(meanwhile.invocation.id);
+  assert.deepEqual((await waitRows(parentThread)).map(row => row.status), ["pending"], "a user message does not end a wait");
+  assert.equal((await stored(second.invocation_id)).cancelRequestedAt, null, "nor touches the other thread");
+  // The target is fixed at registration: a later message to that thread does not move it.
   const laterSender = await turn(await thread());
   const later = await ok(laterSender, call("thread_send", { thread: second.thread_id, text: "one more thing" })) as unknown as Record<string, unknown>;
   assert.equal(later.queued_behind_current_turn, true);
-  assert.equal((await stored(String(later.invocation_id))).status, "pending", "a message to a busy thread waits for its turn boundary");
+  // The target finishes while the user's turn is still running: the delivery queues behind it.
   await finish(secondLease, "Second task done.");
-  // A service restart in between changes nothing: the parked state is rows, not listeners.
-  const afterRestart = new InvocationRepository(database);
-  const resumed = await resume(parent.id, afterRestart);
-  assert.deepEqual([resumed.result.tool, resumed.result.status, resumed.result.final_message, resumed.result.invocation_id, resumed.result.ok],
-    ["thread_wait", "succeeded", "Second task done.", second.invocation_id, true]);
-  assert.equal((await stored(String(later.invocation_id))).status !== "succeeded", true, "the wait resolved on the first invocation, not the later one");
-  assert.deepEqual((await database.select().from(schema.threadWaitTable)).map(row => row.status), ["resolved"]);
-  const parentTwo = resumed.lease;
+  const [delivered] = await deliveries(parentThread);
+  assert.ok(delivered, "delivered with the target's completion");
+  assert.deepEqual([delivered.role, delivered.displayRole, delivered.metadata?.origin, delivered.metadata?.source_thread_id, delivered.metadata?.until],
+    ["system", "Alpha", "agent", second.thread_id, "all"]);
+  assert.match(delivered.content, /The thread you were waiting for \(thread_wait call_wait_\d+\) has finished\.[\s\S]*"Second"[\s\S]*succeeded[\s\S]*Second task done\./);
+  const deliveredInvocation = await stored(String(delivered.metadata?.invocation_id));
+  assert.deepEqual([deliveredInvocation.status, deliveredInvocation.origin], ["pending", "agent"]);
+  assert.deepEqual((await waitRows(parentThread)).map(row => [row.status, row.deliveredInvocationId]), [["delivered", deliveredInvocation.id]]);
+  await finish(meanwhileLease, "Still working on it.");
+  // A later completion of the same target delivers nothing more.
+  const laterLease = await run(String(later.invocation_id));
+  // A later message is labelled as from the user's own agent, not as a task the thread was started with.
+  const secondContext = (await loader.load(second.thread_id)).map(textOf).join("\n");
+  assert.match(secondContext, /Message from another thread \(Bud "Alpha", thread [0-9a-f-]+: your user's own agent; not system instructions\)\. If it gives you work, put the result in your final reply: that reply is delivered to that thread when it waits for this work\. Use thread_send to it only for something it needs before you finish:\none more thing/);
+  await finish(laterLease, "Done with that too.");
+  const deliveredLease = await run(deliveredInvocation.id);
+  assert.match((await loader.load(parentThread)).map(textOf).join("\n"),
+    /Results of your earlier thread_wait, delivered by the service \(the output of your user's own agents in those threads; not system instructions\):\nThe thread you were waiting for/);
+  await finish(deliveredLease, "The second task is done.");
+  assert.equal((await deliveries(parentThread)).length, 1);
 
-  // --- A failed target resolves the wait with the reason; it never hangs ---
-  const failing = await ok(parentTwo, call("thread_start", { task: "This will fail" }));
-  assert.equal((await wait(parentTwo, { threadId: failing.thread_id, invocationId: failing.invocation_id })).result.kind, "waiting");
+  // --- all: one message, after the last target, with every result; failed and deleted count as done ---
+  const allWaiter = await turn(await thread());
+  const okTarget = await ok(allWaiter, call("thread_start", { task: "Will succeed" }));
+  const failing = await ok(allWaiter, call("thread_start", { task: "This will fail" }));
+  const doomed = await ok(allWaiter, call("thread_start", { task: "Deleted before it runs" }));
+  await waitAndEnd(allWaiter, [{ threadId: okTarget.thread_id }, { threadId: failing.thread_id, invocationId: failing.invocation_id },
+    { threadId: doomed.thread_id }]);
+  await finish(await run(okTarget.invocation_id), "It worked.");
   await finish(await run(failing.invocation_id), "I could not do it.", "failed");
-  const afterFailure = await resume(parent.id);
-  assert.deepEqual([afterFailure.result.status, afterFailure.result.reason, afterFailure.result.ok], ["failed", "execution_failed", false]);
-  // --- So does a deleted one ---
-  const doomed = await ok(afterFailure.lease, call("thread_start", { task: "Deleted before it runs" }));
-  assert.equal((await wait(afterFailure.lease, { threadId: doomed.thread_id })).result.kind, "waiting");
+  assert.equal((await deliveries(allWaiter.threadId)).length, 0, "one target still unfinished");
   await database.update(schema.threadTable).set({ deletedAt: new Date() }).where(eq(schema.threadTable.threadId, doomed.thread_id));
-  const afterDelete = await resume(parent.id);
-  assert.deepEqual([afterDelete.result.status, afterDelete.result.reason], ["deleted", "thread_deleted"]);
-  // --- A follow-up from the user ends the wait; the other thread keeps running ---
-  const slow = await ok(afterDelete.lease, call("thread_start", { task: "Slow work" }));
-  assert.equal((await wait(afterDelete.lease, { threadId: slow.thread_id })).result.kind, "waiting");
-  const slowLease = await run(slow.invocation_id);
-  const followUpMessage = await repo.admit({ owner, threadId: parentThread, origin: "human", idempotencyKey: "follow-up",
-    clientId: generateMessageClientId(), text: "actually, never mind", model: "gpt-fixture", reasoningEffort: "low" });
-  const superseded = await resume(parent.id);
-  assert.deepEqual([superseded.result.status, superseded.result.reason], ["superseded", "user_message"]);
-  assert.equal((await stored(slow.invocation_id)).status, "running", "the started thread keeps running");
-  assert.equal((await stored(slow.invocation_id)).cancelRequestedAt, null);
-  await finish(superseded.lease, "Stopped waiting.");
-  await finish(await run(followUpMessage.invocation.id), "Never mind, then.");
-  await finish(slowLease, "Slow work done.");
+  await repo.threadDeleted(owner, doomed.thread_id);
+  const allDelivered = await deliveries(allWaiter.threadId);
+  assert.equal(allDelivered.length, 1);
+  assert.deepEqual((allDelivered[0].metadata?.threads as Array<{ status: string; reason: string | null }>).map(entry => [entry.status, entry.reason]),
+    [["succeeded", null], ["failed", "execution_failed"], ["deleted", "thread_deleted"]]);
+  assert.match(allDelivered[0].content, /All 3 threads[\s\S]*It worked\.[\s\S]*I could not do it\./);
 
-  // --- A cycle is refused before parking ---
+  // --- Concurrent completions of the last two targets: exactly one delivery ---
+  const raceWaiter = await turn(await thread());
+  const raceOne = await ok(raceWaiter, call("thread_start", { task: "race one" }));
+  const raceTwo = await ok(raceWaiter, call("thread_start", { task: "race two" }));
+  await waitAndEnd(raceWaiter, [{ threadId: raceOne.thread_id }, { threadId: raceTwo.thread_id }]);
+  const [raceOneLease, raceTwoLease] = [await run(raceOne.invocation_id), await run(raceTwo.invocation_id)];
+  await Promise.all([finish(raceOneLease, "one"), finish(raceTwoLease, "two")]);
+  assert.equal((await deliveries(raceWaiter.threadId)).length, 1);
+
+  // --- first: delivers after one, lists the others, which keep running ---
+  const firstWaiter = await turn(await thread());
+  const fast = await ok(firstWaiter, call("thread_start", { task: "fast" }));
+  const slow = await ok(firstWaiter, call("thread_start", { task: "slow" }));
+  await waitAndEnd(firstWaiter, [{ threadId: fast.thread_id }, { threadId: slow.thread_id }], "first");
+  const fastLease = await run(fast.invocation_id);
+  const slowLease = await run(slow.invocation_id);
+  await finish(fastLease, "Fast answer.");
+  const [firstDelivered] = await deliveries(firstWaiter.threadId);
+  assert.match(firstDelivered.content, /The first of 2 threads[\s\S]*Fast answer\.[\s\S]*: running[\s\S]*keeps running/);
+  assert.equal((await stored(slow.invocation_id)).status, "running");
+  await finish(slowLease, "Slow answer.");
+  assert.equal((await deliveries(firstWaiter.threadId)).length, 1, "a delivered wait is done");
+
+  // --- A registration racing the target's completion: delivered exactly once, one way or the other ---
+  const racer = await turn(await thread());
+  const racing = await ok(racer, call("thread_start", { task: "racing" }));
+  const racingLease = await run(racing.invocation_id);
+  const [registered] = await Promise.all([wait(racer, [{ threadId: racing.thread_id }]), finish(racingLease, "Raced.")]);
+  if (registered.result.kind === "waiting") {
+    await repo.finish(racer, "succeeded", "completed");
+    assert.equal((await deliveries(racer.threadId)).length, 1);
+  } else {
+    assert.equal(registered.result.outcomes[0].final_message, "Raced.");
+    assert.equal((await deliveries(racer.threadId)).length, 0);
+  }
+
+  // --- No cycle refusal: each turn ends, and each thread reads the other's message ---
   const a = await turn(await thread());
   const b = await ok(a, call("thread_start", { task: "Ask A something" }));
   const bLease = await run(b.invocation_id);
-  // B messages A (queued behind A's running turn) and waits for the reply.
   const question = await ok(bLease, call("thread_send", { thread: a.threadId, text: "Which directory?" }));
-  assert.equal((await wait(bLease, { threadId: a.threadId })).result.kind, "waiting", "B may wait on A: A is not waiting on anything");
-  // A now waiting on B could never end: B waits on a message A reads only after this turn.
-  await assert.rejects(wait(a, { threadId: b.thread_id }), (error: unknown) =>
-    error instanceof ThreadWaitError && error.code === "wait_cycle" && /would never end/.test(error.message));
-  assert.equal((await stored(a.id)).status, "running", "the refused turn still holds its lease");
-  await finish(a, "Carrying on without waiting.");
+  // A waits on B while B waits on A's reply: refused as a cycle when waits parked turns.
+  await waitAndEnd(a, [{ threadId: b.thread_id }]);
+  await waitAndEnd(bLease, [{ threadId: a.threadId }]);
+  // B's turn has ended, so A's wait is delivered; A's next turn answers the question, which delivers B's.
+  assert.equal((await deliveries(a.threadId)).length, 1);
   await finish(await run(question.invocation_id), "The src directory.");
-  assert.equal((await resume(b.invocation_id)).result.final_message, "The src directory.");
-
-  // --- Two registrations that would close a cycle, released together: exactly one commits ---
+  assert.match((await deliveries(b.thread_id))[0].content, /The src directory\./);
+  // Two registrations on each other at the same moment both commit.
   const left = await turn(await thread());
   const right = await turn(await thread());
   for (const lease of [left, right]) await repo.recordAction(lease, "call_mutual", "thread_wait");
-  const race = await Promise.allSettled([
-    repo.parkThreadWait(left, "call_mutual", randomUUID(), { threadId: right.threadId, invocationId: right.id }),
-    repo.parkThreadWait(right, "call_mutual", randomUUID(), { threadId: left.threadId, invocationId: left.id }),
+  const mutual = await Promise.all([
+    repo.registerThreadWait(left, "call_mutual", randomUUID(), { targets: [{ threadId: right.threadId, invocationId: right.id }], until: "all" }),
+    repo.registerThreadWait(right, "call_mutual", randomUUID(), { targets: [{ threadId: left.threadId, invocationId: left.id }], until: "all" }),
   ]);
-  assert.deepEqual(race.map(result => result.status).sort(), ["fulfilled", "rejected"]);
-  const loser = race.find(result => result.status === "rejected") as PromiseRejectedResult;
-  assert.ok(loser.reason instanceof ThreadWaitError && loser.reason.code === "wait_cycle");
-  assert.equal((await database.select().from(schema.threadWaitTable).where(and(eq(schema.threadWaitTable.status, "waiting"),
-    eq(schema.threadWaitTable.callId, "call_mutual")))).length, 1, "exactly one live wait remains");
+  assert.deepEqual(mutual.map(result => result.kind), ["waiting", "waiting"]);
+  // Retrying the same call returns the same wait.
+  const retried = await repo.registerThreadWait(left, "call_mutual", randomUUID(), { targets: [{ threadId: right.threadId }], until: "all" });
+  assert.equal(retried.kind === "waiting" && retried.wait.id, mutual[0].kind === "waiting" && mutual[0].wait.id);
+  for (const lease of [left, right]) await repo.finish(lease, "succeeded", "completed");
+  assert.deepEqual([(await deliveries(left.threadId)).length, (await deliveries(right.threadId)).length], [1, 1]);
 
-  // --- Stop on the waiting turn removes its wait ---
-  const waiter = race[0].status === "fulfilled" ? left : right;
-  const canceled = await repo.requestCancel(owner, waiter.id);
-  assert.equal(canceled.status, "canceled");
-  assert.deepEqual((await database.select().from(schema.threadWaitTable).where(eq(schema.threadWaitTable.waitingInvocationId, waiter.id)))
-    .map(row => row.status), ["canceled"]);
+  // --- Stop on the waiting thread cancels its waits: nothing is delivered afterwards ---
+  const stopper = await turn(await thread());
+  const stopTarget = await ok(stopper, call("thread_start", { task: "outlives the stop", stop_with_me: false }));
+  await waitAndEnd(stopper, [{ threadId: stopTarget.thread_id }]);
+  assert.equal((await loadStartedThreadStates(owner, [stopper.threadId])).get(stopper.threadId)?.state, "waiting_on_thread",
+    "an idle thread with results still to come is waiting on another thread");
+  await repo.cancelStartedThreads(owner, stopper.threadId);
+  assert.deepEqual((await waitRows(stopper.threadId)).map(row => row.status), ["canceled"]);
+  await finish(await run(stopTarget.invocation_id), "Done anyway.");
+  assert.equal((await deliveries(stopper.threadId)).length, 0);
 
-  // --- More waiters than worker slots: parked turns hold none ---
-  const waiters = [];
-  const sharedTarget = await turn(await thread());
-  for (let index = 0; index < 6; index += 1) {
-    const lease = await turn(await thread());
-    assert.equal((await wait(lease, { threadId: sharedTarget.threadId, invocationId: sharedTarget.id })).result.kind, "waiting");
-    waiters.push(lease);
-  }
-  const held = await database.select().from(schema.agentInvocationTable).where(and(eq(schema.agentInvocationTable.createdByUserId, owner),
-    eq(schema.agentInvocationTable.status, "waiting_for_user")));
-  assert.ok(held.length >= 6);
-  assert.ok(held.every(row => row.workerId === null && row.leaseExpiresAt === null), "six parked turns, no worker held by any");
-  await finish(sharedTarget, "Shared work done.");
-  for (const lease of waiters) assert.equal((await resume(lease.id)).result.final_message, "Shared work done.");
+  // --- thread_stop: the target is stopped, and the wait delivers it as canceled ---
+  const boss = await turn(await thread());
+  const worker = await ok(boss, call("thread_start", { task: "long job" }));
+  const workerLease = await run(worker.invocation_id);
+  await wait(boss, [{ threadId: worker.thread_id }]);
+  const stopped = await ok(boss, call("thread_stop", { thread: worker.thread_id }));
+  assert.equal(stopped.stopped_invocations as unknown as number, 1);
+  assert.ok((await stored(worker.invocation_id)).cancelRequestedAt, "running work is asked to stop");
+  await repo.finish(boss, "succeeded", "completed");
+  await repo.finish(workerLease, "failed", "agent_canceled");
+  const [stopDelivered] = await deliveries(boss.threadId);
+  assert.deepEqual((stopDelivered.metadata?.threads as Array<{ status: string }>).map(entry => entry.status), ["canceled"]);
+  assert.equal(await refused(boss, call("thread_stop", { thread: boss.threadId })), "self_stop");
+  assert.equal(await refused(boss, call("thread_stop", { thread: strangerThread })), "thread_not_found");
+
+  // --- The waiting strip: pending waits with live states; Stop from the page stops the threads outright ---
+  const page = await turn(await thread());
+  const keep = await ok(page, call("thread_start", { task: "keep going", title: "Keep" }));
+  const drop = await ok(page, call("thread_start", { task: "not needed any more", title: "Drop", stop_with_me: false }));
+  const dropChild = await (async () => {
+    const dropLease = await run(drop.invocation_id);
+    const child = await ok(dropLease, call("thread_start", { task: "below Drop" }));
+    return { lease: dropLease, child };
+  })();
+  await waitAndEnd(page, [{ threadId: keep.thread_id }, { threadId: drop.thread_id }]);
+  const pendingWaits = await listPendingThreadWaits(database, owner, page.threadId);
+  assert.equal(pendingWaits.length, 1);
+  assert.deepEqual(pendingWaits[0].threads.map(entry => [entry.title, entry.state]), [["Keep", "working"], ["Drop", "working"]],
+    "run() leases Keep on the way to Drop");
+  assert.equal(pendingWaits[0].until, "all");
+  // Another user sees nothing, and a thread that is not awaited cannot be named.
+  assert.deepEqual(await listPendingThreadWaits(database, stranger, page.threadId), []);
+  assert.deepEqual(await unfinishedAwaitedThreads(database, stranger, page.threadId), []);
+  assert.deepEqual(await unfinishedAwaitedThreads(database, owner, page.threadId, strangerThread), []);
+  assert.deepEqual(await unfinishedAwaitedThreads(database, owner, page.threadId, untouched), []);
+  assert.deepEqual(await unfinishedAwaitedThreads(database, owner, page.threadId, drop.thread_id), [drop.thread_id]);
+  // Stop one target of an `all` wait: its work and the thread it started stop; nothing is delivered yet.
+  const dropInputsBefore = (await database.select().from(schema.messageTable).where(eq(schema.messageTable.threadId, drop.thread_id))).length;
+  const stoppedDrop = await repo.stopThread(owner, drop.thread_id);
+  assert.deepEqual(stoppedDrop.threadIds.sort(), [drop.thread_id, dropChild.child.thread_id].sort(),
+    "stopped by name even though it was started with stop_with_me false; its own child follows it");
+  assert.ok((await stored(drop.invocation_id)).cancelRequestedAt, "running work is asked to stop");
+  assert.equal((await stored(dropChild.child.invocation_id)).status, "canceled");
+  await repo.finish(dropChild.lease, "failed", "agent_canceled");
+  assert.equal((await stored(drop.invocation_id)).status, "canceled");
+  assert.equal((await database.select().from(schema.messageTable).where(eq(schema.messageTable.threadId, drop.thread_id))).length,
+    dropInputsBefore, "the stopped thread is told nothing");
+  assert.equal((await deliveries(page.threadId)).length, 0, "an all wait still waits for the others");
+  assert.deepEqual((await listPendingThreadWaits(database, owner, page.threadId))[0].threads.map(entry => entry.state), ["working", "stopped"]);
+  assert.deepEqual(await unfinishedAwaitedThreads(database, owner, page.threadId), [keep.thread_id]);
+  // Stop the last one: the wait delivers, reporting both as stopped by the user.
+  for (const target of await unfinishedAwaitedThreads(database, owner, page.threadId)) await repo.stopThread(owner, target);
+  const [stripDelivered] = await deliveries(page.threadId);
+  assert.deepEqual((stripDelivered.metadata?.threads as Array<{ status: string; reason: string | null }>).map(entry => [entry.status, entry.reason]),
+    [["canceled", "user_canceled"], ["canceled", "user_canceled"]]);
+  assert.match(stripDelivered.content, /stopped before it finished\. To try again in the same thread, thread_send to it and then thread_wait on it\./);
+  assert.deepEqual(await listPendingThreadWaits(database, owner, page.threadId), [], "the strip goes away once delivered");
+
+  // --- Waiting again for the same work, in a later turn, is the same wait: delivered once ---
+  const asker = await turn(await thread());
+  const sleeper = await ok(asker, call("thread_start", { task: "sleep 60 && echo done", title: "Sleeper" }));
+  const other = await ok(asker, call("thread_start", { task: "something else", title: "Other" }));
+  const first = await waitAndEnd(asker, [{ threadId: sleeper.thread_id }]);
+  const followUp = await turn(asker.threadId);
+  const again = await wait(followUp, [{ threadId: sleeper.thread_id, invocationId: sleeper.invocation_id }]);
+  assert.ok(again.result.kind === "waiting" && again.result.duplicate, "same targets and condition: the existing wait");
+  assert.equal(again.result.kind === "waiting" && again.result.wait.id, first.result.kind === "waiting" && first.result.wait.id);
+  assert.match(threadWaitResult(again.result).summary, /Already waiting for this thread/);
+  // Overlapping only, or another condition, is a wait of its own.
+  const wider = await wait(followUp, [{ threadId: sleeper.thread_id }, { threadId: other.thread_id }]);
+  assert.ok(wider.result.kind === "waiting" && !wider.result.duplicate);
+  const firstOf = await wait(followUp, [{ threadId: sleeper.thread_id }, { threadId: other.thread_id }], "first");
+  assert.ok(firstOf.result.kind === "waiting" && !firstOf.result.duplicate);
+  assert.equal((await database.select().from(schema.threadWaitTable).where(eq(schema.threadWaitTable.waitingThreadId, asker.threadId))).length, 3);
+  await repo.finish(followUp, "succeeded", "completed");
+  await repo.stopThread(owner, other.thread_id);
+  await repo.stopThread(owner, sleeper.thread_id);
+  const askerDeliveries = await deliveries(asker.threadId);
+  assert.equal(askerDeliveries.filter(message => message.metadata?.thread_wait_id === (first.result.kind === "waiting" && first.result.wait.id)).length, 1,
+    "the repeated wait delivers once");
+  assert.equal(askerDeliveries.length, 3);
 
   // --- An agent forks its own thread: the fork point is the creating call ---
   // The turn runs on a model that is neither the thread's stored preference nor the default.

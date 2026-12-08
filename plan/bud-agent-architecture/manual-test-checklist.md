@@ -18,7 +18,7 @@ items further down; tick it here when those pass, with the date.
 | 1 | Anything from phase 3 in a browser: fork, clone, started threads, attributed messages, list and unlist | Phase 3 | "Phase 3" |
 | 2 | A real model using the hand-off tools (`thread_start`, `thread_send`, `thread_wait`) sensibly | Phase 3 | "Hand-off (by an agent)" |
 | 3 | A fork's first request hitting the provider cache (only the identical prefix is tested) | Phase 3 | "Fork and clone" |
-| 4 | Two `thread_wait` calls registering at the same moment (the lock order was fixed; no test forces the timing) | Phase 3 | none; needs a concurrency test |
+| 4 | Two `thread_wait` calls registering at the same moment | Phase 3 | covered since phase 3b by `thread-handoff.test.ts` (two turns registering on each other at once both commit; concurrent completions deliver once; a registration racing a completion delivers once) |
 | 5 | A real thread compacting and continuing after the boundary fix, and an old compacted thread continuing | Compaction fix | "Compaction boundary fix" |
 | 6 | The S3 blob store against Amazon S3 itself (tested against a local stand-in) | 4a | "Storage (4a)" |
 | 7 | Production starts and serves with the bucket variables set, and with them unset | 4a | "Storage (4a)" |
@@ -204,7 +204,10 @@ need the daemon built from this branch.
 ### Hand-off (by an agent)
 
 - [x] Ask a Bud to do two independent things in parallel: it starts threads
-      (`thread_start`), waits (`thread_wait`), and reports both results (tested 2026-12-07)
+      (`thread_start`), waits (`thread_wait`), and reports both results (tested 2026-12-07
+      under the parking design; retested 2026-12-08 with phase 3b in `191e0ac2`:
+      one wait naming all four threads, one "All 4 threads finished" delivery,
+      then the summary)
 - [x] The started threads do not appear in the thread list; the parent shows
       them with a state, and each opens from there with a "Started by" marker (tested 2026-12-07)
 - [x] "Add to list" on a started thread puts it in the list; "Remove from
@@ -215,13 +218,35 @@ need the daemon built from this branch.
       machines: the work runs with that Bud's machines
 - [ ] Ask one Bud to message a thread you are using: the message appears under
       the sending Bud's name and colour, after the current turn ends
-- [ ] While a parent waits, send it a follow-up: the wait ends, the parent
-      answers you, and the started thread keeps running
-      (2026-12-07: fails. The started thread keeps running, but the parent
-      waited again and answered only when it finished, about 70 s later;
+- [x] While a parent waits, send it a follow-up: the parent answers you at
+      once, the started thread keeps running, and its result is delivered to
+      the parent afterwards (a collapsed "1 thread finished" row) and the
+      parent continues from it
+      (2026-12-07: failed under the parking design: the parent waited again
+      and answered only when the started thread finished, about 70 s later;
       [debug note](../../debug/thread-wait-superseded-turn-waits-again.md).
-      Redesigned in [phase 3b](./phase-3b-delegated-waits.md); retest after
-      it is built)
+      [Phase 3b](./phase-3b-delegated-waits.md) is built. Retested
+      2026-12-07: the parent answers at once. Missing: any sign on the page
+      that it is still waiting, and a way to stop the awaited thread; slice
+      3b.4, built. Retested 2026-12-08 with the strip: passes)
+- [x] While a thread waits, the strip above the composer lists what it waits
+      for; Stop on one thread stops it outright and the wait reports it
+      stopped; in an `all` wait nothing is delivered until the rest finish or
+      are stopped (tested 2026-12-08 in `aa89fad6`: four threads stopped from
+      the strip, one delivery reporting all four canceled; "Stop all" only
+      with two or more; stopping one of two in an `all` wait is covered by
+      `thread-handoff.test.ts`, not tried by hand)
+- [x] A thread stopped mid-command (strip Stop, `thread_stop`, or the
+      parent's Stop) has that command interrupted in its terminal (`^C`);
+      asked to retry, the parent uses `thread_send` to the same thread, which
+      runs the command again in full rather than reporting the old output
+      (tested 2026-12-08 in `aa89fad6`, strip Stop)
+- [x] A started thread finishes with its result as its final reply and does
+      not `thread_send` it back to the parent, including a reused thread sent
+      more work with `thread_send` (the parent takes no "still waiting" turns
+      before the delivery) (tested 2026-12-08 in `191e0ac2`, three runs, the
+      last two reusing all four threads. Threads that had sent results back
+      before the wording change, in `aa89fad6`, kept doing so)
 - [ ] Stop the parent while children run: they stop too. Start one "that
       should keep running if I stop you" and Stop: it keeps running
 - [ ] Restart the service while a parent waits; the child then finishes and
