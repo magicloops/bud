@@ -664,6 +664,7 @@ export class AgentModelRunner {
       }
       case "google_search_tools":
       case "google_call":
+      case "files_search":
       case "files_read":
       case "web_search":
       case "web_read":

@@ -444,6 +444,7 @@ export class AgentConversationLoader {
         case "browser_request_handoff":
         case "google_search_tools":
         case "google_call":
+        case "files_search":
         case "files_read":
         case "web_search":
         case "web_read":

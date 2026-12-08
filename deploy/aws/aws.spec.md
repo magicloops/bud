@@ -79,7 +79,8 @@ deployed image, role and secret. Supply `SMOKE_UPLOAD_ORIGIN=https://uploads.bud
 and execute its source with `node --input-type=module -e` as a task command
 override. It checks synthetic S3 round trips, encryption, immutable writes,
 runtime/foreign-user denial, HTTPS authorization and PDF extraction/rendering
-through the running service, then removes its synthetic objects. This does not
+through the running service, then removes its synthetic objects. The library
+version also checks authenticated search and an empty result for a different owner. This does not
 replace a signed-in chat upload test against the deployed Bud authority.
 
 ```sh
@@ -149,8 +150,9 @@ See the [storage contract](../../service/src/uploads/uploads.spec.md) and
   validation CNAME and DNS-only `uploads` routing CNAME for this deployment.
 - Image: `bud-uploads-prod:prod-20261208-final`, pinned in ECS to
   `sha256:9c02f101e9bde1f62fd9d4c000f2ee06d97add1678b2940a7dd1a084c67d848e`.
-  This is the upload branch image; the library branch adds internal search and
-  requires its matching upload image when that PR is released.
+  The library release uses `prod-20261208-library` at
+  `sha256:5036d45db60053bf5f41760dd16a145d217efd088cbed39bf1e10852786637e4`,
+  which adds internal search with the same runtime dependencies and isolation.
 - Existing VPC reused; one non-root Fargate task, 1 vCPU/3 GiB, all capabilities
   dropped. Public ingress is 443 only; task ingress 3100 only from the balancer.
 - Shared credential is in Secrets Manager:
@@ -162,11 +164,18 @@ See the [storage contract](../../service/src/uploads/uploads.spec.md) and
   was removed. The dependency audit is clean; remaining OS scan findings and
   their applicability assessment are recorded in the validation note.
 
-The main application has **not** been released with this change. Its production
-transfer-authority route still returns 404. Before user testing in production:
-release the reviewed upload code/web UI and `0073_user_files.sql`, set
-`UPLOADS_API_ORIGIN=https://uploads.bud.dev` and the same `UPLOADS_SERVICE_SECRET`
-on the existing main service, and restart it. For the reusable library release,
-deploy that branch's matching gateway image first. Then run the signed-in chat
-upload/read/download/browser-attachment test. AWS health alone does not prove
-the application integration. No existing disk data was migrated or removed.
+## Application release
+
+Release #158 before #159. The production backend has
+`UPLOADS_API_ORIGIN=https://uploads.bud.dev` and the matching shared secret
+configured. Its existing pre-deploy command runs `pnpm db:migrate`, including
+`0073_user_files.sql`, before the service starts. Deploy the matching frontend
+and upgrade the daemon/helper for browser file selection. Production inspection
+confirmed no pre-existing `user_file` table or disk originals needed migration.
+
+The library gateway rollout completed and its one-off ECS smoke task
+`926a9ced583244c5ad3fa2c83b981368` exited 0. Authentication, foreign-owner
+isolation, PDF extraction/rendering, cached-text search and synthetic-object
+cleanup passed. The image scan has the same reviewed OS findings noted in the
+validation document. Confirm signed-in chat upload, reuse and download after
+the app deploy; an AWS health check alone does not prove that integration.
