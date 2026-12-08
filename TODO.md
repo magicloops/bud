@@ -16,6 +16,59 @@ owner answers without hunting for the thread. Context:
 `plan/bud-agent-architecture/phase-3-threads-forks-clones-and-handoff.md` ("Open items") and
 `service/src/notifications/notifications.spec.md` ("Unlisted threads").
 
+## Stopped turns lose what they said
+
+When the user presses Stop, the reply streamed so far is shown, then gone after a refresh: the
+cancel path saves no assistant message, no reasoning and no `llm_call` row, so the next turn
+does not know what the user saw and the call's cost is unrecorded. Nothing stops a reply that
+repeats itself either (the output cap is 128,000 tokens). Found in manual test step 1.15, where
+a stopped reply had streamed one repeated line for 2.5 minutes. Plan:
+[plan/stopped-turn-record.md](./plan/stopped-turn-record.md).
+
+- [ ] Save the partial reply and reasoning on Stop, marked stopped, with a "Stopped" label
+      (web, then bud-mobile)
+- [ ] Record the stopped call in `llm_call` (`status: "canceled"`, known or estimated usage)
+- [ ] Replay a stopped reply to the model as capped text with a "stopped" note
+- [ ] Stop a reply that keeps repeating itself, recorded the same way
+
+## Context meter — revise for Bud content and skills
+
+The context meter has no "Bud instructions" row, though the meter code defines one
+(`web/src/components/workbench/context-budget-meter-state.ts`). Cause, found 2026-12-07 in manual
+test step 1.15: `getThreadContextBudgetSnapshot` (`service/src/agent/context-budget-snapshot.ts`)
+builds its own `AgentConversationLoader` with a checkpoint repository that has only
+`getLatestCompletedCheckpoint`. The loader asks for Bud content through an optional
+`getBudContent?.()`, so the meter's conversation silently has no BUD.md or skill catalog: the
+idle meter undercounts and never shows the row. The agent's own path and the model view use the
+full repository, so compaction and the model view are right. Revise the meter while fixing it:
+
+- [ ] Give the snapshot's loader Bud content (or pass the real repository), with a test that a
+      Bud with content gets a `bud_content` breakdown entry from the idle snapshot
+- [ ] Decide the rows: one "Bud instructions and skills" row, or BUD.md and the skill catalog
+      apart (the service would need two breakdown kinds); loaded skills (`skill_load` results)
+      count as tool output today
+- [ ] Check the 0.5% fold into "Other" does not hide a small but present Bud row
+
+## Model view — nothing from before compaction
+
+The model view (`GET /api/threads/:thread_id/model-context`) shows only what the next request
+will contain (R5 in [design/full-transcript-mode.md](./design/full-transcript-mode.md)). After
+a compaction there is no way to see what the model had before it, such as the system prompt or
+the `BUD.md` commit it ran on, while the chat view still shows the whole history. Found
+2026-12-07 in manual test step 1.15. Two ways to close the gap:
+
+- **Cheap:** show the transcript rows above the compaction banner, greyed out as "no longer
+  sent to the model". Easy, but these are transcript rows, not what the model saw: no earlier
+  system prompt, Bud instructions commit, checkpoint summary or replayed provider items.
+- **Accurate (preferred):** rebuild each earlier context window as a collapsed section that
+  loads only when opened ("Before compaction 1 · 16:19 · 89.5k tokens"). The loader takes an
+  "as of checkpoint" option: the previous checkpoint (or none), rows up to its
+  `compacted_through_message_id` / `compacted_through_llm_call_id`, and that window's Bud
+  commit (the thread's `bud_commit`, then each checkpoint's). The route gains
+  `?before=<checkpoint_id>`. To be exact it needs more plumbing: the system prompt version and
+  the tool set are not pinned per window today, so record them on each checkpoint (or on
+  `llm_call`); until then a rebuilt window must say "system prompt and tools as of now".
+
 ## Drizzle schema check
 
 `pnpm db:push` cannot show whether a database matches `schema.ts`, because drizzle-kit 0.31.6

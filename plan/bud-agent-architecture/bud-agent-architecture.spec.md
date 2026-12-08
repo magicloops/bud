@@ -69,6 +69,8 @@ tool, reload at compaction, the Bud page, and instruction-only skills.
 
 Scoped, pending a detailed design: the one-way, read-only mirror of a Bud's
 repository on its machines, sync and readiness, and skills with scripts.
+Slice 5.1, one path per Bud file that tools hand out and the web opens on the
+Bud page, can ship before the mirror.
 
 ### `manual-test-checklist.md`
 
