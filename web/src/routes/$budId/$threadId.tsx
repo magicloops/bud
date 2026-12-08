@@ -41,7 +41,6 @@ import { ForkMarker, StartedByMarker } from '@/components/workbench/fork-marker'
 import { StartedThreads } from '@/components/workbench/started-threads'
 import { ThreadWaitsStrip } from '@/components/workbench/thread-waits-strip'
 import { ThreadListedNotice } from '@/components/workbench/thread-listed-notice'
-import { ForkThreadButton } from '@/components/workbench/fork-thread-button'
 import { useAgentStream } from '@/features/threads/use-agent-stream'
 import { getAgentStateRuntimeErrorMessage } from '@/features/threads/agent-state-error'
 import { useFileViewer } from '@/features/threads/use-file-viewer'
@@ -130,7 +129,7 @@ function ThreadViewContent() {
     agentState: initialAgentState,
     thread: initialThread,
   } = Route.useLoaderData()
-  const { threads, buds, upsertThreadSummary: upsertListRow, patchThreadSummary, defaultMachineId, openAddMachine, forkThread, forkingThreadId } = useBudRouteContext()
+  const { threads, buds, upsertThreadSummary: upsertListRow, patchThreadSummary, defaultMachineId, openAddMachine } = useBudRouteContext()
   const navigate = useNavigate()
   const openThread = useCallback((targetBudId: string, targetThreadId: string) => {
     void navigate({ to: '/$budId/$threadId', params: { budId: targetBudId, threadId: targetThreadId } })
@@ -1143,14 +1142,7 @@ function ThreadViewContent() {
       fileViewLabel={activeFileEntry ? 'File' : null}
       transcriptMode={transcriptMode}
       onTranscriptModeChange={setTranscriptMode}
-      chatSettings={<>
-        <ForkThreadButton
-          onFork={() => forkThread(threadId)}
-          forking={forkingThreadId === threadId}
-          disabled={forkingThreadId !== null}
-        />
-        <ChatDataContext key={threadId} budId={budId} threadId={threadId} />
-      </>}
+      chatSettings={<ChatDataContext key={threadId} budId={budId} threadId={threadId} />}
       leftPane={(
         <div
           ref={chatPaneRef}

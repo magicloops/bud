@@ -490,8 +490,9 @@ recovery is event-driven. Browser notices use structured tool payloads only.
 
 ## Fork
 
-`$threadId.tsx` puts `ForkThreadButton` in the top bar's `chatSettings` slot
-(beside `ChatDataContext`); it calls the Bud route's `forkThread(threadId)`.
+A thread is forked from its rail row (`thread-panel.tsx`, the Bud route's
+`forkThread(threadId)`); the top-bar fork button was removed (2026-12-08) ahead
+of forking from a chosen message (TODO.md).
 `useForkSource(initialThread)` resolves the thread this one was forked from and
 the route passes a `ForkMarker` to `ChatTimeline` (`forkMarker`), whose link
 navigates to the source thread. A fork's own transcript starts empty: the

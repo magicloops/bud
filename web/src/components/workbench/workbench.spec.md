@@ -73,13 +73,6 @@ Thread list sidebar for conversation navigation.
 | `creating`, `pending` | Yellow (pulsing) |
 | `closed` | Gray |
 
-### `fork-thread-button.tsx`
-
-`ForkThreadButton({ onFork, forking, disabled })`: the top-bar icon button that
-forks the open thread, passed through the shell's `chatSettings` slot beside
-`ChatDataContext`. Labelled "Fork thread" ("Forking…" while its own fork is in
-flight) and disabled during any fork.
-
 ### `fork-marker.tsx`
 
 `ThreadSourceMarker({ kind, source, onOpenThread })`: a quiet line at the top

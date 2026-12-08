@@ -181,12 +181,14 @@ need the daemon built from this branch.
 
 ### Fork and clone (by a person)
 
-- [ ] Fork a thread from the rail row and from the thread's top bar: a new
+- [x] Fork a thread from the rail row (the top-bar button was removed 2026-12-08): a new
       thread opens on the same Bud, titled "<title> (fork)", with the marker
-      "Forked from <title>" linking back
-- [ ] In the fork, ask about something said earlier in the source: the agent
+      "Forked from <title>" linking back (tested 2026-12-08, step 2.10. The
+      fork's page shows only its own messages, not the inherited history: as
+      designed; showing it is a TODO)
+- [x] In the fork, ask about something said earlier in the source: the agent
       knows it. Ask the source about something said only in the fork: it does
-      not
+      not (tested 2026-12-08, step 2.10)
 - [ ] The fork's first terminal opens in the directory the source's terminal
       was in, with a new handle (not `t1` if the source used `t1`), and the
       agent does not assume earlier shell state
@@ -218,8 +220,9 @@ need the daemon built from this branch.
       with Python, and its final reply was delivered to the waiting parent)
 - [ ] Ask a Bud to hand work to another Bud, and to a new Bud with one of its
       machines: the work runs with that Bud's machines
-- [ ] Ask one Bud to message a thread you are using: the message appears under
-      the sending Bud's name and colour, after the current turn ends
+- [x] Ask one Bud to message a thread you are using: the message appears under
+      the sending Bud's name and colour, after the current turn ends (tested
+      2026-12-08, step 2.9)
 - [x] While a parent waits, send it a follow-up: the parent answers you at
       once, the started thread keeps running, and its result is delivered to
       the parent afterwards (a collapsed "1 thread finished" row) and the
@@ -249,8 +252,9 @@ need the daemon built from this branch.
       before the delivery) (tested 2026-12-08 in `191e0ac2`, three runs, the
       last two reusing all four threads. Threads that had sent results back
       before the wording change, in `aa89fad6`, kept doing so)
-- [ ] Stop the parent while children run: they stop too. Start one "that
-      should keep running if I stop you" and Stop: it keeps running
+- [x] Stop the parent while children run: they stop too. Start one "that
+      should keep running if I stop you" and Stop: it keeps running (tested
+      2026-12-08, step 2.8)
 - [ ] Restart the service while a parent waits; the child then finishes and
       the parent resumes
 - [ ] A started thread that asks a question shows "Waiting for you" under its

@@ -616,8 +616,9 @@ Send a message to Alpha's newest thread saying the job is done.
 
 #### Step 2.10: fork Thread 1
 
-**Do**: Fork Thread 1 from its rail row. Then fork Thread 2 from the thread's
-top bar.
+**Do**: Fork Thread 1 from its rail row, then Thread 2 the same way. (The
+top-bar fork button was removed on 2026-12-08; forking from a chosen message
+is a TODO.)
 
 **Check**
 

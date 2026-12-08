@@ -23,6 +23,37 @@ deliveries, `thread_send` inputs), so a delivery turn stayed "running" and the c
 showing Stop after it finished (fixed in `web/src/features/threads/invocation-state.ts`,
 2026-12-08). Check bud-mobile's invocation-event parsing for the same `human | automation` check.
 
+## Fork from a chosen message
+
+A thread can only be forked at its current end, from its rail row (the top-bar fork button was
+removed on 2026-12-08). A person should be able to fork from any message in the conversation: a
+fork action on each message, making a fork that inherits the conversation up to and including
+that message. Phase 3 left "fork at an earlier point" unbuilt.
+
+- Service: `POST /api/threads/:threadId/fork` takes the message to fork at; `captureForkPoint`
+  (`service/src/agent/fork-context.ts`) takes that point instead of the source's end. The model
+  message and the provider call at or before it, and the source's latest completed checkpoint
+  at or before it (a point before the checkpoint's boundary needs the uncompacted history, or is
+  refused). Forking at a message inside an unfinished turn, or at a tool call without its result,
+  should be refused or moved to the turn's end. The fork's terminal starting point (machine,
+  cwd) is the source's current one.
+- Web: a fork action on each message row, beside the existing message actions; the rail row
+  keeps "fork at the end".
+- With [Show a fork's inherited history](#show-a-forks-inherited-history-on-its-page), the fork
+  page would show the inherited messages up to that point.
+
+## Show a fork's inherited history on its page
+
+A fork's page shows only its own messages under a "Forked from <title>" marker; the history it
+inherited (which the model does see, through the loader's fork segments) is only reachable by
+following the link. Found in manual test step 2.10 (2026-12-08); as designed in phase 3 slice 3a,
+which asked only for the marker. A fork looks empty until you type in it.
+
+Proposal: show the source's messages up to the fork point, read-only and dimmed, above the marker,
+loaded as you scroll up, through the same fork chain the loader reads (`fork-context.ts`,
+`conversation-loader.ts`), for a fork of a fork too, with the same owner checks. Web plus the
+messages route; no schema change. Add the read path to `plan/init-auth/validation-checklist.md`.
+
 ## `terminal_wait` calls a running command "idle"
 
 While a quiet command runs at a shell prompt with OSC 133 integration (`sleep 60 && echo done`),
