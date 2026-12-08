@@ -677,6 +677,8 @@ psql "$DATABASE_URL" -c "select step_index, usage from llm_call where thread_id 
 
 ## Session 3: A second machine
 
+**Deferred (2026-12-08)**: saved for a later sitting, after sessions 1 and 2.
+
 Covers the "Machines and grants", "Presence" and "File viewer" sections, and
 the rest of "Hand-off (by an agent)".
 
