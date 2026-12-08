@@ -154,3 +154,13 @@ accounts, migration 0072). Regenerated the upload migration as
 `0073_user_files.sql` from main's generated metadata. The prior fresh migration
 run and both branch builds/21-test suites passed; `db:push` proposed only
 unrelated existing constraint recreation and was not applied.
+
+Final release checks: both service and web builds pass against main `5b2a4d5`;
+all 21 library/upload/model tests and the real headless Chrome file-input test
+pass. A fresh PostgreSQL database applied the complete chain through 0073.
+Production was read-only checked before release: no user_file table, migrations
+through multiple Google accounts already applied. Saved only the two upload
+connection variables on bud-service; existing secrets/configuration are retained.
+The library-enabled AWS stack reached UPDATE_COMPLETE. Task
+926a9ced583244c5ad3fa2c83b981368 exited 0 with all five smoke results passing,
+including authenticated search and a foreign owner's empty result.

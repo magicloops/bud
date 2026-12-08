@@ -1751,10 +1751,10 @@ form field. It parks the turn the way `data_request_api_key` and
 - `default-system-prompt.md` (PERSONAL DATA ACCESS): when to ask, once, and what each outcome
   means.
 
-## Uploaded documents
+## Uploaded documents and library
 
-The canonical `files_read` tool executes through uploads/agent.ts and
-remains available offline. Model parsing, replay and generic executed-tool payloads
+Canonical `files_read`/`files_search` tools execute through uploads/agent.ts and
+remain available offline. Model parsing, replay and generic executed-tool payloads
 retain paired file results. Conversation loading supplies untrusted attachment
 metadata; originals remain outside model JSON. Document-page IDs hydrate only
 at provider invocation, with shared newest-two-page context estimates/anchors.

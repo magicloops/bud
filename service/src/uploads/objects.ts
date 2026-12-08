@@ -12,6 +12,11 @@ export interface FileObjects {
   original(file: VerifiedFile): Promise<Buffer>;
   cached(file: VerifiedFile): Promise<ParsedText | undefined>;
   cache(file: VerifiedFile, document: ParsedText): Promise<void>;
+  searchCached(
+    owner: string,
+    files: ReadonlyArray<{ id: string; sha256: string }>,
+    query: string,
+  ): Promise<string[]>;
   remove(owner: string, id: string): Promise<void>;
 }
 
@@ -101,21 +106,41 @@ export class S3Files implements FileObjects {
     return bytes;
   }
 
-  async cached(file: VerifiedFile): Promise<ParsedText | undefined> {
-    // S3 returns 403 for missing keys to roles without ListBucket. The original
-    // read must succeed independently before a cache miss yields any content.
-    return this.scoped(file.owner, file.id, async (client, key) => {
-      try {
-        const bytes = await this.read(client, key + '.text.json', 8 * 1024 * 1024);
-        const cached = JSON.parse(bytes.toString('utf8'));
-        if (cached.sha256 !== file.sha256) throw new FileError('file_integrity_failed', 409);
-        return cached.document as ParsedText;
-      } catch (err) {
-        if (err instanceof Error && (err.name === 'NoSuchKey' || err.name === 'AccessDenied'))
-          return undefined;
-        throw err;
+  private async readCache(client: S3Client, key: string, sha256: string): Promise<ParsedText | undefined> {
+    // A missing key returns 403 when the role has no ListBucket permission.
+    try {
+      const bytes = await this.read(client, key + '.text.json', 8 * 1024 * 1024);
+      const cached = JSON.parse(bytes.toString('utf8'));
+      if (cached.sha256 !== sha256) throw new FileError('file_integrity_failed', 409);
+      return cached.document as ParsedText;
+    } catch (error) {
+      if (error instanceof Error && (error.name === 'NoSuchKey' || error.name === 'AccessDenied'))
+        return undefined;
+      throw error;
+    }
+  }
+
+  async cached(file: VerifiedFile) {
+    return this.scoped(file.owner, file.id, (client, key) => this.readCache(client, key, file.sha256));
+  }
+
+  async searchCached(owner: string, files: ReadonlyArray<{ id: string; sha256: string }>, query: string) {
+    const needle = query.toLowerCase();
+    const matches: string[] = [];
+    const client = await this.client(owner);
+    try {
+      for (let start = 0; start < files.length; start += 4) {
+        await Promise.all(
+          files.slice(start, start + 4).map(async (file) => {
+            const document = await this.readCache(client, objectKey(owner, file.id), file.sha256);
+            if (document?.pages.some((page) => page.toLowerCase().includes(needle))) matches.push(file.id);
+          }),
+        );
       }
-    });
+      return matches;
+    } finally {
+      client.destroy();
+    }
   }
 
   async cache(file: VerifiedFile, document: ParsedText) {

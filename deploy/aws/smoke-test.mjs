@@ -77,6 +77,14 @@ try {
   assert.equal((await objects.cached(file)).pages[0], 'Bud synthetic upload security test');
   await assert.rejects(other.send(new GetObjectCommand({ ...key, Key: key.Key + '.text.json' })), denied);
   console.log('PASS: extraction cache is stored in the same private user prefix');
+  const search = { owner, files: [{ id: file.id, sha256: file.sha256 }], query: 'synthetic' };
+  assert.equal((await request('/internal/search', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(search) })).status, 401);
+  for (const searchOwner of [owner, 'smoke-' + randomUUID()]) {
+    const response = await request('/internal/search', { method: 'POST', headers: { authorization: 'Bearer ' + process.env.UPLOADS_SERVICE_SECRET, 'content-type': 'application/json' }, body: JSON.stringify({ ...search, owner: searchOwner }) });
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).ids, searchOwner === owner ? [file.id] : []);
+  }
+  console.log('PASS: authenticated library search matches only the selected owner prefix');
 } finally {
   try {
     await objects.remove(file.owner, file.id);

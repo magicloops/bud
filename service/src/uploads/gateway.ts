@@ -122,6 +122,20 @@ export function buildGateway(objects: FileObjects, authority: string, origins: s
     await objects.remove(input.owner, input.id);
     return { ok: true };
   });
+  app.post('/internal/search', async (request) =>
+    limited(async () => {
+      requireServiceAuth(request.headers.authorization);
+      const { owner, files, query } = z
+        .object({
+          owner: stored.shape.owner,
+          files: z.array(z.object({ id: fileId, sha256: verified.shape.sha256 }).strict()).max(16),
+          query: z.string().min(1).max(200),
+        })
+        .strict()
+        .parse(request.body);
+      return { ids: await objects.searchCached(owner, files, query) };
+    }),
+  );
   app.post('/internal/document', async (request) =>
     limited(async () => {
       requireServiceAuth(request.headers.authorization);
