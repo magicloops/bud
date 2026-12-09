@@ -936,3 +936,49 @@ machine only through its Bud's grant.
 - [ ] With two Bud users signed in, try another viewer's connection ID for inventory-dependent discovery, targeted consent, service revocation and account removal. Expect owner-filtered inventory and 404 for the foreign ID.
 - [ ] Connect two Google identities under one Bud user. Cancel one consent flow while completing the other and verify that each address retains its own service permissions.
 - [ ] With both identities connected to the same service, verify the requested account in chat, then revoke it and repeat a read on the other account.
+
+## Two-way iMessage
+
+- [x] Injected-viewer HTTP fixtures reject anonymous inventory/connect/disconnect,
+  hostile or missing cookie Origin, foreign Buds and supplied owner fields before
+  mutation. Inventory returns no challenge hash, credential or callback secret.
+- [x] Isolated PostgreSQL fixtures verify owner-filtered inventory, hashed expiring
+  challenges, exact phone/line binding, replay rejection, active-pair uniqueness,
+  atomic inbound deduplication and matching thread/message/invocation row stamps.
+- [x] Provider fixtures reject missing/wrong webhook secrets, wrong receiving
+  lines, outbound echoes, unsupported groups and malformed payloads. Status
+  callbacks bind an unguessable capability to one exact outgoing delivery.
+- [x] Dispatch and tool fixtures recheck owner/thread/connection, invocation lease,
+  cancellation and unlink; foreign recipients cannot be selected by model input.
+- [x] Real database workers preserve FIFO across competing workers, cancel unsent
+  messages on unlink or ownership loss and never automatically repeat uncertain
+  sends. Late callbacks reconcile status without regressing delivered/read.
+- [x] Mounted Settings fixtures clear old account state, expire pending challenges,
+  stop verification polling and distinguish queued/sent from delivered/read.
+- [x] Isolated PostgreSQL recovery fixtures reject foreign thread/Bud ownership
+  and removed Buds, preserve verification and owner/tenant stamps when a new text
+  replaces a deleted chat, and keep old invocations/outbox bound to their old thread.
+- [x] Isolated PostgreSQL replay fixtures verify that retries of an already handled
+  message do not recreate a deleted chat; concurrent fresh retries create one chat
+  and one admission, and receipt failure rolls back the new chat and rebinding.
+- [x] Mounted Settings recovery fixture keeps the verified phone card after chat
+  deletion, hides the deleted-chat link and shows the fresh link only after an
+  inventory refresh. Reading Settings neither re-verifies nor recreates a chat.
+- [ ] Live Sendblue account and designated phone: complete linking, exchange texts,
+  continue after a service restart, verify the same transcript in Bud, and unlink.
+- [ ] Two real signed-in accounts: copied Bud/thread IDs return 404; account switch,
+  expired sessions and ownership loss cannot read or continue another connection.
+- [ ] Two real signed-in accounts after Text Bud deletion: the owner remains
+  connected and their next text creates a fresh owned chat; the other user cannot
+  read its inventory/history, recover it through copied IDs or receive stale output.
+
+Connections and deliveries carry owner/tenant; canonical messages and invocations
+inherit the resolved owned thread. Browser routes resolve Better Auth before SQL.
+Provider ingress resolves the owner only through a verified connection; incoming
+text cannot authorize structured approvals or supply an owner/thread destination.
+Deleted-chat recovery rechecks the original thread and Bud owner under transaction
+locks before creating a fresh owner/tenant-stamped thread. The connection identity
+and phone verification persist; deleted history and old invocation authority do not
+move to the new thread. Inventory remains owner-filtered and does not recreate chats.
+See [setup and migration contract](../../docs/imessage.md). Local fixtures use fake
+model/provider transports and do not establish real phone delivery.

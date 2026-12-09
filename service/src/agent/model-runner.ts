@@ -689,6 +689,9 @@ export class AgentModelRunner {
         return { type: "tool_call", tool: "data_request_api_key", callId: toolCall.id,
           args: { ...parsed, destination: { ...parsed.destination, public_key: parsed.destination.public_key.public_key } } };
       }
+      case "imessage_send":
+        // Preserve malformed input for a paired, explicit executor rejection.
+        return { type: "tool_call", tool: toolCall.name, callId: toolCall.id, args };
       case "google_search_tools":
       case "google_call":
       case "web_search":

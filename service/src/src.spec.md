@@ -254,6 +254,15 @@ production), `dir` from `BLOB_DIR`, and the `BLOB_S3_*` settings. See
 
 ## Subfolders
 
+### `messaging/` → [messaging.spec.md](./messaging/messaging.spec.md)
+
+Verified two-way iMessage through Sendblue, with one persistent owned conversation,
+an owner-bound send tool and durable delivery. Optional Sendblue configuration
+mounts inventory/link/webhook routes, checks the messaging tables at readiness and
+starts a worker that drains before database shutdown. No provider-managed memory
+or Google watcher; routing uses the owned agent Bud and its granted default
+machine, while conversation authority remains attached to the thread.
+
 ### `google/` → [google.spec.md](./google/google.spec.md)
 
 Direct Google OAuth with owner-scoped encrypted credentials and Calendar, Gmail

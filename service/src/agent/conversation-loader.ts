@@ -211,7 +211,11 @@ export class AgentConversationLoader {
     // Segments are emitted one after another, never interleaved: everything a
     // fork owns was written after the point it was forked at.
     for (const segment of segments) {
-      const segmentRows = await this.loadStoredRows(segment);
+      // Delivery notices stay in each visible transcript, but are not prior
+      // model answers, including when a fork inherits the source's history.
+      const segmentRows = (await this.loadStoredRows(segment)).filter((row) =>
+        (row.metadata as Record<string, unknown> | null)?.model_visible !== false,
+      );
       rows.push(...segmentRows);
 
       if (!options?.provider) {
@@ -601,6 +605,7 @@ export class AgentConversationLoader {
         case "browser_request_handoff":
         case "google_search_tools":
         case "google_call":
+        case "imessage_send":
         case "web_search":
         case "web_read":
         case "contacts_get":

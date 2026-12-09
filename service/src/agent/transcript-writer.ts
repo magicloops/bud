@@ -24,6 +24,8 @@ import type {
 import type { TerminalPathContext } from "../runtime/terminal-session-manager.js";
 import type { TerminalVisibilityMetadata } from "../terminal/freshness.js";
 import { ASK_USER_QUESTIONS_TOOL } from "./user-question-contracts.js";
+import { messagingConfigured } from "../messaging/config.js";
+import { messagingService } from "../messaging/service.js";
 
 type PersistedAgentMessage = {
   messageId: string;
@@ -310,7 +312,11 @@ export class AgentTranscriptWriter {
       } satisfies Record<string, unknown>;
 
       // An unlisted thread does not notify: the thread that started it reports the result.
-      if (notificationUserId && threadInfo?.listed !== false) {
+      const canNotify = Boolean(notificationUserId && threadInfo?.listed !== false);
+      const textDelivery = canNotify && notificationUserId && messagingConfigured() ? await messagingService.queueFinal(tx, {
+        owner: notificationUserId, threadId, turnId, messageId: insertedMessage.messageId, text: message,
+      }) : false;
+      if (canNotify && notificationUserId && !textDelivery) {
         await tx.insert(pushNotificationOutboxTable).values({
           notificationId: ulid(),
           userId: notificationUserId,

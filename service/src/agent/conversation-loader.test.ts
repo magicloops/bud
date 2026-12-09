@@ -1129,3 +1129,46 @@ test("load skips compaction transcript rows so the model never sees the marker",
   );
   assert.equal(JSON.stringify(loaded.messages).includes("Summary of earlier work."), false);
 });
+
+test("fork replay omits channel notices from every segment and preserves explicit iMessage tool pairing", async t => {
+  t.after(() => mock.restoreAll());
+  const segments = [
+    [
+      { messageId: "source-user", clientId: "source-user", role: "user", content: "Text me the address", metadata: null },
+      { messageId: "source-notice", clientId: "source-notice", role: "assistant", content: "SOURCE OFFLINE NOTICE",
+        metadata: { channel: "imessage", model_visible: false } },
+      { messageId: "source-tool", clientId: "source-tool", role: "tool",
+        content: JSON.stringify({ tool: "imessage_send", call_id: "call_text", args: { text: "Dinner at 12 Main Street" }, status: "pending" }),
+        metadata: null },
+    ],
+    [
+      { messageId: "fork-notice", clientId: "fork-notice", role: "assistant", content: "FORK WAITING NOTICE",
+        metadata: { channel: "imessage", model_visible: false } },
+      { messageId: "fork-user", clientId: "fork-user", role: "user", content: "Continue here", metadata: null },
+    ],
+  ];
+  let reads = 0;
+  mock.method(db, "select", () => ({ from: () => ({ where: () => ({
+    orderBy: async () => segments[reads++],
+  }) }) }) as never);
+  const loader = new AgentConversationLoader({
+    getLatestCompletedCheckpoint: async () => null,
+    getForkLink: async threadId => threadId === "fork" ? {
+      sourceThreadId: "source", messageCreatedAt: "2026-12-01 00:00:00+00", messageId: "source-tool",
+      llmCallCreatedAt: null, llmCallId: null, sourceCheckpointId: null, sourceHadTerminal: false,
+    } : null,
+  });
+  const loaded = await loader.loadWithDiagnostics("fork");
+  assert.equal(reads, 2);
+  assert.doesNotMatch(JSON.stringify(loaded.messages), /SOURCE OFFLINE NOTICE|FORK WAITING NOTICE/);
+  assert.deepEqual(loaded.messages[2], { role: "assistant", content: [{
+    type: "tool_use", id: "call_text", name: "imessage_send", input: { text: "Dinner at 12 Main Street" },
+  }] });
+  assert.deepEqual(loaded.messages[3], { role: "user", content: [{
+    type: "tool_result", tool_use_id: "call_text", content: segments[0][2].content,
+  }] });
+  assert.equal(loaded.sources.some(source => source.kind === "fork_note"), true);
+  assert.deepEqual(loaded.sources.filter(source => source.kind === "message").map(source => source.message_id),
+    ["source-user", "source-tool", "source-tool", "fork-user"]);
+  assert.equal(loaded.sources.length, loaded.messages.length);
+});

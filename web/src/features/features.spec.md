@@ -12,6 +12,8 @@ Provides explicit feature ownership seams so route files can compose behavior in
 
 Calendar, Gmail and Drive consent across a viewer’s saved Google accounts,
 with account-specific chat cards and per-account service controls in Settings.
+Optional verified iMessage linking maps the viewer's phone to a persistent
+Text Bud conversation through the owner-scoped service API.
 
 ### `browser/` → [browser/browser.spec.md](./browser/browser.spec.md)
 
