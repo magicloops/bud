@@ -63,9 +63,9 @@ One contract run against both backends, key validation, backend selection, and
 the unconfigured store. The S3 backend is exercised through the real SDK
 against a minimal in-process S3 server.
 
-<!-- SPEC:VERIFY -->
-- The S3 backend has not been run against Amazon S3 itself. Check it once the
-  production bucket and credentials exist.
+Checked against Amazon S3 in production on 2026-12-09: a `BUD.md` save wrote
+its pack to the bucket, and after a service restart (which empties the pack
+cache) the content was read back from S3.
 
 ## Configuration
 

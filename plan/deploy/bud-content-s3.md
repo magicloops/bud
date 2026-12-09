@@ -19,8 +19,9 @@
 
 - Steps 1 to 3 done 2026-12-08: the bucket, IAM user and access key exist, and Render has the
   variables.
-- Step 4 done in the working tree (PR #190), not committed.
-- Step 5 waits for the PR #190 deploy.
+- Step 4 shipped in PR #190 (merged 2026-12-09).
+- Step 5 passed on 2026-12-09: a `BUD.md` save wrote to the bucket, and after a service restart
+  the content was read back from S3. **Done.**
 
 ## What the service does with the bucket
 
@@ -150,6 +151,6 @@ error. Cases are added to `blob.test.ts`, and the selection table is updated in 
 ## Spec files to update
 
 - [x] `service/src/blob/blob.spec.md`: the selection table (step 4)
-- [ ] `service/src/blob/blob.spec.md`: remove `SPEC:VERIFY` (step 5)
+- [x] `service/src/blob/blob.spec.md`: remove `SPEC:VERIFY` (step 5)
 - [x] `render.yaml`: the comment on the `BLOB_*` variables names this plan
 - [ ] `plan/bud-agent-architecture/implementation-spec.md`: the deploy checklist links this plan
