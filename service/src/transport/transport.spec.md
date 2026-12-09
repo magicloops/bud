@@ -104,6 +104,19 @@ This adapter is the baseline carrier for Phase 0/1. Capable sessions now dispatc
 
 During gateway drain, this adapter refuses new long-lived daemon work such as `terminal_ensure`, proxy-open, and file-open/read frames while still allowing short control traffic to continue.
 
+### `disconnect-machine.ts`
+
+`disconnectMachine(machineId, reason)` drops a machine's live control connection on either
+carrier: a WebSocket is closed with `MACHINE_REMOVED_CLOSE_CODE` (4003) and its own close
+path unregisters it; a gRPC call is ended and its tracker unregistered at once (presence is
+notified). Called by `DELETE /api/machines/:machine_id` after the soft delete commits, since
+a connection opened before the delete would otherwise stay up. The daemon then reconnects,
+is refused with `AUTH_FAILED` and starts a fresh device claim.
+
+### `disconnect-machine.test.ts`
+
+Both carriers, and a machine with no connection.
+
 ### `gateway-drain.ts`
 
 Process-local gateway drain state used by the current WebSocket router.

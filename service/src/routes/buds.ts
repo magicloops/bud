@@ -83,7 +83,8 @@ async function loadBudMachines(owner: string, budIds: BudRow["budId"][]): Promis
   const rows = await db
     .select({ budId: budMachineTable.budId, isDefault: budMachineTable.isDefault, machine: machineTable })
     .from(budMachineTable)
-    .innerJoin(machineTable, and(eq(machineTable.machineId, budMachineTable.machineId), eq(machineTable.createdByUserId, owner)))
+    .innerJoin(machineTable, and(eq(machineTable.machineId, budMachineTable.machineId), eq(machineTable.createdByUserId, owner),
+      isNull(machineTable.deletedAt)))
     .where(and(eq(budMachineTable.createdByUserId, owner), inArray(budMachineTable.budId, budIds)))
     .orderBy(asc(budMachineTable.createdAt), asc(budMachineTable.machineId));
   for (const row of rows) {

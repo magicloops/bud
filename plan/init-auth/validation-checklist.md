@@ -862,6 +862,14 @@ machine only through its Bud's grant.
   returns that Bud's workspace and its mobile visit token no longer resolves;
   another Bud's workspace on the same machine is unaffected.
 
+- [ ] Removed machine (soft delete): after `DELETE /api/machines/:machine_id`,
+  the machine is not in `GET /api/machines`; every `/api/machines/:machine_id/…`
+  route returns `404` to its owner; `POST /api/buds` and
+  `PUT /api/buds/:bud_id/machines/:machine_id` with it return `404` and grant
+  nothing; a second delete returns `404`. Its daemon is refused at hello
+  (`AUTH_FAILED`), a connection open at the time is dropped, and its threads
+  still show their terminal history.
+
 ## Buds, grants and revocation (agent architecture phase 2b)
 
 - [ ] `POST /api/buds` with another user's `machine_id` is `404` and creates

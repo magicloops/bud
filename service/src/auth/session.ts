@@ -350,14 +350,19 @@ export async function getAuthorizedBud(
   );
 }
 
-/** A machine the viewer owns. A Bud's grant is a separate check (`machines/grants.ts`). */
+/**
+ * A machine the viewer owns and has not removed. A removed machine is a 404 like
+ * any other machine the viewer cannot use. A Bud's grant is a separate check
+ * (`machines/grants.ts`).
+ */
 export async function getAuthorizedMachine(
   viewer: Viewer,
   machineId: string,
 ): Promise<AuthorizedMachine | null> {
   return (
     (await db.query.machineTable.findFirst({
-      where: and(eq(machineTable.machineId, asMachineId(machineId)), eq(machineTable.createdByUserId, viewer.userId)),
+      where: and(eq(machineTable.machineId, asMachineId(machineId)), eq(machineTable.createdByUserId, viewer.userId),
+        isNull(machineTable.deletedAt)),
     })) ?? null
   );
 }

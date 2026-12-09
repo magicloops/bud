@@ -73,7 +73,8 @@ export class BrowserRepository {
       open = true;
       await client.query("select machine_id from machine where machine_id=$1 and created_by_user_id=$2 for update", [machineId, context.ownerUserId]);
       let resource = (await client.query<BrowserResource>(`select r.* from browser_resource r join machine b on b.machine_id=r.machine_id
-        where r.machine_id=$1 and r.created_by_user_id=$2 and b.created_by_user_id=$2 and r.retired_at is null for update of r`,
+        where r.machine_id=$1 and r.created_by_user_id=$2 and b.created_by_user_id=$2 and b.deleted_at is null
+        and r.retired_at is null for update of r`,
         [machineId, context.ownerUserId])).rows[0];
       if (!resource) throw new BrowserError("browser_not_found");
       if (resource.desired_state === "stopped" && command.action === "open") {

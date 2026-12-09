@@ -263,7 +263,8 @@ async function registerHandler(route: string, terminals: unknown = NO_TERMINALS)
 const ownedBud = (userId: string, budId = "bud_1") =>
   and(eq(budTable.budId, asBudId(budId)), eq(budTable.createdByUserId, userId), isNull(budTable.deletedAt));
 const ownedMachine = (userId: string, machineId = "m_1") =>
-  and(eq(machineTable.machineId, asMachineId(machineId)), eq(machineTable.createdByUserId, userId));
+  and(eq(machineTable.machineId, asMachineId(machineId)), eq(machineTable.createdByUserId, userId),
+    isNull(machineTable.deletedAt));
 
 async function registerPatchHandler() {
   const server = createServer();

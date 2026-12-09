@@ -82,7 +82,7 @@ Drizzle schema definitions. Defines all tables:
 
 | Table | Purpose | Key Columns |
 |-------|---------|-------------|
-| `machineTable` | Claimed daemon installs. Ids predate the Bud/machine split (`b_<ULID>` before it, `m_<ULID>` after) because installed daemons keep theirs. `createdByUserId` is NOT NULL; unique `(machineId, createdByUserId)` | `machineId`, `installationId`, `name`, `os`, `arch`, `capabilities`, `status`, `deviceSecret`, `createdByUserId` |
+| `machineTable` | Claimed daemon installs. Ids predate the Bud/machine split (`b_<ULID>` before it, `m_<ULID>` after) because installed daemons keep theirs. `createdByUserId` is NOT NULL; unique `(machineId, createdByUserId)`. Removing a machine is a soft delete (`deletedAt`, `0086`): the row stays so references keep their history, and every lookup excludes it | `machineId`, `installationId` (cleared on delete), `name`, `os`, `arch`, `capabilities`, `status`, `deviceSecret` (cleared on delete), `createdByUserId`, `deletedAt` |
 | `budTable` | The agent a thread talks to. Owns no machine and can exist with no grant. `createdByUserId` is NOT NULL; unique `(budId, createdByUserId)` | `budId` (`bud_<ULID>`), `name`, `accentColor`, `originMachineId`, `createdByUserId` |
 | `budMachineTable` | Grants: this Bud's threads may use this machine. Composite foreign keys to `bud` and `machine` on the owner make "grant owner = Bud owner = machine owner" a database invariant; a partial unique index allows one default per Bud | `budId`, `machineId`, `isDefault`, `createdByUserId` |
 | `enrollmentTokenTable` | Legacy one-time registration tokens retained for migration/debug compatibility; gateways no longer accept these for production enrollment | `tokenHash`, `expiresAt`, `consumedAt` |
@@ -760,6 +760,15 @@ and `answered_at`. A trigger publishes pending-request hints for the thread.
 - `bud.default_model_id`, `bud.default_reasoning_effort`, `bud.deleted_at` (soft delete).
 - `thread_web_view` primary key is `(thread_id, proxied_site_id)`.
 - `device_install_claim.grant_bud_id` (set null on Bud delete).
+
+## Machine soft delete (migration `0086`)
+
+- `machine.deleted_at` (nullable) and `machine_live_owner_idx` on `(created_by_user_id,
+  created_at)` where `deleted_at is null`.
+- The machine row is never deleted any more, so the foreign keys that reference it (and the
+  `set null` / `cascade` actions noted above as "on machine delete") no longer fire from
+  the product. `browser_resource` and `data_access_request` keep their `NO ACTION` keys;
+  they blocked the old hard delete (`debug/machine-delete-foreign-keys.md`).
 
 ## Phase 3a schema (migration `0078`)
 

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import grpc from "@grpc/grpc-js";
 import protoLoader from "@grpc/proto-loader";
 import type { FastifyBaseLogger } from "fastify";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { ulid } from "ulid";
 import { z } from "zod";
 import { PROTO_VERSION, config } from "../config.js";
@@ -402,7 +402,7 @@ class GrpcControlConnection {
 
   private async issueChallenge(frame: HelloWithMachineId): Promise<void> {
     const bud = await db.query.machineTable.findFirst({
-      where: eq(machineTable.machineId, asMachineId(frame.machine_id)),
+      where: and(eq(machineTable.machineId, asMachineId(frame.machine_id)), isNull(machineTable.deletedAt)),
     });
     if (!bud || !bud.deviceSecret) {
       await this.sendError("AUTH_FAILED", "Unknown machine_id");
@@ -465,7 +465,7 @@ class GrpcControlConnection {
         version: hello.version,
         capabilities: hello.capabilities,
       })
-      .where(eq(machineTable.machineId, machineId));
+      .where(and(eq(machineTable.machineId, machineId), isNull(machineTable.deletedAt)));
 
     if (hello.installation_id) {
       await db
@@ -513,7 +513,7 @@ class GrpcControlConnection {
     const now = Date.now();
     if (now - this.lastPresenceWrite > 5_000) {
       this.lastPresenceWrite = now;
-      await db.update(machineTable).set({ lastSeenAt: new Date() }).where(eq(machineTable.machineId, this.state.machineId));
+      await db.update(machineTable).set({ lastSeenAt: new Date() }).where(and(eq(machineTable.machineId, this.state.machineId), isNull(machineTable.deletedAt)));
       await this.daemonStateStore.recordHeartbeat({
         deviceSessionId: tracker.deviceSessionId,
         transportSessionId: tracker.transportSessionId,

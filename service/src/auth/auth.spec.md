@@ -156,6 +156,7 @@ credential-rejection loop. Proxy/header behavior in production remains unmeasure
 ## Machine and Bud split (agent architecture phase 2a)
 
 `getAuthorizedBud(viewer, budId)` resolves an agent Bud the viewer owns.
-`getAuthorizedMachine(viewer, machineId)` resolves a machine the viewer owns. Owning both is
+`getAuthorizedMachine(viewer, machineId)` resolves a machine the viewer owns and has not
+removed (a removed machine is a 404, as `getAuthorizedBud` treats a deleted Bud). Owning both is
 not enough for a thread to use a machine: that also needs a grant, checked by
 `../machines/grants.ts` (`getThreadMachine`, `threadMayUseMachine`).

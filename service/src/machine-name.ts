@@ -16,7 +16,7 @@
  * then the user's to change.
  */
 
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { db } from "./db/client.js";
 import { machineTable } from "./db/schema.js";
 import type { MachineId } from "./db/schema.js";
@@ -41,7 +41,8 @@ export async function resolveConnectedMachineName(
   const ownedMachines = await db
     .select({ machineId: machineTable.machineId, name: machineTable.name })
     .from(machineTable)
-    .where(eq(machineTable.createdByUserId, ownerUserId));
+    // A removed machine's name is free again.
+    .where(and(eq(machineTable.createdByUserId, ownerUserId), isNull(machineTable.deletedAt)));
   const takenNames = ownedMachines
     .filter((bud) => bud.machineId !== machineId)
     .map((bud) => bud.name);

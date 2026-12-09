@@ -41,7 +41,7 @@ export class BrowserResourceRepository {
     return (await this.database.query<BrowserResource>(
       `select r.* from browser_resource r join machine b on b.machine_id=r.machine_id
        where r.machine_id=$1 and r.created_by_user_id=$2 and b.created_by_user_id=$2
-       and r.retired_at is null`, [machine, owner],
+       and b.deleted_at is null and r.retired_at is null`, [machine, owner],
     )).rows[0] ?? null;
   }
 
@@ -53,7 +53,8 @@ export class BrowserResourceRepository {
     try {
       await client.query("begin");
       const owned = (await client.query<{tenant_id: string | null}>(
-        "select tenant_id from machine where machine_id=$1 and created_by_user_id=$2 for update",
+        // A removed machine has no browser: its resource was retired by the delete, and none is created again.
+        "select tenant_id from machine where machine_id=$1 and created_by_user_id=$2 and deleted_at is null for update",
         [machine, owner],
       )).rows[0];
       if (!owned) throw new BrowserError("browser_not_found");

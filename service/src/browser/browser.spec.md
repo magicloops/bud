@@ -798,6 +798,13 @@ See [the phase 2 plan](/Users/adam/bud/plan/bud-agent-architecture/phase-2-machi
   gets a stream, scoped to the thread alone.
 - Machine routes are `/api/machines/:machine_id/browser`, `…/browser/lifecycle` and
   `…/browser/state`, authorized with `getAuthorizedMachine`.
+- A removed machine (soft delete, `machine.deleted_at`) has no browser. The delete retires its
+  resource (`desired_state` `stopped`), closes its workspaces, cancels their pending
+  hand-offs and the turns parked on them (`machine_deleted`). Dispatch, the viewer inventory,
+  `BrowserResourceRepository.get` and `withLocked` exclude a removed machine, so no resource
+  is created on it again. Closing (`requestClose`, `failControl`) and the lifecycle and
+  control sweeps do not filter: they only act on unretired resources, and a removed machine
+  has none.
 - The browser colour is the Bud's accent (`resolveBrowserColor(client, owner, budId)`).
 
 `pre-split-fixture.test-helper.ts` builds the pre-split browser tables with their

@@ -214,6 +214,35 @@ All are history or gated. No change beyond step 4.
 - `plan/init-auth/validation-checklist.md`: add a deleted machine to the ownership checks (404,
   not listed, not grantable).
 
+## Built (2026-12-09)
+
+Built as scoped, on `feature/machine-soft-delete`, with migration
+`0086_machine_soft_delete.sql`. What building it settled:
+
+- **Parked turns.** Canceling a pending hand-off does not resume its turn: the lease query
+  only resumes a hand-off that was `returned`. The worker's maintenance sweep
+  (`recoverExpired`, about once a second) would end it later as `browser_session_ended`.
+  The delete cancels the turn itself instead, with `requestCancelInTransaction`, as a
+  superseding message does (`outcome_code` and the hand-off's `resolution_reason` are
+  `machine_deleted`). So the turn ends with the delete and says why. The route runs the
+  delete in `invocationTimingTransaction`, so the cancel is published to the thread.
+  Stop and reset still rely on the sweep; see `TODO.md`.
+- **Terminals** left open after the grants are removed are closed with `holderGone`, so no
+  close is queued.
+- **The browser cleanup paths** need no change. The reconcile, the control sweep and the
+  close paths act only on unretired resources, and the delete retires the machine's.
+- **The daemon after a delete.** A connected daemon is dropped (WebSocket close code 4003,
+  or the gRPC call ended). It reconnects and is refused with `AUTH_FAILED` "Unknown
+  machine_id". Then it clears its stored identity and starts a new device claim, so the
+  computer comes back only if the owner approves it, as a new machine.
+- **Tests:** `machines/machine-delete.test.ts` (the scenario and the catalog check),
+  `transport/disconnect-machine.test.ts`, and updates to `revocation.test.ts`. The browser
+  test fixture now applies `0086`.
+  - The gRPC challenge is not tested directly: its class is not exported. Its lookup is the
+    same as the WebSocket one.
+  - The claim test is at the data level: a new machine can take the installation id and
+    the name.
+
 ## Rollout
 
 - Service only: migration, then deploy. No daemon or web change. The web already handles a

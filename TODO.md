@@ -36,6 +36,37 @@ review after the SSE crash ([debug note](debug/sse-write-after-end-crash.md)).
 - **Then enforce it:** turn on `@typescript-eslint/no-floating-promises` with `ignoreVoid: false`,
   so a new fire-and-forget call has to say how it handles failure.
 
+## Browser hand-offs ended by a stop or reset: record why
+
+When the owner stops or resets the agent's browser, `acknowledgeLifecycle`
+(`service/src/browser/resource-repository.ts`) closes its workspaces and sets
+their pending hand-offs to `canceled`. It does not end the turns parked on those
+hand-offs, and it records no reason. A turn does not resume from a canceled hand-off: the
+lease query only resumes one that was `returned`. Instead, the invocation
+worker's maintenance sweep (`recoverExpired`, about once a second) finds it and
+cancels it with `outcome_code` `browser_session_ended`.
+
+So the turn ends, but:
+
+- The reason is lost. The hand-off has no `resolution_reason`, and the turn says
+  `browser_session_ended` rather than that the owner stopped or reset the
+  browser.
+- It ends one sweep later, in a separate transaction, rather than with the stop.
+  In between, the thread shows no pending hand-off (those reads match `pending`
+  only), but its turn is still `waiting_for_user`.
+
+Removing a machine (2026-12-09) does this directly instead: it cancels the turn
+with `requestCancelInTransaction` and writes `machine_deleted` on the turn and
+the hand-off, as a superseding message does (`superseded_by_user_message`,
+`user_redirected`). Stop and reset could do the same with `browser_stopped` and
+`browser_reset`, in `acknowledgeLifecycle`'s transaction, and publish the
+cancel.
+
+Check the other paths that cancel a hand-off for the same gap: a superseded
+grant (`revokeBudMachineAccess` closes the workspace), and the end-of-override
+update in `releaseAuthority`, which cancels rather than returns a hand-off when
+its workspace is closed.
+
 ## Started threads that need the owner — UX
 
 A thread an agent started (`thread_start`) is unlisted. When it needs its owner (a question, an

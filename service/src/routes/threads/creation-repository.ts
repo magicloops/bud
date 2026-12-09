@@ -76,7 +76,8 @@ export async function resolveBudChoice(tx: Transaction, owner: string, choice: B
     // `grantMachine` trusts its caller on ownership; the grant's composite
     // foreign key refuses a machine the owner does not have.
     const [machine] = await tx.select({ machineId: machineTable.machineId }).from(machineTable)
-      .where(and(eq(machineTable.machineId, machineId), eq(machineTable.createdByUserId, owner))).limit(1);
+      .where(and(eq(machineTable.machineId, machineId), eq(machineTable.createdByUserId, owner),
+        isNull(machineTable.deletedAt))).limit(1);
     if (!machine) throw new InvocationError("machine_not_found");
     await grantMachine(tx, { owner, budId: bud.budId, machineId });
   }

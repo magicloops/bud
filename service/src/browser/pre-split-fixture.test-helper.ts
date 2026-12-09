@@ -4,7 +4,8 @@ import type { Pool } from "pg";
 /**
  * Test fixture for the browser repositories: the few pre-split tables the
  * browser tables hang off, then the checked-in migrations that built the
- * browser schema, ending with the machine/Bud split (0075). The tests run
+ * browser schema, the machine/Bud split (0075) and the machine soft delete
+ * (0086). The tests run
  * against what a deploy produces, including its foreign keys and triggers.
  */
 
@@ -79,6 +80,8 @@ export async function createPreSplitSchema(database: Pool, schema: string,
   await applyMigration(database, schema, "0049_thread_change_publication.sql",
     /bud_thread_change_hint\(schema_name|bud_thread_owner_changed/);
   await applyMachineBudSplit(database, schema);
+  // Machine removal is a soft delete; the browser repositories exclude removed machines.
+  await applyMigration(database, schema, "0086_machine_soft_delete.sql");
 }
 
 /** The Bud the split made for a device's owner, found through its default grant. */

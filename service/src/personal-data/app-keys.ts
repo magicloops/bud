@@ -61,7 +61,7 @@ export class AppKeys {
   /** The site's machine, when the site is open and that machine is granted to `budId`; null otherwise. */
   private async siteMachine(tx: Transaction | Database, owner: string, siteId: string, budId: BudId): Promise<MachineId | null> {
     const [site] = await tx.select({ machineId: sites.machineId }).from(sites)
-      .innerJoin(machines, and(eq(machines.machineId, sites.machineId), eq(machines.createdByUserId, owner)))
+      .innerJoin(machines, and(eq(machines.machineId, sites.machineId), eq(machines.createdByUserId, owner), isNull(machines.deletedAt)))
       .innerJoin(budMachines, and(eq(budMachines.machineId, sites.machineId), eq(budMachines.budId, budId),
         eq(budMachines.createdByUserId, owner)))
       .where(and(eq(sites.proxiedSiteId, siteId), eq(sites.createdByUserId, owner),

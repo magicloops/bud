@@ -31,7 +31,9 @@ test("removing a grant ends what that Bud's threads hold on the machine, and not
   });
   await admin.query(`create schema "${isolated}"`);
   for (const table of ["machine", "bud", "bud_machine", "thread", "terminal_session", "terminal_pending_close", "file_session",
-    "proxy_session", "proxied_site", "thread_web_view", "browser_session", "browser_viewer_visit", "audit_event"]) {
+    "proxy_session", "proxied_site", "proxied_site_viewer_session", "proxied_site_viewer_grant", "thread_web_view",
+    "browser_resource", "browser_session", "browser_handoff", "browser_viewer_visit", "agent_invocation", "device_auth_flow",
+    "audit_event"]) {
     await admin.query(`create table "${isolated}"."${table}" (like public."${table}" including all)`);
   }
   const q = (sql: string, params: unknown[] = []) => admin.query(sql.replaceAll("@", `"${isolated}".`), params);
@@ -139,13 +141,20 @@ test("removing a grant ends what that Bud's threads hold on the machine, and not
   const again = await state("a");
   assert.deepEqual([again.terminal.state, again.file.state, again.webViews, again.browser, again.visits], ["closed", "revoked", 0, "closed", 0]);
 
-  // Deleting a machine removes every grant to it and ends what was held there. No Bud or thread is deleted.
+  // Deleting a machine removes every grant to it and ends what was held there. No Bud or thread is deleted,
+  // and the row stays (a soft delete), so the threads keep their terminals' history.
   const machineEffects = await db.transaction((tx) => deleteMachine(tx, { owner: "owner", machineId: machine as never }));
   assert.ok(machineEffects);
   assert.deepEqual(machineEffects.terminals, [{ sessionId: "sess_b", machineId: machine }]);
   assert.equal((await state("b")).file.revoke_reason, "machine_deleted");
   assert.equal(Number((await one(`select count(*) from @bud_machine where machine_id = $1`, [machine])).count), 0);
-  assert.equal(Number((await one(`select count(*) from @machine where machine_id = $1`, [machine])).count), 0);
+  assert.ok((await one(`select deleted_at from @machine where machine_id = $1`, [machine])).deleted_at);
+  assert.equal(Number((await one(`select count(*) from @terminal_session where machine_id = $1`, [machine])).count), 2);
+  // What the owner opened with no thread ends too, and nothing is left to deliver to the machine.
+  assert.equal((await one(`select revoke_reason from @file_session where file_session_id = 'file_direct'`)).revoke_reason, "machine_deleted");
+  assert.equal(Number((await one(`select count(*) from @terminal_pending_close where machine_id = $1`, [machine])).count), 0);
+  // A deleted machine cannot be deleted again.
+  assert.equal(await db.transaction((tx) => deleteMachine(tx, { owner: "owner", machineId: machine as never })), null);
   assert.equal(Number((await one(`select count(*) from @bud where deleted_at is null`)).count), 2);
   assert.equal(Number((await one(`select count(*) from @thread where deleted_at is null`)).count), 2);
   assert.equal(await db.transaction((tx) => deleteMachine(tx, { owner: "intruder", machineId: spare as never })), null);

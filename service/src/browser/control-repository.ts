@@ -42,7 +42,7 @@ const owned = `select s.*,r.control_state,r.private_content,r.revision,r.control
   join browser_resource r on r.id=s.browser_id and r.retired_at is null and r.desired_state='open'
   join thread t on t.thread_id=s.thread_id
   join bud b on b.bud_id=s.bud_id
-  join machine m on m.machine_id=s.machine_id and m.created_by_user_id=$1
+  join machine m on m.machine_id=s.machine_id and m.created_by_user_id=$1 and m.deleted_at is null
   join bud_machine g on g.bud_id=s.bud_id and g.machine_id=s.machine_id
   where s.created_by_user_id=$1 and t.created_by_user_id=$1
   and b.created_by_user_id=$1 and t.bud_id=s.bud_id and t.deleted_at is null and s.closed_at is null`;
