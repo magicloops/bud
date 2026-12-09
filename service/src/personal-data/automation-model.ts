@@ -40,7 +40,8 @@ export async function automationModelResolver(database: Pick<Database, "select">
   const threads = ids.length ? await database.select({ id: threadTable.threadId, budId: threadTable.budId, model: threadTable.modelId, effort: threadTable.reasoningEffort }).from(threadTable).where(and(eq(threadTable.createdByUserId, owner), inArray(threadTable.threadId, ids), isNull(threadTable.deletedAt))) : [];
   // Machine-local models are offered through the machines each Bud has been granted.
   const granted = budIds.length ? await database.select({ budId: budMachineTable.budId, machineId: machineTable.machineId, capabilities: machineTable.capabilities })
-    .from(budMachineTable).innerJoin(machineTable, and(eq(machineTable.machineId, budMachineTable.machineId), eq(machineTable.createdByUserId, owner)))
+    .from(budMachineTable).innerJoin(machineTable, and(eq(machineTable.machineId, budMachineTable.machineId), eq(machineTable.createdByUserId, owner),
+      isNull(machineTable.deletedAt)))
     .where(and(eq(budMachineTable.createdByUserId, owner), inArray(budMachineTable.budId, budIds))) : [];
   for (const machine of granted) registerBudLocalModelsFromCapabilities(machine.machineId, machine.capabilities);
   return (definition: AutomationDefinition): AutomationModelResolution => {

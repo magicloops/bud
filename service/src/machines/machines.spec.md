@@ -54,11 +54,35 @@ commit (`resetRevokedStreams`, then `TerminalSessionManager.afterSessionsClosed`
 | `revokeBudMachineAccess(tx, { owner, budId, machineId, reason })` | Close the terminals of the Bud's threads on the machine (with pending closes), revoke their file and proxy sessions with `reason`, detach their web views for sites there, mark their browser workspaces to close and delete the viewer visits. Writes one audit event |
 | `removeGrant(tx, …)` | Lock the Bud, delete the grant, promote the oldest remaining grant if it was the default, then revoke. Null when there is no such grant for this owner |
 | `deleteBud(tx, …)` | Revoke every machine the Bud uses, remove its grants, soft-delete its threads and the Bud |
-| `deleteMachine(tx, …)` | Remove every grant to the machine (with revocation), then delete the machine row. No Bud or thread is deleted |
+| `deleteMachine(tx, …)` | Soft-delete the machine (see below). No Bud or thread is deleted. Null for a machine the owner does not have, including one already deleted |
 | `resetRevokedStreams(effects)` | End attached file and proxy streams with `GRANT_REMOVED` |
 
-Not touched: other Buds' resources on the machine, and anything the owner opened on it with
-no thread. Nothing is revived when a grant is added back.
+Not touched by a grant removal: other Buds' resources on the machine, and anything the owner
+opened on it with no thread. Nothing is revived when a grant is added back.
+
+**Removing a machine** (`deleteMachine`) is a soft delete, in one transaction. The row stays
+(`deleted_at`), so threads keep their terminal history and the records that name the machine
+stay valid ([design](../../../debug/machine-delete-foreign-keys.md)). It:
+
+- removes every grant with `removeGrant` (reason `machine_deleted`);
+- closes any terminal still open on it without queuing a close, and drops its pending closes
+  (nothing can deliver them);
+- revokes file and proxy sessions the owner opened directly;
+- disables its proxied sites, revokes their viewer sessions and deletes unused viewer grants;
+- retires its browser resource and closes its workspaces. A turn parked on one of their
+  handoffs is canceled (`outcome_code` `machine_deleted`), as a superseding message does;
+  the route runs the delete in `invocationTimingTransaction` so the cancel is published;
+- clears `device_secret`, `device_pubkey` and the `issued_device_secret` of its enrollment
+  flows, so the daemon is refused at its next hello;
+- clears `installation_id`, so adding the computer again makes a new machine instead of
+  reviving this one;
+- sets `deleted_at` and `status = offline`, and writes a `machine.deleted` audit event.
+
+After commit the route drops a live connection (`../transport/disconnect-machine.ts`) and
+finishes the revocation effects. Every machine lookup excludes deleted rows: the daemon
+challenge, hello proof and heartbeat, `getAuthorizedMachine`, the machine list, Bud
+creation, grant reads (also in `grants.ts`), names, capabilities and the browser
+repositories (except the paths that close or clean up).
 
 ### `revocation.test.ts`
 
@@ -66,3 +90,12 @@ PostgreSQL test with one user, two Buds and one machine: removing one Bud's gran
 terminal, file session (attached stream errors), proxy session, web view and browser
 workspace and leaves the other Bud's exactly as they were; the per-request recheck refuses a
 session the sweep missed; machine and Bud deletion.
+
+### `machine-delete.test.ts`
+
+PostgreSQL test of the soft delete with one of everything on the machine: the terminal's
+output survives; sessions, sites, viewer access and the browser end; the parked turn is
+canceled; the secret and installation id are cleared; the machine is a 404, cannot be
+deleted twice, is not reached through a stray grant, and its daemon is refused at the
+challenge; a new machine can take its installation id and name. A catalog test checks the
+tables the delete removes rows from have no blocking children.

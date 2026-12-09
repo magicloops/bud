@@ -183,7 +183,7 @@ export class ThreadToolExecutor {
     const machines = budIds.length ? await this.database.select({ budId: budMachineTable.budId, isDefault: budMachineTable.isDefault,
       machineId: machineTable.machineId, name: machineTable.name, status: machineTable.status })
       .from(budMachineTable).innerJoin(machineTable, and(eq(machineTable.machineId, budMachineTable.machineId),
-        eq(machineTable.createdByUserId, owner)))
+        eq(machineTable.createdByUserId, owner), isNull(machineTable.deletedAt)))
       .where(and(eq(budMachineTable.createdByUserId, owner), inArray(budMachineTable.budId, budIds))) : [];
     // Recent listed threads per Bud, so a sender can name one.
     const threads = budIds.length ? (await this.database.execute<{ thread_id: string; bud_id: string; title: string | null; last_activity_at: Date }>(sql`
@@ -296,7 +296,7 @@ export class ThreadToolExecutor {
     if (!wanted.length) return [];
     const granted = await this.database.select({ machineId: machineTable.machineId, name: machineTable.name })
       .from(budMachineTable).innerJoin(machineTable, and(eq(machineTable.machineId, budMachineTable.machineId),
-        eq(machineTable.createdByUserId, owner)))
+        eq(machineTable.createdByUserId, owner), isNull(machineTable.deletedAt)))
       .where(and(eq(budMachineTable.budId, budId), eq(budMachineTable.createdByUserId, owner)));
     return [...new Set(wanted.map(name => {
       const match = granted.find(machine => machine.machineId === name) ?? granted.find(machine => machine.name === name);

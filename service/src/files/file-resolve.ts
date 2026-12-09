@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { ulid } from "ulid";
 import { z } from "zod";
 import { PROTO_VERSION } from "../config.js";
@@ -118,6 +118,7 @@ export async function authorizedMachineSupportsAbsoluteFileResolve(args: {
     where: and(
       eq(machineTable.machineId, args.machineId),
       eq(machineTable.createdByUserId, args.viewerUserId),
+      isNull(machineTable.deletedAt),
     ),
   });
   return daemonSupportsAbsoluteFileResolve(bud?.capabilities);

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test, { mock } from "node:test";
 import type { FastifyInstance } from "fastify";
 import { auth } from "../auth/auth.js";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, isNull } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { asMachineId, budMachineTable, machineTable, terminalSessionTable } from "../db/schema.js";
 import { registerMachineRoutes } from "./machines.js";
@@ -171,7 +171,8 @@ const REMOVE = "DELETE /api/machines/:machineId";
 
 const SECOND_USER = { ...SESSION, user: { ...SESSION.user, id: "user-2" } };
 const ownedMachine = (userId: string, machineId = "m_1") =>
-  and(eq(machineTable.machineId, asMachineId(machineId)), eq(machineTable.createdByUserId, userId));
+  and(eq(machineTable.machineId, asMachineId(machineId)), eq(machineTable.createdByUserId, userId),
+    isNull(machineTable.deletedAt));
 
 function forbidTransaction() {
   return mock.method(db, "transaction", async () => {

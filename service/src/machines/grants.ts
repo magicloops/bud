@@ -15,7 +15,7 @@ export async function listGrantedMachines(budId: BudId, database: Reader = db): 
     .from(budMachineTable)
     .innerJoin(budTable, eq(budTable.budId, budMachineTable.budId))
     .innerJoin(machineTable, and(eq(machineTable.machineId, budMachineTable.machineId),
-      eq(machineTable.createdByUserId, budTable.createdByUserId)))
+      eq(machineTable.createdByUserId, budTable.createdByUserId), isNull(machineTable.deletedAt)))
     .where(eq(budMachineTable.budId, budId))
     .orderBy(desc(budMachineTable.isDefault), asc(budMachineTable.createdAt), asc(budMachineTable.machineId));
   return rows.map(row => ({ ...row.machine, isDefault: row.isDefault }));
@@ -43,7 +43,7 @@ export async function getThreadMachine(threadId: string, machineId: MachineId,
     .innerJoin(budTable, and(eq(budTable.budId, threadTable.budId), eq(budTable.createdByUserId, threadTable.createdByUserId)))
     .innerJoin(budMachineTable, and(eq(budMachineTable.budId, budTable.budId), eq(budMachineTable.machineId, machineId)))
     .innerJoin(machineTable, and(eq(machineTable.machineId, budMachineTable.machineId),
-      eq(machineTable.createdByUserId, budTable.createdByUserId)))
+      eq(machineTable.createdByUserId, budTable.createdByUserId), isNull(machineTable.deletedAt)))
     .where(and(eq(threadTable.threadId, threadId), isNull(threadTable.deletedAt)))
     .limit(1);
   return row?.machine ?? null;
@@ -64,7 +64,7 @@ export async function getDefaultMachineForThread(threadId: string, database: Rea
     .innerJoin(budTable, and(eq(budTable.budId, threadTable.budId), eq(budTable.createdByUserId, threadTable.createdByUserId)))
     .innerJoin(budMachineTable, and(eq(budMachineTable.budId, budTable.budId), eq(budMachineTable.isDefault, true)))
     .innerJoin(machineTable, and(eq(machineTable.machineId, budMachineTable.machineId),
-      eq(machineTable.createdByUserId, budTable.createdByUserId)))
+      eq(machineTable.createdByUserId, budTable.createdByUserId), isNull(machineTable.deletedAt)))
     .where(and(eq(threadTable.threadId, threadId), isNull(threadTable.deletedAt)))
     .limit(1);
   return row ? { ...row.machine, isDefault: true } : null;

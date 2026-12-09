@@ -6,6 +6,8 @@ import { isMachineOnline } from "../ws/gateway.js";
 import type { TerminalSessionManager } from "../runtime/terminal-session-manager.js";
 import { getAuthorizedMachine, requireViewer } from "../auth/session.js";
 import { deleteMachine, resetRevokedStreams } from "../machines/revocation.js";
+import { disconnectMachine } from "../transport/disconnect-machine.js";
+import { invocationTimingTransaction } from "../agent/invocation-timing.js";
 
 type MachineRow = typeof machineTable.$inferSelect;
 
@@ -52,7 +54,7 @@ export async function registerMachineRoutes(
     const machines = await db
       .select()
       .from(machineTable)
-      .where(eq(machineTable.createdByUserId, viewer.userId))
+      .where(and(eq(machineTable.createdByUserId, viewer.userId), isNull(machineTable.deletedAt)))
       .orderBy(asc(machineTable.createdAt), asc(machineTable.machineId));
     const grants = await db
       .select({ machineId: budMachineTable.machineId, budId: budMachineTable.budId })
@@ -171,15 +173,19 @@ export async function registerMachineRoutes(
     if (!(await getAuthorizedMachine(viewer, machineId))) {
       return reply.status(404).send({ error: "machine_not_found" });
     }
-    // Every Bud loses its grant, with the effects of removing each one. No Bud
-    // and no conversation is deleted.
-    const effects = await db.transaction((tx) => deleteMachine(tx, { owner: viewer.userId, machineId }));
+    // A soft delete: every Bud loses its grant, with the effects of removing each
+    // one, and the machine stops authenticating. No Bud and no conversation is
+    // deleted, and threads keep their terminal history. The timing transaction
+    // publishes the turns it cancels (threads parked on the machine's browser).
+    const effects = await invocationTimingTransaction(db, (tx) => deleteMachine(tx, { owner: viewer.userId, machineId }));
     if (!effects) {
       return reply.status(404).send({ error: "machine_not_found" });
     }
+    // The row no longer authenticates; a connection opened before the delete is dropped too.
+    disconnectMachine(machineId, "machine_deleted");
     resetRevokedStreams(effects, "machine_deleted");
     // The machine can no longer authenticate, so its terminals cannot be closed
-    // on it; drop the service's state for them.
+    // on it (their pending closes were dropped); drop the service's state for them.
     await terminalSessionManager.afterSessionsClosed(effects.terminals, "machine_deleted");
     return { ok: true, machine_id: machineId };
   });

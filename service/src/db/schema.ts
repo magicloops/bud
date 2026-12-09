@@ -120,11 +120,16 @@ export const machineTable = pgTable(
     tenantId: text("tenant_id"),
     createdByUserId: text("created_by_user_id").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`).notNull(),
+    // Removing a machine is a soft delete (revocation.ts `deleteMachine`): the row
+    // stays so threads keep their terminal history, its secret and installation id
+    // are cleared, and every lookup excludes it.
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (table) => ({
     installationIdx: uniqueIndex("machine_installation_id_idx").on(table.installationId),
     ownerKey: unique("machine_owner_key").on(table.machineId, table.createdByUserId),
     ownerIdx: index("machine_owner_idx").on(table.createdByUserId, table.createdAt),
+    liveOwnerIdx: index("machine_live_owner_idx").on(table.createdByUserId, table.createdAt).where(sql`${table.deletedAt} is null`),
   }),
 );
 

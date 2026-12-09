@@ -196,7 +196,7 @@ export class TerminalSessionStore {
   async getMachineCapabilities(machineId: MachineId): Promise<Record<string, unknown> | null> {
     const row = await db.query.machineTable.findFirst({
       columns: { capabilities: true },
-      where: eq(machineTable.machineId, machineId),
+      where: and(eq(machineTable.machineId, machineId), isNull(machineTable.deletedAt)),
     });
     const capabilities = row?.capabilities;
     return capabilities && typeof capabilities === "object" && !Array.isArray(capabilities)

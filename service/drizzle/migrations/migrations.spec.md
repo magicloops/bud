@@ -499,6 +499,15 @@ the wait). Apply after `0084`.
 
 Applied locally as exact SQL.
 
+### `0086_machine_soft_delete.sql`
+
+Generated and additive: `machine.deleted_at` (nullable) and the partial index
+`machine_live_owner_idx` (`created_by_user_id, created_at` where `deleted_at is
+null`). Removing a machine becomes a soft delete; no backfill, no foreign key
+changes. Apply after `0085`, before the service that reads the column.
+
+Applied locally as exact SQL.
+
 ## Subfolder
 
 ### `meta/`

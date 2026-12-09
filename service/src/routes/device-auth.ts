@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, isNull } from "drizzle-orm";
 import { ulid } from "ulid";
 import { z } from "zod";
 import { requireViewer } from "../auth/session.js";
@@ -107,6 +107,8 @@ async function approveDeviceAuthFlowForUser(
     };
   }
 
+  // A removed machine's installation id is cleared, so it is never found here:
+  // adding the computer again makes a new machine instead of reviving it.
   const existingMachine = await tx.query.machineTable.findFirst({
     where: eq(machineTable.installationId, flow.installationId)
   });
@@ -138,7 +140,7 @@ async function approveDeviceAuthFlowForUser(
   const ownedMachines = await tx
     .select({ machineId: machineTable.machineId, name: machineTable.name })
     .from(machineTable)
-    .where(eq(machineTable.createdByUserId, effectiveOwner));
+    .where(and(eq(machineTable.createdByUserId, effectiveOwner), isNull(machineTable.deletedAt)));
   const takenNames = ownedMachines.filter((machine) => machine.machineId !== machineId).map((machine) => machine.name);
   const resolvedName = pickMachineName(flow.requestedName, takenNames, existingMachine?.name ?? null);
 
