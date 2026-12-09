@@ -20,6 +20,8 @@ import {
   type DataPlaneTransportKind,
   type DataPlaneUnavailableCode,
 } from "../transport/data-plane-router.js";
+import type { MachineId } from "../db/schema.js";
+import { threadMayUseMachine } from "../machines/grants.js";
 
 export const LOCALHOST_PROXY_STREAM_TYPE = "localhost_http_proxy";
 export const LOCALHOST_WEBSOCKET_PROXY_STREAM_TYPE = "localhost_websocket_proxy";
@@ -128,18 +130,18 @@ export function normalizeProxyAllowedMethods(methods?: string[]): string[] {
   return normalized;
 }
 
-export function resolveProxyTransportStatus(budId: string): ProxyTransportStatus {
+export function resolveProxyTransportStatus(machineId: MachineId): ProxyTransportStatus {
   const carrier = selectDataPlaneCarrier({
-    budId,
+    machineId,
     streamType: LOCALHOST_PROXY_STREAM_TYPE,
   });
 
   return proxyTransportStatusFromCarrier(carrier);
 }
 
-export function resolveWebSocketProxyTransportStatus(budId: string): ProxyTransportStatus {
+export function resolveWebSocketProxyTransportStatus(machineId: MachineId): ProxyTransportStatus {
   const carrier = selectDataPlaneCarrier({
-    budId,
+    machineId,
     streamType: LOCALHOST_WEBSOCKET_PROXY_STREAM_TYPE,
   });
 
@@ -180,13 +182,13 @@ function proxyTransportStatusFromCarrier(
 
 export async function createProxySession(args: {
   viewer: Viewer;
-  budId: string;
+  machineId: MachineId;
   body: CreateProxySessionBody;
   transportStatus?: ProxyTransportStatus;
 }): Promise<{ session: ProxySessionRow; transportStatus: ProxyTransportStatus }> {
   const targetHost = normalizeProxyTargetHost(args.body.target_host);
   const allowedMethods = normalizeProxyAllowedMethods(args.body.allowed_methods);
-  const transportStatus = args.transportStatus ?? resolveProxyTransportStatus(args.budId);
+  const transportStatus = args.transportStatus ?? resolveProxyTransportStatus(args.machineId);
   const now = new Date();
   const expiresAt = new Date(now.getTime() + args.body.ttl_seconds * 1000);
   const proxySessionId = `ps_${ulid()}`;
@@ -197,7 +199,7 @@ export async function createProxySession(args: {
       .insert(proxySessionTable)
       .values({
         proxySessionId,
-        budId: args.budId,
+        machineId: args.machineId,
         threadId: args.body.thread_id ?? undefined,
         targetHost,
         targetPort: args.body.target_port,
@@ -213,7 +215,7 @@ export async function createProxySession(args: {
     await tx.insert(auditEventTable).values({
       auditEventId: `aud_${ulid()}`,
       eventType: "proxy.session_create",
-      budId: args.budId,
+      machineId: args.machineId,
       userId: args.viewer.userId,
       createdByUserId: args.viewer.userId,
       eventData: {
@@ -248,12 +250,21 @@ export async function getAuthorizedProxySession(
       ),
     )
     .limit(1);
-  return row ?? null;
+  if (!row) {
+    return null;
+  }
+  // A session opened through a thread lives on that thread's grant, rechecked
+  // on every use: one the revocation sweep missed still fails here. A session
+  // the owner opened on the machine directly (no thread) needs no grant.
+  if (row.threadId && !(await threadMayUseMachine(row.threadId, row.machineId))) {
+    return null;
+  }
+  return row;
 }
 
-export async function listAuthorizedProxySessionsForBud(args: {
+export async function listAuthorizedProxySessionsForMachine(args: {
   viewer: Viewer;
-  budId: string;
+  machineId: MachineId;
   limit?: number;
 }): Promise<ProxySessionRow[]> {
   return db
@@ -261,7 +272,7 @@ export async function listAuthorizedProxySessionsForBud(args: {
     .from(proxySessionTable)
     .where(
       and(
-        eq(proxySessionTable.budId, args.budId),
+        eq(proxySessionTable.machineId, args.machineId),
         eq(proxySessionTable.createdByUserId, args.viewer.userId),
       ),
     )
@@ -303,7 +314,7 @@ export async function revokeAuthorizedProxySession(args: {
   await db.insert(auditEventTable).values({
     auditEventId: `aud_${ulid()}`,
     eventType: "proxy.session_revoke",
-    budId: existing.budId,
+    machineId: existing.machineId,
     userId: args.viewer.userId,
     createdByUserId: args.viewer.userId,
     eventData: {
@@ -319,7 +330,7 @@ export async function revokeAuthorizedProxySession(args: {
 export async function getAuthorizedThreadForProxySession(args: {
   viewer: Viewer;
   threadId: string;
-  budId: string;
+  machineId: MachineId;
 }): Promise<typeof threadTable.$inferSelect | null> {
   const [row] = await db
     .select()
@@ -327,12 +338,12 @@ export async function getAuthorizedThreadForProxySession(args: {
     .where(
       and(
         eq(threadTable.threadId, args.threadId),
-        eq(threadTable.budId, args.budId),
         eq(threadTable.createdByUserId, args.viewer.userId),
       ),
     )
     .limit(1);
-  return row ?? null;
+  // Owning the thread and the machine is not enough: the thread's Bud must hold a grant.
+  return row && (await threadMayUseMachine(row.threadId, args.machineId)) ? row : null;
 }
 
 export function serializeProxySession(
@@ -349,7 +360,7 @@ export function serializeProxySession(
 
   return {
     proxy_session_id: session.proxySessionId,
-    bud_id: session.budId,
+    machine_id: session.machineId,
     thread_id: session.threadId,
     operation_id: session.operationId,
     active_stream_id: session.activeStreamId,

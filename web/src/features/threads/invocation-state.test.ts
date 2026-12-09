@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { ApiAgentInvocation, ApiAgentState, ApiPendingQuestion } from '../../lib/api-types.ts'
-import { invocationAllowsLiveActivity, invocationSummary, isInvocationEvent, mergeInvocationEvent } from './invocation-state.ts'
+import { dismissInvocationNotice, invocationAllowsLiveActivity, invocationNotice, invocationReviewPrompt, invocationSummary, isInvocationEvent, mergeInvocationEvent } from './invocation-state.ts'
 import { applyAgentStateOverlay } from './thread-message-state.ts'
 
 const invocation = (overrides: Partial<ApiAgentInvocation> = {}): ApiAgentInvocation => ({
@@ -150,11 +150,50 @@ test('lifecycle replay cannot rewind a newer snapshot even within one millisecon
 
 test('invocation events validate their public identity and preserve reservation priority', () => {
   assert.equal(isInvocationEvent(invocation()), true)
-  for (const row of [null, {}, invocation({status: 'unknown'}), invocation({attempt: -1}), {...invocation(), reserves_thread: 'yes'}]) {
+  assert.equal(isInvocationEvent(invocation({ origin: 'agent' })), true)
+  // An agent turn read as running, then finished on the stream: the composer's Stop goes away.
+  const agentRunning = invocation({ origin: 'agent', status: 'running', attempt: 1, reserves_thread: true })
+  const agentDone = invocation({ origin: 'agent', status: 'succeeded', attempt: 1, reserves_thread: false, updated_at: '2026-09-04T00:01:00Z' })
+  assert.equal(invocationSummary(state({ invocations: [agentRunning] }))?.canCancel, true)
+  assert.equal(invocationSummary(mergeInvocationEvent(state({ invocations: [agentRunning] }), agentDone))?.canCancel, false)
+  for (const row of [null, {}, invocation({status: 'unknown'}), {...invocation(), origin: 'robot'}, invocation({attempt: -1}), {...invocation(), reserves_thread: 'yes'}]) {
     assert.equal(isInvocationEvent(row), false)
   }
   const running = invocation({status: 'running', attempt: 1, reserves_thread: true})
   const next = mergeInvocationEvent(state({invocations: [running]}), invocation({invocation_id: 'queued'}))
   assert.equal(invocationSummary(next)?.invocation.invocation_id, running.invocation_id)
   assert.equal(invocationSummary(next)?.queuedBehind, 1)
+})
+
+test('review prompt reports what the run recorded and offers the terminal only when one was used', () => {
+  const reviewed = (review?: ApiAgentInvocation['review']) => invocationReviewPrompt(invocation({ status: 'needs_review', reserves_thread: true, review }))
+  const untouched = reviewed({ action_count: 0, used_terminal: false })
+  assert.match(untouched.text, /before it used any tools/)
+  assert.doesNotMatch(untouched.text, /[Tt]erminal/)
+  assert.equal(untouched.offerTerminal, false)
+  const browsing = reviewed({ action_count: 2, used_terminal: false })
+  assert.match(browsing.text, /after using 2 tools/)
+  assert.doesNotMatch(browsing.text, /[Tt]erminal/)
+  assert.equal(browsing.offerTerminal, false)
+  const shell = reviewed({ action_count: 1, used_terminal: true })
+  assert.match(shell.text, /after using 1 tool,.*Terminal commands may still be running/)
+  assert.equal(shell.offerTerminal, true)
+  // A row without review facts (an older service, a route that does not load them) stays cautious.
+  assert.match(reviewed().text, /an action may have run/)
+  assert.equal(reviewed().offerTerminal, false)
+})
+
+test('finished runs are a dismissible note; reserving and waiting runs are not', () => {
+  const notice = (row: ApiAgentInvocation, dismissed = new Set<string>()) => invocationNotice(invocationSummary(state({ invocations: [row] })), dismissed)
+  const expired = invocation({ status: 'expired', origin: 'automation' })
+  assert.deepEqual(notice(expired), { label: 'An automated run expired before it could start.', dismissKey: 'inv-1' })
+  assert.equal(notice(invocation({ status: 'failed' }))?.dismissKey, 'inv-1')
+  assert.equal(notice(expired, dismissInvocationNotice(new Set(), 'inv-1')), null)
+  // A newer run that expires is a different note.
+  assert.ok(notice(invocation({ status: 'expired', invocation_id: 'inv-2' }), new Set(['inv-1'])))
+  for (const status of ['needs_review', 'waiting_for_machine', 'waiting_for_model', 'retry_wait']) {
+    assert.equal(notice(invocation({ status }), new Set(['inv-1']))?.dismissKey, null, status)
+  }
+  for (const status of ['succeeded', 'canceled', 'running', 'pending']) assert.equal(notice(invocation({ status })), null, status)
+  assert.equal(invocationNotice(null, new Set()), null)
 })

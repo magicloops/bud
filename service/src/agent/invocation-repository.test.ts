@@ -42,7 +42,10 @@ test("durable admission: atomic inputs, concurrency, stale fences and ambiguous 
     await pool.query(`create table "${isolated}"."${tablename}" (like public."${tablename}" including all)`);
   }
   await database.insert(schema.authUserTable).values(owners.map(id => ({ id, name: "Invocation fixture", email: `${id}@example.invalid`, emailVerified: false })));
-  await database.insert(schema.budTable).values(owners.map((owner, i) => ({ budId: buds[i], name: "Fixture", os: "test", arch: "test", createdByUserId: owner })));
+  const machines = owners.map(() => "machine-test-" + randomUUID());
+  await database.insert(schema.machineTable).values(owners.map((owner, i) => ({ machineId: machines[i], name: "Fixture", os: "test", arch: "test", createdByUserId: owner })));
+  await database.insert(schema.budTable).values(owners.map((owner, i) => ({ budId: buds[i], name: "Fixture", originMachineId: machines[i], createdByUserId: owner })));
+  await database.insert(schema.budMachineTable).values(owners.map((owner, i) => ({ budId: buds[i], machineId: machines[i], isDefault: true, createdByUserId: owner })));
   await database.insert(schema.threadTable).values(owners.map((owner, i) => ({ threadId: threads[i], budId: buds[i], createdByUserId: owner })));
   const repo = new InvocationRepository(database);
   // Execute the reviewed migration against empty representative parent tables
@@ -109,14 +112,42 @@ test("durable admission: atomic inputs, concurrency, stale fences and ambiguous 
   assert.ok(retry.fence > first.fence);
   await assert.rejects(repo.start(first), /lease_lost/);
   await repo.start(retry);
-  await repo.recordAction(retry, "call-one", "terminal.send");
-  await assert.rejects(repo.recordAction(retry, "call-one", "terminal.send"), /action_already_recorded/);
-  await database.update(schema.agentInvocationTable).set({ leaseExpiresAt: sql`clock_timestamp() - interval '1 second'` }).where(eq(schema.agentInvocationTable.id, retry.id));
+  // Lost before any model call, message or tool intent: replayed once, keeping its place.
+  const expire = (id: string) => database.update(schema.agentInvocationTable)
+    .set({ leaseExpiresAt: sql`clock_timestamp() - interval '1 second'` }).where(eq(schema.agentInvocationTable.id, id));
+  const stored = async (id: string) => (await database.select().from(schema.agentInvocationTable).where(eq(schema.agentInvocationTable.id, id)))[0];
+  await expire(retry.id);
   assert.equal(await repo.recoverExpired(owners[0]), 1);
-  await assert.rejects(repo.completeAction(retry, "call-one", { command_id: "unknown" }), /lease_lost/);
-  assert.equal(await repo.claim("worker-d", owners[0]), null, "needs_review must retain thread reservation");
-  const [review] = await database.select().from(schema.agentInvocationTable).where(eq(schema.agentInvocationTable.id, retry.id));
+  let untouched = await stored(retry.id);
+  assert.deepEqual([untouched.status, untouched.outcomeCode, untouched.reservesThread], ["retry_wait", "untouched_lease_expired", true]);
+  assert.equal(await repo.claim("worker-early", owners[0]), null, "the replay waits out a stalled executor");
+  await database.update(schema.agentInvocationTable).set({ nextAttemptAt: sql`clock_timestamp()` }).where(eq(schema.agentInvocationTable.id, retry.id));
+  const second = await repo.claim("worker-d", owners[0]);
+  assert.equal(second?.id, retry.id, "the replay runs before the input queued behind it");
+  await repo.start(second!);
+  // A second untouched loss in a row is not replayed again.
+  await expire(retry.id);
+  await repo.recoverExpired(owners[0]);
+  untouched = await stored(retry.id);
+  assert.deepEqual([untouched.status, untouched.outcomeCode, untouched.reservesThread], ["needs_review", "execution_lease_expired", true]);
+  assert.deepEqual((await repo.listForThread(owners[0], threads[0])).find(row => row.id === retry.id)?.review, { action_count: 0, used_terminal: false });
+  const released = await repo.abandonReviewed(owners[0], threads[0], retry.id, untouched.updatedAt.toISOString());
+  assert.equal(released.status, "canceled");
+
+  // Once a tool intent exists the outcome is unknown: review, never replay.
+  await repo.admit({ ...input, idempotencyKey: "human-three", clientId: generateMessageClientId() });
+  const acted = await repo.claim("worker-e", owners[0]);
+  assert.ok(acted);
+  await repo.start(acted);
+  await repo.recordAction(acted, "call-one", "terminal.send");
+  await assert.rejects(repo.recordAction(acted, "call-one", "terminal.send"), /action_already_recorded/);
+  await expire(acted.id);
+  assert.equal(await repo.recoverExpired(owners[0]), 1);
+  await assert.rejects(repo.completeAction(acted, "call-one", { command_id: "unknown" }), /lease_lost/);
+  assert.equal(await repo.claim("worker-f", owners[0]), null, "needs_review must retain thread reservation");
+  const review = await stored(acted.id);
   assert.equal(review.status, "needs_review");
+  assert.deepEqual((await repo.listForThread(owners[0], threads[0])).find(row => row.id === acted.id)?.review, { action_count: 1, used_terminal: true });
 
   // A separate thread can proceed; completed work is never reclaimed.
   await repo.admit({ ...input, owner: owners[1], threadId: threads[1], clientId: generateMessageClientId() });
@@ -243,7 +274,9 @@ test("durable admission: atomic inputs, concurrency, stale fences and ambiguous 
     const otherBud = "bud-test-" + randomUUID();
     buds.push(otherBud);
     threads.push(...extraThreads);
-    await database.insert(schema.budTable).values({ budId: otherBud, name: "Other fixture", os: "test", arch: "test", createdByUserId: owners[1] });
+    // A second Bud of the same owner, on the same machine: capacity is per Bud, not per machine.
+    await database.insert(schema.budTable).values({ budId: otherBud, name: "Other fixture", originMachineId: machines[1], createdByUserId: owners[1] });
+    await database.insert(schema.budMachineTable).values({ budId: otherBud, machineId: machines[1], isDefault: true, createdByUserId: owners[1] });
     await database.insert(schema.threadTable).values(extraThreads.map((threadId, i) => ({
       threadId, budId: i === 3 ? otherBud : buds[1], createdByUserId: owners[1],
     })));
@@ -303,7 +336,7 @@ test("durable admission: atomic inputs, concurrency, stale fences and ambiguous 
     assert.doesNotMatch(before, /Later instruction/);
     const boundary = await getCurrentContextCheckpointBoundary(threadId);
     assert.equal(boundary.messageId, a.message.messageId);
-    assert.ok(boundary.messageCreatedAt!.getTime() > priorAt.getTime());
+    assert.ok(new Date(boundary.messageCreatedAt!).getTime() > priorAt.getTime());
     await recordCompletedContextCheckpoint({ threadId, trigger: "auto", reason: "context_limit", phase: "pre_turn",
       sourceProvider: "openai", sourceModel: "fixture", summary: "Earlier instruction handled",
       replacementHistory: [{ role: "user", content: "Earlier instruction handled" }], boundaries: boundary, ownerUserId: owners[1] });
@@ -333,7 +366,8 @@ test("durable admission: atomic inputs, concurrency, stale fences and ambiguous 
     assert.equal(leased?.id, admitted.invocation.id);
     await repo.start(leased!);
     const messages = await new AgentConversationLoader().load(threadId);
-    assert.equal(messages.filter(message => message.role === "system").length, 1);
+    // The base prompt and the built-in skill catalog; the automation text is neither.
+    assert.equal(messages.filter(message => message.role === "system").length, 2);
     const automation = messages.find(message => JSON.stringify(message.content).includes("Imported contact text"));
     assert.equal(automation?.role, "user");
     const folded = messages.find(message => JSON.stringify(message.content).includes("Saved place text"));

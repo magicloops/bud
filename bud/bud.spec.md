@@ -10,7 +10,7 @@ The Bud daemon:
 2. maintains a persistent WebSocket connection, or attempts an opt-in tonic gRPC control stream before falling back to WebSocket on non-auth transport failures, with automatic reconnect and heartbeats
 3. executes the retained legacy queued `run` path for one-shot command work
 4. manages thread-scoped interactive terminal sessions on `stem` holders that survive daemon restarts, with offset-exact output resume
-5. reports local journal state after reconnect so the service can reconcile operation/stream outcomes
+5. sends a `reconnect_report` after reconnect so the service can reconcile operation/stream outcomes (the lists are empty: the daemon keeps no journal)
 6. reports typed terminal facts — OSC 133 command lifecycle with real exit codes, mode/integration transitions, damage-quiet settling — instead of readiness-confidence guesses
 7. tears down transport-bound proxy/file work on disconnect so stale stream tasks cannot block reconnect
 8. optionally advertises and forwards a configured loopback ds4 server through
@@ -85,7 +85,6 @@ Modular daemon implementation split across:
 - `proto_wire.rs` for protobuf `BudEnvelope` typed-payload compatibility encode/decode
 - `grpc_control.rs` for tonic/prost `BudControl.Connect` client bindings and envelope conversion
 - `transport.rs` for the daemon-side transport sender boundary that wraps WebSocket writes or gRPC control-stream frame writes
-- `journal.rs` for the local reconnect/reconciliation journal foundation
 - `local_llm.rs` for optional Bud-local ds4 probing, capability
   advertisement, loopback-only `/v1/responses` forwarding, and bounded
   idle/TTL/concurrency stream guards
@@ -136,7 +135,7 @@ Key boundary decisions:
 - `proto_wire.rs` owns the compatibility envelope carrier codec used by both WebSocket binary frames and the tonic gRPC adapter.
 - `grpc_control.rs` owns generated tonic/prost bindings and converts generated `BudEnvelope` messages to/from JSON-frame text for the existing handlers.
 - `transport.rs` owns the transport-neutral sender seam; it carries JSON payloads directly for legacy peers, wraps them in typed-payload protobuf `BudEnvelope` binary frames after WebSocket capability negotiation, or forwards JSON payloads to the gRPC control writer.
-- `journal.rs` stores the local Phase 1 reconciliation foundation without blocking startup on missing/corrupt journal files; `app.rs` sends a live `reconnect_report` after handshake and logs `reconciliation_decision` replies.
+- `app.rs` sends a live `reconnect_report` after handshake and logs `reconciliation_decision` replies. The unwritten `journal.rs` foundation was removed; the report's lists are empty.
 - `terminal/manager.rs` owns session lifecycle and request handling directly on `stem`'s native API (design D10: no backend trait); `terminal/session_task.rs` owns the fact-to-wire mapping.
 - Terminal frame handlers are spawned per request in `app.rs`, never awaited inline, with per-session serialization inside the manager (review finding D-H1).
 - `run.rs` stays isolated as legacy/reference functionality rather than shaping the main terminal runtime.
@@ -144,8 +143,10 @@ Key boundary decisions:
 ## Terminal Session Lifecycle (proto 0.3)
 
 ```text
-terminal_ensure  -> ensure holder (spawn or reuse), attach with resume_from_offset
-                    backfill, send stem-backed ready status
+terminal_ensure  -> attach to the session's holder with resume_from_offset
+                    backfill and send ready status; spawn one only with
+                    mode "start"; with no holder and no "start", reply
+                    status "lost" and spawn nothing
 terminal_input   -> raw keyboard bytes written verbatim to the PTY
 terminal_send    -> single gesture ({text, submit} or one semantic key) with
                     optional awaited outcome: "command" (command_finished with
@@ -155,6 +156,18 @@ terminal_observe -> explicit grid-backed screen/delta/history observation
 terminal_resize  -> stem resize plus status with new geometry
 terminal_close   -> holder kill and closed status
 ```
+
+Lost sessions (`plan/bud-agent-architecture/phase-1b-lost-terminals.md`,
+capability `terminal_session_report`): holders do not outlive a machine
+restart. `reconnect_report.terminal_sessions` lists the sessions whose holder
+answers. Any frame addressed to a session with no holder is answered with
+`terminal_status` `lost` and `info.reason` (`machine_restarted` when the
+machine booted after the holder started, else `holder_gone`), and so is an
+attached holder that vanishes without its child exiting. A `start` that
+replaces an earlier holder has the new one write a "[bud] Shell restarted"
+line (after leaving any alternate screen and resetting modes) before the shell
+starts, and the ring continues from the old offsets, or from
+`resume_from_offset` if the ring is gone.
 
 ## Output Streaming
 
@@ -301,3 +314,15 @@ launchd/systemd stop budgets are 45 seconds; CLI waits allow 50 seconds.
 Launchd replacement signals/waits before unloading even an old five-second job.
 Unconfirmed daemon/profile exit blocks replacement; terminal process-group
 preservation remains unchanged. See [Phase 7](../plan/daemon-readiness/phase-7-browser-safe-upgrade-and-restart.md).
+
+## Machine identity and confirmed close
+
+- The daemon is one **machine** to the service. Its id is `machine_id` in the identity file
+  and on the wire (`hello`, `hello_proof`, `hello_ack`, `data_attach`, `reconnect_report`,
+  the device-auth poll). An identity file that still says `bud_id` is read and rewritten on
+  first load (`src/identity.rs`). The service must be on a version that accepts
+  `machine_id` before this daemon is rolled out.
+- `terminal_close` is confirmed: see `src/terminal/terminal.spec.md` and
+  `stem/stem.spec.md` (`Registry::terminate`). `hello` advertises
+  `terminal_close_confirmed`.
+- The busy error code is `MACHINE_BUSY`.

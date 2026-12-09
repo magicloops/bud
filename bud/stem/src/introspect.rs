@@ -47,6 +47,42 @@ pub fn process_cwd(_pid: i32) -> Option<PathBuf> {
     None
 }
 
+/// When the machine booted, in seconds since the Unix epoch. Linux: `btime`
+/// in `/proc/stat`. macOS: `kern.boottime`. `None` if unavailable.
+#[cfg(target_os = "linux")]
+pub fn boot_time_unix() -> Option<u64> {
+    let stat = std::fs::read_to_string("/proc/stat").ok()?;
+    stat.lines()
+        .find_map(|line| line.strip_prefix("btime "))
+        .and_then(|value| value.trim().parse().ok())
+}
+
+#[cfg(target_os = "macos")]
+pub fn boot_time_unix() -> Option<u64> {
+    use nix::libc;
+    // SAFETY: timeval is plain-old-data; sysctlbyname fills it or errors.
+    unsafe {
+        let mut booted: libc::timeval = std::mem::zeroed();
+        let mut size = std::mem::size_of::<libc::timeval>();
+        let ret = libc::sysctlbyname(
+            c"kern.boottime".as_ptr(),
+            &mut booted as *mut _ as *mut libc::c_void,
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        );
+        if ret != 0 || booted.tv_sec <= 0 {
+            return None;
+        }
+        Some(booted.tv_sec as u64)
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn boot_time_unix() -> Option<u64> {
+    None
+}
+
 /// Foreground process group on a PTY (`tcgetpgrp`). NOTE: requires the PTY
 /// master fd, which lives in the HOLDER process — this is a holder-side
 /// utility, unusable from the daemon today. Kept for the planned additive
@@ -69,6 +105,19 @@ mod tests {
         assert!(cwd.is_absolute());
         // Should match the process's actual cwd.
         assert_eq!(cwd, std::env::current_dir().unwrap());
+    }
+
+    #[test]
+    fn boot_time_is_in_the_past() {
+        let booted = boot_time_unix().expect("boot time should resolve");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert!(
+            booted > 1_000_000_000 && booted <= now,
+            "booted={booted} now={now}"
+        );
     }
 
     #[test]

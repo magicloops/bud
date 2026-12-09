@@ -1,12 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import { config } from "../config.js";
 import { BrowserRepository } from "./repository.js";
 import { BrowserControlRepository } from "./control-repository.js";
 import type { BrowserAgentContext } from "../agent/browser-tool-executor.js";
+import { budOfMachine, createPreSplitSchema } from "./pre-split-fixture.test-helper.js";
 
 test(
   "browser migration and repository: ownership, durable admission, fences, reuse and deletion",
@@ -25,34 +25,21 @@ test(
       await pool.query(`drop schema ${schema} cascade`);
       await pool.end();
     });
-    await pool.query(`create schema ${schema}`);
-    await pool.query(`create table bud(bud_id text primary key,created_by_user_id text,tenant_id text,device_secret text,unique(bud_id,created_by_user_id));
-    create table thread(thread_id uuid primary key,bud_id text,created_by_user_id text,tenant_id text,deleted_at timestamptz,
-      unique(thread_id,bud_id,created_by_user_id));
-    create table message(message_id uuid primary key,thread_id uuid,created_by_user_id text,metadata jsonb);
-    create table agent_invocation(id text primary key,input_message_id uuid,thread_id uuid,turn_id text,created_by_user_id text,
-      fence integer,worker_id text,status text,lease_expires_at timestamptz,cancel_requested_at timestamptz);
-    create table agent_invocation_action(id text primary key,invocation_id text,call_id text,fence integer,
-      created_by_user_id text,status text,evidence jsonb);`);
-    await pool.query(`alter table agent_invocation add column bud_id text default 'bud';
-    alter table agent_invocation add column reserves_thread boolean default true;
-    alter table agent_invocation add constraint invocation_context unique(id,thread_id,bud_id,created_by_user_id);
-    alter table agent_invocation_action add column kind text default 'browser_request_handoff';`);
-    // Apply the exact deploy migrations against pre-change tables.
-    for (const name of ["0039_bud_browser.sql", "0040_browser_claim_retirement.sql", "0044_conscious_skaar.sql", "0045_lucky_makkari.sql", "0047_yielding_sabretooth.sql"]) {
-      await pool.query((await readFile(new URL(`../../drizzle/migrations/${name}`, import.meta.url), "utf8")).replaceAll('"public".', `"${schema}".`));
-    }
+    // Pre-split tables, the browser migrations, then the machine/Bud split:
+    // alice's device becomes machine "machine" plus a Bud with a default grant.
+    await createPreSplitSchema(pool, schema, [
+      { id: "machine", owner: "alice", tenant: "tenant" },
+      { id: "foreign", owner: "bob", accent: "oklch(0.70 0.25 330)" },
+    ]);
+    const bud = await budOfMachine(pool, "machine");
     const thread = randomUUID();
-    await pool.query("insert into bud values('bud','alice','tenant','secret');");
-    await pool.query("alter table bud add column accent_color text; alter table bud add column created_at timestamptz default now()");
-    await pool.query("insert into bud(bud_id,created_by_user_id,device_secret,accent_color) values('foreign','bob','secret','oklch(0.70 0.25 330)')");
     await pool.query(
-      "insert into thread values($1,'bud','alice','tenant',null)",
-      [thread],
+      "insert into thread(thread_id,bud_id,created_by_user_id,tenant_id) values($1,$2,'alice','tenant')",
+      [thread, bud],
     );
     await pool.query(
-      "insert into agent_invocation(id,thread_id,turn_id,created_by_user_id,fence,worker_id,status,lease_expires_at,cancel_requested_at) values('inv',$1,'turn','alice',1,'worker','running',now()+interval '2 minutes',null)",
-      [thread],
+      "insert into agent_invocation(id,thread_id,bud_id,turn_id,created_by_user_id,fence,worker_id,status,lease_expires_at,cancel_requested_at) values('inv',$1,$2,'turn','alice',1,'worker','running',now()+interval '2 minutes',null)",
+      [thread, bud],
     );
     const input = randomUUID();
     await pool.query("insert into message values($1,$2,'alice',$3)", [input, thread, {browser_viewport:{width:390,height:740}}]);
@@ -60,7 +47,8 @@ test(
     let calls = 0;
     const context: BrowserAgentContext = {
       threadId: thread,
-      budId: "bud",
+      budId: bud,
+      machineId: "machine",
       ownerUserId: "alice",
       turnId: "turn",
       invocation: { id: "inv", fence: 1, workerId: "worker" },
@@ -79,6 +67,9 @@ test(
     for (const bad of [
       { ownerUserId: "bob" },
       { budId: "other" },
+      { budId: await budOfMachine(pool, "foreign") },
+      { machineId: "other" },
+      { machineId: "foreign" },
       { invocation: { id: "inv", fence: 2, workerId: "worker" } },
     ]) {
       await assert.rejects(
@@ -86,6 +77,11 @@ test(
         /authority_lost|not_found/,
       );
     }
+    // A Bud with no default machine has no browser.
+    await assert.rejects(
+      repo.prepare({ ...first, machineId: null }, "boot", { action: "open" }),
+      /browser_unavailable/,
+    );
     const r = await repo.prepare(first, "boot", { action: "open" });
     assert.deepEqual(r.browser_viewport, {width:390,height:740});
     assert.equal(r.browser_color, "#EE50E6");
@@ -249,7 +245,7 @@ test(
     const beforeRecovery = await controls.get("alice", r.session_id);
     await assert.rejects(controls.prepare("bob",r.session_id,"new-boot",beforeRecovery.revision,
       "recover",{action:"control",operation:"pause"},"paused"), /not_found/);
-    await pool.query("update bud set accent_color='oklch(0.70 0 0)' where bud_id='bud'");
+    await pool.query("update bud set accent_color='oklch(0.70 0 0)' where bud_id=$1", [bud]);
     const recovering = await controls.prepare("alice",r.session_id,"third-boot",beforeRecovery.revision,
       "recover",{action:"control",operation:"pause"},"paused");
     assert.equal(recovering.request.browser_color, "#9E9E9E");
@@ -306,7 +302,7 @@ test(
     assert.equal((await repo.cleanupCandidates()).length, 0);
     // Claim rotation quarantines even the same owner's existing profile.
     const oldResource = (await pool.query("select browser_id from browser_session where id=$1", [r.session_id])).rows[0].browser_id;
-    await pool.query("update bud set device_secret='replacement' where bud_id='bud'");
+    await pool.query("update machine set device_secret='replacement' where machine_id='machine'");
     assert.ok((await pool.query("select retired_at from browser_resource where id=$1", [oldResource])).rows[0].retired_at);
     assert.equal(
       (await pool.query("select tenant_id,closed_at from browser_session"))
@@ -317,17 +313,17 @@ test(
     // a dispatch: the committed transaction is not rolled back and the action
     // receipt must not claim a command left the service.
     const otherThread = randomUUID();
-    await pool.query("insert into thread values($1,'bud','alice','tenant',null)", [otherThread]);
+    await pool.query("insert into thread(thread_id,bud_id,created_by_user_id,tenant_id) values($1,$2,'alice','tenant')", [otherThread, bud]);
     await pool.query(
-      "insert into agent_invocation(id,thread_id,turn_id,created_by_user_id,fence,worker_id,status,lease_expires_at,cancel_requested_at) values('inv2',$1,'turn2','alice',1,'worker','running',now()+interval '2 minutes',null)",
-      [otherThread],
+      "insert into agent_invocation(id,thread_id,bud_id,turn_id,created_by_user_id,fence,worker_id,status,lease_expires_at,cancel_requested_at) values('inv2',$1,$2,'turn2','alice',1,'worker','running',now()+interval '2 minutes',null)",
+      [otherThread, bud],
     );
     await pool.query(
       "insert into agent_invocation_action(id,invocation_id,call_id,fence,created_by_user_id,status,evidence) values('stale-call','inv2','stale-call',1,'alice','intent',null)",
     );
     await pool.query(
-      "insert into browser_session(id,thread_id,bud_id,created_by_user_id,tenant_id,generation,boot_id,browser_id) values('browser_stale',$1,'bud','alice','tenant','gen','boot',$2)",
-      [otherThread, oldResource],
+      "insert into browser_session(id,thread_id,bud_id,machine_id,created_by_user_id,tenant_id,generation,boot_id,browser_id) values('browser_stale',$1,$3,'machine','alice','tenant','gen','boot',$2)",
+      [otherThread, oldResource, bud],
     );
     const statements: string[] = [];
     const observed = {

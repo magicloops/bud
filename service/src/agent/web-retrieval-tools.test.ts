@@ -12,7 +12,7 @@ import { buildToolArgs, toolNameForConversation, type WebRetrievalToolCallDirect
 
 const logger = { info() {}, warn() {}, error() {} };
 test("web tools remain available offline and round-trip through canonical replay", () => {
-  const offline = buildAgentEnvironmentSnapshot({ budId: "bud", online: false, lastSeenAt: null });
+  const offline = buildAgentEnvironmentSnapshot({ budId: "bud", machines: [{ machineId: "machine", name: "Fixture", os: "test", online: false, isDefault: true }] });
   const tools = resolveAgentToolsForEnvironment(offline, { webRetrieval: true });
   assert.ok(tools.some(t => t.name === "web_search"));
   assert.ok(tools.some(t => t.name === "web_read"));
@@ -53,7 +53,7 @@ test("agent loop delivers web evidence to the next model step and stamps its tra
   mock.method(db, "transaction", async (callback: (tx: unknown) => Promise<unknown>) => callback({ insert: db.insert.bind(db) }));
   const runtime = { markThinking() {}, setEnvironment() {}, finishTurn() {}, emit() { return "cursor"; } };
   const service = new AgentService({} as never, runtime as never, logger as never, false, false);
-  const environment = buildAgentEnvironmentSnapshot({ budId: "bud", online: false, lastSeenAt: null });
+  const environment = buildAgentEnvironmentSnapshot({ budId: "bud", machines: [{ machineId: "machine", name: "Fixture", os: "test", online: false, isDefault: true }] });
   Reflect.set(service, "getEnvironmentForThread", async () => environment);
   Reflect.set(service, "compactConversationIfNeeded", async () => null);
   Reflect.set(service, "conversationLoader", { loadWithDiagnostics: async () => ({ messages: [], reconstruction: { mode: "canonical_only" } }) });

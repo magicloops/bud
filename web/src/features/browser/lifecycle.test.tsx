@@ -16,7 +16,7 @@ register(`data:text/javascript,${encodeURIComponent(`export async function load(
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 const { BrowserLifecycle } = await import('./lifecycle')
 
-test('reset needs confirmation, stays pending through old polls, and ignores another Bud’s late status', async () => {
+test('reset needs confirmation, stays pending through old polls, and ignores another machine’s late status', async () => {
   const originalFetch = globalThis.fetch, originalTimeout = globalThis.setTimeout, originalClear = globalThis.clearTimeout
   const callbacks = new Map<number, () => void>()
   let serial = 0
@@ -33,7 +33,7 @@ test('reset needs confirmation, stays pending through old polls, and ignores ano
     view.root.findAllByType('button').find(b => b.children.join('') === label)!.props.onClick()
   })
   try {
-    await act(async () => { view = create(createElement(BrowserLifecycle, { budId: 'A' })) })
+    await act(async () => { view = create(createElement(BrowserLifecycle, { machineId: 'A' })) })
     await act(async () => requests[0].resolve(Response.json({ browser: status(1, 'open') })))
     await click('Reset saved browser data')
     assert.equal(requests.length, 1, 'confirmation must precede mutation')
@@ -44,7 +44,7 @@ test('reset needs confirmation, stays pending through old polls, and ignores ano
     await act(async () => requests[1].resolve(Response.json({ browser: status(1, 'open') })))
     assert.match(JSON.stringify(view.toJSON()), /pending/)
     await act(async () => { StateSocket.change(); const poll = [...callbacks.values()]; callbacks.clear(); poll.forEach(fn => fn()) })
-    await act(async () => view.update(createElement(BrowserLifecycle, { budId: 'B' })))
+    await act(async () => view.update(createElement(BrowserLifecycle, { machineId: 'B' })))
     await act(async () => requests[3].resolve(Response.json({ browser: status(3, 'stopped') })))
     assert.equal(view.toJSON(), null)
     await act(async () => requests[4].resolve(Response.json({ browser: null })))

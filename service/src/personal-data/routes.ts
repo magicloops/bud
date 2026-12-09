@@ -31,6 +31,7 @@ import { registerAutomationProposalRoutes } from "./automation-proposal-routes.j
 import { AutomationProposalMaintenance } from "./automation-proposal-maintenance.js";
 import { AutomationBootstrapProposals } from "./automation-bootstrap-proposals.js";
 import { registerAutomationBootstrapProposalRoutes } from "./automation-bootstrap-proposal-routes.js";
+import { asBudId } from "../db/schema.js";
 
 type Dependencies = {
   repository?: IngestRepository;
@@ -176,7 +177,7 @@ export async function registerPersonalDataRoutes(server: FastifyInstance, depend
     });
     app.get("/api/automations", async (request, reply) => {
       reply.header("Cache-Control", "no-store");
-      const filter = parseAutomationInput(z.object({ bud_id: z.string().min(1).max(128).optional(),
+      const filter = parseAutomationInput(z.object({ bud_id: z.string().min(1).max(128).transform(asBudId).optional(),
         thread_id: z.string().min(1).max(128).optional(), state: z.enum(["enabled", "paused", "draft"]).optional() }).strict(), request.query);
       return automations.list(viewers.get(request)!.userId, filter);
     });

@@ -3,7 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { and, eq } from "drizzle-orm";
 import { ulid } from "ulid";
 import { z } from "zod";
-import { requireViewer } from "../auth/session.js";
+import { getAuthorizedBud, requireViewer } from "../auth/session.js";
 import { config } from "../config.js";
 import { db } from "../db/client.js";
 import { deviceInstallClaimTable } from "../db/schema.js";
@@ -13,6 +13,8 @@ const DEVICE_INSTALL_CLAIM_TTL_MS = 10 * 60 * 1000;
 const CreateDeviceInstallClaimSchema = z.object({
   device_name_hint: z.string().trim().min(1).max(120).optional(),
   install_scope: z.literal("machine").default("machine"),
+  // Add the machine to this Bud when the daemon redeems the claim.
+  bud_id: z.string().trim().min(1).optional(),
 });
 
 const DeviceInstallClaimParamsSchema = z.object({
@@ -63,8 +65,9 @@ function serializeInstallClaim(row: DeviceInstallClaimRow) {
     device_name_hint: row.deviceNameHint,
     expires_at: row.expiresAt.toISOString(),
     redeemed_at: row.redeemedAt?.toISOString() ?? null,
-    redeemed_bud_id: row.redeemedBudId ?? null,
+    redeemed_machine_id: row.redeemedMachineId ?? null,
     redeemed_installation_id: row.redeemedInstallationId ?? null,
+    grant_bud_id: row.grantBudId ?? null,
     created_at: row.createdAt.toISOString(),
     updated_at: row.updatedAt.toISOString(),
   };
@@ -78,6 +81,10 @@ export async function registerDeviceInstallClaimRoutes(server: FastifyInstance):
     }
 
     const body = CreateDeviceInstallClaimSchema.parse(request.body ?? {});
+    const grantBud = body.bud_id ? await getAuthorizedBud(viewer, body.bud_id) : null;
+    if (body.bud_id && !grantBud) {
+      return reply.status(404).send({ error: "bud_not_found" });
+    }
     const claimToken = generateDeviceInstallClaimToken();
     const now = new Date();
     const expiresAt = new Date(now.getTime() + DEVICE_INSTALL_CLAIM_TTL_MS);
@@ -89,6 +96,7 @@ export async function registerDeviceInstallClaimRoutes(server: FastifyInstance):
       createdByUserId: viewer.userId,
       deviceNameHint: body.device_name_hint,
       installScope: body.install_scope,
+      grantBudId: grantBud?.budId ?? null,
       expiresAt,
       createdAt: now,
       updatedAt: now,

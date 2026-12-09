@@ -19,6 +19,7 @@ function fixture() {
     control_session_id: null,
     thread_id: "thread",
     bud_id: "bud",
+    machine_id: "machine",
     created_by_user_id: "alice",
     tenant_id: null,
     generation: "generation",

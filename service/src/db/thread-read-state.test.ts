@@ -14,6 +14,7 @@ test("read watermarks remain monotonic under concurrent requests; counts are own
   assert.ok(["localhost", "127.0.0.1", "::1"].includes(new URL(config.databaseUrl).hostname));
   const owners = [0, 1].map(() => `read-test-${randomUUID()}`);
   const buds = owners.map(() => `bud-${randomUUID()}`);
+  const machines = owners.map(() => `machine-${randomUUID()}`);
   const threads: string[] = owners.map(() => randomUUID());
   t.after(async () => {
     try {
@@ -21,11 +22,14 @@ test("read watermarks remain monotonic under concurrent requests; counts are own
       await db.delete(schema.messageTable).where(inArray(schema.messageTable.threadId, threads));
       await db.delete(schema.threadTable).where(inArray(schema.threadTable.threadId, threads));
       await db.delete(schema.budTable).where(inArray(schema.budTable.budId, buds));
+      await db.delete(schema.machineTable).where(inArray(schema.machineTable.machineId, machines));
       await db.delete(schema.authUserTable).where(inArray(schema.authUserTable.id, owners));
     } finally { await pool.end(); }
   });
   await db.insert(schema.authUserTable).values(owners.map(id => ({ id, name: "Read fixture", email: `${id}@example.invalid`, emailVerified: false })));
-  await db.insert(schema.budTable).values(owners.map((owner, i) => ({ budId: buds[i], name: "Fixture", os: "test", arch: "test", createdByUserId: owner })));
+  await db.insert(schema.machineTable).values(owners.map((owner, i) => ({ machineId: machines[i], name: "Fixture", os: "test", arch: "test", createdByUserId: owner })));
+  await db.insert(schema.budTable).values(owners.map((owner, i) => ({ budId: buds[i], name: "Fixture", originMachineId: machines[i], createdByUserId: owner })));
+  await db.insert(schema.budMachineTable).values(owners.map((owner, i) => ({ budId: buds[i], machineId: machines[i], isDefault: true, createdByUserId: owner })));
   await db.insert(schema.threadTable).values(owners.map((owner, i) => ({ threadId: threads[i], budId: buds[i], createdByUserId: owner })));
   const at = new Date("2026-09-30T00:00:00.000Z");
   const messages = Array.from({ length: 16 }, () => ({ messageId: randomUUID(), createdAt: at })).sort((a, b) => a.messageId.localeCompare(b.messageId));

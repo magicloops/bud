@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { apiFetch } from '@/lib/transport'
 
 export type ReasoningLevel = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
@@ -37,12 +37,10 @@ export type ModelInfo = {
   }
   request_mode?: string
   compatibility?: string[]
-  /** Unvalidated for agentic tool use (generic bud-local models). */
+  /** Unvalidated for agentic tool use (generic machine-local models). */
   experimental?: boolean
-  source?: {
-    kind: 'service_local_dev' | 'bud_local'
-    bud_id?: string
-  }
+  /** `bud_local` models are served by the named machine; their id is `machine-local:<machine_id>:<served id>`. */
+  source?: { kind: 'service_local_dev' } | { kind: 'bud_local'; machine_id: string }
 }
 
 type ModelsResponse = {
@@ -82,8 +80,15 @@ export function normalizeReasoningForModel(
   return getDefaultReasoningForModel(models, selectedModel)
 }
 
-export function useAvailableModels(budId?: string | null) {
+/**
+ * The models offered for a Bud, and the selected one, starting on the default
+ * the service names (the Bud's default model, else the service's). Pass the
+ * Bud's saved default as `refreshKey` to refetch when it changes; the selection
+ * then follows the new default unless a different model was chosen.
+ */
+export function useAvailableModels(budId?: string | null, refreshKey?: string) {
   const [models, setModels] = useState<ModelInfo[]>([])
+  const lastDefaultRef = useRef<string | null>(null)
   const [selectedModel, setSelectedModel] = useState<string>('')
   const [serviceDefaultModel, setServiceDefaultModel] = useState<string | null>(null)
   const [defaultReasoningEffort, setDefaultReasoningEffort] = useState<ReasoningLevel | null>(null)
@@ -108,14 +113,18 @@ export function useAvailableModels(budId?: string | null) {
         setModels(data.models)
         setServiceDefaultModel(data.service_default_model ?? null)
         setDefaultReasoningEffort(data.default_reasoning_effort ?? null)
+        const serverDefault = data.default_model
+        const nextDefault = serverDefault && data.models.some((model) => model.id === serverDefault)
+          ? serverDefault
+          : data.models[0]?.id ?? ''
+        const previousDefault = lastDefaultRef.current
+        lastDefaultRef.current = nextDefault
         setSelectedModel((currentModel) => {
-          if (currentModel && data.models.some((model) => model.id === currentModel)) {
+          const chosen = currentModel !== '' && currentModel !== previousDefault
+          if (chosen && data.models.some((model) => model.id === currentModel)) {
             return currentModel
           }
-
-          const serverDefault = data.default_model
-          const hasDefault = serverDefault && data.models.some((model) => model.id === serverDefault)
-          return hasDefault ? serverDefault : data.models[0]?.id ?? ''
+          return nextDefault
         })
       })
       .catch((error) => {
@@ -127,7 +136,7 @@ export function useAvailableModels(budId?: string | null) {
     return () => {
       cancelled = true
     }
-  }, [budId])
+  }, [budId, refreshKey])
 
   return {
     models,

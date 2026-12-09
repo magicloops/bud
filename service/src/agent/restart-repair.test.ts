@@ -90,7 +90,7 @@ test("buildDanglingToolCallRepair: terminal.wait gets restart outcome, args, and
   assert.equal(repair.payload.error, "server_restarted");
   assert.equal(repair.payload.code, "SERVER_RESTARTED");
   assert.equal(repair.payload.ok, false);
-  assert.match(String(repair.payload.note), /kept running on the Bud/);
+  assert.match(String(repair.payload.note), /kept running on the machine/);
   assert.match(repair.summary, /service restart/);
 });
 

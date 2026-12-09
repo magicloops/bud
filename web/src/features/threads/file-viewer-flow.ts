@@ -104,7 +104,8 @@ export async function openFileViewerCandidateFlow(args: {
     const status = isResponseLikeApiError(error)
       ? statusForFileResponseCode(error.status)
       : 'error'
-    const message = error instanceof Error ? error.message : 'Failed to open file'
+    const message = fileMachineUnavailableMessage(error)
+      ?? (error instanceof Error ? error.message : 'Failed to open file')
     args.stateAccess.updateEntry(key, (entry) => ({
       ...(entry ?? pendingEntry),
       status,
@@ -312,6 +313,12 @@ async function applyFileViewerResponseError(
     error_message: message,
   }))
   return status
+}
+
+/** The service's explanation when the machine a file is on is not available to the Bud (424). */
+function fileMachineUnavailableMessage(error: unknown): string | null {
+  const body = (error as { body?: unknown } | null)?.body as { error?: unknown; message?: unknown } | null | undefined
+  return body?.error === 'FILE_MACHINE_UNAVAILABLE' && typeof body.message === 'string' ? body.message : null
 }
 
 function isResponseLikeApiError(error: unknown): error is { status: number } {

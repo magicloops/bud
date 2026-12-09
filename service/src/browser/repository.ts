@@ -36,7 +36,10 @@ type Session = {
   invocation_fence: number | null;
   pending_until: Date | null;
   thread_id: string;
+  /** The thread's Bud. */
   bud_id: string;
+  /** The machine whose browser holds this workspace. */
+  machine_id: string;
   created_by_user_id: string;
 };
 
@@ -59,16 +62,19 @@ export class BrowserRepository {
     const identity = context.invocation;
     if (!identity || !context.callId)
       throw new BrowserError("browser_invocation_required");
-    await new BrowserResourceRepository(this.database).ensure(context.ownerUserId, context.budId);
+    // The browser runs on the Bud's default machine. A Bud with none has no browser.
+    const machineId = context.machineId;
+    if (!machineId) throw new BrowserError("browser_unavailable");
+    await new BrowserResourceRepository(this.database).ensure(context.ownerUserId, machineId);
     const client = await this.database.connect();
     let open = false;
     try {
       await client.query("begin");
       open = true;
-      await client.query("select bud_id from bud where bud_id=$1 and created_by_user_id=$2 for update", [context.budId, context.ownerUserId]);
-      let resource = (await client.query<BrowserResource>(`select r.* from browser_resource r join bud b on b.bud_id=r.bud_id
-        where r.bud_id=$1 and r.created_by_user_id=$2 and b.created_by_user_id=$2 and r.retired_at is null for update of r`,
-        [context.budId, context.ownerUserId])).rows[0];
+      await client.query("select machine_id from machine where machine_id=$1 and created_by_user_id=$2 for update", [machineId, context.ownerUserId]);
+      let resource = (await client.query<BrowserResource>(`select r.* from browser_resource r join machine b on b.machine_id=r.machine_id
+        where r.machine_id=$1 and r.created_by_user_id=$2 and b.created_by_user_id=$2 and r.retired_at is null for update of r`,
+        [machineId, context.ownerUserId])).rows[0];
       if (!resource) throw new BrowserError("browser_not_found");
       if (resource.desired_state === "stopped" && command.action === "open") {
         resource = (await client.query<BrowserResource>(`update browser_resource set desired_state='open',
@@ -92,7 +98,9 @@ export class BrowserRepository {
         where i.id=$1 and i.fence=$2 and i.worker_id=$3 and i.turn_id=$4
         and i.status='running' and i.lease_expires_at>clock_timestamp() and i.cancel_requested_at is null
         and i.created_by_user_id=$5 and t.created_by_user_id=$5 and b.created_by_user_id=$5
-        and t.thread_id=$6 and b.bud_id=$7 and t.deleted_at is null for update of i`,
+        and t.thread_id=$6 and b.bud_id=$7 and t.deleted_at is null
+        and exists (select 1 from bud_machine g where g.bud_id=b.bud_id and g.machine_id=$8 and g.created_by_user_id=$5)
+        for update of i`,
         [
           identity.id,
           identity.fence,
@@ -101,8 +109,10 @@ export class BrowserRepository {
           context.ownerUserId,
           context.threadId,
           context.budId,
+          machineId,
         ],
       );
+      // Covers a lost lease, a deleted thread and a grant removed mid-turn.
       if (!authority.rows[0]) throw new BrowserError("browser_authority_lost");
       if (command.action === "exec") {
         if (typeof command.code !== "string" || !command.code.length ||
@@ -135,11 +145,12 @@ export class BrowserRepository {
       let session = (
         await client.query<Session>(
           `select * from browser_session where thread_id=$1
-        and created_by_user_id=$2 and bud_id=$3 and closed_at is null for update`,
-          [context.threadId, context.ownerUserId, context.budId],
+        and created_by_user_id=$2 and closed_at is null for update`,
+          [context.threadId, context.ownerUserId],
         )
       ).rows[0];
-      // Workspace identity survives restart. Only a retired resource invalidates it.
+      // Workspace identity survives restart. Only a retired resource, or a
+      // different machine becoming the Bud's default, invalidates it.
       if (session && session.browser_id !== resource.id) {
         await client.query(
           "update browser_session set state='interrupted',desired_state='closed',closed_at=now(),updated_at=now() where id=$1",
@@ -159,12 +170,13 @@ export class BrowserRepository {
         session = (
           await client.query<Session>(
             `insert into browser_session
-          (id,thread_id,bud_id,created_by_user_id,tenant_id,generation,boot_id,browser_id)
-          values($1,$2,$3,$4,$5,$6,$7,$8) returning *`,
+          (id,thread_id,bud_id,machine_id,created_by_user_id,tenant_id,generation,boot_id,browser_id)
+          values($1,$2,$3,$4,$5,$6,$7,$8,$9) returning *`,
             [
               `browser_${ulid()}`,
               context.threadId,
               context.budId,
+              machineId,
               context.ownerUserId,
               authority.rows[0].tenant_id,
               ulid(),
@@ -344,6 +356,7 @@ export class BrowserRepository {
     const result = await this.database.query(
       `select s.id from browser_session s join browser_resource r on r.id=s.browser_id
       join thread t on t.thread_id=s.thread_id join bud b on b.bud_id=s.bud_id
+      join bud_machine g on g.bud_id=s.bud_id and g.machine_id=s.machine_id
       join agent_invocation i on i.id=$5 and i.thread_id=t.thread_id
       where s.id=$1 and s.generation=$2 and s.control_epoch=$3
         and s.created_by_user_id=$4 and t.created_by_user_id=$4 and b.created_by_user_id=$4
@@ -371,7 +384,8 @@ export class BrowserRepository {
       .query(`update browser_session s set desired_state='closed',updated_at=now()
       from thread t,bud b where s.thread_id=t.thread_id and s.bud_id=b.bud_id and s.closed_at is null
       and (t.deleted_at is not null or t.created_by_user_id is distinct from s.created_by_user_id
-        or b.created_by_user_id is distinct from s.created_by_user_id)`);
+        or b.created_by_user_id is distinct from s.created_by_user_id
+        or not exists (select 1 from bud_machine g where g.bud_id=s.bud_id and g.machine_id=s.machine_id))`);
     return (
       await this.database
         .query<Session>(`select * from browser_session where closed_at is null
@@ -384,7 +398,7 @@ export class BrowserRepository {
     session: Session,
     _bootId: string,
   ): Promise<BrowserCommand | null> {
-    const resource = await new BrowserResourceRepository(this.database).get(session.created_by_user_id, session.bud_id);
+    const resource = await new BrowserResourceRepository(this.database).get(session.created_by_user_id, session.machine_id);
     if (!resource || session.browser_id !== resource.id) {
       await this.database.query(
         `update browser_session set state='closed',closed_at=now(),updated_at=now()

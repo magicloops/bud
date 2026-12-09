@@ -31,39 +31,29 @@ Optional:
 
 ## Optional Local HTTPS
 
-Local HTTPS is not required for normal web development. Use
-[web/.env.https.example](./.env.https.example) only when validating browser
-behavior through the mkcert+Caddy parity profile.
+Local HTTPS is not required for normal web development. Use the repo-root
+`pnpm dev:https` when several tabs stay open: over plain HTTP the browser allows
+six connections per host and each tab holds several event streams.
 
 In the HTTPS profile:
 
-- Vite still runs with `pnpm dev` on `http://localhost:5173`.
-- Caddy exposes the app at `https://localhost:3443`.
-- Caddy exposes generated proxy endpoint hosts at
-  `https://<slug>.bud-show.test:3443`.
-- Browser API and SSE calls stay same-origin through Caddy because
-  `VITE_API_BASE_URL` is left unset.
-- Caddy routes `/api/*`, `/.well-known/*`, and `/ws` directly to the service.
-
-The proxy endpoint domain requires local wildcard DNS:
-`*.bud-show.test -> 127.0.0.1`. The repo-root setup/check commands validate
-that DNS before treating the HTTPS profile as ready.
-
-The package-local `pnpm dev` command is unchanged for normal HTTP web work. For
-the HTTPS profile, prefer the repo-root launcher:
+- Vite serves the app at `https://localhost:3443` with the local mkcert
+  certificate (`BUD_DEV_TLS_CERT_FILE`, `BUD_DEV_TLS_KEY_FILE`), and proxies
+  sign-in, `/.well-known`, `/ws` and `/v1/*` to the service.
+- `VITE_API_BASE_URL=https://localhost:3000`: API calls and event streams go
+  straight to the service, which speaks HTTP/2, so they share one connection.
+- Proxy endpoint hosts are `https://<slug>.bud-proxy.localhost:3000`.
 
 ```bash
+brew install mkcert
 pnpm dev:https:setup
 pnpm dev:https
 ```
 
-`pnpm dev:https` owns Vite, the service dev server, and Caddy. It forces
-`VITE_API_BASE_URL` to an empty value for the Vite child process so browser API
-and SSE calls stay same-origin through Caddy.
-
-Open `https://localhost:3443` after the launcher reports ready. If Caddy
-returns a 502 for `/`, confirm Vite is still running at
-`http://localhost:5173`.
+The launcher sets every value above for the Vite child process;
+[web/.env.https.example](./.env.https.example) lists them for running Vite on
+its own. For the Caddy front door behind ngrok (`pnpm dev:ngrok`), Vite stays on
+`http://localhost:5173` with `VITE_API_BASE_URL` unset; see the root README.
 
 ## Prototype Deployment Contract
 
@@ -82,8 +72,7 @@ Cross-origin browser API mode is intentionally not the default deployment path f
 
 Open the app at `http://localhost:5173` after starting the service from [service/](../service).
 
-When using the optional HTTPS profile, open
-`https://localhost:3443` instead.
+With `pnpm dev:https`, open `https://localhost:3443` instead.
 
 The important routes for auth testing are:
 

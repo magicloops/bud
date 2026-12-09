@@ -94,3 +94,20 @@ Focused unit coverage for gRPC tracker finalization during service shutdown.
 ## Browser control
 
 `control-gateway.ts` retains authenticated browser capability and forwards results with the exact tracker. `envelope-codec.ts` maps browser command/result to their shared typed envelope payloads. No browser traffic uses the data stream in Phase 1.
+
+## Machine and Bud split (agent architecture phase 2a)
+
+Same as the WebSocket gateway (`../ws/ws.spec.md`): a control stream authenticates a
+machine, internal ids are `machineId`, and the wire field was renamed afterwards (see "Wire identity rename" below). The dev enrollment bypass
+needs `DEV_BUD_TOKEN_BYPASS_OWNER`.
+
+## Wire identity rename (agent architecture phase 2c)
+
+The machine's id is `machine_id` on the wire. `HelloSchema`, `HelloProofSchema`,
+`ReconnectReportSchema` (`ws/protocol.ts`) and the gRPC `data_attach` schema accept the
+previous name `bud_id` as the same field (`acceptLegacyMachineId`), on every frame that
+carries the id and on both transports. `hello_ack`, `data_attach_ack` and the device-auth
+poll response carry both names (`machineIdentity`) so a daemon on either side of the rename
+reads its own. The typed envelope codec (`proto/wire.ts`) keeps the field numbers. Remove the
+old name once every daemon has upgraded. `protocol.test.ts` covers both names per frame.
+The capability `terminal_close_confirmed` is parsed and stored with the machine.

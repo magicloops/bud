@@ -177,6 +177,10 @@ Keep it current as we verify behavior locally and as Phase 4/5 work changes the 
 - [ ] A second user cannot post messages to another user’s thread.
 - [ ] A second user cannot attach to another user’s terminal SSE stream.
 - [ ] A second user cannot send terminal input, interrupt, or resize requests to another user’s thread.
+- [ ] A second user gets `404` on `GET`/`POST /api/threads/:thread_id/terminals` and on every `/terminals/:session_id/…` route of another user's thread, and the stream route returns before attaching any listener.
+- [ ] A signed-in user cannot reach another thread's terminal by putting its session id under a thread they own: every per-terminal route (`ensure`, `snapshot`, `stream`, `input`, `interrupt`, `resize`, `history`, `DELETE`) returns `404 no_terminal_session`.
+- [ ] `POST /api/threads/:threadId/terminals/:sessionId/restart` (restart a lost terminal): a second user gets `404` for another user's thread, a session id from another thread gets `404 no_terminal_session`, and signed out gets `401`. A terminal that is not lost is refused (`409 not_lost`), so the route cannot start a second shell.
+- [ ] Opening a terminal (`POST /terminals`, agent `terminal_open`, first use) stamps `created_by_user_id` from the owning thread.
 - [ ] A second user cannot create file-viewer sessions through another user’s thread.
 - [ ] A second user cannot read, fetch, or revoke another user’s file sessions.
 - [ ] A second user cannot see another user’s run history.
@@ -827,6 +831,105 @@ New budget reads use requireAuthorizedThreadAccess before runtime/context work.
 Pending hints carry kinds only on the already-authorized thread stream. This does
 not implement Phase 5 account disablement or immediate credential revocation.
 
+## Machine and Bud split (agent architecture phase 2a)
+
+Resources: a **machine** is owned by the user who claimed it
+(`machine.created_by_user_id`, never null). A **Bud** is owned by its creator
+(`bud.created_by_user_id`, never null). A grant (`bud_machine`) carries the
+same owner as both, enforced by composite foreign keys. A thread uses a
+machine only through its Bud's grant.
+
+- [ ] `GET /api/buds` and `GET /api/machines` filter by owner in SQL; a second
+  user sees none of the first user's rows.
+- [ ] `PATCH /api/buds/:bud_id` returns `404` for a signed-in non-owner before
+  any write.
+- [ ] Every `/api/machines/:machine_id/…` route (`sessions`, `sessions/:id`
+  delete, `proxy-sessions`, `proxied-sites`, `file-sessions`, `browser`,
+  `browser/lifecycle`, `browser/state`) returns `404` for a signed-in
+  non-owner before any read, write or daemon work; the state stream refuses
+  before attaching a listener.
+- [ ] Grant check, one user: Buds A and B, machine M granted only to A. A
+  thread of B cannot open a terminal on M (`machine_not_granted`), cannot
+  create a file or proxy session on M with its `thread_id`, cannot attach a
+  web view for a site on M, and cannot select a `machine-local:` model served
+  by M.
+- [ ] A grant row cannot be inserted for a Bud and a machine with different
+  owners (database constraint).
+- [ ] Thread file open with a link produced on machine A opens on A while A is
+  granted, and answers `FILE_MACHINE_UNAVAILABLE` after A's grant is removed,
+  never opening the same path on another machine.
+- [ ] Browser: after a grant row is removed, the viewer inventory no longer
+  returns that Bud's workspace and its mobile visit token no longer resolves;
+  another Bud's workspace on the same machine is unaffected.
+
+## Buds, grants and revocation (agent architecture phase 2b)
+
+- [ ] `POST /api/buds` with another user's `machine_id` is `404` and creates
+  nothing. `PUT /api/buds/:bud_id/machines/:machine_id` is `404` when either
+  the Bud or the machine is another user's; the database also refuses such a
+  grant.
+- [ ] `DELETE /api/buds/:bud_id`, `DELETE /api/buds/:bud_id/machines/:machine_id`
+  and `DELETE /api/machines/:machine_id` are `404` for a signed-in non-owner
+  before any write or revocation.
+- [ ] Revocation with one user, Buds A and B on machine M (each with an open
+  file session, one with an attached stream, a proxy session and a browser
+  workspace): remove A's grant. A's file URL fails, A's stream ends with an
+  error, A's proxy and browser sessions are closed; all of B's keep working.
+- [ ] Offline revocation with a real daemon (`pnpm smoke:ws-terminal:offline-close`):
+  the terminal is refused at once; after the machine reconnects with a fresh
+  daemon process, the holder is gone on the machine and the pending close is
+  cleared.
+- [ ] `machine_presence` on the owner feed reaches only the machine's owner.
+- [ ] A claim that names another user's Bud approves the machine and grants
+  nothing.
+
+## Forks and clones (agent architecture phase 3a)
+
+- [ ] `POST /api/threads/:thread_id/fork` on another user's thread returns
+  `404` and creates nothing.
+- [ ] `POST /api/buds/:bud_id/clone` on another user's Bud returns `404` and
+  creates nothing.
+- [ ] A forked thread is owned by the forking user, is on the source's Bud,
+  and its model context contains nothing from any other thread.
+- [ ] A cloned Bud's grants are stamped with the cloning user and cover only
+  machines the source Bud had.
+
+## Bud content (agent architecture phase 4c)
+
+- [ ] `GET /api/buds/:bud_id/content`, `…/content/file`, `…/content/log` and
+  `…/content/commits/:commit` on another user's Bud return `404` and read
+  nothing from the content store.
+- [ ] `PUT /api/buds/:bud_id/content` and `POST …/content/restore` on another
+  user's Bud return `404` and write nothing.
+- [ ] A commit id belonging to another user's Bud, sent on the viewer's own
+  Bud, returns `404` on the file, commit and restore routes.
+- [ ] A change made in the product is attributed to the acting user; a change
+  made by `bud_apply_patch` is attributed to its thread, invocation and call.
+- [ ] `bud_read` and `bud_apply_patch` reach only the calling thread's Bud; an
+  invocation of another thread or owner is refused.
+- [ ] The changelog names a thread only when it belongs to the viewer and
+  still exists.
+
+## Agent hand-off and visibility (agent architecture phase 3b, 3c)
+
+- [ ] An agent's `thread_start`, `thread_send` and `thread_wait` naming another
+  user's Bud or thread return a not-found tool error and create or admit
+  nothing.
+- [ ] `bud_list` returns only the calling thread owner's Buds and threads.
+- [ ] `GET /api/threads/:id/waits` for another user's thread is `404`, and
+  lists only the viewer's waits and targets.
+- [ ] `POST /api/threads/:id/waits/stop` for another user's thread is `404`;
+  naming a thread that is not an unfinished target of this thread's pending
+  waits (another user's, or one of the viewer's own) is `404` and stops
+  nothing.
+- [ ] A Bud an agent creates gets only machines its creating Bud holds.
+- [ ] `GET /api/threads/:thread_id/started` and
+  `PATCH /api/threads/:thread_id/listed` return `404` for another user's
+  thread.
+- [ ] Unlisted threads and Buds are absent from `GET /api/threads`, the list
+  feed, unseen counts and push for their owner, and never visible to anyone
+  else.
+- [ ] Stop on a thread cancels only threads of the same owner that it started.
 
 ## Multiple Google accounts
 

@@ -29,7 +29,7 @@ test("automation proposals freeze review, atomically activate once and reject st
     } finally { await pool.end(); await defaultPool.end(); }
   });
   await db.insert(schema.authUserTable).values(owners.map(id => ({ id, name: "Fixture", email: id + "@example.invalid", emailVerified: false })));
-  await db.insert(schema.budTable).values(owners.map((owner, i) => ({ budId: buds[i], name: "Fixture", os: "test", arch: "test", createdByUserId: owner })));
+  await db.insert(schema.budTable).values(owners.map((owner, i) => ({ budId: buds[i], name: "Fixture", createdByUserId: owner })));
   await db.insert(schema.threadTable).values({ threadId: thread, budId: buds[0], createdByUserId: owners[0] });
   const [message] = await db.insert(schema.messageTable).values({ threadId: thread, clientId: randomUUID(), role: "user", content: "Create automation", createdByUserId: owners[0] }).returning();
   await db.insert(schema.agentInvocationTable).values({ id: invocation, turnId: randomUUID(), threadId: thread, budId: buds[0], inputMessageId: message.messageId,

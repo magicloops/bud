@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
@@ -12,11 +13,13 @@ import { ulid } from "ulid";
 
 const serviceDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const repoRoot = path.resolve(serviceDir, "..");
-const budBinary = path.join(repoRoot, "bud/target/debug/bud");
+// SMOKE_BUD_BINARY runs another daemon build, e.g. the previous release, to check a mixed-version pair.
+const budBinary = process.env.SMOKE_BUD_BINARY ?? path.join(repoRoot, "bud/target/debug/bud");
 
 const serverPort = await reservePort();
 const smokeId = ulid();
 const token = `smoke-token-${smokeId}`;
+const userId = `smoke-user-${smokeId}`;
 const deviceName = `bud-ws-terminal-smoke-${smokeId}`;
 const marker = `bud-ws-terminal-smoke-${smokeId}`;
 const tmpDir = await mkdtemp(path.join(os.tmpdir(), "bud-ws-terminal-smoke-"));
@@ -28,13 +31,17 @@ process.env.GRPC_DATA_ENABLED = "false";
 delete process.env.BUD_GRPC_CONTROL_URL;
 delete process.env.BUD_GRPC_DATA_URL;
 process.env.DEV_BUD_TOKEN_BYPASS = token;
+// The dev bypass enrolls the machine on behalf of this user; it must be set before config loads.
+process.env.DEV_BUD_TOKEN_BYPASS_OWNER = userId;
 process.env.LOG_LEVEL = process.env.LOG_LEVEL ?? "warn";
 
 const { db, pool } = await import("../db/client.js");
 const { authPool } = await import("../auth/auth.js");
 const {
   auditEventTable,
+  budMachineTable,
   budTable,
+  machineTable,
   terminalSessionOutputTable,
   threadTable,
   transportSessionTable,
@@ -53,6 +60,7 @@ const events = new TerminalEventBus();
 const terminalSessionManager = new TerminalSessionManager(logger as never, events);
 const server = Fastify({ logger: { level: process.env.LOG_LEVEL ?? "warn" } });
 let daemon: ChildProcessWithoutNullStreams | null = null;
+let machineId: string | null = null;
 let budId: string | null = null;
 let threadId: string | null = null;
 let sessionId: string | null = null;
@@ -74,17 +82,20 @@ try {
   await server.listen({ port: serverPort, host: "127.0.0.1" });
 
   daemon = spawnBudDaemon();
-  budId = await waitForBudId(deviceName);
-  const bud = await waitForEnvelopeCapability(budId);
-  await waitForTransport(budId, "websocket");
-  await assertNoActiveTransport(budId, "h2_grpc");
-  await assertNoActiveTransport(budId, "h2_data");
-  await waitForBinarySessionTracker(budId);
-  stopEnvelopeCapture = installEnvelopeCapture(budId, capturedFrames);
-  const reconnectAudit = await waitForRegisteredReconnectAudit(budId);
+  machineId = await waitForMachineId(deviceName);
+  const bud = await waitForEnvelopeCapability(machineId);
+  await waitForTransport(machineId, "websocket");
+  await assertNoActiveTransport(machineId, "h2_grpc");
+  await assertNoActiveTransport(machineId, "h2_data");
+  await waitForBinarySessionTracker(machineId);
+  stopEnvelopeCapture = installEnvelopeCapture(machineId, capturedFrames);
+  const reconnectAudit = await waitForRegisteredReconnectAudit(machineId);
 
+  // The bypass enrolled the machine for the smoke user and made a Bud with a
+  // default grant on it. A thread talks to that Bud; its terminal opens on the
+  // Bud's default machine.
+  budId = await findEnrolledBudId(machineId);
   threadId = randomUUID();
-  const userId = `smoke-user-${smokeId}`;
   await db.insert(threadTable).values({
     threadId,
     budId,
@@ -92,7 +103,10 @@ try {
     createdByUserId: userId,
   });
 
-  const ensured = await terminalSessionManager.ensureSessionRecordForThread(threadId, budId, userId);
+  const ensured = await terminalSessionManager.openTerminal({ threadId, createdByUserId: userId, mode: "default" });
+  if (ensured.session.machineId !== machineId) {
+    throw new Error(`terminal opened on ${ensured.session.machineId}, expected the enrolled machine ${machineId}`);
+  }
   sessionId = ensured.session.sessionId;
   const ensureResult = await terminalSessionManager.ensureSession(sessionId);
   if (!ensureResult.ok) {
@@ -117,11 +131,14 @@ try {
     marker,
   });
   const capturedTerminalPayloads = assertCapturedTerminalBudEnvelopeTraffic(capturedFrames);
+  const offlineClose = process.env.SMOKE_WS_TERMINAL_MODE === "offline-close"
+    ? await runOfflineCloseCheck(machineId, threadId, sessionId)
+    : null;
 
   console.log(JSON.stringify({
     ok: true,
     mode: "websocket",
-    bud_id: budId,
+    bud_id: machineId,
     session_id: sessionId,
     marker_found: output.includes(marker),
     output_bytes: Buffer.byteLength(output, "utf8"),
@@ -135,6 +152,7 @@ try {
     reconnect_audit_transport_session_id: reconnectAudit.transportSessionId,
     captured_terminal_payload_cases: capturedTerminalPayloads,
     captured_terminal_binary_envelopes: true,
+    ...(offlineClose ? { offline_close: offlineClose } : {}),
   }, null, 2));
 } catch (err) {
   console.error("WebSocket terminal smoke failed");
@@ -157,15 +175,114 @@ try {
     });
   }
   await server.close().catch(() => undefined);
-  if (budId) {
-    await db.delete(budTable).where(eq(budTable.budId, budId)).catch(() => undefined);
+  if (machineId) {
+    await db.delete(machineTable).where(eq(machineTable.machineId, machineId)).catch(() => undefined);
   }
   if (threadId) {
     await db.delete(threadTable).where(eq(threadTable.threadId, threadId)).catch(() => undefined);
   }
+  if (budId) {
+    await db.delete(budTable).where(eq(budTable.budId, budId)).catch(() => undefined);
+  }
   await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
   await pool.end().catch(() => undefined);
   await authPool.end().catch(() => undefined);
+}
+
+/**
+ * The offline case, on a real daemon and real holders.
+ *
+ * A terminal is closed while its machine is disconnected. The daemon is then
+ * started again as a fresh process, so it has no memory of the terminal. It
+ * must still find the holder on disk and kill it before the service treats the
+ * close as done. A second terminal on the same machine must be untouched.
+ */
+async function runOfflineCloseCheck(machine: string, thread: string, closing: string) {
+  const { listPendingCloses } = await import("../runtime/terminal/pending-close.js");
+  // Find a terminal's holder directory wherever the daemon keeps it under its base.
+  const sessionDir = (session: string): string | null => {
+    const walk = (dir: string, depth: number): string | null => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const full = path.join(dir, entry.name);
+        if (entry.name === session && existsSync(path.join(full, "meta.json"))) return full;
+        const nested = depth > 0 ? walk(full, depth - 1) : null;
+        if (nested) return nested;
+      }
+      return null;
+    };
+    return walk(tmpDir, 3);
+  };
+  const holder = (session: string) => {
+    const dir = sessionDir(session);
+    if (!dir) throw new Error(`no holder directory for ${session} under ${tmpDir}`);
+    const meta = JSON.parse(readFileSync(path.join(dir, "meta.json"), "utf8")) as { pid: number; child_pid: number };
+    return { holder: meta.pid, child: meta.child_pid, dir };
+  };
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+  // A second terminal that must survive, with a marker of its own.
+  const kept = await terminalSessionManager.openTerminal({ threadId: thread, createdByUserId: userId, mode: "explicit" });
+  const keptEnsure = await terminalSessionManager.ensureSession(kept.session.sessionId);
+  if (!keptEnsure.ok) throw new Error(`second terminal ensure failed: ${keptEnsure.error ?? "unknown"}`);
+  await waitForSessionOutput(kept.session.sessionId, { timeoutMs: 15_000, acceptAnyOutput: true });
+  const closingPids = holder(closing), keptPids = holder(kept.session.sessionId);
+  if (!alive(closingPids.holder) || !alive(keptPids.holder)) throw new Error("holders are not running before the check");
+
+  // Disconnect the machine abruptly: the daemon dies, its holders do not.
+  daemon!.kill("SIGKILL");
+  await onceExit(daemon!, 5_000);
+  await waitFor(async () => (terminalSessionManager.isMachineOnline(machine as never) ? null : true),
+    { timeoutMs: 15_000, label: "machine to go offline" });
+  if (!alive(closingPids.holder)) throw new Error("the holder died with the daemon; nothing to check");
+
+  // Close while offline: refused at once, owed to the machine.
+  await terminalSessionManager.closeSession(closing, "grant_removed");
+  const closedRow = await terminalSessionManager.getSession(closing);
+  if (!closedRow?.closedAt) throw new Error("the terminal was not closed in the database");
+  const owed = await listPendingCloses(machine as never);
+  if (!owed.some((row) => row.sessionId === closing)) throw new Error("no pending close was recorded");
+  if (!alive(closingPids.holder)) throw new Error("the holder cannot have been killed yet: the machine is offline");
+
+  // A fresh daemon process: same identity and directories, no session memory.
+  daemon = spawnBudDaemon();
+  await waitForTransport(machine, "websocket");
+  await waitFor(async () => ((await listPendingCloses(machine as never)).some((row) => row.sessionId === closing) ? null : true),
+    { timeoutMs: 30_000, label: "the pending close to be confirmed" });
+
+  // Inspect the machine itself.
+  if (alive(closingPids.holder)) throw new Error(`holder ${closingPids.holder} is still running after the confirmed close`);
+  await waitFor(async () => (alive(closingPids.child) ? null : true), { timeoutMs: 5_000, label: "the closed terminal's shell to exit" });
+  if (existsSync(closingPids.dir)) throw new Error("the closed terminal's session directory was left behind");
+  if (!alive(keptPids.holder)) throw new Error("the other terminal's holder was killed too");
+
+  // The surviving terminal still works, continuing from where its output left off.
+  const before = await storedOutputBytes(kept.session.sessionId);
+  const reattach = await terminalSessionManager.ensureSession(kept.session.sessionId);
+  if (!reattach.ok) throw new Error(`surviving terminal did not reattach: ${reattach.error ?? "unknown"}`);
+  const keptMarker = `${marker}-kept`;
+  await terminalSessionManager.sendInput(kept.session.sessionId, Buffer.from(buildMarkerCommand(keptMarker), "utf8"), { source: "system", userId });
+  await waitForSessionOutput(kept.session.sessionId, { timeoutMs: 20_000, marker: keptMarker });
+  const after = await storedOutputBytes(kept.session.sessionId);
+  if (after.duplicates > 0 || after.end <= before.end) throw new Error("the surviving terminal's byte offsets are not contiguous");
+  await terminalSessionManager.closeSession(kept.session.sessionId, "ws_terminal_smoke_complete").catch(() => undefined);
+
+  return { closed_session: closing, holder_killed: true, pending_close_cleared: true,
+    surviving_session: kept.session.sessionId, surviving_output_end_before: before.end, surviving_output_end_after: after.end };
+}
+
+/** Where a terminal's stored output ends, and whether any chunk overlaps another. */
+async function storedOutputBytes(session: string) {
+  const rows = await db.select({ offset: terminalSessionOutputTable.byteOffset, data: terminalSessionOutputTable.data })
+    .from(terminalSessionOutputTable).where(eq(terminalSessionOutputTable.sessionId, session))
+    .orderBy(terminalSessionOutputTable.byteOffset);
+  let end = 0, duplicates = 0;
+  for (const row of rows) {
+    const start = Number(row.offset);
+    if (start < end) duplicates += 1;
+    end = Math.max(end, start + Buffer.from(row.data).length);
+  }
+  return { end, duplicates };
 }
 
 function spawnBudDaemon(): ChildProcessWithoutNullStreams {
@@ -176,6 +293,8 @@ function spawnBudDaemon(): ChildProcessWithoutNullStreams {
       BUD_SERVER_URL: `ws://127.0.0.1:${serverPort}/ws`,
       BUD_ENROLLMENT_TOKEN: token,
       BUD_DEVICE_NAME: deviceName,
+      // A base of its own: the installed daemon holds the lock on the default one.
+      BUD_BASE_DIR: tmpDir,
       BUD_IDENTITY_FILE: identityFile,
       BUD_TERMINAL_ENABLED: "true",
       BUD_TERMINAL_BASE_DIR: terminalBaseDir,
@@ -189,24 +308,44 @@ function spawnBudDaemon(): ChildProcessWithoutNullStreams {
   return child;
 }
 
-async function waitForBudId(name: string): Promise<string> {
+async function waitForMachineId(name: string): Promise<string> {
   return waitFor(async () => {
     const rows = await db
-      .select({ budId: budTable.budId })
-      .from(budTable)
-      .where(eq(budTable.name, name))
-      .orderBy(desc(budTable.createdAt))
+      .select({ machineId: machineTable.machineId })
+      .from(machineTable)
+      .where(eq(machineTable.name, name))
+      .orderBy(desc(machineTable.createdAt))
       .limit(1);
-    return rows[0]?.budId ?? null;
+    return rows[0]?.machineId ?? null;
   }, { timeoutMs: 15_000, label: "bud enrollment" });
 }
 
-async function waitForEnvelopeCapability(budId: string): Promise<{ capabilities: Record<string, unknown> }> {
+async function findEnrolledBudId(enrolledMachineId: string): Promise<string> {
+  const [machine] = await db
+    .select({ owner: machineTable.createdByUserId })
+    .from(machineTable)
+    .where(eq(machineTable.machineId, enrolledMachineId))
+    .limit(1);
+  if (machine?.owner !== userId) {
+    throw new Error(`dev-enrolled machine is owned by ${machine?.owner ?? "nobody"}, expected ${userId}`);
+  }
+  const [grant] = await db
+    .select({ budId: budMachineTable.budId, isDefault: budMachineTable.isDefault })
+    .from(budMachineTable)
+    .where(and(eq(budMachineTable.machineId, enrolledMachineId), eq(budMachineTable.createdByUserId, userId)))
+    .limit(1);
+  if (!grant?.isDefault) {
+    throw new Error("dev enrollment did not create a Bud with a default grant on the machine");
+  }
+  return grant.budId;
+}
+
+async function waitForEnvelopeCapability(machineId: string): Promise<{ capabilities: Record<string, unknown> }> {
   return waitFor(async () => {
     const rows = await db
-      .select({ capabilities: budTable.capabilities })
-      .from(budTable)
-      .where(eq(budTable.budId, budId))
+      .select({ capabilities: machineTable.capabilities })
+      .from(machineTable)
+      .where(eq(machineTable.machineId, machineId))
       .limit(1);
     const capabilities = rows[0]?.capabilities;
     if (!isRecord(capabilities)) {
@@ -220,14 +359,14 @@ async function waitForEnvelopeCapability(budId: string): Promise<{ capabilities:
   }, { timeoutMs: 10_000, label: "bud envelope websocket capability" });
 }
 
-async function waitForBinarySessionTracker(budId: string): Promise<void> {
+async function waitForBinarySessionTracker(machineId: string): Promise<void> {
   await waitFor(async () => {
-    const tracker = sessions.get(budId);
+    const tracker = sessions.get(machineId);
     return tracker?.supportsEnvelopeBinary === true ? true : null;
   }, { timeoutMs: 10_000, label: "binary WebSocket session tracker" });
 }
 
-async function waitForRegisteredReconnectAudit(budId: string): Promise<{
+async function waitForRegisteredReconnectAudit(machineId: string): Promise<{
   auditEventId: string;
   deviceSessionId: string;
   transportSessionId: string;
@@ -240,7 +379,7 @@ async function waitForRegisteredReconnectAudit(budId: string): Promise<{
       })
       .from(auditEventTable)
       .where(and(
-        eq(auditEventTable.budId, budId),
+        eq(auditEventTable.machineId, machineId),
         eq(auditEventTable.eventType, "daemon.reconnect_report"),
       ))
       .orderBy(desc(auditEventTable.createdAt))
@@ -265,13 +404,13 @@ async function waitForRegisteredReconnectAudit(budId: string): Promise<{
   }, { timeoutMs: 10_000, label: "reconnect report audit event with registered session ids" });
 }
 
-async function waitForTransport(budId: string, transportKind: string): Promise<void> {
+async function waitForTransport(machineId: string, transportKind: string): Promise<void> {
   await waitFor(async () => {
     const rows = await db
       .select({ transportSessionId: transportSessionTable.transportSessionId })
       .from(transportSessionTable)
       .where(and(
-        eq(transportSessionTable.budId, budId),
+        eq(transportSessionTable.machineId, machineId),
         eq(transportSessionTable.transportKind, transportKind),
         eq(transportSessionTable.status, "active"),
       ))
@@ -280,12 +419,12 @@ async function waitForTransport(budId: string, transportKind: string): Promise<v
   }, { timeoutMs: 15_000, label: `${transportKind} transport` });
 }
 
-async function assertNoActiveTransport(budId: string, transportKind: string): Promise<void> {
+async function assertNoActiveTransport(machineId: string, transportKind: string): Promise<void> {
   const rows = await db
     .select({ transportSessionId: transportSessionTable.transportSessionId })
     .from(transportSessionTable)
     .where(and(
-      eq(transportSessionTable.budId, budId),
+      eq(transportSessionTable.machineId, machineId),
       eq(transportSessionTable.transportKind, transportKind),
       eq(transportSessionTable.status, "active"),
     ))
@@ -403,10 +542,10 @@ type CapturedEnvelopeFrame = {
   error?: string;
 };
 
-function installEnvelopeCapture(budId: string, frames: CapturedEnvelopeFrame[]): () => void {
-  const tracker = sessions.get(budId);
+function installEnvelopeCapture(machineId: string, frames: CapturedEnvelopeFrame[]): () => void {
+  const tracker = sessions.get(machineId);
   if (!tracker) {
-    throw new Error(`cannot capture envelopes: no active tracker for ${budId}`);
+    throw new Error(`cannot capture envelopes: no active tracker for ${machineId}`);
   }
 
   const socket = tracker.socket as unknown as {
@@ -469,7 +608,9 @@ function assertCapturedTerminalBudEnvelopeTraffic(frames: CapturedEnvelopeFrame[
   }
 
   const terminalFrames = frames.filter((frame) => frame.payloadCase?.startsWith("terminal_"));
-  const legacyTerminalFrames = terminalFrames.filter((frame) => frame.payloadEncoding !== "typed_fields");
+  // Terminal frames travel as `frame_json` inside their typed payload since terminal proto 0.3.
+  const legacyTerminalFrames = terminalFrames.filter((frame) =>
+    frame.payloadEncoding !== "typed_fields" && frame.payloadEncoding !== "typed_frame_json");
   if (legacyTerminalFrames.length > 0) {
     throw new Error(
       `captured terminal frames without typed BudEnvelope fields: ${

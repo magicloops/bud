@@ -26,7 +26,7 @@ const queryResult: Awaited<ReturnType<AgentDataQueries["execute"]>> = {
 };
 
 test("personal-data tools remain available offline and normalize optional null arguments", () => {
-  const environment = buildAgentEnvironmentSnapshot({ budId: "bud", online: false, lastSeenAt: null });
+  const environment = buildAgentEnvironmentSnapshot({ budId: "bud", machines: [{ machineId: "machine", name: "Fixture", os: "test", online: false, isDefault: true }] });
   const names = resolveAgentToolsForEnvironment(environment).map(t => t.name);
   for (const name of ["contacts_get", "contacts_search", "contacts_history", "location_context", "timeline_query", "health_workouts", "health_sleep"]) assert.ok(names.includes(name));
   assert.ok(!names.includes("terminal_send"));
@@ -79,7 +79,7 @@ test("agent loop delivers a scoped query result to the next model step and stamp
   mock.method(db, "transaction", async (callback: (tx: unknown) => Promise<unknown>) => callback({ insert: db.insert.bind(db) }));
   const runtime = { markThinking() {}, setEnvironment() {}, finishTurn() {}, emit() { return "cursor"; } };
   const service = new AgentService({} as never, runtime as never, logger as never, false, false);
-  const environment = buildAgentEnvironmentSnapshot({ budId: "bud", online: false, lastSeenAt: null });
+  const environment = buildAgentEnvironmentSnapshot({ budId: "bud", machines: [{ machineId: "machine", name: "Fixture", os: "test", online: false, isDefault: true }] });
   Reflect.set(service, "getEnvironmentForThread", async () => environment);
   Reflect.set(service, "compactConversationIfNeeded", async () => null);
   Reflect.set(service, "conversationLoader", { loadWithDiagnostics: async () => ({ messages: [], reconstruction: { mode: "canonical_only" } }) });

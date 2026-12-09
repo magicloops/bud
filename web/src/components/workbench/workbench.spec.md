@@ -16,15 +16,16 @@ Left sidebar navigation showing connected buds.
 
 **Types**:
 - `BudCapabilities` - Device capabilities (sessions, terminal)
-- `BudProfile` - Bud data (id, label, color, status)
+- `BudProfile` - Bud data (id, label, color, status); status, tags and capabilities are those of the
+  Bud's default machine, filled in by the `/$budId` layout
 
 **Features**:
 - Numbered bud buttons with accent colors
 - Online/offline status indicators (green/orange dots)
-- Real-time status from `BudStatusContext`
+- Real-time status from `BudStatusContext` (keyed by Bud id, derived from the default machine's presence)
 - Theme toggle button (light/dark/system)
 - Global account-settings button beneath the theme toggle
-- "Add bud" placeholder button
+- "+" button (`onCreateBud`): the `/$budId` layout opens `CreateBudDialog`
 
 **Styling**:
 - Background uses the same secondary tint as account settings and the thread list panel.
@@ -39,7 +40,7 @@ Thread list sidebar for conversation navigation.
 **Type**: `ThreadSummary` - Thread metadata including:
 - `thread_id`, `bud_id`, `title`
 - `last_conversation_at`, `last_activity_at`, `last_message_preview`, `message_count`
-- `has_terminal_session`, `session_state`, `session_id`
+- `terminals`: the thread's live terminals, oldest first (`session_id`, `handle`, `label`, `state`, `is_default`); replaces the former `has_terminal_session` / `session_state` / `session_id`
 - stored/effective model selection fields (`model`, `reasoning_effort`, `effective_model`, `effective_reasoning_effort`, `model_selection_source`)
 
 **Features**:
@@ -54,8 +55,12 @@ Thread list sidebar for conversation navigation.
   the former Layers shortcut is gone
 - Account settings are intentionally not shown here because this header is Bud-scoped
 - Delete button with confirmation dialog
+- Fork button beside delete (hover or keyboard focus; `onForkThread(threadId)`). Every row's fork button is disabled
+  while `forkingThreadId` is set, and that row's stays visible. The parent Bud layout makes the call, opens the fork
+  and reports a failure through the shared mutation-status banner
 - Delete success/failure now bubble up through `onStatusChange(...)` so the parent Bud layout can show a visible shared mutation-status banner instead of silently logging or only updating local button state
-- Terminal session indicators (state dot + icon)
+- Terminal indicator (icon + one state dot) when the thread has any terminal: `summarizeThreadTerminals` gives `active` if any terminal is active, else the default terminal's state; a count follows the icon when there is more than one, and the tooltip says "N terminals"
+- The delete confirm notes that the thread's terminal(s) will be closed
 - Message count badges
 - Relative timestamps ("just now", "5m ago")
 - Titles can update live from `thread.title` stream events because the parent Bud route now patches thread summaries in local state
@@ -68,7 +73,121 @@ Thread list sidebar for conversation navigation.
 | `creating`, `pending` | Yellow (pulsing) |
 | `closed` | Gray |
 
+### `fork-marker.tsx`
+
+`ThreadSourceMarker({ kind, source, onOpenThread })`: a quiet line at the top
+of a transcript naming the thread this one came from. `kind: "fork"` reads
+"Forked from <title>"; `kind: "started"` reads "Started by <title>" (the
+thread whose agent started this one). `ForkMarker` and `StartedByMarker` are
+the two kinds. `source` is a `ThreadSource`
+(`features/threads/use-fork-source.ts`): `found` links to the source thread
+through `ThreadLink` (an untitled one reads "an untitled thread"), `deleted`
+reads "a deleted thread" and `unavailable` "another thread", both without a
+link. Also exports `FORK_EMPTY_NOTE`, the line `ChatTimeline` shows under the
+fork marker while the fork has no messages of its own.
+
+`fork-marker.test.tsx` renders `ChatTimeline` with and without markers: the
+empty fork (marker plus note, no plain empty state), a fork with messages
+(marker above them, no note), a partial page (`hasOlderMessages`: no marker
+yet), a thread that is not a fork, and a thread with both markers ("Started
+by" first).
+
+### `thread-link.tsx`
+
+`ThreadLink({ budId, threadId, onOpenThread?, className, style, children })`:
+the one link to another thread, used by the markers, the started list, agent
+message rows and tool rows. With a Bud it is a plain anchor to
+`/<bud_id>/<thread_id>`, so it needs no router: a plain click goes through
+`onOpenThread` (default: `ThreadLinksContext.openThread`) and modified clicks
+are left to the browser. With `budId` null it first asks
+`ThreadLinksContext.budIdForThread`; if that knows nothing it is a button that
+calls `openThread(null, threadId)`, and it renders nothing when there is no
+page to ask.
+
+### `thread-waits-strip.tsx`
+
+`ThreadWaitsStrip({ waits, stopping, error, onStop, onOpenThread, alignToPaneRef })`: what this
+thread is waiting for (`thread_wait`), above the composer; an empty hidden
+`div` when no wait is pending, and the composer stays usable. It is a rounded box
+inset to the transcript column with `useComposerColumnAlignment` (from
+`chat-pane-resize.tsx`, as the composer aligns its text), or `px-4` before the
+pane is measured. The wrapper stays mounted while empty because that hook
+measures from mount only (its effect re-runs only when its refs change). A header ("Waiting for 2 threads",
+"Waiting for the first of 3"; with several waits it counts every thread and
+each group gets its own heading) with a spinner, a collapse toggle (open by
+default) and "Stop all" while two or more threads can still be stopped (with
+one, its own Stop does the same). One row per
+awaited thread: its title linked to the thread ("Untitled thread" otherwise),
+its state label, and "Stop" on threads still queued, working or waiting for
+their owner. Stop buttons are disabled while a stop runs ("Stopping…"); an
+error shows under the strip. Stop ends that thread's work outright; the
+results still arrive in the transcript once the wait's condition is met.
+Rendered in `started-threads.test.tsx`.
+
+### `started-threads.tsx`
+
+`StartedThreads({ threads, onOpenThread })`: the threads this thread's agent
+started, as a strip above the transcript in the chat pane. Nothing when the
+list is empty. Collapsed (the default) it is one line: "Started N threads" and
+the per-state counts from `summarizeStartedThreads`, in the foreground colour
+and bold when any thread is waiting for the person. Open, it lists one row per
+thread (title or "Untitled thread", "started N" when that thread started
+threads of its own, and the state label), scrolling past about eight rows. A
+row is a `ThreadLink` to the row's own `bud_id`, which can differ from the
+open Bud. `waiting_for_you` is an accent pill; `failed` uses the destructive colour.
+
+### `thread-listed-notice.tsx`
+
+`ThreadListedNotice({ listed, startedByThread, pending, error, onSetListed })`:
+a line above the transcript. An unlisted thread reads "This thread is not in
+your thread list." with "Add to list"; a listed thread an agent started reads
+"This thread is in your thread list." with "Remove from list"; any other
+thread shows nothing. The button is disabled while a change is in flight and a
+failure shows under it.
+
+### `agent-message-attribution.ts`
+
+`agentMessageAttribution(message)`: `{ name, budId, threadId }` for a message
+another thread's agent sent here (`role: "system"`, `metadata.origin ===
+"agent"`), else null. The name is `source_bud_name`, then `display_role`, then
+"Another Bud"; ids come from `source_bud_id` and `source_thread_id`. Nothing
+is read from the message text.
+
+`threadWaitDelivery(message)`: `{ until, threads }` for the results of this
+thread's own `thread_wait` (an `agent`-origin system row with
+`metadata.kind === "thread_wait_delivery"`), else null; each thread is
+`{ threadId, budId, title, status, reason }` from metadata.
+`threadWaitDeliverySummary` is the collapsed line ("2 threads finished",
+"1 of 3 threads finished"). `ChatTimeline` renders a delivery as
+`ThreadWaitDeliveryRow`, a quiet collapsed row listing each thread (linked)
+and how it ended, expandable to the delivered text, instead of a message from
+a Bud. Node-tested in `agent-message-attribution.test.ts`.
+
+`started-threads.test.tsx` renders `StartedThreads`, `ThreadListedNotice`,
+`ThreadLink`, `ThreadToolLink` and agent message rows in `ChatTimeline`: the
+collapsed summary and opened rows with each row's own Bud in its link, the
+waiting-for-you mark, both notice forms, the tool link with and without a Bud,
+click handling, the agent message's name, accent, link and lack of
+user/system styling, one link per thread for a wait on several, and the
+collapsed `thread_wait` delivery row.
+
 ### `chat-timeline.tsx`
+
+`startedByMarker?: ReactNode` and `forkMarker?: ReactNode` are rendered, in
+that order, at the start of the transcript once no older messages remain to
+load. With a fork marker, the empty state is `FORK_EMPTY_NOTE` instead of
+"No messages yet".
+
+A message from another thread's agent (`agentMessageAttribution`) renders as
+an ordinary message row: the sending Bud's name in the header, a dot in that
+Bud's accent when `ThreadLinksContext.budAccentColor` knows the Bud, the name
+linked to the sending thread when the row names one, "· from another thread",
+and the content through the assistant Markdown renderer. It has no user rail
+and no system or automation styling, and it stays visible when generic system
+rows are hidden.
+
+A top-level tool row shows `ThreadToolLink` ("Open thread") under its content
+when the result names another thread; the rest of the row is unchanged.
 
 Tool payload lookup is shared with work-group details through `tool-payload.ts`.
 Canonical results and locally synthesized pending forms both use `tool_payload`,
@@ -152,7 +271,7 @@ Drag-to-resize for the chat-pane ↔ terminal/web/file divider (md+ only).
   keeps the drag alive over the terminal/iframe; double-click resets to
   the defaults; arrow keys nudge ±24px when focused (`role="separator"`).
 - `useComposerColumnAlignment(paneRef, elementRef)` — ResizeObserver-backed
-  alignment of a full-width element (composer, top bar) with the transcript
+  alignment of a full-width element (composer, top bar, waiting strip) with the transcript
   column: `paddingLeft` (820px centering + 8/15/30px gutter tiers + 3px
   rail) and `controlsRight` (column text edge when chat is the only view;
   classic 12px when a viewer is open).
@@ -171,7 +290,11 @@ One turn's presentation under [web/mobile parity](../../../../plan/web-mobile-st
   trailing and paired inline Markdown decoration; expanded details keep Markdown.
   Opening shows compact item rows; full existing tool/Markdown details mount only
   after opening an item. Tool titles use `tool_payload.tool` alongside command/input
-  summaries. Browser rows use a globe and intent summary, with the tool name in expanded
+  summaries; `terminal.open` / `close` / `list` rows and thread tool rows
+  (`kind: "thread"`) use the result's `summary`. An expanded tool item ends
+  with `ThreadToolLink` ("Open thread") when its result names another thread.
+  Terminal send/observe/wait rows carry a `TerminalHandleTag` (`t2`) after the
+  title once the thread has shown several terminals (`TerminalTagContext`). Browser rows use a globe and intent summary, with the tool name in expanded
   details. Browser exec details extract summary and code from pending fields or
   completed args, rendering JavaScript with the shared Markdown code-block renderer.
   Fences inside code remain literal. Outcome guidance remains in details. Both generic and specialized tool details offer Show/Hide payload;
@@ -195,6 +318,10 @@ One turn's presentation under [web/mobile parity](../../../../plan/web-mobile-st
   are pruned when membership disappears and reset on thread remount.
 - Buttons expose aria-expanded/controls. Focus lost by final consolidation moves
   to the work disclosure with preventScroll. Browser accessibility validation is pending.
+
+A collapsed tool item reads `<tool> · <detail>`. For `terminal.open` / `close` /
+`list`, the thread tools and the Bud's own-file tools (`kind: "bud_content"`)
+the detail is the service's one-line `summary`.
 
 ### `agent-work-group.test.tsx`
 
@@ -229,6 +356,10 @@ only its remaining displacement, avoiding double compensation with native anchor
 Reserves a typography-relative response row immediately while progress is eligible;
 the spinner appears after a 500 ms visual grace if work is still eligible.
 Explicit activity labels (such as compaction) bypass the grace.
+Given `toolWriting` (the tool call the model is writing, from output activity),
+the label is `describeToolWriting`: the tool in words ("Writing a terminal
+command..."), and after 3 s its size and elapsed time ("30 KB · 1m 12s"). The
+component ticks once a second for the elapsed time; a fixed label wins.
 The old entrance-height animation, 40px cap and dedicated follow loop are removed.
 The assistant body also has a one-line minimum. Timeline handoff measures the
 previous response-region height as a temporary floor while natural text consumes
@@ -285,7 +416,7 @@ Message input form with options.
   starting at the top and moving clockwise, and exposes the context tooltip on
   hover/focus
 - Keeps text entry, model/reasoning controls, and submit available during `waiting_for_user` and `waiting_for_terminal` (a follow-up message supersedes a pending terminal wait); `disabledReason` remains available for other caller-owned disable cases
-- Shows a compact Bud-offline notice when `/agent/state.environment` or the send response reports `bud_offline`; the composer remains usable because the agent can still respond without Bud-specific tools
+- Shows a compact notice when `/agent/state.environment` reports `machine_offline` ("This Bud's machine is offline.") or `no_machine` ("This Bud has no machine yet."); the composer remains usable because the agent can still respond without machine tools
 - Shows sanitized runtime agent failures from `/agent/state.last_error` or failed `final` events in the existing composer error slot, not in the transcript
 - Consumes shared `ModelInfo[]` from `@/lib/models` rather than owning a route-local model type
 
@@ -330,6 +461,10 @@ Circular composer submit control with the context-budget ring and popover.
 ### `context-budget-meter-state.ts`
 
 Pure presentation helpers for the context budget send-button popover and ring.
+
+The `bud_content` category (the Bud's own `BUD.md` in the prompt) has its own
+"Bud instructions" row, apart from "System prompt"; a Bud with no content has
+no such row.
 
 Utilization uses the service primary total. Category shares use their own heuristic
 sum, not that primary total; they are not measured provider token attribution.
@@ -494,7 +629,7 @@ Presentation component for the thread Web view right-pane mode.
 - uses the hook-owned reload action as an authoritative Web view/site/transport
   refresh, not just a viewer-grant remint, so stale unavailable proxy transport
   can recover after Bud reconnect
-- shows product-visible banners for disabled/expired sites, Bud offline or
+- shows product-visible banners for disabled/expired sites, machine offline or
   unavailable HTTP proxy transport, and WebSocket/HMR unsupported/degraded
   transport while still allowing static HTTP previews when available
 - stays presentation-only: proxied-site creation, thread attachment,
@@ -506,7 +641,11 @@ Presentation component for the thread Web view right-pane mode.
 Terminal presentation component for the existing-thread workspace.
 
 **Props**:
-- terminal UI/runtime state from `useTerminalSession(...)`
+- terminal UI/runtime state from `useTerminalSession(...)` for the SELECTED terminal
+- `terminals`, `selectedSessionId`, `onSelectTerminal`, `onOpenTerminal`,
+  `onCloseTerminal`, `openingTerminal`, `closingSessionId`, `terminalNotice`,
+  `onDismissTerminalNotice` from `useThreadTerminals(...)` (all optional; without
+  them the pane has no strip)
 - agent turn status/error state from the route
 - `showInterrupt` — fact-gated by the route via `showTerminalInterrupt`
   (`features/threads/terminal-interrupt.ts`)
@@ -514,13 +653,37 @@ Terminal presentation component for the existing-thread workspace.
 
 **Purpose**:
 - renders the terminal pane wrapper, optional injected web-view pane,
-  disconnect overlays, truncated-history badge, terminal status bar (incl.
+  disconnect overlays ("Machine offline" for `terminalState` `machine_offline`,
+  "No machine" for `no_machine` with a line saying the Bud has nowhere to open a
+  terminal and, when `onAddMachine` is passed, an "Add a machine" button that
+  starts the add-machine flow for this Bud; else "Reconnecting to terminal…"), the lost view (`terminalState === 'lost'`: the terminal body is hidden and a card says "This terminal ended when the machine restarted" or "…its shell is gone", that running programs are gone, with **Restart** (`onRestartTerminal`, a failure such as an offline machine shown in the card) and **Close**; no history of the old shell is shown and the reconnecting overlay is suppressed), truncated-history badge, terminal status bar (incl.
   the contextual Interrupt button next to the command chip, shown only while
   Ctrl+C is meaningful), and terminal options menu (incl. the always-there
   Interrupt escape hatch and the renderer toggle: bytes/xterm ↔ grid beta,
   persisted to localStorage + reload)
 - when `terminalRenderer` is `grid`, renders the injected `gridPane` in place
   of the xterm container
+- renders `ThreadTerminalTabs` at the left of the status bar (same 32px row, no
+  extra chrome), and a dismissible `role="alert"` row under the bar for
+  `terminalNotice` (the per-thread terminal limit, a failed open or close)
+
+### `thread-terminal-tabs.tsx`
+
+Switcher for a thread's terminals inside the terminal pane's status bar.
+
+- one `role="tab"` per live terminal showing `terminalDisplayName` (handle and
+  label); the default is marked "default" only when there are several, so a
+  single-terminal thread shows just `t1`
+- selecting a tab calls `onSelect(sessionId)`; the route then renders and
+  streams that terminal
+- `+` calls `onOpen` (disabled while an open is in flight)
+- the selected tab has a close control that opens a confirm dialog (closing
+  ends the shell); `onClose(sessionId)` runs only after the confirm
+- presentation only: requests, request keys and the limit message live in
+  `features/threads/use-thread-terminals.ts`
+
+`thread-terminal-tabs.test.tsx` covers the one-terminal and several-terminal
+markup and the select / open / confirm-then-close interactions.
 
 ### `thread-terminal-grid-pane.tsx`
 

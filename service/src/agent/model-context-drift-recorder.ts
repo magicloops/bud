@@ -823,7 +823,9 @@ function inferMessageSource(
   if (index === 0 && message.role === "system") {
     return "base_system";
   }
-  if (message.role === "system" && text.includes("selected Bud is currently offline")) {
+  if (message.role === "system" && (text.includes("machine is currently offline") || text.includes("has no machine connected yet") ||
+    // Contexts recorded before the Bud/machine split.
+    text.includes("selected Bud is currently offline"))) {
     return "runtime_environment";
   }
   if (

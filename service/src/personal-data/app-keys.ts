@@ -5,7 +5,8 @@ import { ulid } from "ulid";
 import { db, type Database } from "../db/client.js";
 import { dataAccessRequestTable as requests, dataAppKeyTable as keys, dataOwnerStateTable as owners,
   agentInvocationTable as invocations, agentInvocationActionTable as actions,
-  threadTable as threads, budTable as buds, proxiedSiteTable as sites } from "../db/schema.js";
+  threadTable as threads, budTable as buds, proxiedSiteTable as sites, machineTable as machines,
+  budMachineTable as budMachines, type BudId, type MachineId } from "../db/schema.js";
 import { APP_KEY_LIMITS, appKeyDecisionSchema, appKeyRequestSchema, appKeyRevokeSchema, appKeyProofSchema,
   parseAppKeyInput, type AppKeyRequestDefinition, type AppDataPolicy } from "./app-key-contracts.js";
 import { createAppQueryCredential, sealAppQueryCredential, verifyAppKeyProof, verifyAppQueryCredential,
@@ -57,12 +58,18 @@ export class AppKeys {
     if (!row) throw notFound();
     return row;
   }
-  private async validSite(tx: Transaction | Database, owner: string, siteId: string, budId: string) {
-    const [site] = await tx.select({ id: sites.proxiedSiteId }).from(sites)
-      .innerJoin(buds, and(eq(buds.budId, sites.budId), eq(buds.createdByUserId, owner)))
-      .where(and(eq(sites.proxiedSiteId, siteId), eq(sites.budId, budId), eq(sites.createdByUserId, owner),
+  /** The site's machine, when the site is open and that machine is granted to `budId`; null otherwise. */
+  private async siteMachine(tx: Transaction | Database, owner: string, siteId: string, budId: BudId): Promise<MachineId | null> {
+    const [site] = await tx.select({ machineId: sites.machineId }).from(sites)
+      .innerJoin(machines, and(eq(machines.machineId, sites.machineId), eq(machines.createdByUserId, owner)))
+      .innerJoin(budMachines, and(eq(budMachines.machineId, sites.machineId), eq(budMachines.budId, budId),
+        eq(budMachines.createdByUserId, owner)))
+      .where(and(eq(sites.proxiedSiteId, siteId), eq(sites.createdByUserId, owner),
         eq(sites.enabled, true), eq(sites.accessPolicy, "private_owner"), gt(sites.expiresAt, this.now())));
-    return !!site;
+    return site?.machineId ?? null;
+  }
+  private async validSite(tx: Transaction | Database, owner: string, siteId: string, budId: BudId) {
+    return (await this.siteMachine(tx, owner, siteId, budId)) !== null;
   }
   private async activeInvocation(tx: Transaction, owner: string, id: string) {
     const [row] = await tx.select({ invocation: invocations }).from(invocations)
@@ -129,12 +136,13 @@ export class AppKeys {
         if (existing.definitionHash !== definitionHash) throw conflict();
         return serializeAppDataRequest(existing);
       }
-      if (!await this.validSite(tx, context.owner, value.destination.proxied_site_id, invocation.budId)) throw notFound();
+      const machineId = await this.siteMachine(tx, context.owner, value.destination.proxied_site_id, invocation.budId);
+      if (!machineId) throw notFound();
       const [count] = await tx.select({ n: sql<number>`count(*)::integer` }).from(requests)
         .where(and(eq(requests.createdByUserId, context.owner), eq(requests.status, "pending"), gt(requests.expiresAt, this.now())));
       if (count.n >= APP_KEY_LIMITS.pending_requests_per_owner) throw new DataRequestError(409, "app_data_request_limit", "Resolve pending app data requests before creating more");
       const [row] = await tx.insert(requests).values({ id: `dar_${ulid()}`, invocationId: invocation.id,
-        threadId: invocation.threadId, budId: invocation.budId, callId: context.callId,
+        threadId: invocation.threadId, budId: invocation.budId, machineId, callId: context.callId,
         proxiedSiteId: value.destination.proxied_site_id, definition: value, definitionHash,
         createdByUserId: context.owner, tenantId: invocation.tenantId,
         expiresAt: new Date(this.now().getTime() + APP_KEY_LIMITS.setup_seconds * 1000) }).returning();

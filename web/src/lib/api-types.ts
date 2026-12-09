@@ -33,7 +33,7 @@ export type ApiDeviceAuthFlow = {
   expires_at: string
   approved_at: string | null
   completed_at: string | null
-  approved_bud_id: string | null
+  approved_machine_id: string | null
   error_code: string | null
   device: {
     name: string
@@ -45,25 +45,141 @@ export type ApiDeviceAuthFlow = {
 
 export type ApiDeviceAuthApproval = {
   status: 'approved'
-  bud_id: string
+  machine_id: string
+  /** A Bud that can use the machine; null when none has been granted it. */
+  bud_id: string | null
 }
 
+/** A device running the daemon. Device facts live here, not on the Bud. */
+export type ApiMachine = {
+  machine_id: string
+  name: string
+  os: string
+  arch: string
+  version: string | null
+  tags: string[]
+  capabilities: Record<string, unknown>
+  status: string
+  last_seen_at: string | null
+  created_at: string
+}
+
+export type ApiBudMachine = ApiMachine & { is_default: boolean }
+
+/** `GET /api/machines`: the owner's inventory, with the Buds granted each machine. */
+export type ApiMachineInventoryEntry = ApiMachine & { bud_ids: string[] }
+
+/**
+ * The agent a thread talks to. It reaches devices through `machines` (its
+ * grants, default first); `default_machine_id` is null for a Bud with none.
+ */
 export type ApiBud = {
   bud_id: string
   name: string
-  display_name?: string | null
-  accent_color?: string | null
-  status: string
-  os?: string
-  arch?: string
-  version?: string | null
-  last_seen_at?: string | null
-  created_at?: string
-  tags?: string[]
-  capabilities?: Record<string, unknown> | null
+  /** Never null from `GET /api/buds`; the `PATCH` response returns the stored value, which can be. */
+  accent_color: string | null
+  /** What a new thread on this Bud starts with; null means the service default. */
+  default_model: string | null
+  default_reasoning_effort: string | null
+  created_at: string
+  default_machine_id: string | null
+  machines: ApiBudMachine[]
+  /** The Bud this one was cloned from (`POST /api/buds/:budId/clone`); provenance only. */
+  cloned_from_bud_id: string | null
+  listed: boolean
+}
+
+/** `GET /api/buds/:bud_id/content`: the Bud's own instructions (`BUD.md`) and skills. `commit` is null before anything is written. */
+export type ApiBudContent = {
+  commit: string | null
+  bud_md: string
+  files: Array<{ path: string; size: number; executable: boolean }>
+  /** `valid` is false when the skill's SKILL.md is missing or malformed; `problem` then says why, and the Bud is not shown the skill. */
+  skills: Array<{ name: string; description?: string | null; valid?: boolean; problem?: string | null; files: string[] }>
+  /** Skills every Bud has. `replaced` when this Bud has its own skill of that name. */
+  built_in_skills?: Array<{ name: string; description: string; replaced: boolean }>
+}
+
+/** `GET /api/buds/:bud_id/content/file` */
+export type ApiBudContentFile = { commit: string; path: string; content: string }
+
+/** One file in `PUT /api/buds/:bud_id/content`; `content: null` deletes it. */
+export type ApiBudContentChange = { path: string; content: string | null; executable?: boolean }
+
+/** A successful `PUT …/content` or `POST …/content/restore`. */
+export type ApiBudContentWrite = { commit: string; parent: string | null; changed_paths: string[] }
+
+/** One entry of `GET /api/buds/:bud_id/content/log`. */
+export type ApiBudContentCommit = {
+  commit: string
+  parent: string | null
+  summary: string
+  actor: 'agent' | 'user' | 'unknown'
+  /** The thread that made an agent's change, while it still exists. */
+  thread: { thread_id: string; title: string | null } | null
+  /** The earlier version this change restored, if it is a restore. */
+  restores: string | null
+  committed_at: string
+  changed_paths: string[]
+}
+
+export type ApiBudContentLog = { commits: ApiBudContentCommit[]; next_before: string | null }
+
+/** `GET /api/buds/:bud_id/content/commits/:commit`: the entry and its unified diffs against the version before. */
+export type ApiBudContentCommitDetail = ApiBudContentCommit & {
+  files: Array<{ path: string; status: 'added' | 'modified' | 'deleted'; patch: string }>
+}
+
+/** `POST /api/device-install-claims`: a one-time command that installs the daemon and claims the machine. */
+export type ApiInstallClaimCreated = {
+  install_claim_id: string
+  expires_at: string
+  install_command: string
+}
+
+/** `GET /api/device-install-claims/:id`. `grant_bud_id` is the Bud the machine was to be added to. */
+export type ApiInstallClaim = {
+  install_claim_id: string
+  status: 'pending' | 'redeemed' | 'expired'
+  expires_at: string
+  redeemed_machine_id: string | null
+  grant_bud_id: string | null
 }
 
 export type ApiReasoningLevel = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+
+/** One live terminal of a thread, as carried on thread rows. */
+export type ApiThreadTerminal = {
+  session_id: string
+  /** `t1`, `t2`, …: unique per thread, never reused. */
+  handle: string | null
+  label: string | null
+  /** `lost`: open, but its shell is gone (the machine restarted); it can be restarted or closed. */
+  state: string
+  is_default: boolean
+  /** The machine the terminal runs on. */
+  machine_id: string
+}
+
+/** `GET/POST /api/threads/:threadId/terminals[/:sessionId]`. */
+export type ApiTerminal = ApiThreadTerminal & {
+  thread_id: string
+  cwd: string | null
+  cols: number
+  rows: number
+  created_at?: string
+  started_at?: string
+  last_activity_at?: string
+}
+
+export type ApiOpenTerminalResponse = ApiTerminal & { created: boolean }
+
+/** `409` from `POST /api/threads/:threadId/terminals` at the per-thread cap. */
+export type ApiTerminalLimitReached = {
+  error: 'terminal_limit_reached'
+  limit: number
+  open_terminals: string[]
+}
 
 export type ApiThread = {
   thread_id: string
@@ -76,16 +192,54 @@ export type ApiThread = {
   message_count?: number
   pinned?: boolean
   archived?: boolean
-  has_terminal_session?: boolean
-  session_state?: string | null
-  session_id?: string | null
+  /**
+   * Live terminals, oldest first. Present on list, detail (`/open`) and owner
+   * feed rows; absent on mutation responses that return the bare thread.
+   */
+  terminals?: ApiThreadTerminal[]
   model?: string | null
   reasoning_effort?: ApiReasoningLevel | null
   effective_model?: string | null
   effective_reasoning_effort?: ApiReasoningLevel | null
   model_warning?: string | null
   model_selection_source?: 'thread' | 'service_default' | null
+  /** The thread this one was forked from; its conversation carries over as model context. */
+  forked_from_thread_id: string | null
+  /** The thread whose agent started this one; null when a person did. */
+  created_by_thread_id: string | null
+  /** False keeps the thread out of the thread list, unseen counts and push. It stays reachable by id. */
+  listed: boolean
 }
+
+/** What a thread started by an agent is doing (`GET /api/threads/:threadId/started`). */
+export type ApiStartedThreadState =
+  | 'queued' | 'working' | 'waiting_for_you' | 'waiting_on_thread' | 'needs_review'
+  | 'finished' | 'failed' | 'stopped' | 'idle'
+
+/** A thread list row plus its state and how many threads it has started itself. */
+export type ApiStartedThread = ApiThread & { state: ApiStartedThreadState; started_count: number }
+
+/** `GET /api/threads/:threadId/started`: the threads this thread's agent started, listed or not. */
+export type ApiStartedThreadsResponse = { threads: ApiStartedThread[] }
+
+/** An awaited thread's state on the waiting thread's page; `deleted` when its thread is gone. */
+export type ApiThreadWaitTargetState =
+  | 'queued' | 'working' | 'waiting_for_you' | 'needs_review' | 'finished' | 'failed' | 'stopped' | 'deleted'
+
+/** One pending `thread_wait` of a thread, with each awaited thread's live state. */
+export type ApiThreadWait = {
+  wait_id: string
+  call_id: string
+  until: 'all' | 'first'
+  created_at: string
+  threads: Array<{ thread_id: string; bud_id: string | null; title: string | null; invocation_id: string; state: ApiThreadWaitTargetState }>
+}
+
+/** `GET /api/threads/:threadId/waits` and `POST …/waits/stop`: the thread's pending waits, oldest first. */
+export type ApiThreadWaitsResponse = { waits: ApiThreadWait[] }
+
+/** `POST /api/threads/:threadId/fork`: 201, or 200 for a retry with the same `creation_key`. */
+export type ApiForkThreadResponse = { thread_id: string; thread: ApiThread }
 
 export type ApiToolPresentation = {
   kind: 'questions' | 'app_permission' | 'automation_activation' | 'bootstrap' | 'browser_handoff' | 'terminal' | 'generic'
@@ -134,23 +288,37 @@ export type ApiCreateMessageResponse = {
     started: boolean
     queued?: boolean
     mode: ApiAgentEnvironmentMode
-    bud_status: ApiAgentBudStatus
+    machine_status: ApiAgentMachineStatus
     stream_cursor?: string
   }
 }
 
-export type ApiAgentEnvironmentMode = 'normal' | 'bud_offline'
+/** Follows the Bud's default machine: online, disconnected, or the Bud has none. */
+export type ApiAgentEnvironmentMode = 'normal' | 'machine_offline' | 'no_machine'
 
-export type ApiAgentBudStatus = 'online' | 'offline'
+export type ApiAgentMachineStatus = 'online' | 'offline' | 'none'
+
+export type ApiAgentEnvironmentMachine = {
+  machine_id: string
+  name: string
+  os: string
+  status: 'online' | 'offline'
+  is_default: boolean
+  last_seen_at: string | null
+}
 
 export type ApiAgentToolAvailability = 'available' | 'unavailable'
 
 export type ApiAgentEnvironment = {
   mode: ApiAgentEnvironmentMode
   bud_id: string
-  bud_status: ApiAgentBudStatus
-  reason: 'bud_disconnected' | null
+  /** The Bud's default machine: where tools run when a call names none. */
+  machine_id: string | null
+  machine_status: ApiAgentMachineStatus
+  reason: 'machine_disconnected' | 'no_machine' | null
   last_seen_at: string | null
+  /** Every machine granted to the Bud, default first. */
+  machines: ApiAgentEnvironmentMachine[]
   tools: {
     terminal: ApiAgentToolAvailability
     web_view: ApiAgentToolAvailability
@@ -268,6 +436,7 @@ export type ApiContextBudgetPhase = 'idle' | ApiAgentCompactionPhase | null
 
 export type ApiContextBreakdownKind =
   | 'system_prompt'
+  | 'bud_content'
   | 'runtime_instructions'
   | 'compaction_summary'
   | 'user_messages'
@@ -411,7 +580,7 @@ export type ApiAgentInvocation = {
   invocation_id: string
   turn_id: string
   input_message_id: string
-  origin: 'human' | 'automation'
+  origin: 'human' | 'automation' | 'agent'
   status: string
   model: string
   reasoning_effort: string
@@ -423,6 +592,8 @@ export type ApiAgentInvocation = {
   cancel_requested_at: string | null
   created_at: string
   updated_at: string
+  /** Present on `needs_review` rows: what the run is known to have dispatched. */
+  review?: { action_count: number; used_terminal: boolean }
 }
 
 export type ApiPendingQuestion = {
@@ -531,7 +702,9 @@ export type ApiPendingBootstrapRequest = Omit<ApiPendingAutomationRequest, 'prop
   proposal: ApiBootstrapProposal
 }
 
-export type ApiOutputActivity = { llm_call_id: string; state: "working" | "text" | "awaiting_completion" };
+/** The tool call the model is writing now, and how much of its arguments has arrived. */
+export type ApiToolWriting = { name: string; bytes: number; started_at: string };
+export type ApiOutputActivity = { llm_call_id: string; state: "working" | "text" | "awaiting_completion"; tool?: ApiToolWriting };
 
 export type ApiAgentState = {
   output_activity?: ApiOutputActivity | null
@@ -583,7 +756,7 @@ export type ApiAgentState = {
 
 export type ApiFileSession = {
   file_session_id: string
-  bud_id: string
+  machine_id: string
   thread_id: string | null
   operation_id?: string | null
   active_stream_id?: string | null
@@ -640,7 +813,7 @@ export type ApiProxyTransport = {
 
 export type ApiProxiedSite = {
   proxied_site_id: string
-  bud_id: string
+  machine_id: string
   display_name: string
   slug: string
   endpoint_host: string
@@ -671,7 +844,7 @@ export type ApiProxiedSiteListResponse = {
 
 export type ApiThreadWebView = {
   thread_id: string
-  bud_id: string
+  machine_id: string
   proxied_site_id: string
   selected_path: string | null
   created_at: string
@@ -710,7 +883,9 @@ export function normalizeCapabilities(caps: unknown): {
 
 export type ApiModelContextSource =
   | { kind: 'system_prompt'; scope: 'default' | string; version: string }
+  | { kind: 'bud_content'; bud_id: string; commit: string | null }
   | { kind: 'runtime_instruction' }
+  | { kind: 'fork_note'; source_thread_id: string }
   | { kind: 'checkpoint_summary'; checkpoint_id: string }
   | { kind: 'checkpoint_history'; checkpoint_id: string }
   | { kind: 'message'; message_id: string; client_id: string; role: string }

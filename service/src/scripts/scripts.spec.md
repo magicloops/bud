@@ -331,6 +331,7 @@ Local end-to-end smoke test for swappable-transport Phase 3 file streaming over 
 - Create a workspace-relative file and an auth-owned file session for that path
 - Drive the production file edge stream through a small Fastify harness at `/api/files/:fileSessionId`
 - Assert HEAD/stat, full GET/read, and single-range GET all stream through the daemon over the WebSocket data-plane carrier
+- Read a file outside the workspace through the `fs` root, and assert the daemon's identity file is refused with 403 through the same root (the daemon gets its own `BUD_BASE_DIR`, apart from the workspace)
 - Mutate the underlying file and assert the stale range request fails closed with `content_changed`
 - Assert the WebSocket data tracker, durable `bud_operation`/`bud_stream` rows, file session content identity/cleanup, and file audit event all reflect the completed streams
 - Assert no `h2_grpc` or `h2_data` transport session is active for the smoke Bud
@@ -442,3 +443,20 @@ npx tsx src/scripts/apply-missing-migrations.ts
 ---
 
 *Referenced by: [../src.spec.md](../src.spec.md)*
+
+## Smoke scripts and seed after the Bud/machine split
+
+- The smoke scripts enroll through the dev bypass, which now needs an owner
+  (`DEV_BUD_TOKEN_BYPASS_OWNER`, set by each script to its smoke user) and creates a machine
+  plus a Bud with a default grant. Threads are created on that Bud.
+- Each spawned daemon gets its own `BUD_BASE_DIR`, because the installed daemon holds the lock
+  on the default one. On macOS run them with a short `TMPDIR` (for example `TMPDIR=/tmp`):
+  the holder's socket path must fit in 104 bytes.
+- `SMOKE_BUD_BINARY` runs another daemon build, such as the installed release, to check a
+  mixed-version pair.
+- `pnpm smoke:ws-terminal:offline-close` (`SMOKE_WS_TERMINAL_MODE=offline-close`): closes a
+  terminal while the daemon is down, starts a fresh daemon, and checks on the machine that
+  the holder was killed, the session directory removed and the pending close cleared, while
+  a second terminal keeps working with contiguous output offsets.
+- `seed.ts` needs `SEED_OWNER_USER_ID` (or `DEV_BUD_TOKEN_BYPASS_OWNER`) and uses
+  `SEED_MACHINE_*` variables.

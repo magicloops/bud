@@ -9,6 +9,7 @@ import type {
   DaemonTransportRouter,
   DaemonTransportStatus,
 } from "./daemon-router.js";
+import type { MachineId } from "../db/schema.js";
 
 export type TimeoutHandle = ReturnType<typeof setTimeout>;
 
@@ -16,7 +17,7 @@ export type GrpcBudEnvelope = Record<string, unknown>;
 export type GrpcControlCall = grpc.ServerDuplexStream<GrpcBudEnvelope, GrpcBudEnvelope>;
 
 export interface GrpcSessionTracker {
-  budId: string;
+  machineId: MachineId;
   sessionId: string;
   browserCapability?: unknown;
   deviceSessionId?: string;
@@ -30,7 +31,7 @@ export interface GrpcSessionTracker {
   timeout?: TimeoutHandle;
 }
 
-export const grpcSessions = new Map<string, GrpcSessionTracker>();
+export const grpcSessions = new Map<MachineId, GrpcSessionTracker>();
 
 export function clearGrpcTrackerTimeout(tracker: GrpcSessionTracker | null | undefined): void {
   if (!tracker?.timeout) {
@@ -43,21 +44,21 @@ export function clearGrpcTrackerTimeout(tracker: GrpcSessionTracker | null | und
 export function registerActiveGrpcSessionTracker(
   tracker: GrpcSessionTracker,
 ): GrpcSessionTracker | null {
-  const previous = grpcSessions.get(tracker.budId) ?? null;
+  const previous = grpcSessions.get(tracker.machineId) ?? null;
   clearGrpcTrackerTimeout(previous);
-  grpcSessions.set(tracker.budId, tracker);
-  notifyPresence(tracker.budId);
+  grpcSessions.set(tracker.machineId, tracker);
+  notifyPresence(tracker.machineId);
   return previous;
 }
 
 export function getActiveGrpcSessionTracker(
-  budId: string,
+  machineId: MachineId,
   tracker: GrpcSessionTracker | null | undefined,
 ): GrpcSessionTracker | null {
   if (!tracker) {
     return null;
   }
-  return grpcSessions.get(budId) === tracker ? tracker : null;
+  return grpcSessions.get(machineId) === tracker ? tracker : null;
 }
 
 export function deleteGrpcSessionTrackerIfCurrent(
@@ -66,39 +67,39 @@ export function deleteGrpcSessionTrackerIfCurrent(
   if (!tracker) {
     return false;
   }
-  if (grpcSessions.get(tracker.budId) !== tracker) {
+  if (grpcSessions.get(tracker.machineId) !== tracker) {
     return false;
   }
-  grpcSessions.delete(tracker.budId);
-  notifyPresence(tracker.budId);
+  grpcSessions.delete(tracker.machineId);
+  notifyPresence(tracker.machineId);
   clearGrpcTrackerTimeout(tracker);
   return true;
 }
 
 export const grpcDaemonTransportRouter: DaemonTransportRouter = {
-  getActiveBudIds(): string[] {
-    return Array.from(grpcSessions.keys()).filter((budId) => isGrpcBudOnline(budId));
+  getActiveMachineIds(): MachineId[] {
+    return Array.from(grpcSessions.keys()).filter((machineId) => isGrpcMachineOnline(machineId));
   },
 
-  isBudOnline(budId: string): boolean {
-    return isGrpcBudOnline(budId);
+  isMachineOnline(machineId: MachineId): boolean {
+    return isGrpcMachineOnline(machineId);
   },
 
-  sendFrameToBud(budId: string, payload: DaemonTransportPayload): boolean {
-    const session = grpcSessions.get(budId);
+  sendFrameToMachine(machineId: MachineId, payload: DaemonTransportPayload): boolean {
+    const session = grpcSessions.get(machineId);
     if (!session) {
-      logGatewayDebug({ budId }, "No active gRPC session for bud; dropping frame");
+      logGatewayDebug({ machineId }, "No active gRPC session for bud; dropping frame");
       return false;
     }
     if (session.call.destroyed) {
-      logGatewayDebug({ budId }, "gRPC control stream destroyed; dropping frame");
+      logGatewayDebug({ machineId }, "gRPC control stream destroyed; dropping frame");
       return false;
     }
     if (shouldBlockNewDaemonWork(payload)) {
       session.drainState = "draining";
       logGatewayDebug(
         {
-          budId,
+          machineId,
           type: frameType(payload),
           drain: getGatewayDrainState(),
         },
@@ -107,7 +108,7 @@ export const grpcDaemonTransportRouter: DaemonTransportRouter = {
       return false;
     }
     if (session.backpressured) {
-      logGatewayDebug({ budId, type: frameType(payload) }, "gRPC stream backpressured; dropping frame");
+      logGatewayDebug({ machineId, type: frameType(payload) }, "gRPC stream backpressured; dropping frame");
       return false;
     }
 
@@ -123,20 +124,20 @@ export const grpcDaemonTransportRouter: DaemonTransportRouter = {
           session.backpressured = false;
         });
     }
-    logGatewayDebug({ budId, type: frameType(payload) }, "Frame sent to Bud over gRPC");
+    logGatewayDebug({ machineId, type: frameType(payload) }, "Frame sent to Bud over gRPC");
     return true;
   },
 
-  getTransportStatus(budId: string): DaemonTransportStatus {
+  getTransportStatus(machineId: MachineId): DaemonTransportStatus {
     return {
-      online: isGrpcBudOnline(budId),
-      transport_kind: isGrpcBudOnline(budId) ? "h2_grpc" : "none",
+      online: isGrpcMachineOnline(machineId),
+      transport_kind: isGrpcMachineOnline(machineId) ? "h2_grpc" : "none",
     };
   },
 };
 
-function isGrpcBudOnline(budId: string): boolean {
-  const session = grpcSessions.get(budId);
+function isGrpcMachineOnline(machineId: MachineId): boolean {
+  const session = grpcSessions.get(machineId);
   return session !== undefined && !session.finalized && !session.call.destroyed;
 }
 

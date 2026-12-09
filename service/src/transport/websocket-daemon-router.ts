@@ -1,7 +1,7 @@
 import { logGatewayDebug } from "../ws/debug.js";
 import {
-  getActiveBudIds as getTrackedBudIds,
-  isBudOnline as getBudOnlineState,
+  getActiveMachineIds as getTrackedMachineIds,
+  isMachineOnline as getMachineOnlineState,
   sessions,
 } from "../ws/session-trackers.js";
 import { encodeBudFrame } from "../proto/wire.js";
@@ -11,21 +11,22 @@ import type {
   DaemonTransportRouter,
   DaemonTransportStatus,
 } from "./daemon-router.js";
+import type { MachineId } from "../db/schema.js";
 
 export const websocketDaemonTransportRouter: DaemonTransportRouter = {
-  getActiveBudIds(): string[] {
-    return getTrackedBudIds();
+  getActiveMachineIds(): MachineId[] {
+    return getTrackedMachineIds();
   },
 
-  isBudOnline(budId: string): boolean {
-    return getBudOnlineState(budId);
+  isMachineOnline(machineId: MachineId): boolean {
+    return getMachineOnlineState(machineId);
   },
 
-  sendFrameToBud(budId: string, payload: DaemonTransportPayload): boolean {
-    const session = sessions.get(budId);
+  sendFrameToMachine(machineId: MachineId, payload: DaemonTransportPayload): boolean {
+    const session = sessions.get(machineId);
     if (!session) {
       logGatewayDebug(
-        { budId, activeBuds: getTrackedBudIds() },
+        { machineId, activeMachines: getTrackedMachineIds() },
         "No active session for bud; dropping frame ",
       );
       return false;
@@ -33,7 +34,7 @@ export const websocketDaemonTransportRouter: DaemonTransportRouter = {
     if (session.socket.readyState !== session.socket.OPEN) {
       logGatewayDebug(
         {
-          budId,
+          machineId,
           readyState: session.socket.readyState,
         },
         "WS socket not open; dropping frame",
@@ -44,7 +45,7 @@ export const websocketDaemonTransportRouter: DaemonTransportRouter = {
       session.drainState = "draining";
       logGatewayDebug(
         {
-          budId,
+          machineId,
           type: frameType(payload),
           drain: getGatewayDrainState(),
         },
@@ -55,7 +56,7 @@ export const websocketDaemonTransportRouter: DaemonTransportRouter = {
     if (!session.supportsEnvelopeBinary) {
       logGatewayDebug(
         {
-          budId,
+          machineId,
           type: frameType(payload),
         },
         "WS session lacks BudEnvelope binary support; dropping frame",
@@ -63,14 +64,14 @@ export const websocketDaemonTransportRouter: DaemonTransportRouter = {
       return false;
     }
     session.socket.send(encodeBudFrame(payload));
-    logGatewayDebug({ budId, type: frameType(payload) }, "Frame sent to Bud");
+    logGatewayDebug({ machineId, type: frameType(payload) }, "Frame sent to Bud");
     return true;
   },
 
-  getTransportStatus(budId: string): DaemonTransportStatus {
+  getTransportStatus(machineId: MachineId): DaemonTransportStatus {
     return {
-      online: getBudOnlineState(budId),
-      transport_kind: getBudOnlineState(budId) ? "websocket" : "none",
+      online: getMachineOnlineState(machineId),
+      transport_kind: getMachineOnlineState(machineId) ? "websocket" : "none",
     };
   },
 };

@@ -60,7 +60,7 @@ loader: async () => {
 }
 ```
 
-**Fallback**: Shows an authenticated empty state if the signed-in user has no Buds.
+**Fallback**: An account with no Bud (older accounts; new ones start with one) sees "Create your first Bud", which opens `CreateBudDialog` and navigates to the new Bud, plus links to Machines and Account settings.
 **Auth Handling**: Uses `redirectOnUnauthorized: false` plus a shared `toLoginRedirect(...)` helper so loader redirects stay explicit.
 
 ### `login.tsx`
@@ -200,20 +200,55 @@ Authenticated account settings route.
 - Provides separate Data sources and Automations navigation entries; destination APIs retain their existing viewer authorization and owner-scoped reads, with no new writes or row stamping.
 - Signs the browser session out through Better Auth and returns to `/login`
 
+### `$budId/content.tsx`
+
+**Route**: `/$budId/content` (optional search `?commit=<40-character id>`)
+
+The active Bud's own content: its instructions (`BUD.md`), its skills, and the
+history of changes to both (agent architecture phase 4d). A static segment
+beside `/new`, inside the Bud layout, so the rail and thread list stay. Renders
+`BudContentScreen` (`components/bud-content-screen.tsx`) with the Bud's name
+from `BudRouteContext` and a "← Threads" link to `/$budId`. `?commit=` opens
+the history at one change; it is what the link on a `bud_apply_patch` tool row
+points to. Reached from Bud settings → General → "Open instructions and
+skills". Details in [`$budId/budId.spec.md`](./$budId/budId.spec.md).
+
+**Ownership**: the Bud layout's loader resolves the Bud for the viewer, and
+every content call (`/api/buds/:bud_id/content…`) is owner-scoped by the
+service. The page holds no ids it did not get from those responses, apart from
+the `commit` in the URL, which the service looks up only in that Bud's history.
+
+### `machines.tsx`
+
+**Route**: `/machines`
+
+The account's machines. Requires a signed-in user (`useRequireAuthenticatedUser`).
+Renders `MachinesScreen` (`components/machines-screen.tsx`) with
+`SettingsNavigation`, which links here as "Machines". Subscribes to machine
+presence with `useMachinePresence` (the thread list hook is not mounted on this
+route) and reloads the rows when the feed reconnects. Bud names on a machine
+link to `/$budId`.
+
+**Ownership**: every call is owner-scoped by the service (`GET /api/machines`,
+`GET /api/buds`, the grant `PUT`, `DELETE /api/machines/:machine_id`,
+install claims); the page holds no ids it did not get from those responses.
+
 ### `devices.claim.$flowId.tsx`
 
 **Route**: `/devices/claim/$flowId`
 
-Public device-claim landing page for QR/link onboarding.
+Public machine-claim landing page for QR/link onboarding.
 
 **Behavior**:
 - Loads safe claim metadata from `/api/device-auth/flows/:flowId`
 - If the browser is anonymous and the claim is pending, redirects into `/login` using the full current claim URL so callback params survive login resume
-- If the browser is authenticated and the claim is pending, auto-posts approval to `/api/device-auth/flows/:flowId/approve`
+- If the browser is authenticated and the claim is pending, the page loads the viewer's Buds (`GET /api/buds`) and shows an "Add to Bud" select ("No Bud (account only)" plus each Bud; preselected to the only Bud when there is exactly one, to none otherwise) and an "Approve machine" button. Approval is an explicit click, not automatic: it posts `/api/device-auth/flows/:flowId/approve` with `{ bud_id }` when a Bud is chosen. If the Buds cannot be loaded the machine can still be approved into the account
+- If the claim is already approved or completed (a reloaded page), it posts approval once with no `bud_id` to learn where to go; approval is idempotent for the approving user, and another user gets the claim-conflict error
+- The Bud opened afterwards is the one chosen here, else the response's `bud_id` (a Bud that already uses a machine claimed again). The response's `bud_id` is the machine's oldest grant, so it is not used when the viewer chose a Bud
 - After approval starts, revalidates the flow until the service reports the canonical `approved` or `completed` state so the page stays in sync with Bud reconnects
-- If allowlisted `source=ios` + `mobile_callback_url` params are present, successful approval/completion redirects back into the app with `flow_id` and `bud_id`
+- If allowlisted `source=ios` + `mobile_callback_url` params are present, successful approval/completion redirects back into the app with `flow_id`, and `bud_id` when a Bud can use the machine. The hand-off also waits for the "Approve machine" click
 - If an allowlisted `mobile_error_callback_url` is present, terminal claim failures such as `expired` or `rejected` can redirect back into the app with Bud-owned error fields
-- Otherwise auto-navigates to `/$budId` after successful approval/completion, but keeps the success UI and manual Bud link as a fallback if the user returns to the page or the redirect is interrupted
+- Otherwise auto-navigates to `/$budId` (that Bud), or to `/machines` when no Bud uses the machine, after successful approval/completion, but keeps the success UI and manual Bud link as a fallback if the user returns to the page or the redirect is interrupted
 - Never displays `device_secret`; it only shows claim status and a Bud deep-link after approval
 
 **Mobile UX**:
@@ -230,19 +265,33 @@ Main bud layout with sidebar navigation.
 **Loader**:
 ```typescript
 loader: async ({ params }) => {
-  const buds = await apiFetchJson('/api/buds')
-  return { buds } // Thread windows load through useThreadList after feed readiness.
+  return loadBudsForRoute(params.budId) // { buds, bud }; thread windows load through useThreadList after feed readiness.
 }
 ```
+
+`loadBudsForRoute` (`lib/buds-api.ts`) reads `GET /api/buds`. A Bud an agent
+created is unlisted and not in that response, so when the route's Bud is
+missing it reads `GET /api/buds?include_unlisted=true` and adds that one Bud
+to the loaded Buds. A thread on an unlisted Bud therefore opens like any
+other: the Bud is in the rail while its route is open, its thread list is
+empty (the service lists no threads of an unlisted Bud), and it is gone from
+the rail on any other Bud's route. Other unlisted Buds are never loaded. The
+service owner-scopes both reads.
 
 **Features**:
 - Explicit loader-level auth redirect handling via `toLoginRedirect(...)`
 - Fetches Bud inventory; `useThreadList` owns bounded thread snapshots and the owner feed
-- Converts API responses to UI types (`BudProfile`, `ThreadSummary`); rows pass through `withFallbackAccentColors` first, so a missing `accent_color` (older service) is assigned positionally by creation order — never by list index, since the list order follows `last_seen_at`
+- Converts API responses to UI types (`BudProfile`, `ThreadSummary`); rows pass through `withFallbackAccentColors` first, so a missing `accent_color` (a saved row's `PATCH` response) is assigned positionally by creation order, never by list index
+- A Bud is the agent; `BudProfile.status`, `tags` and `capabilities` come from its default machine (`lib/bud-machine.ts`), and a Bud with no machine shows as offline
+- Registers the loaded Buds with `BudStatusContext` (`setBuds`) so machine presence maps to the Buds whose default machine it is
+- Provides the active Bud's `defaultMachineId` through `BudRouteContext` for the machine-scoped features of child routes, and the loaded Buds (`buds`) so a thread can colour a message from another Bud
 - Owns mutable thread-summary state so child routes can upsert canonical thread detail, apply streamed `thread.title` updates, optimistically patch thread model preferences, and remove deleted rows without waiting for a parent-loader refresh
 - Applies bud accent color theming via CSS custom properties
-- Owns the Bud settings modal state (`{ open, tab }`; `BudSettingsModal` with general/sessions/device tabs) and applies a saved row instantly via a `budOverrides` map merged over loader data, then `router.invalidate()` so the loader catches up (overrides clear on every reload)
+- Owns the Bud settings modal state (`{ open, tab }`; `BudSettingsModal` with general/machines/sessions/device tabs) and applies a saved row instantly via a `budOverrides` map merged over loader data, then `router.invalidate()` so the loader catches up (overrides clear on every reload)
 - Routes the Bud rail account-settings button into `/settings`
+- Passes `updateMachineStatus` to `useThreadList`, so the owner feed's `machine_presence` events update status dots with no terminal open
+- Owns `CreateBudDialog` (the rail's "+"; on create it invalidates the router and navigates to the new Bud) and `AddMachineDialog` with the active Bud preselected (opened by `openAddMachine` on `BudRouteContext` and by the settings modal; when a machine is added it invalidates the router)
+- After the settings modal deletes the Bud, navigates to `/`, which picks another Bud or shows "Create your first Bud"
 - Terminal sessions are a tab of the Bud settings modal (Layers button opens it directly on that tab)
 - Surfaces thread-panel delete success/failure as a visible shared mutation-status banner above the Bud outlet
 - Renders `BudRail`, `ThreadPanel`, and child routes via `<Outlet />` wrapped in a Bud-route React context provider for thread-summary mutations
@@ -260,10 +309,14 @@ loader: async ({ params }) => {
 | `handleSelectBud(id)` | Navigate to `/$budId` |
 | `handleSelectThread(threadId)` | Navigate to `/$budId/$threadId` or `/$budId` |
 | `handleThreadDeleted()` | Navigate back to `/$budId` |
-| `handleNavigateToThread(threadId)` | Navigate to specific thread |
+| `handleNavigateToThread(budId, threadId)` | Navigate to a thread of the named Bud (a machine's sessions can belong to another Bud) |
 | `handleOpenBudSettings(tab)` / `handleCloseBudSettings()` | Open the settings modal on a tab / close it |
 | `handleBudUpdated(bud)` | Apply a saved bud row locally and invalidate the router |
-| `upsertThreadSummary(thread)` | Merge canonical thread detail or stream-driven title updates into local Bud state |
+| `handleBudCreated(bud)` / `handleBudDeleted()` | Invalidate and navigate to the new Bud / navigate to `/` |
+| `handleBudCloned(bud)` | Close Bud settings, invalidate the router (reloads `GET /api/buds`) and navigate to the clone |
+| `handleForkThread(threadId)` | `POST /api/threads/:thread_id/fork` with a `creation_key` kept per source until it succeeds; upsert the returned thread, navigate to it; a failure goes to the mutation-status banner. One fork at a time (`forkingThreadId`), offered to the thread panel and, through the route context, to the open thread's top bar |
+| `openAddMachine()` / `handleMachineAdded()` | Open the add-machine flow for the active Bud / invalidate the router |
+| `upsertThreadSummary(thread)` | Merge canonical thread detail or stream-driven title updates into local Bud state. A row with `listed: false` is removed from the list instead of merged, so an unlisted thread that is open never appears in the panel |
 | `patchThreadSummary(threadId, patch)` | Apply targeted local mutations such as model-preference changes to an existing summary |
 | `removeThreadSummary(threadId)` | Remove a thread row immediately after delete |
 
@@ -293,10 +346,12 @@ Nested routes for thread views:
 /auth/mobile/consent → auth.mobile.consent.tsx (hosted mobile OAuth consent)
 /login               → login.tsx (OAuth entry)
 /settings            → settings.tsx (profile, linked accounts, sign-out)
+/machines            → machines.tsx (the account's machines)
 /devices/claim/$flowId → devices.claim.$flowId.tsx (public claim route with login resume)
 /$budId              → $budId.tsx (bud layout)
   ├── /             → $budId/index.tsx (redirect to most recent thread or /new)
   ├── /new          → $budId/new.tsx (new thread creation)
+  ├── /content      → $budId/content.tsx (the Bud's instructions, skills and their history)
   └── /$threadId    → $budId/$threadId.tsx (thread view)
 ```
 

@@ -21,7 +21,9 @@ export async function loadAutomationDataCeiling(threadId: string, owner: string,
   const [current] = await database.select({ invocation: invocations,
     leased: sql<boolean>`${invocations.leaseExpiresAt} > clock_timestamp()` }).from(invocations)
     .where(and(eq(invocations.threadId, threadId), eq(invocations.turnId, turnId), eq(invocations.createdByUserId, owner))).limit(1);
-  if (!current || current.invocation.origin === "human") return undefined;
+  // Only an automation run is held to its rule's data ceiling. A turn another
+  // thread's agent started acts for the same owner, like a turn they started.
+  if (!current || current.invocation.origin !== "automation") return undefined;
   if (current.invocation.status !== "running" || !current.leased || current.invocation.cancelRequestedAt)
     throw new DataRequestError(403, "automation_not_running", "Automation execution is no longer authorized");
   try { await checkAutomationPolicy(current.invocation, false, database); }

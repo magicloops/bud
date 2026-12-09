@@ -81,7 +81,7 @@ export class BrowserControl {
   }
 
   private carrier(session: BrowserSession, recover = false): BrowserCarrier {
-    const carrier = this.carrierFor(session.bud_id);
+    const carrier = this.carrierFor(session.machine_id);
     if (!carrier?.handoff || (!recover && carrier.bootId !== session.boot_id))
       throw new BrowserError("browser_handoff_unavailable");
     return carrier;
@@ -359,20 +359,20 @@ export class BrowserControl {
 
   runtimeStatus(session: BrowserSession): "available" | "disconnected" | "daemon_restarted" | "ended" {
     if (session.desired_state === "closed" || session.state === "closed") return "ended";
-    const carrier = this.carrierFor(session.bud_id);
+    const carrier = this.carrierFor(session.machine_id);
     if (!carrier?.current()) return "disconnected";
     if (carrier.bootId !== session.boot_id) return "daemon_restarted";
     return session.state === "interrupted" ? "ended" : "available";
   }
 
   canTakeControl(session: BrowserSession): boolean {
-    const carrier = this.carrierFor(session.bud_id);
+    const carrier = this.carrierFor(session.machine_id);
     return session.desired_state === "open" && session.state !== "closed" &&
       Boolean(carrier?.handoff && carrier.current());
   }
 
   windowAvailable(session: BrowserSession): boolean {
-    const carrier = this.carrierFor(session.bud_id);
+    const carrier = this.carrierFor(session.machine_id);
     return carrier?.bootId === session.boot_id && carrier.current() && carrier.nativeWindow === true;
   }
 
@@ -410,22 +410,22 @@ export class BrowserControl {
   }
 
   historyAvailable(session: BrowserSession): boolean {
-    const carrier = this.carrierFor(session.bud_id);
+    const carrier = this.carrierFor(session.machine_id);
     return carrier?.bootId === session.boot_id && carrier.current() && carrier.historyNavigation === true;
   }
 
   captureAvailable(session: BrowserSession): boolean {
-    const carrier = this.carrierFor(session.bud_id);
+    const carrier = this.carrierFor(session.machine_id);
     return carrier?.bootId === session.boot_id && carrier.current() && carrier.hidpiCapture === true;
   }
 
   viewportAvailable(session: BrowserSession): boolean {
-    const carrier = this.carrierFor(session.bud_id);
+    const carrier = this.carrierFor(session.machine_id);
     return carrier?.bootId === session.boot_id && carrier.current() && carrier.viewportResize === true;
   }
 
   agentViewportAvailable(session: BrowserSession): boolean {
-    const carrier = this.carrierFor(session.bud_id);
+    const carrier = this.carrierFor(session.machine_id);
     return carrier?.bootId === session.boot_id && carrier.current() && carrier.agentViewportResize === true;
   }
 

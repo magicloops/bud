@@ -4,13 +4,13 @@ import { apiFetchJson } from "@/lib/transport";
 
 type Resource = { browser_id: string; revision: number; desired_state: string };
 
-/** Bud-scoped controls, separate from closing this thread's tabs. */
-export function BrowserLifecycle({ budId, stateFeed: sharedFeed }: { budId: string; stateFeed?: BrowserStateFeed }) {
+/** Machine-scoped controls (the machine owns the shared profile), separate from closing this thread's tabs. */
+export function BrowserLifecycle({ machineId, stateFeed: sharedFeed }: { machineId: string; stateFeed?: BrowserStateFeed }) {
   const [resource, setResource] = useState<Resource | null>(null);
   const [confirm, setConfirm] = useState<"stop" | "reset" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const base = `/api/buds/${encodeURIComponent(budId)}/browser`;
+  const base = `/api/machines/${encodeURIComponent(machineId)}/browser`;
   const ownFeed = useMemo(() => new BrowserStateFeed(`${base}/state`), [base]);
   const stateFeed = sharedFeed ?? ownFeed;
   const currentBase = useRef(base);

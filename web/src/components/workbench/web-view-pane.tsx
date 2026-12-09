@@ -432,8 +432,8 @@ function proxyTransportMessage(
   }
   if (transport.code === 'DATA_PLANE_UNAVAILABLE') {
     return kind === 'websocket'
-      ? 'Bud is offline, so WebSocket/HMR is unavailable'
-      : 'Bud is offline, so this proxied site cannot be reached'
+      ? 'The machine is offline, so WebSocket/HMR is unavailable'
+      : 'The machine is offline, so this proxied site cannot be reached'
   }
   if (transport.code === 'STREAM_FAMILY_UNSUPPORTED') {
     return kind === 'websocket'

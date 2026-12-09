@@ -4,7 +4,7 @@ import type { FastifyInstance } from 'fastify';
 
 const quiet = new Set([
   '/healthz', '/readyz', '/api/threads/:thread_id/browser-sessions',
-  '/api/browser/sessions/:session_id', '/api/buds/:bud_id/browser',
+  '/api/browser/sessions/:session_id', '/api/machines/:machine_id/browser',
   '/api/threads/:threadId/agent/state',
 ]);
 export function accessLogLevel(method: string, route: string, status: number, duration: number, stream: boolean) {

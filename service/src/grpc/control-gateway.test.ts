@@ -31,20 +31,20 @@ function makeCall(): GrpcSessionTracker["call"] {
 
 function makeTerminalSessionManager(calls: string[]) {
   return {
-    async rejectPendingRequestsForBud() {
-      calls.push("rejectPendingRequestsForBud");
+    async rejectPendingRequestsForMachine() {
+      calls.push("rejectPendingRequestsForMachine");
     },
-    async clearCachesForBud() {
-      calls.push("clearCachesForBud");
+    async clearCachesForMachine() {
+      calls.push("clearCachesForMachine");
     },
-    async clearEventBuffersForBud() {
-      calls.push("clearEventBuffersForBud");
+    async clearEventBuffersForMachine() {
+      calls.push("clearEventBuffersForMachine");
     },
-    async suspendSessionsForBud() {
-      calls.push("suspendSessionsForBud");
+    async suspendSessionsForMachine() {
+      calls.push("suspendSessionsForMachine");
     },
-    async emitBudOfflineForSessions() {
-      calls.push("emitBudOfflineForSessions");
+    async emitMachineOfflineForSessions() {
+      calls.push("emitMachineOfflineForSessions");
     },
   };
 }
@@ -76,7 +76,7 @@ test("finalizeGrpcSessionTracker closes durable rows and runs offline side effec
 
   const calls: string[] = [];
   const tracker: GrpcSessionTracker = {
-    budId: "bud-1",
+    machineId: "machine-1",
     sessionId: "s-1",
     deviceSessionId: "ds-1",
     transportSessionId: "ts-1",
@@ -85,7 +85,7 @@ test("finalizeGrpcSessionTracker closes durable rows and runs offline side effec
     call: makeCall(),
     timeout: setTimeout(() => undefined, 60_000),
   };
-  grpcSessions.set(tracker.budId, tracker);
+  grpcSessions.set(tracker.machineId, tracker);
 
   await finalizeGrpcSessionTracker({
     tracker,
@@ -95,7 +95,7 @@ test("finalizeGrpcSessionTracker closes durable rows and runs offline side effec
     logger: makeLogger() as never,
   });
 
-  assert.equal(grpcSessions.has("bud-1"), false);
+  assert.equal(grpcSessions.has("machine-1"), false);
   assert.equal(tracker.finalized, true);
   assert.equal(tracker.drainState, "draining");
   assert.equal(tracker.timeout, undefined);
@@ -115,10 +115,10 @@ test("finalizeGrpcSessionTracker closes durable rows and runs offline side effec
     },
   ]);
   assert.deepEqual(calls, [
-    "rejectPendingRequestsForBud",
-    "clearCachesForBud",
-    "clearEventBuffersForBud",
-    "suspendSessionsForBud",
-    "emitBudOfflineForSessions",
+    "rejectPendingRequestsForMachine",
+    "clearCachesForMachine",
+    "clearEventBuffersForMachine",
+    "suspendSessionsForMachine",
+    "emitMachineOfflineForSessions",
   ]);
 });

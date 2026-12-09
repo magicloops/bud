@@ -21,7 +21,7 @@ Crate root for the daemon runtime.
 
 - declares the internal modules
 - re-exports `BudArgs`, `BudCommand`, `ServiceCommand`, and `setup_tracing()`
-- fences foreground run/claim with per-state-directory locks and rejects stored identity/service-origin mismatch before connecting
+- fences foreground run/claim with per-state-directory locks and rejects stored identity/service-origin mismatch before connecting (`identity::validate_server`; `ws`/`wss` read as `http`/`https`, and for local development the same loopback host and explicit port match with or without TLS, never a deployed host)
 - exposes `run(args)` as the single high-level entry used by `main.rs`, dispatching subcommands (`doctor`, `claim`, lifecycle verbs `start|stop|restart|status|logs`, `service install|uninstall`) before entering the long-running daemon loop; `run` or no subcommand = foreground daemon
 
 ### `config.rs`
@@ -193,7 +193,7 @@ Top-level daemon orchestrator. `claim_only()` (backing `bud claim`) runs the dev
   through existing policy. Healthy authenticated sessions have no startup timer
 - aborts owned gRPC setup writers on error or cancellation, even with retained
   sender clones; persists enrollment credentials after the network deadline
-- live reconnect report emission after handshake using the local journal
+- live reconnect report emission after handshake. There is no local journal (`journal.rs` was removed; nothing ever wrote one), so the report carries empty operation, stream and terminal-session lists. The service replies with `reconciliation_decision`, which the daemon logs
 - heartbeat scheduling
 - routing inbound server frames to the run or terminal subsystems; terminal frames are **spawned per request** (`task::spawn_local`), never awaited inline in the dispatch loop, so long `await: "command"` sends cannot block heartbeats/credits (review finding D-H1); per-session ordering lives inside the terminal manager
 - transport shutdown cleanup that clears run/terminal senders, aborts stale
@@ -313,10 +313,10 @@ Daemon-side localhost HTTP and WebSocket proxy adapter.
 
 Daemon-side Phase 4.4 workspace file adapter.
 
-- validates `file_open` and `file_resolve` requests against local workspace/root/path policy
+- validates `file_open` and `file_resolve` requests against local root/path policy: roots `workspace` and `fs`, any regular file the daemon's user can read, never the daemon's own state directories
 - uses the thread terminal pane cwd as the first relative-path candidate when service provides terminal context
-- uses a server-provided message-time cwd resolution hint before terminal cwd, and skips terminal cwd entirely for hinted requests whose cwd is invalid or outside the workspace
-- rejects symlinks, non-regular files, root escapes, and over-limit reads
+- uses a server-provided message-time cwd resolution hint before terminal cwd, wherever that cwd is, and skips terminal cwd entirely for hinted requests
+- rejects symlinks, non-regular files, files inside the daemon's state directories, and over-limit reads
 - supports stat, full read, and single byte-range read modes
 - computes and checks file content identity
 - returns `file_open_result` and `file_resolve_result` accept/reject metadata on control, including accepted-open/resolve resolution metadata
@@ -369,17 +369,6 @@ Daemon-side transport sender boundary.
 - routes generic `stream_data`, `stream_credit`, `stream_reset`, and `stream_close` over the WebSocket carrier when connected by WebSocket, or over the gRPC data channel when connected by gRPC with data attached
 - has no QUIC implementation yet; future QUIC data adapters must reuse the same `BudEnvelope` stream lifecycle frames and keep WebSocket fallback behavior intact
 
-### `journal.rs`
-
-Local daemon reconciliation journal foundation for network-upgrade Phase 1.
-
-- stores accepted operation summaries
-- stores active stream checkpoints
-- stores known terminal session ids and local policy version
-- loads missing/corrupt journals as empty state so daemon startup is not blocked
-
-`BudApp` now reads this journal after handshake and sends a live `reconnect_report`; service replies with `reconciliation_decision`, which the daemon currently logs while later stream-specific resume/reset behavior is built.
-
 ### `util.rs`
 
 Small shared helpers used across modules.
@@ -397,7 +386,7 @@ Local device identity persistence.
 - keeps the stable sibling `installation-id` file separate from the secret-bearing identity file
 - clears invalid identity state when the backend rejects stored credentials
 - writes private files with `0600` permissions
-- validates stored service origin before run/claim (HTTP/WS and HTTPS/WSS equivalents accepted); mismatch preserves credentials and requires a separate base
+- validates stored service origin before run/claim (HTTP/WS and HTTPS/WSS equivalents accepted); mismatch preserves credentials and requires a separate base. Local development only: the same loopback host (`localhost`, `127.0.0.1`, `::1`) and explicit port is one service with or without TLS, so a dev claim works under both `pnpm dev` and `pnpm dev:https`; deployed hosts and default ports are never relaxed
 
 ### `claim.rs`
 
@@ -446,7 +435,7 @@ Terminal runtime rebuilt on `stem` (Phase 2 cutover). Implements the proto
 `0.3` terminal contract end to end:
 
 - `terminal/mod.rs` — module composition; re-exports `TerminalConfig` / `TerminalManager`
-- `terminal/manager.rs` — session lifecycle over `stem::registry` (holders re-exec `bud term-hold`; base dir `<terminal-base-dir>/term`, 0700) and all `terminal_*` handlers: ensure with `resume_from_offset` backfill, single-gesture send with `await: command|settled|auto` outcomes (auto = daemon-resolved; input into an open program gated on painted+quiet readiness, `interactive_started` held until ready) and the sentinel exit-code fallback (design D6c), grid-backed observe (`screen`/`delta`/`history`), raw input, resize (width shrinks deferred while a readline line is pending at an idle shell prompt — readline-vs-reflow garble fix), close, and grid-watch (§6.8: per-entry event-driven emit task — pump-notified via `SessionShared.grid_dirty`, ~8 ms coalescing, ~16 ms min inter-frame gap, ~100 ms idle poll — draining `Session::take_grid_frame` into `terminal_grid` frames stamped with `predict_ok` (cached-termios interactive-prompt gate, §6.8.3 — forced frame on gate flips) and `applied_input_seq`; immediate full on enable, dies with the entry; per-frame provenance logs — `watch_start`/`rearm`/`gate_flip`/`damage` — with warn-level anchor forensics on outsized scrollback pushes); per-session mutex serializes gestures while awaits resolve off-lock (review finding D-H1)
+- `terminal/manager.rs` — session lifecycle over `stem::registry` (holders re-exec `bud term-hold`; base dir `<terminal-base-dir>/term`, 0700) and all `terminal_*` handlers: ensure with `resume_from_offset` backfill, single-gesture send with `await: command|settled|auto` outcomes (auto = daemon-resolved; input into an open program gated on painted+quiet readiness, `interactive_started` held until ready) and the sentinel exit-code fallback (design D6c), grid-backed observe (`screen`/`delta`/`history`), raw input, resize (width shrinks deferred while a readline line is pending at an idle shell prompt — readline-vs-reflow garble fix), close, and grid-watch (§6.8: per-entry event-driven emit task — pump-notified via `SessionShared.grid_dirty`, ~8 ms coalescing, ~16 ms min inter-frame gap, ~100 ms idle poll — draining `Session::take_grid_frame` into `terminal_grid` frames stamped with `predict_ok` (cached-termios interactive-prompt gate, §6.8.3 — forced frame on gate flips) and `applied_input_seq`; immediate full on enable, dies with the entry; per-frame provenance logs — `watch_start`/`rearm`/`gate_flip`/`damage` — with warn-level anchor forensics on outsized scrollback pushes); per-session mutex serializes gestures while awaits resolve off-lock (review finding D-H1). Lost sessions (agent-architecture phase 1b): `handle_ensure` spawns only for `mode: "start"` and otherwise answers a session with no holder with `terminal_status` `lost`; `report_if_lost` sends that status (with `info.reason` from `Registry::lost_reason`) from every handler that finds no holder (send, observe, input, resize, grid-watch enable) and from the pump wrapper when an attached holder vanishes without a child exit (`run_pump` now returns that fact instead of announcing `closed`); `live_session_ids()` feeds `reconnect_report.terminal_sessions`; a `start` that replaces an earlier holder passes `StartOptions { min_offset: resume_from_offset, notice }`, where `restart_notice` is the "[bud] Shell restarted" line preceded by sequences that leave the alternate screen and reset modes
 - `terminal/grid.rs` — `stem::GridFrame` → `terminal_grid` payload serialization (run encoding: `t`/`fg`/`bg`/`a`, defaults omitted; palette index number or `[r,g,b]`)
 - `terminal/session_task.rs` — event pump mapping `stem::Event`s onto `terminal_output` (≤16 KiB offset-addressed chunks, no `seq`), `terminal_event` (§6.7.3 vocabulary with daemon-minted `cmd_<ULID>` ids and measured `duration_ms`), and `terminal_status` frames; feeds the broadcast channel awaits correlate against
 - `terminal/repl_registry.rs` — conservative REPL prompt registry (product policy) injected into stem's `ModeMachine`
@@ -541,8 +530,6 @@ High-value local tests now live next to the extracted abstractions:
     single-stream concurrency behavior
 - `transport.rs`
   - gRPC data-channel terminal-output routing and control fallback
-- `journal.rs`
-  - journal round-trip and corrupt/missing tolerance
 - `terminal/manager.rs`
   - grid-diff delta semantics, session env defaults/overrides, sentinel trailer shape
 - `terminal/session_task.rs`
@@ -552,7 +539,8 @@ High-value local tests now live next to the extracted abstractions:
 - `terminal/shims.rs`
   - zsh/bash shim file generation; fish/unknown passthrough
 - `tests/term_hold.rs` (integration, single-binary re-exec: daemonized `bud term-hold` spawn/reuse/kill through `stem::registry`)
-- `tests/terminal_stem.rs` (integration, real `bud term-hold` holders)
+- `tests/terminal_stem.rs` (integration, real `bud term-hold` holders). Each test's temp directory is a `TestDir`, whose drop stops every holder started under it (SIGTERM, then SIGKILL after 3 s; a pid is signalled only if its command line names the session directory), so a run leaves no holder or shell behind whether tests pass or fail
+  - lost sessions: a killed holder is reported `lost`, attach spawns nothing, `start` replaces it with the notice first at the old offset and the earlier output replayed; a started holder never reuses offsets the service has stored
   - ensure→ready status, sentinel exit codes 0/1 on `/bin/sh`, observe/resize, close-kills-holder, offset-exact reattach without duplicates or gaps, two-session non-blocking concurrency (D-H1), zsh/bash shim OSC 133 marker flows
 - `tests/doctor.rs` (integration, real binary via `CARGO_BIN_EXE_bud`)
   - `bud doctor --format json` on a fresh base dir reports `terminal_registry`, `holder_smoke` (real `bud term-hold` spawn/probe/kill), and `supervision_directives` ok; registry created at `<base>/term` with mode 0700

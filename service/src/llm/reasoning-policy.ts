@@ -6,6 +6,7 @@ import {
   type ReasoningLevel,
 } from "./model-catalog.js";
 import { providerRegistry } from "./registry.js";
+import { BUD_LOCAL_MODEL_ID_PREFIX } from "./local-llm-capabilities.js";
 
 export class InvalidModelSelectionError extends Error {
   readonly code = "invalid_model";
@@ -146,7 +147,7 @@ export function resolveEffectiveModelSelection(
   const requested = normalizeModelId(input.requestedModel);
   const fallbackFrom = input.requestedModel !== undefined
     ? input.allowRetiredFallback && requested && isRetiredOpenAIModel(requested) ? requested : null
-    : persisted && !getCatalogEntry(persisted) && !persisted.startsWith("bud-local:") && !persisted.startsWith("ds4-") ? persisted : null;
+    : persisted && !getCatalogEntry(persisted) && !persisted.startsWith(BUD_LOCAL_MODEL_ID_PREFIX) && !persisted.startsWith("ds4-") ? persisted : null;
   if (fallbackFrom) {
     const entry = getCatalogEntry(input.serviceDefaultModel);
     if (!entry) throw new InvalidModelSelectionError(input.serviceDefaultModel, "The default model is not configured correctly");
@@ -183,7 +184,7 @@ export function resolveEffectiveModelSelection(
   const threadModel = normalizeModelId(input.threadModel);
   if (threadModel) {
     const threadReasoning = parseReasoningLevel(input.threadReasoning);
-    const modelReasoning = (validateAvailability && getCatalogEntry(threadModel)) || threadModel.startsWith("bud-local:") || threadModel.startsWith("ds4-")
+    const modelReasoning = (validateAvailability && getCatalogEntry(threadModel)) || threadModel.startsWith(BUD_LOCAL_MODEL_ID_PREFIX) || threadModel.startsWith("ds4-")
       ? resolveCandidateOrThrow(threadModel, threadReasoning, defaultReasoning, validateAvailability)
       : resolveCandidateOrNull(
       threadModel,

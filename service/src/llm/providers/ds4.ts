@@ -740,13 +740,13 @@ export class BudLocalDs4Provider extends Ds4ResponsesProvider {
     signal?: AbortSignal,
     context?: ProviderInvocationContext,
   ): AsyncIterable<CanonicalStreamEvent> {
-    if (!context?.budId) {
+    if (!context?.machineId) {
       throw new Error("Bud-local ds4 provider requires Bud invocation context");
     }
 
     const request = this.buildRequest(messages, tools, modelConfig);
     const response = await openBudLocalLlmHttp({
-      budId: context.budId,
+      machineId: context.machineId,
       threadId: context.threadId,
       ownerUserId: context.ownerUserId,
       localLlmServerId: LOCAL_LLM_DS4_SERVER_ID,

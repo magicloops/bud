@@ -29,12 +29,15 @@ test("scheduled automations run the latest due window once and admit without con
   // Isolated copies keep fixture deliveries away from the running development worker.
   for (const table of ["automation", "automation_revision", "automation_delivery", "automation_bootstrap",
     "automation_bootstrap_group", "automation_bootstrap_member", "agent_invocation", "agent_invocation_action",
-    "data_owner_state", "bud", "thread", "message", "agent_data_grant", "agent_data_grant_history", "data_access_log", "data_domain_event", "browser_handoff"]) {
+    "data_owner_state", "machine", "bud", "bud_machine", "thread", "message", "agent_data_grant", "agent_data_grant_history", "data_access_log", "data_domain_event", "browser_handoff"]) {
     await admin.query(`create table "${namespace}"."${table}" (like public."${table}" including all)`);
   }
   const owner = "schedule-owner", budId = "bud", originThread = randomUUID();
   await db.insert(s.dataOwnerStateTable).values({ createdByUserId: owner });
-  await db.insert(s.budTable).values({ budId, name: "Fixture", os: "test", arch: "test", createdByUserId: owner });
+  // The device, the agent Bud, and the grant that makes the device the Bud's default machine.
+  await db.insert(s.machineTable).values({ machineId: "machine", name: "Fixture", os: "test", arch: "test", createdByUserId: owner });
+  await db.insert(s.budTable).values({ budId, name: "Fixture", createdByUserId: owner });
+  await db.insert(s.budMachineTable).values({ budId, machineId: "machine", isDefault: true, createdByUserId: owner });
   await db.insert(s.threadTable).values({ threadId: originThread, budId, createdByUserId: owner, modelId: "gpt-6-astra", reasoningEffort: "medium" });
 
   const now = new Date();

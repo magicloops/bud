@@ -5,12 +5,12 @@ import type { AgentExecutionHooks, AgentTurnOutcome } from "./execution-lifecycl
 import { AutomationManagement } from "../personal-data/automation-management.js";
 import { DataRequestError } from "../personal-data/contracts.js";
 
-type Repository = Partial<Pick<InvocationRepository, "parkBrowserHandoff" | "parkUserBrowserHandoff" | "parkSourceRequest">>
+type Repository = Partial<Pick<InvocationRepository, "parkBrowserHandoff" | "parkUserBrowserHandoff" | "parkSourceRequest" | "registerThreadWait">>
   & Pick<InvocationRepository,
     | "claim" | "recoverExpired" | "expireQueued" | "heartbeat" | "start" | "defer" | "recordAction" | "completeAction"
     | "parkQuestion" | "parkAppDataRequest" | "parkAutomationProposal" | "parkBootstrapProposal"
     | "prepareQuestionContinuation" | "finish">;
-export type InvocationPreflight = "ready" | "waiting_for_bud" | "waiting_for_model" | "retry_wait";
+export type InvocationPreflight = "ready" | "waiting_for_machine" | "waiting_for_model" | "retry_wait";
 export interface InvocationExecutor {
   preflight(invocation: Invocation): Promise<InvocationPreflight>;
   execute(invocation: Invocation, signal: AbortSignal, hooks: AgentExecutionHooks): Promise<AgentTurnOutcome>;
@@ -157,6 +157,8 @@ export class InvocationWorker {
       await this.repository.prepareQuestionContinuation(invocation);
       const hooks: AgentExecutionHooks = {
         invocation: { id: invocation.id, fence: invocation.fence, workerId: invocation.workerId! },
+        // An automation run reads the Bud's files but does not change them.
+        budContentEdit: invocation.origin !== "automation",
         checkpoint: renew,
         browserWaitParked: () => {
           ended = true;
@@ -223,6 +225,15 @@ export class InvocationWorker {
             }
             throw error;
           }
+        } } : {}),
+        // Not for an automation run. It is held to its rule's data ceiling and
+        // fed untrusted event input; a thread it started would run with the
+        // owner's full agent permissions and outside the automation cap.
+        ...(invocation.origin !== "automation" && this.repository.registerThreadWait ? { registerThreadWait: async (callId: string, clientId: string,
+          input: Parameters<InvocationRepository["registerThreadWait"]>[3]) => {
+          // Registration never parks: the lease stays this worker's and the turn ends after this step.
+          await renew();
+          return this.repository.registerThreadWait!(invocation, callId, clientId, input);
         } } : {}),
         parkAutomationProposal: async (callId, clientId, input) => {
           await renew();

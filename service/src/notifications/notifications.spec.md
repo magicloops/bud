@@ -85,3 +85,18 @@ Responsibilities:
 ---
 
 *Referenced by: [../src.spec.md](../src.spec.md)*
+
+## Unlisted threads (agent architecture phase 3c)
+
+A thread an agent started is unlisted (`thread.listed = false`), as is any
+thread on an unlisted Bud. A finished turn there queues no push
+(`../agent/transcript-writer.ts`) and is not counted in the unseen summary
+(`../db/thread-read-state.ts`, filtered in SQL). The thread that started it
+reports the result.
+
+<!-- SPEC:TODO -->
+- An unlisted thread that needs its owner (a question, an approval) does not
+  notify or mark its listed ancestor. It shows as `waiting_for_you` in
+  `GET /api/threads/:thread_id/started` only. The treatment is not designed
+  yet; see "Started threads that need the owner" in the root `TODO.md`.
+

@@ -15,6 +15,7 @@ import {
   type DataPlaneRuntimeStream,
   type DataPlaneSessionTracker,
 } from "./data-plane-router.js";
+import type { MachineId } from "../db/schema.js";
 
 export type GrpcDataCall = grpc.ServerDuplexStream<GrpcBudEnvelope, GrpcBudEnvelope>;
 
@@ -28,14 +29,14 @@ export interface GrpcDataSessionTracker extends DataPlaneSessionTracker {
 
 export const grpcDataSessions = new Map<string, GrpcDataSessionTracker>();
 
-export function grpcDataSessionKey(budId: string, deviceSessionId: string): string {
-  return `${budId}:${deviceSessionId}`;
+export function grpcDataSessionKey(machineId: MachineId, deviceSessionId: string): string {
+  return `${machineId}:${deviceSessionId}`;
 }
 
 export function registerActiveGrpcDataSessionTracker(
   tracker: GrpcDataSessionTracker,
 ): GrpcDataSessionTracker | null {
-  const key = grpcDataSessionKey(tracker.budId, tracker.deviceSessionId);
+  const key = grpcDataSessionKey(tracker.machineId, tracker.deviceSessionId);
   const previous = grpcDataSessions.get(key) ?? null;
   grpcDataSessions.set(key, tracker);
   registerActiveDataPlaneSessionTracker(tracker);
@@ -43,10 +44,10 @@ export function registerActiveGrpcDataSessionTracker(
 }
 
 export function getActiveGrpcDataSessionTracker(
-  budId: string,
+  machineId: MachineId,
   deviceSessionId: string,
 ): GrpcDataSessionTracker | null {
-  const tracker = grpcDataSessions.get(grpcDataSessionKey(budId, deviceSessionId));
+  const tracker = grpcDataSessions.get(grpcDataSessionKey(machineId, deviceSessionId));
   if (!tracker || tracker.finalized || tracker.call.destroyed) {
     return null;
   }
@@ -59,7 +60,7 @@ export function deleteGrpcDataSessionTrackerIfCurrent(
   if (!tracker) {
     return false;
   }
-  const key = grpcDataSessionKey(tracker.budId, tracker.deviceSessionId);
+  const key = grpcDataSessionKey(tracker.machineId, tracker.deviceSessionId);
   if (grpcDataSessions.get(key) !== tracker) {
     return false;
   }
@@ -68,8 +69,8 @@ export function deleteGrpcDataSessionTrackerIfCurrent(
   return true;
 }
 
-export function isGrpcDataAttached(budId: string, deviceSessionId: string): boolean {
-  return getActiveGrpcDataSessionTracker(budId, deviceSessionId) !== null;
+export function isGrpcDataAttached(machineId: MachineId, deviceSessionId: string): boolean {
+  return getActiveGrpcDataSessionTracker(machineId, deviceSessionId) !== null;
 }
 
 export function registerGrpcDataRuntimeStream(
@@ -173,12 +174,12 @@ export async function sendGrpcDataStreamData(
   });
 }
 
-export async function sendGrpcDataFrameToBud(
-  budId: string,
+export async function sendGrpcDataFrameToMachine(
+  machineId: MachineId,
   deviceSessionId: string,
   frame: Record<string, unknown>,
 ): Promise<boolean> {
-  const tracker = getActiveGrpcDataSessionTracker(budId, deviceSessionId);
+  const tracker = getActiveGrpcDataSessionTracker(machineId, deviceSessionId);
   if (!tracker) {
     return false;
   }

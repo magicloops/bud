@@ -5,6 +5,7 @@ import WebSocket from "ws";
 import { z } from "zod";
 import { config, PROTO_VERSION } from "../config.js";
 import { EnvelopeSchema } from "../ws/protocol.js";
+import type { MachineId } from "../db/schema.js";
 
 const ProxyWebSocketErrorSchema = z.object({
   code: z.string(),
@@ -63,7 +64,7 @@ export class ProxyWebSocketRuntimeSession {
   constructor(
     readonly wsSessionId: string,
     readonly operationId: string,
-    readonly budId: string,
+    readonly machineId: MachineId,
     readonly proxiedSiteId: string,
     private readonly browserSocket: WebSocket,
     private readonly sendDaemonFrame: SendDaemonFrame,
@@ -300,8 +301,8 @@ export function closeProxyWebSocketRuntimeSessionsForSite(
   );
 }
 
-export function closeProxyWebSocketRuntimeSessionsForBud(
-  budId: string,
+export function closeProxyWebSocketRuntimeSessionsForMachine(
+  machineId: MachineId,
   args: {
     reason: string;
     error: ProxyWebSocketError;
@@ -309,15 +310,15 @@ export function closeProxyWebSocketRuntimeSessionsForBud(
   },
 ): number {
   return closeMatchingProxyWebSocketRuntimeSessions(
-    (session) => session.budId === budId,
+    (session) => session.machineId === machineId,
     args,
   );
 }
 
-export function countActiveProxyWebSocketRuntimeSessionsForBud(budId: string): number {
+export function countActiveProxyWebSocketRuntimeSessionsForMachine(machineId: MachineId): number {
   let count = 0;
   for (const session of proxyWebSocketRuntimeSessions.values()) {
-    if (session.budId === budId && !session.isComplete()) {
+    if (session.machineId === machineId && !session.isComplete()) {
       count += 1;
     }
   }

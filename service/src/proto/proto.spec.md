@@ -65,3 +65,10 @@ Conformance coverage against [../../../proto/fixtures/legacy-terminal-ensure.jso
 ## Browser envelope slots
 
 `wire.ts` encodes browser_command/browser_result as tags 190/191 with bounded JSON bridge payloads. `wire.test.ts` uses unassigned tag 192 for unknown-payload rejection. Existing terminal field encodings are unchanged.
+
+## Wire identity rename (agent architecture phase 2c)
+
+`wire.ts` and `envelope.ts` name the machine's id `machine_id`. Encoding reads `machine_id`
+and falls back to `bud_id` for frames built by code from before the rename
+(`machineIdField`); decoding writes `machine_id`. Field numbers are unchanged, so the binary
+form is identical for old and new daemons.

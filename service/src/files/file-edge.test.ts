@@ -169,7 +169,7 @@ function createFileSessionRow(overrides: {
 }): FileSessionRow {
   return {
     fileSessionId: "fs_test",
-    budId: "bud-1",
+    machineId: "machine-1",
     threadId: overrides.threadId,
     operationId: null,
     activeStreamId: null,

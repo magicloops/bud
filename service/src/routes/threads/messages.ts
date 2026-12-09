@@ -8,8 +8,7 @@ import { serializeInvocation } from "../../agent/invocation-view.js";
 import { config } from "../../config.js";
 import { db } from "../../db/client.js";
 import { generateMessageClientId } from "../../db/message-client-id.js";
-import { recordThreadMessageMetadata } from "../../db/thread-metadata.js";
-import { messageTable, threadTable } from "../../db/schema.js";
+import { messageTable } from "../../db/schema.js";
 import { advanceThreadReadState, loadNotificationSummary } from "../../db/thread-read-state.js";
 import { resolveEffectiveModelSelection } from "../../llm/index.js";
 import {
@@ -115,7 +114,6 @@ export async function registerThreadMessageRoutes(
     }
 
     const { thread, viewer } = access;
-    const ownerUserId = thread.createdByUserId ?? viewer.userId;
     const effectiveClientId = body.client_id ?? generateMessageClientId();
     const hasExplicitModel = Object.prototype.hasOwnProperty.call(body, "model");
     let selection: ReturnType<typeof resolveEffectiveModelSelection>;
@@ -159,168 +157,39 @@ export async function registerThreadMessageRoutes(
       return;
     }
 
-    if (agentService.durableInvocations) {
-      const environment = await agentService.getEnvironmentForBud(thread.budId);
-      const pathContext = environment.mode === "normal" ? await agentService.getPathContextForThread(thread.threadId) : null;
-      try {
-        const admitted = await agentService.durableInvocations.admit({
-          owner: viewer.userId, threadId: thread.threadId, origin: "human",
-          idempotencyKey: `message:${effectiveClientId}`, clientId: effectiveClientId, text: body.text,
-          model: selection.model, reasoningEffort: selection.reasoningEffort,
-          persistModelSelection: selection.source === "explicit_request",
-          metadata: { ...(body.browser_viewport ? { browser_viewport: body.browser_viewport } : {}), ...(body.cwd ? { preferred_cwd: body.cwd } : {}), ...(pathContext ? { path_context: pathContext } : {}), ...toModelSelectionMetadata(selection) },
-        });
-        const message = serializeMessage(admitted.message);
-        if (!admitted.duplicate) {
-          void threadTitleService.maybeGenerateFromFirstUserMessage({ threadId: thread.threadId,
-            userMessageId: admitted.message.messageId, userMessageText: body.text }).catch(() => {
-            server.log.warn({ threadId: thread.threadId, component: "thread_title" }, "Thread title generation failed");
-          });
-        }
-        reply.code(admitted.duplicate ? 200 : 201).send({ message_id: message.message_id,
-          client_id: message.client_id, message, invocation: serializeInvocation(admitted.invocation),
-          agent: { started: false, queued: true, mode: environment.mode, bud_status: environment.bud_status } });
-      } catch (error) {
-        if (error instanceof InvocationError) {
-          reply.code(error.code === "thread_not_found" ? 404 : error.code === "admission_conflict" ? 409 : 400).send({ error: error.code });
-          return;
-        }
-        if (isUniqueViolation(error) || (error as { cause?: { code?: string } })?.cause?.code === "23505") {
-          reply.code(409).send({ error: "client_id_conflict" });
-          return;
-        }
-        throw error;
-      }
-      return;
-    }
-
-    const supersededQuestionRequests = await agentService.supersedePendingUserQuestionsForFollowUp({
-      threadId: thread.threadId,
-      answeredByUserId: viewer.userId,
-    });
-    if (supersededQuestionRequests.superseded > 0) {
-      server.log.info(
-        {
-          threadId: thread.threadId,
-          superseded: supersededQuestionRequests.superseded,
-        },
-        "Superseded pending question requests before follow-up message",
-      );
-    }
-    const supersededTerminalWait = await agentService.supersedePendingTerminalWaitForFollowUp({
-      threadId: thread.threadId,
-    });
-    if (supersededTerminalWait.superseded > 0) {
-      server.log.info(
-        { threadId: thread.threadId },
-        "Superseded pending terminal wait before follow-up message",
-      );
-    }
-
-    if (
-      selection.source === "explicit_request"
-    ) {
-      await db
-        .update(threadTable)
-        .set({
-          modelId: selection.model,
-          reasoningEffort: selection.reasoningEffort,
-        })
-        .where(eq(threadTable.threadId, thread.threadId));
-    }
-
+    // Durable admission is the only path; the detached legacy turn was removed.
+    const durableInvocations = agentService.durableInvocations;
+    if (!durableInvocations) return reply.code(503).send({ error: "durable_admission_required" });
     const environment = await agentService.getEnvironmentForBud(thread.budId);
-
-    const pathContext = environment.mode === "normal"
-      ? await agentService.getPathContextForThread(thread.threadId)
-      : null;
-    const metadata: Record<string, unknown> = {
-      ...(body.browser_viewport ? { browser_viewport: body.browser_viewport } : {}),
-      ...(body.cwd ? { preferred_cwd: body.cwd } : {}),
-      ...(pathContext ? { path_context: pathContext } : {}),
-      ...toModelSelectionMetadata(selection),
-    };
-    let messageId: string;
-    let serializedUserMessage: ReturnType<typeof serializeMessage>;
-
+    const pathContext = environment.mode === "normal" ? await agentService.getPathContextForThread(thread.threadId) : null;
     try {
-      const [message] = await db
-        .insert(messageTable)
-        .values({
-          clientId: effectiveClientId,
-          threadId: thread.threadId,
-          role: "user",
-          displayRole: "User",
-          content: body.text,
-          createdByUserId: viewer.userId,
-          metadata
-        })
-        .returning();
-      if (!message) {
-        throw new Error("message_insert_failed");
+      const admitted = await durableInvocations.admit({
+        owner: viewer.userId, threadId: thread.threadId, origin: "human",
+        idempotencyKey: `message:${effectiveClientId}`, clientId: effectiveClientId, text: body.text,
+        model: selection.model, reasoningEffort: selection.reasoningEffort,
+        persistModelSelection: selection.source === "explicit_request",
+        metadata: { ...(body.browser_viewport ? { browser_viewport: body.browser_viewport } : {}), ...(body.cwd ? { preferred_cwd: body.cwd } : {}), ...(pathContext ? { path_context: pathContext } : {}), ...toModelSelectionMetadata(selection) },
+      });
+      const message = serializeMessage(admitted.message);
+      if (!admitted.duplicate) {
+        void threadTitleService.maybeGenerateFromFirstUserMessage({ threadId: thread.threadId,
+          userMessageId: admitted.message.messageId, userMessageText: body.text }).catch(() => {
+          server.log.warn({ threadId: thread.threadId, component: "thread_title" }, "Thread title generation failed");
+        });
       }
-      messageId = message.messageId;
-      serializedUserMessage = serializeMessage(message);
-    } catch (err) {
-      if (isUniqueViolation(err)) {
-        const duplicateMessage = await findOwnedUserMessageByClientId(
-          thread.threadId,
-          viewer.userId,
-          effectiveClientId,
-        );
-        if (duplicateMessage) {
-          const serializedMessage = serializeMessage(duplicateMessage);
-          reply.code(200).send({
-            message_id: serializedMessage.message_id,
-            client_id: serializedMessage.client_id,
-            message: serializedMessage,
-          });
-          return;
-        }
-
+      reply.code(admitted.duplicate ? 200 : 201).send({ message_id: message.message_id,
+        client_id: message.client_id, message, invocation: serializeInvocation(admitted.invocation),
+        agent: { started: false, queued: true, mode: environment.mode, machine_status: environment.machine_status } });
+    } catch (error) {
+      if (error instanceof InvocationError) {
+        reply.code(error.code === "thread_not_found" ? 404 : error.code === "admission_conflict" ? 409 : 400).send({ error: error.code });
+        return;
+      }
+      if (isUniqueViolation(error) || (error as { cause?: { code?: string } })?.cause?.code === "23505") {
         reply.code(409).send({ error: "client_id_conflict" });
         return;
       }
-
-      throw err;
-    }
-
-    await recordThreadMessageMetadata(thread.threadId, body.text);
-
-    try {
-      const agentStart = await agentService.startUserMessage(thread.threadId, {
-        model: selection.model,
-        reasoningEffort: selection.reasoningEffort,
-        modelSelectionSource: selection.source,
-        ownerUserId,
-        environment,
-      });
-
-      void threadTitleService.maybeGenerateFromFirstUserMessage({
-        threadId: thread.threadId,
-        userMessageId: messageId,
-        userMessageText: body.text,
-      }).catch((err) => {
-        server.log.warn(
-          { err, threadId: thread.threadId, messageId, component: "thread_title" },
-          "Thread title generation failed",
-        );
-      });
-
-      reply.code(201).send({
-        message_id: messageId,
-        client_id: serializedUserMessage.client_id,
-        message: serializedUserMessage,
-        agent: {
-          started: true,
-          mode: agentStart.environment.mode,
-          bud_status: agentStart.environment.bud_status,
-          stream_cursor: agentStart.streamCursor,
-        },
-      });
-    } catch (err) {
-      server.log.error({ err }, "Agent failed to queue message");
-      reply.code(500).send({ error: (err as Error).message });
+      throw error;
     }
   });
 }

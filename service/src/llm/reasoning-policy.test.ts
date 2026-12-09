@@ -145,7 +145,7 @@ test("retired stored models fall back and retain requested attribution", () => {
 
 
 test("unavailable saved local models never fall back to cloud", () => {
-  assert.throws(() => resolveEffectiveModelSelection({ threadModel: "bud-local:owned:offline",
+  assert.throws(() => resolveEffectiveModelSelection({ threadModel: "machine-local:owned:offline",
     serviceDefaultModel: "gpt-5.6-luna", validateAvailability: false }), InvalidModelSelectionError);
 });
 

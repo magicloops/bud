@@ -1,3 +1,5 @@
+import { isThreadToolName } from "./thread-tools.js";
+import { isBudToolName } from "./bud-tools.js";
 import { hydrateBrowserImages } from "../browser/image-artifacts.js";
 import { isBrowserToolName } from "./browser-tools.js";
 import { isAutomationToolName, parseAutomationToolInput } from "../personal-data/automation-tool-contracts.js";
@@ -5,7 +7,7 @@ import { ulid } from "ulid";
 import type { FastifyBaseLogger } from "fastify";
 import { config, type ReasoningEffortSetting } from "../config.js";
 import { generateMessageClientId } from "../db/message-client-id.js";
-import type { AgentRuntimeStateManager } from "../runtime/agent-runtime-state.js";
+import type { AgentRuntimeStateManager, AgentToolWriting } from "../runtime/agent-runtime-state.js";
 import {
   providerRegistry,
   type CanonicalContentBlock,
@@ -53,6 +55,8 @@ type StreamedModelResponse = {
   assistantTiming: AgentMessageTiming | null;
 };
 
+/** How often the size of a tool call being written is republished. */
+const TOOL_WRITING_REPORT_INTERVAL_MS = 1_000;
 const MODEL_RESPONSE_TEXT_PREVIEW_CHARS = 4_000;
 const MODEL_RESPONSE_JSON_PREVIEW_CHARS = 8_000;
 const MODEL_RESPONSE_ERROR_MESSAGE_CHARS = 12_000;
@@ -115,7 +119,6 @@ export class AgentModelRunner {
   private readonly runtime: AgentRuntimeStateManager;
   private readonly logger: FastifyBaseLogger;
   private readonly debugEnabled: boolean;
-  private readonly openaiDebugEnabled: boolean;
   private readonly defaultReasoningEffort: ReasoningEffortSetting;
   private readonly contextDriftRecorder: ModelContextDriftRecorderLike | null;
 
@@ -123,14 +126,15 @@ export class AgentModelRunner {
     runtime: AgentRuntimeStateManager,
     logger: FastifyBaseLogger,
     debugEnabled: boolean,
-    openaiDebugEnabled: boolean,
+    // Unused here since the response payload log was removed; kept so the
+    // positional arguments of the 29 call sites stay as they are.
+    _openaiDebugEnabled: boolean,
     defaultReasoningEffort: ReasoningEffortSetting = config.agentReasoningEffortDefault,
     contextDriftRecorder?: ModelContextDriftRecorderLike | null,
   ) {
     this.runtime = runtime;
     this.logger = logger;
     this.debugEnabled = debugEnabled;
-    this.openaiDebugEnabled = openaiDebugEnabled;
     this.defaultReasoningEffort = defaultReasoningEffort;
     this.contextDriftRecorder = contextDriftRecorder ?? createModelContextDriftRecorder({
       enabled: config.agentContextDriftDebug,
@@ -231,8 +235,11 @@ export class AgentModelRunner {
     const liveLlmCallId = streamContext?.llmCallId ?? ulid();
     let productiveTextIndex: number | null = null;
     let hasTool = false;
-    const activity = (state: "working" | "text" | "awaiting_completion") =>
-      this.runtime.setOutputActivity(threadId, turnId, liveLlmCallId, state);
+    const activity = (state: "working" | "text" | "awaiting_completion", tool?: AgentToolWriting) =>
+      this.runtime.setOutputActivity(threadId, turnId, liveLlmCallId, state, false, tool);
+    // Tool calls being written, by stream index. `reported` is what clients
+    // were last told; its size is refreshed at most once per interval.
+    const toolsWriting = new Map<number, { current: AgentToolWriting; reported: AgentToolWriting; reportedAt: number }>();
     this.runtime.setOutputActivity(threadId, turnId, liveLlmCallId, "working", true);
 
     const ensureAssistantClientId = () => {
@@ -360,11 +367,24 @@ export class AgentModelRunner {
       for await (const event of provider.invoke(hydratedMessages, tools, modelConfig, signal, invocationContext)) {
         // Only productive boundaries change activity. Tail metadata for older
         // blocks must not steal activity from newer text.
-        if (event.type === "tool_use_start" ||
-            (event.type === "tool_use_delta" && event.delta.length > 0)) {
+        if (event.type === "tool_use_start") {
           hasTool = true;
           productiveTextIndex = null;
-          activity("working");
+          const writing = { name: event.name, bytes: 0, started_at: new Date().toISOString() };
+          toolsWriting.set(event.index, { current: writing, reported: { ...writing }, reportedAt: Date.now() });
+          activity("working", writing);
+        } else if (event.type === "tool_use_delta" && event.delta.length > 0) {
+          hasTool = true;
+          productiveTextIndex = null;
+          const writing = toolsWriting.get(event.index);
+          if (writing) {
+            writing.current.bytes += Buffer.byteLength(event.delta);
+            if (Date.now() - writing.reportedAt >= TOOL_WRITING_REPORT_INTERVAL_MS) {
+              writing.reported = { ...writing.current };
+              writing.reportedAt = Date.now();
+            }
+          }
+          activity("working", writing?.reported);
         } else if (event.type === "reasoning_start" ||
                    (event.type === "reasoning_delta" && event.delta.length > 0)) {
           productiveTextIndex = null;
@@ -424,14 +444,18 @@ export class AgentModelRunner {
             emitAssistantDraftDelta(event.delta);
             break;
           }
-          case "tool_use_done":
+          case "tool_use_done": {
             hasTool = true;
+            // Publish the final size, which the interval may have skipped.
+            const written = toolsWriting.get(event.index);
+            if (written) activity("working", written.current);
             toolCallsByIndex.set(event.index, {
               id: event.id,
               name: event.name,
               input: event.input,
             });
             break;
+          }
           case "reasoning_start":
             reasoningStartedAt.set(event.index, reasoningStartedAt.get(event.index) ?? new Date());
             break;
@@ -477,7 +501,8 @@ export class AgentModelRunner {
             throw event.error;
         }
       }
-
+      // Nothing is being written any more; the calls run next.
+      this.runtime.clearToolWriting(threadId, turnId, liveLlmCallId);
     } catch (error) {
       this.runtime.setOutputActivity(threadId, turnId, liveLlmCallId, null);
       throw error;
@@ -539,7 +564,6 @@ export class AgentModelRunner {
       stopReason: response.stopReason,
       toolCallCount: response.toolCalls?.length ?? 0,
     });
-    this.debugCanonicalResponse(response);
     this.contextDriftRecorder?.captureResponse({
       sequence: contextDriftSequence,
       threadId,
@@ -652,6 +676,10 @@ export class AgentModelRunner {
     if (isAutomationToolName(toolCall.name)) return { type: "tool_call", tool: toolCall.name, callId: toolCall.id,
       args: parseAutomationToolInput(toolCall.name, args) };
 
+    // Kept as given: invalid arguments are answered with a tool error when the call runs.
+    if (isThreadToolName(toolCall.name)) return { type: "tool_call", tool: toolCall.name, callId: toolCall.id, args };
+    if (isBudToolName(toolCall.name)) return { type: "tool_call", tool: toolCall.name, callId: toolCall.id, args };
+
     switch (toolCall.name) {
       // Kept as given: an invalid request is answered with a validation error when it runs.
       case "data_source_request":
@@ -694,6 +722,7 @@ export class AgentModelRunner {
                 : undefined,
           ...(typeof args.submit === "boolean" ? { submit: args.submit } : {}),
           key: normalizeToolKeyInput(args.key, args.keys),
+          ...(typeof args.terminal === "string" && args.terminal.trim() ? { terminal: args.terminal.trim() } : {}),
           callId: toolCall.id,
         };
       case "terminal_observe":
@@ -705,12 +734,39 @@ export class AgentModelRunner {
             args.view === "delta" || args.view === "screen" || args.view === "history"
               ? args.view
               : undefined,
+          ...(typeof args.terminal === "string" && args.terminal.trim() ? { terminal: args.terminal.trim() } : {}),
           callId: toolCall.id,
         };
       case "terminal_wait":
         return {
           type: "tool_call",
           tool: "terminal.wait",
+          ...(typeof args.terminal === "string" && args.terminal.trim() ? { terminal: args.terminal.trim() } : {}),
+          callId: toolCall.id,
+        };
+      case "terminal_open":
+        return {
+          type: "tool_call",
+          tool: "terminal.open",
+          ...(typeof args.cwd === "string" && args.cwd.trim() ? { cwd: args.cwd.trim() } : {}),
+          ...(typeof args.label === "string" && args.label.trim() ? { label: args.label.trim() } : {}),
+          ...(typeof args.machine === "string" && args.machine.trim() ? { machine: args.machine.trim() } : {}),
+          callId: toolCall.id,
+        };
+      case "terminal_close":
+        if (typeof args.terminal !== "string" || !args.terminal.trim()) {
+          return null;
+        }
+        return {
+          type: "tool_call",
+          tool: "terminal.close",
+          terminal: args.terminal.trim(),
+          callId: toolCall.id,
+        };
+      case "terminal_list":
+        return {
+          type: "tool_call",
+          tool: "terminal.list",
           callId: toolCall.id,
         };
       case "web_view_open":
@@ -758,20 +814,6 @@ export class AgentModelRunner {
       return;
     }
     this.logger.info({ ...meta, component: "agent" }, message);
-  }
-
-  private debugCanonicalResponse(response: CanonicalResponse): void {
-    if (!this.openaiDebugEnabled) {
-      return;
-    }
-    try {
-      this.logger.info({ component: "agent", llm_response: response }, "LLM response payload");
-    } catch (err) {
-      this.logger.warn(
-        { err, component: "agent" },
-        "Failed to serialize LLM response for debug logging",
-      );
-    }
   }
 }
 

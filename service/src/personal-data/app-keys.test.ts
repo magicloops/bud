@@ -27,6 +27,7 @@ test("app data approval, encrypted recovery, scoped proof and revocation are dur
   const database = drizzle(pool, { schema });
   const owners = ["app-key-test-" + randomUUID(), "app-key-test-" + randomUUID()];
   const buds = owners.map(() => "bud-" + randomUUID());
+  const machines = owners.map(() => "machine-" + randomUUID());
   const threads = owners.map(() => randomUUID());
   const invocations = owners.map(() => "inv-" + randomUUID());
   const sites = owners.map(() => "site-" + randomUUID());
@@ -39,20 +40,26 @@ test("app data approval, encrypted recovery, scoped proof and revocation are dur
       await database.delete(schema.messageTable).where(inArray(schema.messageTable.threadId, threads));
       await database.delete(schema.threadTable).where(inArray(schema.threadTable.threadId, threads));
       await database.delete(schema.proxiedSiteTable).where(inArray(schema.proxiedSiteTable.proxiedSiteId, sites));
+      await database.delete(schema.budMachineTable).where(inArray(schema.budMachineTable.budId, buds));
       await database.delete(schema.budTable).where(inArray(schema.budTable.budId, buds));
+      await database.delete(schema.machineTable).where(inArray(schema.machineTable.machineId, machines));
       await database.delete(schema.dataOwnerStateTable).where(inArray(schema.dataOwnerStateTable.createdByUserId, owners));
       await database.delete(schema.authUserTable).where(inArray(schema.authUserTable.id, owners));
     } finally { await pool.end(); await defaultPool.end(); }
   });
   await database.insert(schema.authUserTable).values(owners.map(id => ({ id, name: "App data fixture", email: `${id}@example.invalid`, emailVerified: false })));
-  await database.insert(schema.budTable).values(owners.map((owner, i) => ({ budId: buds[i], name: "Fixture", os: "test", arch: "test", createdByUserId: owner })));
+  // Each owner has a device, an agent Bud, and the grant that lets the Bud use the device.
+  await database.insert(schema.machineTable).values(owners.map((owner, i) => ({ machineId: machines[i], name: "Fixture", os: "test", arch: "test", createdByUserId: owner })));
+  await database.insert(schema.budTable).values(owners.map((owner, i) => ({ budId: buds[i], name: "Fixture", createdByUserId: owner })));
+  const grant = (i: number) => ({ budId: buds[i], machineId: machines[i], isDefault: true, createdByUserId: owners[i] });
+  await database.insert(schema.budMachineTable).values(owners.map((_, i) => grant(i)));
   await database.insert(schema.threadTable).values(owners.map((owner, i) => ({ threadId: threads[i], budId: buds[i], createdByUserId: owner })));
   for (let i = 0; i < owners.length; i++) {
     const [message] = await database.insert(schema.messageTable).values({ threadId: threads[i], clientId: randomUUID(), role: "user", content: "Build a contact app", createdByUserId: owners[i] }).returning();
     await database.insert(schema.agentInvocationTable).values({ id: invocations[i], turnId: randomUUID(), threadId: threads[i], budId: buds[i],
       inputMessageId: message.messageId, origin: "human", idempotencyKey: "test", model: "fixture", reasoningEffort: "low", status: "running",
       reservesThread: true, workerId: "app-key-worker", fence: 1, leaseExpiresAt: new Date(Date.now() + 3600_000), createdByUserId: owners[i] });
-    await database.insert(schema.proxiedSiteTable).values({ proxiedSiteId: sites[i], budId: buds[i], displayName: "Contact app",
+    await database.insert(schema.proxiedSiteTable).values({ proxiedSiteId: sites[i], machineId: machines[i], displayName: "Contact app",
       slug: sites[i], endpointHost: `${sites[i]}.example.invalid`, targetHost: "localhost", targetPort: 3210,
       auditCorrelationId: randomUUID(), expiresAt: new Date(Date.now() + 7 * 86400_000), createdByUserId: owners[i] });
   }
@@ -131,6 +138,15 @@ test("app data approval, encrypted recovery, scoped proof and revocation are dur
   await database.update(schema.proxiedSiteTable).set({ enabled: false }).where(eq(schema.proxiedSiteTable.proxiedSiteId, sites[0]));
   await assert.rejects(repo.authenticate(credential), expectCode("app_data_key_invalid"));
   await database.update(schema.proxiedSiteTable).set({ enabled: true }).where(eq(schema.proxiedSiteTable.proxiedSiteId, sites[0]));
+  // The request records the site's machine, and the key works only while that machine is granted to the request's Bud.
+  const [storedRequest] = await database.select().from(schema.dataAccessRequestTable).where(eq(schema.dataAccessRequestTable.id, pending[0].request_id));
+  assert.deepEqual([storedRequest.budId, storedRequest.machineId], [buds[0], machines[0]]);
+  await database.delete(schema.budMachineTable).where(eq(schema.budMachineTable.budId, buds[0]));
+  await assert.rejects(repo.authenticate(credential), expectCode("app_data_key_invalid"));
+  await assert.rejects(repo.confirmCurrent(authority), expectCode("app_data_key_invalid"));
+  await assert.rejects(repo.request(await intent("ungranted"), request), expectCode("app_data_not_found"));
+  await database.insert(schema.budMachineTable).values(grant(0));
+  assert.equal((await repo.authenticate(credential)).owner, owners[0]);
   const revoke = { expected_version: installed.key!.version, idempotency_key: "revoke-retry" };
   await assert.rejects(repo.revoke(owners[1], key.key_id, revoke), expectCode("app_data_not_found"));
   const revoked = await Promise.all([repo.revoke(owners[0], key.key_id, revoke), repo.revoke(owners[0], key.key_id, revoke)]);

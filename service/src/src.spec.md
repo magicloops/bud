@@ -19,7 +19,9 @@ The service acts as the central hub:
 Application entry point and thin Fastify composition root.
 
 **Key Responsibilities**:
-- Initialize Fastify with WebSocket and SSE plugins
+- Initialize Fastify with WebSocket and SSE plugins; when `config.https` is set
+  (local `pnpm dev:https`), create it with HTTP/2 over TLS through
+  `http-listener.ts` and fill `host` from `:authority` on every request
 - Configure Fastify's body limit from `PROXY_SESSION_MAX_REQUEST_BODY_BYTES`
   so proxy mutation requests can be buffered before daemon forwarding
 - Configure the WebSocket plugin to select a safe browser-requested subprotocol for proxy endpoint hosts, including trusted Cloudflare-forwarded `*.bud.show` hosts, enabling Vite-style `Sec-WebSocket-Protocol` handshakes without changing the daemon `/ws` route
@@ -67,6 +69,26 @@ Thread-scoped SSE is mounted in route modules (`/api/threads/:thread_id/agent/st
 - `buildServer()` - Create configured Fastify instance
 - `start()` - Entry point when run directly
 
+### `http-listener.ts` / `http-listener.test.ts`
+
+Serving HTTPS directly, for local development only. `httpsListenerOptions(files)`
+returns Fastify's `http2: true` with `https: { allowHTTP1: true, cert, key }`:
+browsers use HTTP/2, so a tab's requests and event streams share one connection
+instead of exhausting HTTP/1.1's six per host, while WebSocket upgrades (the
+daemon's `/ws`, the browser viewer) and HTTP/1.1 clients use the same port.
+`fillHostFromAuthority(headers)` copies HTTP/2's `:authority` into a missing
+`host`, which the preview gateway (`proxy/proxied-site.ts`) and auth URL
+building read. `webHeadersFromRequest(headers)` builds web `Headers` for Better
+Auth (session lookup, account linking, the auth handler) without the HTTP/2
+pseudo-headers (`:authority`, `:path`, …), which are invalid header names and
+made every authenticated route fail with 500 under HTTP/2; use it, not Better
+Auth's `fromNodeHeaders`. The proxy and file edges copy only allowlisted
+headers in both directions, so neither pseudo-headers nor HTTP/1-only
+connection headers cross them. Tests cover the setting pair, the host fallback,
+the header conversion, and one real port serving an HTTP/2 event stream that
+converts its headers and a WebSocket upgrade (certificate from `openssl`;
+skipped without it).
+
 ### `server.test.ts`
 
 Focused regression coverage for service composition behavior that is easiest to validate end-to-end through Fastify injection.
@@ -94,13 +116,13 @@ that terminating its dedicated PostgreSQL backend invokes the loss callback and
 closes the child. Only fixture-owned processes/schema/backend sessions are touched;
 this does not replace a complete service/daemon dispatch recovery demonstration.
 
-### `bud-name.ts`
+### `machine-name.ts`
 
-Bud display-name resolution (dynamic install names): pure `pickBudName`
+Machine name resolution (dynamic install names): pure `pickMachineName`
 (owner-scoped numeric-suffix dedupe — `host`, `host-2`, … — with a
 reconnect stability rule so a suffixed name survives hellos that re-send
-the raw hostname) plus db-backed `resolveConnectedBudName` shared by the
-WebSocket and gRPC gateways. Node-tested in `bud-name.test.ts`.
+the raw hostname) plus db-backed `resolveConnectedMachineName` shared by the
+WebSocket and gRPC gateways. Node-tested in `machine-name.test.ts`.
 
 ### `bud-accent.ts`
 
@@ -131,6 +153,7 @@ Environment-based configuration with defaults.
 | Key | Env Variable | Default | Description |
 |-----|--------------|---------|-------------|
 | `port` | `PORT` | 3000 | HTTP server port |
+| `https` | `HTTPS_CERT_FILE`, `HTTPS_KEY_FILE` | unset | Local development only: serve HTTPS with HTTP/2 (see `http-listener.ts`). Both or neither (`resolveHttpsListenerFiles` throws otherwise); deployments leave them unset because TLS ends at the edge |
 | `host` | `HOST` | 0.0.0.0 | Bind address |
 | `logLevel` | `LOG_LEVEL` | info | Pino log level |
 | `databaseUrl` | `DATABASE_URL` | postgres://postgres:postgres@localhost:5432/bud | PostgreSQL connection string |
@@ -158,8 +181,8 @@ Environment-based configuration with defaults.
 | `dataPlaneMaxChunkBytes` | `DATA_PLANE_MAX_CHUNK_BYTES` or `GRPC_DATA_MAX_CHUNK_BYTES` | 16KB | Carrier-neutral max decoded generic stream chunk size for file/proxy/local-LLM streams |
 | `dataPlaneInitialCreditBytes` | `DATA_PLANE_INITIAL_CREDIT_BYTES` or `GRPC_DATA_INITIAL_CREDIT_BYTES` | 1MB | Initial receive credit advertised for generic file/proxy/local-LLM streams |
 | `dataPlaneMaxInFlightBytes` | `DATA_PLANE_MAX_IN_FLIGHT_BYTES` | 1MB | Cap on accumulated outbound stream credit per runtime stream |
-| `dataPlaneMaxConcurrentFileStreamsPerBud` | `DATA_PLANE_MAX_CONCURRENT_FILE_STREAMS_PER_BUD` | 8 | Max active file streams per Bud across carriers |
-| `dataPlaneMaxConcurrentProxyStreamsPerBud` | `DATA_PLANE_MAX_CONCURRENT_PROXY_STREAMS_PER_BUD` | 16 | Max active proxy streams per Bud across carriers |
+| `dataPlaneMaxConcurrentFileStreamsPerMachine` | `DATA_PLANE_MAX_CONCURRENT_FILE_STREAMS_PER_BUD` | 8 | Max active file streams per machine across carriers |
+| `dataPlaneMaxConcurrentProxyStreamsPerMachine` | `DATA_PLANE_MAX_CONCURRENT_PROXY_STREAMS_PER_BUD` | 16 | Max active proxy streams per machine across carriers |
 | `dataPlaneStreamIdleTimeoutMs` | `DATA_PLANE_STREAM_IDLE_TIMEOUT_MS` | 60s | Idle timeout before the service resets a file/proxy runtime stream |
 | `dataPlaneStreamTtlMs` | `DATA_PLANE_STREAM_TTL_MS` | 5m | Absolute service TTL for one file/proxy runtime stream |
 | `fileSessionDefaultMaxBytes` | `FILE_SESSION_DEFAULT_MAX_BYTES` | 64MB | Default file-session byte ceiling when the browser omits `max_bytes` |
@@ -171,7 +194,7 @@ Environment-based configuration with defaults.
 | `proxyWebSocketOpenTimeoutMs` | `PROXY_WEBSOCKET_OPEN_TIMEOUT_MS` | 10s | Time to wait for Bud to accept a local WebSocket proxy open |
 | `proxyWebSocketIdleTimeoutMs` | `PROXY_WEBSOCKET_IDLE_TIMEOUT_MS` | 10m | Idle timeout for active proxied WebSocket sessions |
 | `proxyWebSocketMaxConnectionsPerSite` | `PROXY_WEBSOCKET_MAX_CONNECTIONS_PER_SITE` | 16 | Max active WebSocket sessions per proxied site |
-| `proxyWebSocketMaxConnectionsPerBud` | `PROXY_WEBSOCKET_MAX_CONNECTIONS_PER_BUD` | 64 | Max active proxied WebSocket sessions per Bud |
+| `proxyWebSocketMaxConnectionsPerMachine` | `PROXY_WEBSOCKET_MAX_CONNECTIONS_PER_BUD` | 64 | Max active proxied WebSocket sessions per machine |
 | `proxyGatewayEnabled` | `PROXY_GATEWAY_ENABLED` | true | Enable the host-routed product web-proxy gateway |
 | `proxyBaseDomain` | `PROXY_BASE_DOMAIN` | `proxy.localhost` locally, `bud.show` in production | Base domain for generated proxied-site endpoint hosts |
 | `proxyPublicScheme` | `PROXY_PUBLIC_SCHEME` | `http` locally, `https` in production | Public scheme used when building proxied-site URLs and cookies |
@@ -223,6 +246,12 @@ Environment-based configuration with defaults.
 **Type Exports**:
 - `ReasoningEffortSetting` - catalog `ReasoningLevel` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`)
 
+`config.blob` selects the blob store used for Bud content: `kind` from
+`BLOB_STORE` through `resolveBlobStoreKind` (`local` outside production by
+default, `unconfigured` in production when unset, and `local` refused in
+production), `dir` from `BLOB_DIR`, and the `BLOB_S3_*` settings. See
+[`blob/blob.spec.md`](./blob/blob.spec.md).
+
 ## Subfolders
 
 ### `google/` → [google.spec.md](./google/google.spec.md)
@@ -238,6 +267,22 @@ Provider-neutral public search/read backed by Firecrawl and owner/thread-scoped
 durable evidence. Enabled by `WEB_RETRIEVAL_ENABLED=1` plus `FIRECRAWL_API_KEY`.
 Server readiness checks its schema before advertising enabled tools; bounded
 minute cleanup is drained before database shutdown. No daemon upgrade required.
+
+### `machines/` → [machines.spec.md](./machines/machines.spec.md)
+
+The grant check: whether a thread's Bud may use a machine, and which machine is its default.
+
+### `buds/` → [buds.spec.md](./buds/buds.spec.md)
+
+Creating agent Buds, with or without a default machine.
+
+### `bud-content/` → [bud-content.spec.md](./bud-content/bud-content.spec.md)
+
+A Bud's own content (`BUD.md` and skills) as a service-managed git repository: one packfile per commit in the blob store, with `bud.content_commit` as the pointer.
+
+### `blob/` → [blob.spec.md](./blob/blob.spec.md)
+
+Immutable blob storage behind one interface, on local files or S3.
 
 ### `personal-data/` → [personal-data.spec.md](./personal-data/personal-data.spec.md)
 
@@ -422,6 +467,9 @@ POST /api/device-auth/flows/:flowId/approve
 | `ulid` | ID generation |
 | `pino` | Logging (via Fastify) |
 | `dotenv` | Environment config |
+| `isomorphic-git` | Git object format and packfiles for Bud content |
+| `diff` | Unified text diffs for the Bud content changelog |
+| `@aws-sdk/client-s3` | S3 blob store |
 
 ---
 

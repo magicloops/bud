@@ -4,6 +4,7 @@ import { BudConnection } from "./bud-connection.js";
 import { setGatewayLogger } from "./debug.js";
 import { daemonTransportRouter } from "../transport/composite-daemon-router.js";
 import type { TerminalSessionManager } from "../runtime/terminal-session-manager.js";
+import type { MachineId } from "../db/schema.js";
 
 export {
   deleteSessionTrackerIfCurrent,
@@ -17,16 +18,16 @@ export {
   startGatewayDrain,
 } from "../transport/gateway-drain.js";
 
-export function getActiveBudIds(): string[] {
-  return daemonTransportRouter.getActiveBudIds();
+export function getActiveMachineIds(): MachineId[] {
+  return daemonTransportRouter.getActiveMachineIds();
 }
 
-export function isBudOnline(budId: string): boolean {
-  return daemonTransportRouter.isBudOnline(budId);
+export function isMachineOnline(machineId: MachineId): boolean {
+  return daemonTransportRouter.isMachineOnline(machineId);
 }
 
-export function sendFrameToBud(budId: string, payload: Record<string, unknown>): boolean {
-  return daemonTransportRouter.sendFrameToBud(budId, payload);
+export function sendFrameToMachine(machineId: MachineId, payload: Record<string, unknown>): boolean {
+  return daemonTransportRouter.sendFrameToMachine(machineId, payload);
 }
 
 export async function registerWsGateway(

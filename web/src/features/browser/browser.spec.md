@@ -17,7 +17,7 @@ control, input and media; private input is not a transcript event.
 
 - `media.ts`: bounded imperative canvas/socket lifecycle and frame acknowledgement;
   frame bodies stay outside React and conversation state.
-- `controls.tsx`: persistent Take control/Return and More toolbar, contextual page/window options, keyboard-trapped desktop popover/mobile sheet and on-demand browser settings. It delegates authority to the mounted viewer.
+- `controls.tsx`: takes the session's `budId` (conversation link) and `machineId` (browser settings and lifecycle; hidden without one). Persistent Take control/Return and More toolbar, contextual page/window options, keyboard-trapped desktop popover/mobile sheet and on-demand browser settings. It delegates authority to the mounted viewer.
 - `controls.test.tsx`: capability hiding, passive menu navigation, exact target selection, management reader lifetime, tab-close confirmation and Escape/Tab/outside focus behavior.
 - `viewer.tsx`: control status, explicit take/return/release, target selection and
   bounded serial input. Remounts by owner/session; uncertain input is not replayed.
@@ -258,13 +258,14 @@ Temporary Vite development-only `browser-media` console diagnostics emit copyabl
 Threads own tabs while website sign-ins/storage belong to the Bud. The viewer
 states that private control pauses browser work across this Bud. Automatic recovery releases obsolete private authority only after the daemon
 confirms replacement of the managed process.
-`lifecycle.tsx` supplies Bud-level Stop/Reset controls in the viewer menu and ended
+`lifecycle.tsx` supplies machine-level Stop/Reset controls (`/api/machines/:machineId/browser`
+and `/lifecycle`; the machine owns the shared profile) in the viewer menu and ended
 state, separately from closing a thread's tabs. Confirmation identifies all-thread
 impact; reset explicitly deletes stored site data. Owner-authorized resource status
 reconciles through the shared state feed while mounted. Pending intent remains visible until
 acknowledged completion, and older revisions cannot overwrite a newer response.
 `lifecycle.test.tsx` verifies explicit reset confirmation, pending-state revision
-ordering and discarded responses after a Bud switch. No screenshot or per-frame
+ordering and discarded responses after a machine switch. No screenshot or per-frame
 state is added to React.
 
 ## Automatic browser recovery
@@ -344,7 +345,8 @@ is in `../threads/client-recovery.test.tsx`, alongside existing `pane.test.tsx`.
 
 - `state-feed.ts`: `BrowserStateFeed` owns a visit-local authorized WebSocket and
   coalesced per-consumer readers. Thread pane, viewer and lifecycle share one feed;
-  standalone/mobile use session feeds; independent lifecycle can use a Bud feed.
+  standalone/mobile use session feeds; independent lifecycle can use a machine feed
+  (`/api/machines/:machineId/browser/state`).
   No global cross-user cache. Ready precedes initial reads; changes during reads
   retain one dirty follow-up. Obsolete requests abort on disconnect/disposal.
 - `state-feed.fixture.ts`: fake state socket for mounted viewer/hook tests.

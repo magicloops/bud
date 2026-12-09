@@ -9,6 +9,10 @@ import type {
 } from "../terminal/types.js";
 import { normalizeTerminalSendKeyName } from "../terminal/types.js";
 import { PERSONAL_DATA_TOOLS, type PersonalDataTool } from "../personal-data/tool-names.js";
+import { isThreadToolName, type ThreadToolName } from "./thread-tools.js";
+import type { ExecutedThreadTool, ThreadToolDirective } from "./thread-tool-executor.js";
+import { isBudToolName, type BudToolName } from "./bud-tools.js";
+import type { BudToolDirective, ExecutedBudTool } from "./bud-tool-executor.js";
 import {
   ASK_USER_QUESTIONS_TOOL,
   type AskUserQuestionsRequest,
@@ -22,6 +26,8 @@ export type AgentToolCallDirective =
   | { type: "tool_call"; tool: AutomationToolName; args: Record<string, unknown>; callId: string }
   | { type: "tool_call"; tool: "data_request_api_key"; args: Record<string, unknown>; callId: string }
   | { type: "tool_call"; tool: "data_source_request"; args: Record<string, unknown>; callId: string }
+  | { type: "tool_call"; tool: ThreadToolName; args: Record<string, unknown>; callId: string }
+  | { type: "tool_call"; tool: BudToolName; args: Record<string, unknown>; callId: string }
   | { type: "tool_call"; tool: PersonalDataTool; args: Record<string, unknown>; callId: string }
   | {
       type: "tool_call";
@@ -32,6 +38,8 @@ export type AgentToolCallDirective =
       /** Press Enter after `text` (default true). */
       submit?: boolean;
       key?: string;
+      /** Handle of the terminal to use (`t2`). Omitted = the thread's default. */
+      terminal?: string;
       callId: string;
     }
   | {
@@ -39,11 +47,33 @@ export type AgentToolCallDirective =
       tool: "terminal.observe";
       lines?: number;
       view?: TerminalObservationView;
+      terminal?: string;
       callId: string;
     }
   | {
       type: "tool_call";
       tool: "terminal.wait";
+      terminal?: string;
+      callId: string;
+    }
+  | {
+      type: "tool_call";
+      tool: "terminal.open";
+      cwd?: string;
+      label?: string;
+      /** Name of a machine granted to the thread's Bud. Omitted: its default machine. */
+      machine?: string;
+      callId: string;
+    }
+  | {
+      type: "tool_call";
+      tool: "terminal.close";
+      terminal: string;
+      callId: string;
+    }
+  | {
+      type: "tool_call";
+      tool: "terminal.list";
       callId: string;
     }
   | {
@@ -105,6 +135,12 @@ export type TerminalToolCallDirective = Extract<
   { tool: "terminal.send" | "terminal.observe" | "terminal.wait" }
 >;
 
+/** Opening, closing and listing a thread's terminals (no terminal I/O). */
+export type TerminalManageToolCallDirective = Extract<
+  AgentToolCallDirective,
+  { tool: "terminal.open" | "terminal.close" | "terminal.list" }
+>;
+
 export type WebViewToolCallDirective = Extract<
   AgentToolCallDirective,
   { tool: "web_view.open" | "web_view.close" | "web_view.list" }
@@ -149,6 +185,10 @@ export type TerminalDeltaSnapshot = {
  */
 export type TerminalCallResult = {
   kind: "command" | "interaction_ack" | "observation" | "wait";
+  /** Handle of the terminal the call ran in (`t1`). */
+  terminal?: string | null;
+  /** Session id of that terminal; absent when no terminal could be resolved. */
+  sessionId?: string;
   // terminal.send (kind "command")
   /** `input_absorbed`: the text was typed but no shell command started — a
    * foreground program consumed it (or the shell ran nothing). */
@@ -216,6 +256,46 @@ export type ExecutedTerminalTool = {
   result: TerminalCallResult;
   payload: Record<string, unknown>;
 };
+
+/** One live terminal as the model sees it in `terminal_open` / `terminal_list` results. */
+export type TerminalListEntry = {
+  terminal: string;
+  session_id: string;
+  label: string | null;
+  default: boolean;
+  /** `lost`: the terminal is open but its shell is gone; a `terminal_send` restarts it. */
+  state: string;
+  /** With `state: "lost"`: `machine_restarted` or `holder_gone`. */
+  lost_reason?: string;
+  cwd: string | null;
+  /** The machine the terminal runs on. */
+  machine_id: string;
+  /** That machine's name, when the Bud can use more than one. */
+  machine?: string;
+};
+
+/** A machine the thread's Bud can use, as the model sees it in `terminal_list`. */
+export type TerminalMachineEntry = {
+  machine: string;
+  os: string;
+  status: "online" | "offline";
+  default: boolean;
+};
+
+export type ExecutedTerminalManageTool = {
+  directive: TerminalManageToolCallDirective;
+  args: Record<string, unknown>;
+  summary: string;
+  outputTruncationReason: null;
+  result: { kind: "terminals"; ok: boolean; error?: string; sessionId?: string };
+  payload: Record<string, unknown>;
+};
+
+export function isTerminalManageToolDirective(
+  directive: AgentToolCallDirective,
+): directive is TerminalManageToolCallDirective {
+  return directive.tool === "terminal.open" || directive.tool === "terminal.close" || directive.tool === "terminal.list";
+}
 
 export type WebViewCallResult = {
   kind: "web_view";
@@ -318,9 +398,20 @@ export type ExecutedAgentTool =
   | ExecutedWebRetrievalTool
   | ExecutedAutomationTool
   | ExecutedTerminalTool
+  | ExecutedTerminalManageTool
   | ExecutedWebViewTool
   | ExecutedUserQuestionTool
-  | ExecutedPersonalDataTool;
+  | ExecutedPersonalDataTool
+  | ExecutedThreadTool
+  | ExecutedBudTool;
+
+export function isBudToolDirective(directive: AgentToolCallDirective): directive is BudToolDirective {
+  return isBudToolName(directive.tool);
+}
+
+export function isThreadToolDirective(directive: AgentToolCallDirective): directive is ThreadToolDirective {
+  return isThreadToolName(directive.tool);
+}
 
 export const AGENT_MESSAGE_DURATION_SOURCE = "service_wall_clock" as const;
 
@@ -333,10 +424,14 @@ export type AgentMessageTiming = {
 export type ToolExecutionTiming = AgentMessageTiming;
 
 export type AgentToolErrorCode =
-  | "BUD_DISCONNECTED"
+  | "MACHINE_DISCONNECTED"
   | "TIMEOUT"
   | "EXEC_FAILED"
-  | "CANCELED";
+  | "CANCELED"
+  /** The terminal's shell was gone; a new one was started and the input was not sent. */
+  | "TERMINAL_RESTARTED"
+  /** The terminal's shell is gone and nothing was started. */
+  | "TERMINAL_LOST";
 
 export type AgentTransportToolError = {
   error: string;
@@ -351,6 +446,9 @@ export function toolNameForConversation(
   | "terminal_send"
   | "terminal_observe"
   | "terminal_wait"
+  | "terminal_open"
+  | "terminal_close"
+  | "terminal_list"
   | "web_view_open"
   | "web_view_close"
   | "web_view_list"
@@ -360,6 +458,8 @@ export function toolNameForConversation(
   | WebTool
   | "data_request_api_key"
   | "data_source_request"
+  | ThreadToolName
+  | BudToolName
   | AutomationToolName
   | typeof ASK_USER_QUESTIONS_TOOL {
   switch (tool) {
@@ -373,6 +473,14 @@ export function toolNameForConversation(
     case "automations_pause":
     case "data_request_api_key":
     case "data_source_request":
+    case "thread_start":
+    case "thread_send":
+    case "thread_wait":
+    case "thread_stop":
+    case "bud_list":
+    case "bud_read":
+    case "bud_apply_patch":
+    case "skill_load":
     case "browser_exec":
     case "browser_request_handoff":
     case "google_search_tools":
@@ -399,6 +507,12 @@ export function toolNameForConversation(
       return "terminal_observe";
     case "terminal.wait":
       return "terminal_wait";
+    case "terminal.open":
+      return "terminal_open";
+    case "terminal.close":
+      return "terminal_close";
+    case "terminal.list":
+      return "terminal_list";
     case "web_view.open":
       return "web_view_open";
     case "web_view.close":
@@ -467,6 +581,14 @@ export function buildToolArgs(
     case "automations_pause":
     case "data_request_api_key":
     case "data_source_request":
+    case "thread_start":
+    case "thread_send":
+    case "thread_wait":
+    case "thread_stop":
+    case "bud_list":
+    case "bud_read":
+    case "bud_apply_patch":
+    case "skill_load":
     case "browser_exec":
     case "browser_request_handoff":
     case "google_search_tools":
@@ -492,13 +614,25 @@ export function buildToolArgs(
         ...(typeof directive.text === "string" ? { text: directive.text } : {}),
         ...(typeof directive.submit === "boolean" ? { submit: directive.submit } : {}),
         ...(directive.key ? { key: directive.key } : {}),
+        ...(directive.terminal ? { terminal: directive.terminal } : {}),
       };
     case "terminal.observe":
       return {
         ...(typeof directive.lines === "number" ? { lines: directive.lines } : {}),
         ...(directive.view ? { view: directive.view } : {}),
+        ...(directive.terminal ? { terminal: directive.terminal } : {}),
       };
     case "terminal.wait":
+      return directive.terminal ? { terminal: directive.terminal } : {};
+    case "terminal.open":
+      return {
+        ...(directive.cwd ? { cwd: directive.cwd } : {}),
+        ...(directive.label ? { label: directive.label } : {}),
+        ...(directive.machine ? { machine: directive.machine } : {}),
+      };
+    case "terminal.close":
+      return { terminal: directive.terminal };
+    case "terminal.list":
       return {};
     case "web_view.open":
       return {
@@ -571,17 +705,17 @@ export function normalizeAgentTransportError(
   }
 
   if (
-    normalized === "bud_offline" ||
-    normalized === "bud_disconnected" ||
-    normalized.includes("bud_offline") ||
+    normalized === "machine_offline" ||
+    normalized === "machine_disconnected" ||
+    normalized.includes("machine_offline") ||
     normalized.includes("bud disconnected") ||
-    normalized.includes("bud_disconnected")
+    normalized.includes("machine_disconnected")
   ) {
     return {
-      error: "bud_offline",
-      code: "BUD_DISCONNECTED",
+      error: "machine_offline",
+      code: "MACHINE_DISCONNECTED",
       retryable: true,
-      summary: summaries.BUD_DISCONNECTED ?? "The Bud disconnected before the tool could complete.",
+      summary: summaries.MACHINE_DISCONNECTED ?? "The machine disconnected before the tool could complete.",
     };
   }
 
@@ -616,8 +750,8 @@ export function normalizeAgentTransportError(
   return null;
 }
 
-export function isBudDisconnectedTransportError(error: unknown): boolean {
-  return normalizeAgentTransportError(error)?.code === "BUD_DISCONNECTED";
+export function isMachineDisconnectedTransportError(error: unknown): boolean {
+  return normalizeAgentTransportError(error)?.code === "MACHINE_DISCONNECTED";
 }
 
 export function serializeAgentMessageTiming(

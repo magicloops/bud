@@ -105,7 +105,7 @@ Also exports:
 
 Generic bud-local provider (`bud_local`) speaking OpenAI Chat Completions
 over the Bud local-LLM data plane (design/generic-local-llm-support.md).
-Serves dynamically synthesized `bud-local:<bud_id>:<served_model_id>`
+Serves dynamically synthesized `machine-local:<machine_id>:<served_model_id>`
 product models. Reasoning normalization follows industry conventions:
 `reasoning_content` (DeepSeek/vllm/SGLang) and `reasoning` (OpenRouter)
 deltas plus inline `<think>` extraction fallback map into the canonical
@@ -454,3 +454,13 @@ local providers advertise no vision and receive an explicit unavailable notice
 when replaying image history; new screenshot calls reject as unsupported. No
 model switch or OCR fallback. Eight newest images maximum; no bytes in context
 diagnostics, text-token estimation, ordinary SSE or persisted tool JSON.
+
+## Machine and Bud split (agent architecture phase 2a)
+
+Local models belong to machines. The id is `machine-local:<machine_id>:<served id>`
+(`BUD_LOCAL_MODEL_ID_PREFIX`; the provider name is still `bud_local`). The dynamic catalog
+is keyed by machine. `ProviderInvocationContext.machineId` is the default machine of the
+thread's Bud (or null). `BudLocalChatCompletionsProvider` routes to the machine named in
+the model id after checking that the thread's Bud holds a grant to it
+(`threadMayUseMachine`, injectable for tests); the ds4 machine-local provider uses the
+default machine.

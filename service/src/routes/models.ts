@@ -25,6 +25,7 @@ import {
 } from "../llm/local-llm-capabilities.js";
 import { getAuthorizedBud, requireViewer } from "../auth/session.js";
 import { resolveModelContextPolicy } from "../agent/context-budget.js";
+import { listGrantedMachines } from "../machines/grants.js";
 
 type ModelInfo = {
   id: string;
@@ -59,7 +60,7 @@ type ModelInfo = {
     kind: "service_local_dev";
   } | {
     kind: "bud_local";
-    bud_id: string;
+    machine_id: string;
   };
 };
 
@@ -91,6 +92,34 @@ function resolveModelsResponseDefaults(providerNames: string[]): ModelsResponseD
   }
 }
 
+/**
+ * The defaults for a Bud: a new thread with no model of its own starts on the
+ * Bud's default (`threads/creation-repository.ts`), so the picker starts there
+ * too. Falls back to the service default when the Bud has none, or when its
+ * model is not offered now (a machine-local model whose machine is offline).
+ */
+function resolveBudModelDefaults(
+  bud: { defaultModelId: string | null; defaultReasoningEffort: string | null },
+  offered: ModelInfo[],
+  serviceDefaults: ModelsResponseDefaults,
+): ModelsResponseDefaults {
+  if (!bud.defaultModelId || !offered.some((model) => model.id === bud.defaultModelId)) {
+    return serviceDefaults;
+  }
+  try {
+    const selection = resolveEffectiveModelSelection({
+      threadModel: bud.defaultModelId,
+      threadReasoning: bud.defaultReasoningEffort,
+      serviceDefaultModel: config.defaultModel,
+      validateAvailability: false,
+    });
+    if (selection.source !== "thread") return serviceDefaults;
+    return { ...serviceDefaults, defaultModel: selection.model, defaultReasoningEffort: selection.reasoningEffort };
+  } catch {
+    return serviceDefaults;
+  }
+}
+
 const ModelsQuerySchema = z.object({
   bud_id: z.string().min(1).optional(),
 });
@@ -114,7 +143,7 @@ export async function registerModelsRoutes(server: FastifyInstance): Promise<voi
 
     const query = ModelsQuerySchema.parse(request.query ?? {});
     const providerNames = listGloballyVisibleProviders();
-    const defaults = resolveModelsResponseDefaults(providerNames);
+    let defaults = resolveModelsResponseDefaults(providerNames);
     const models: ModelInfo[] = listCatalogEntriesForProviders(providerNames).map((entry) => {
       const contextPolicy = resolveModelContextPolicy(entry);
       return {
@@ -158,9 +187,13 @@ export async function registerModelsRoutes(server: FastifyInstance): Promise<voi
         return;
       }
 
+      // Local models come from the machines this Bud has been granted: ds4
+      // from its default machine, generic models from any that is online.
+      const machines = await listGrantedMachines(bud.budId);
+      const fallback = machines.find((machine) => machine.isDefault) ?? null;
       const existingIds = new Set(models.map((model) => model.id));
       const localModels =
-        bud.status === "online" ? listHealthyBudLocalDs4Models(bud.capabilities) : [];
+        fallback?.status === "online" ? listHealthyBudLocalDs4Models(fallback.capabilities) : [];
       for (const localModel of localModels) {
         if (existingIds.has(localModel.entry.id)) {
           continue;
@@ -193,20 +226,23 @@ export async function registerModelsRoutes(server: FastifyInstance): Promise<voi
           compatibility: [...BUD_LOCAL_DS4_COMPATIBILITY],
           source: {
             kind: "bud_local",
-            bud_id: bud.budId,
+            machine_id: fallback!.machineId,
           },
         });
         existingIds.add(localModel.entry.id);
       }
 
-      // Generic (experimental) bud-local models: synthesized per-bud entries
-      // from the generic chat-completions server. Ensure the dynamic catalog
-      // reflects this bud's stored capabilities even across service restarts
-      // where the bud has not re-helloed yet.
-      if (bud.status === "online") {
-        registerBudLocalModelsFromCapabilities(bud.budId, bud.capabilities);
-        for (const advertised of listBudLocalGenericModels(bud.capabilities)) {
-          const entry = synthesizeBudLocalCatalogEntry(bud.budId, advertised);
+      // Generic (experimental) machine-local models: synthesized per-machine
+      // entries from the generic chat-completions server. Ensure the dynamic
+      // catalog reflects each machine's stored capabilities even across
+      // service restarts where the machine has not re-helloed yet.
+      for (const machine of machines) {
+        if (machine.status !== "online") {
+          continue;
+        }
+        registerBudLocalModelsFromCapabilities(machine.machineId, machine.capabilities);
+        for (const advertised of listBudLocalGenericModels(machine.capabilities)) {
+          const entry = synthesizeBudLocalCatalogEntry(machine.machineId, advertised);
           if (existingIds.has(entry.id)) {
             continue;
           }
@@ -238,12 +274,15 @@ export async function registerModelsRoutes(server: FastifyInstance): Promise<voi
             compatibility: [BUD_LOCAL_GENERIC_REQUEST_MODE],
             source: {
               kind: "bud_local",
-              bud_id: bud.budId,
+              machine_id: machine.machineId,
             },
           });
           existingIds.add(entry.id);
         }
       }
+
+      defaults = resolveBudModelDefaults(bud, models, defaults);
+      for (const model of models) model.is_default = model.id === defaults.defaultModel;
     }
 
     return reply.send({

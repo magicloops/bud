@@ -29,7 +29,7 @@ test("automation drafts and activation preserve consent, ownership and immutable
     } finally { await pool.end(); }
   });
   await db.insert(schema.authUserTable).values(users.map(id => ({ id, name: "Fixture", email: id + "@example.invalid", emailVerified: false })));
-  await db.insert(schema.budTable).values(users.map((id, i) => ({ budId: budIds[i], name: "Fixture", os: "test", arch: "test", createdByUserId: id })));
+  await db.insert(schema.budTable).values(users.map((id, i) => ({ budId: budIds[i], name: "Fixture", createdByUserId: id })));
   await db.insert(schema.threadTable).values(users.map((id, i) => ({ threadId: threadIds[i], budId: budIds[i], createdByUserId: id })));
   const repo = new Automations(db);
   const grants = new DataGrants(db);

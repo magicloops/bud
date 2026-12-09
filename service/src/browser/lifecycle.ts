@@ -17,12 +17,12 @@ export class BrowserLifecycle {
 
   async reconcile(signal: AbortSignal) {
     const pending = await pool.query<BrowserResource>(`select r.* from browser_resource r
-      join bud b on b.bud_id=r.bud_id and b.created_by_user_id=r.created_by_user_id
+      join machine b on b.machine_id=r.machine_id and b.created_by_user_id=r.created_by_user_id
       where r.retired_at is null and r.desired_state in ('stop_pending','reset_pending')
       order by r.updated_at limit 32`);
     for (const resource of pending.rows) {
       if (signal.aborted) return;
-      const carrier = browserCarrier(resource.bud_id);
+      const carrier = browserCarrier(resource.machine_id);
       if (!carrier || !resource.lifecycle_request_id) continue;
       this.control.onFence(resource.id);
       const result = await dispatchBrowser(carrier, {

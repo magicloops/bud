@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BrowserToolExecutor, type BrowserAgentBackend } from './browser-tool-executor.js';
 
-const context={threadId:'thread',budId:'bud',ownerUserId:'alice',turnId:'turn',signal:new AbortController().signal};
+const context={threadId:'thread',budId:'bud',machineId:'machine',ownerUserId:'alice',turnId:'turn',signal:new AbortController().signal};
 test('uncertain clicks retain honest outcomes without retry or invented success',async()=>{
   let calls=0;
   const executor=new BrowserToolExecutor({available:async()=>true,execute:async()=>{

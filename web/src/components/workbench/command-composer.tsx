@@ -11,6 +11,7 @@ import { ChevronDown } from 'lucide-react'
 import { useComposerColumnAlignment } from '@/components/workbench/chat-pane-resize'
 import { hasCoarsePointer } from '@/lib/use-viewport'
 import { getReasoningOptionsForModel, type ModelInfo, type ReasoningLevel } from '@/lib/models'
+import { ModelOptions } from '@/components/model-options'
 import type { ApiAgentEnvironment, ApiContextBudget } from '@/lib/api-types'
 import type { WorkbenchStatus } from '@/components/workbench/workspace-top-bar'
 import { ContextSendButton } from './context-send-button'
@@ -145,7 +146,7 @@ export function CommandComposer({
     models.length === 0
       ? 'Loading...'
       : selectedModelInfo
-        ? `${selectedModelInfo.display_name}${selectedModelInfo.source?.kind === 'bud_local' ? ' · Local Bud' : ''}${selectedModelInfo.experimental ? ' · experimental' : ''}`
+        ? `${selectedModelInfo.display_name}${selectedModelInfo.source?.kind === 'bud_local' ? ' · Local machine' : ''}${selectedModelInfo.experimental ? ' · experimental' : ''}`
         : selectedModel
   const selectedReasoningLabel =
     reasoningOptions.find((option) => option.value === reasoningEffort)?.label ?? reasoningEffort
@@ -154,7 +155,12 @@ export function CommandComposer({
     Boolean(onCancelAgentTurn) &&
     (canCancelInvocation || status === 'dispatching' || status === 'streaming' || status === 'waiting_for_terminal')
   const inputDisabled = status === 'dispatching' || Boolean(disabledReason)
-  const showBudOfflineNotice = environment?.mode === 'bud_offline'
+  // No machine is treated like an offline one, with wording that says which it is.
+  const machineNotice = environment?.mode === 'machine_offline'
+    ? "This Bud's machine is offline."
+    : environment?.mode === 'no_machine'
+      ? 'This Bud has no machine yet.'
+      : null
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const history = useComposerHistory({
     messageHistory, hasOlderMessages, isLoadingOlderMessages, olderMessagesError,
@@ -300,9 +306,9 @@ export function CommandComposer({
       />
       {error && <div className="whitespace-pre-line px-4 pt-3 text-xs text-destructive">{error}</div>}
       {disabledReason && <div className="px-4 pt-3 text-xs text-muted-foreground">{disabledReason}</div>}
-      {showBudOfflineNotice && (
+      {machineNotice && (
         <div className="px-4 pt-3 font-mono text-xs text-muted-foreground">
-          Bud is offline. The agent can still respond, but terminal and web-view tools are unavailable.
+          {machineNotice} The agent can still respond, but terminal and web-view tools are unavailable.
         </div>
       )}
       <textarea
@@ -360,23 +366,7 @@ export function CommandComposer({
           {models.length === 0 ? (
             <option value="">Loading...</option>
           ) : (
-            Object.entries(
-              models.reduce<Record<string, ModelInfo[]>>((acc, model) => {
-                if (!acc[model.provider]) acc[model.provider] = []
-                acc[model.provider].push(model)
-                return acc
-              }, {})
-            ).map(([provider, providerModels]) => (
-              <optgroup key={provider} label={provider.toUpperCase()}>
-                {providerModels.map((model) => (
-                  <option key={model.id} value={model.id}>
-                    {model.display_name}
-                    {model.source?.kind === 'bud_local' ? ' · Local Bud' : ''}
-                    {model.experimental ? ' · experimental' : ''}
-                  </option>
-                ))}
-              </optgroup>
-            ))
+            <ModelOptions models={models} />
           )}
         </FitSelect>
         {/* Reasoning effort selector */}

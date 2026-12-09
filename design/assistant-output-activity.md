@@ -227,6 +227,17 @@ Optional diagnostics are transition-only metadata (turn/call, old/new activity,
 boundary type, elapsed time), within existing debug controls. This work does not
 address first-token model latency or promise progress before any provider signal.
 
+## Addition (2026-12-02): naming the tool call being written
+
+A thread sat on the generic spinner for 141 seconds while the model wrote a
+31 KB `terminal_send` in one call, and looked stuck. `working` may now carry
+`tool: { name, bytes, started_at }` for the call being written. The size is
+republished at most once a second and at the end; the field is removed when the
+model call ends. The web indicator shows the tool in words and, after 3 s, the
+size and elapsed time. This is a count, not an argument preview: no argument
+content is sent, and the "no argument-preview cards" boundary above stands.
+Mobile ignores the field until it is updated.
+
 ## Implementation validation (2026-09-10)
 
 - Service TypeScript check and 40 focused runtime/model-runner/completion tests pass.

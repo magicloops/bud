@@ -1,5 +1,5 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, isNull } from "drizzle-orm";
 import { ulid } from "ulid";
 import type { Viewer } from "../auth/session.js";
 import { config, PROTO_VERSION } from "../config.js";
@@ -7,7 +7,7 @@ import { db } from "../db/client.js";
 import { fileSessionTable, terminalSessionTable } from "../db/schema.js";
 import { DaemonStateStore } from "../runtime/daemon-state.js";
 import {
-  getActiveDataPlaneSessionForBud,
+  getActiveDataPlaneSessionForMachine,
   checkDataPlaneRuntimeStreamCapacity,
   registerDataPlaneRuntimeStream,
   sendDataPlaneControlFrame,
@@ -122,8 +122,8 @@ export async function openFileEdgeStream(args: {
     });
   }
 
-  const dataTracker = getActiveDataPlaneSessionForBud({
-    budId: args.session.budId,
+  const dataTracker = getActiveDataPlaneSessionForMachine({
+    machineId: args.session.machineId,
     deviceSessionId: args.transportStatus.deviceSessionId,
     streamType: FILE_READ_STREAM_TYPE,
     transportKind: args.transportStatus.transportKind,
@@ -137,14 +137,14 @@ export async function openFileEdgeStream(args: {
 
   const daemonStateStore = new DaemonStateStore();
   const capacity = checkDataPlaneRuntimeStreamCapacity({
-    budId: args.session.budId,
+    machineId: args.session.machineId,
     streamType: FILE_READ_STREAM_TYPE,
-    maxConcurrentStreams: config.dataPlaneMaxConcurrentFileStreamsPerBud,
+    maxConcurrentStreams: config.dataPlaneMaxConcurrentFileStreamsPerMachine,
   });
   if (!capacity.ok) {
     await daemonStateStore.appendAuditEvent({
       eventType: "file.stream_denied",
-      budId: args.session.budId,
+      machineId: args.session.machineId,
       userId: args.viewer.userId,
       createdByUserId: args.viewer.userId,
       eventData: {
@@ -153,7 +153,7 @@ export async function openFileEdgeStream(args: {
         file_session_id: args.session.fileSessionId,
         audit_correlation_id: args.session.auditCorrelationId,
         active_streams: capacity.activeStreams,
-        max_concurrent_streams: config.dataPlaneMaxConcurrentFileStreamsPerBud,
+        max_concurrent_streams: config.dataPlaneMaxConcurrentFileStreamsPerMachine,
         transport_kind: dataTracker.transportKind,
         data_transport_session_id: dataTracker.transportSessionId ?? null,
       },
@@ -161,7 +161,7 @@ export async function openFileEdgeStream(args: {
     return args.reply.status(429).send({
       error: capacity.code,
       message: capacity.message,
-      max_concurrent_streams: config.dataPlaneMaxConcurrentFileStreamsPerBud,
+      max_concurrent_streams: config.dataPlaneMaxConcurrentFileStreamsPerMachine,
     });
   }
   const operationId = `op_${ulid()}`;
@@ -170,7 +170,7 @@ export async function openFileEdgeStream(args: {
 
   await daemonStateStore.createOperation({
     operationId,
-    budId: args.session.budId,
+    machineId: args.session.machineId,
     operationType: FILE_READ_STREAM_TYPE,
     trafficClass: "bulk",
     state: "offered",
@@ -189,7 +189,7 @@ export async function openFileEdgeStream(args: {
   await daemonStateStore.createStream({
     streamId,
     operationId,
-    budId: args.session.budId,
+    machineId: args.session.machineId,
     streamType: FILE_READ_STREAM_TYPE,
     trafficClass: "bulk",
     state: "opening",
@@ -207,7 +207,7 @@ export async function openFileEdgeStream(args: {
     .where(eq(fileSessionTable.fileSessionId, args.session.fileSessionId));
   await daemonStateStore.appendAuditEvent({
     eventType: "file.stream_open",
-    budId: args.session.budId,
+    machineId: args.session.machineId,
     userId: args.viewer.userId,
     operationId,
     streamId,
@@ -285,7 +285,7 @@ export async function openFileEdgeStream(args: {
     await daemonStateStore
       .appendAuditEvent({
         eventType: "file.stream_denied",
-        budId: args.session.budId,
+        machineId: args.session.machineId,
         userId: args.viewer.userId,
         operationId,
         streamId,
@@ -403,7 +403,7 @@ export async function openFileEdgeStream(args: {
         await daemonStateStore
           .appendAuditEvent({
             eventType: "file.stream_denied",
-            budId: args.session.budId,
+            machineId: args.session.machineId,
             userId: args.viewer.userId,
             operationId,
             streamId,
@@ -528,7 +528,7 @@ export async function openFileEdgeStream(args: {
     };
     await daemonStateStore.appendAuditEvent({
       eventType: "file.stream_denied",
-      budId: args.session.budId,
+      machineId: args.session.machineId,
       userId: args.viewer.userId,
       operationId,
       streamId,
@@ -612,7 +612,7 @@ export async function openFileEdgeStream(args: {
     };
     await daemonStateStore.appendAuditEvent({
       eventType: "file.stream_denied",
-      budId: args.session.budId,
+      machineId: args.session.machineId,
       userId: args.viewer.userId,
       operationId,
       streamId,
@@ -658,7 +658,7 @@ export async function openFileEdgeStream(args: {
     await daemonStateStore
       .appendAuditEvent({
         eventType: "file.stream_denied",
-        budId: args.session.budId,
+        machineId: args.session.machineId,
         userId: args.viewer.userId,
         operationId,
         streamId,
@@ -854,24 +854,43 @@ function fileRangeFields(range: AcceptedFileRange): Record<string, number> {
   };
 }
 
+/**
+ * The terminal a file request is resolved against. A thread can hold several
+ * terminals in different directories, so "the thread's terminal" is not
+ * enough: prefer the terminal recorded on the message the link came from
+ * (`path_context.terminal_session_id`) while it is still open, and fall back
+ * to the thread's default. The recorded `host_cwd` hint is sent either way,
+ * so a link still resolves after its terminal has closed.
+ */
 async function resolveThreadTerminalSessionId(session: FileSessionRow): Promise<string | null> {
   if (!session.threadId) {
     return null;
   }
 
-  const [row] = await db
+  const live = await db
     .select({ sessionId: terminalSessionTable.sessionId })
     .from(terminalSessionTable)
     .where(
       and(
         eq(terminalSessionTable.threadId, session.threadId),
-        eq(terminalSessionTable.budId, session.budId),
+        eq(terminalSessionTable.machineId, session.machineId),
         isNull(terminalSessionTable.closedAt),
       ),
     )
-    .limit(1);
+    .orderBy(desc(terminalSessionTable.isDefault), asc(terminalSessionTable.createdAt), asc(terminalSessionTable.sessionId));
 
-  return row?.sessionId ?? null;
+  const recorded = recordedTerminalSessionId(session);
+  if (recorded && live.some((row) => row.sessionId === recorded)) {
+    return recorded;
+  }
+  return live[0]?.sessionId ?? null;
+}
+
+function recordedTerminalSessionId(session: FileSessionRow): string | null {
+  const metadata = session.displayMetadata;
+  const pathContext = isRecord(metadata) && isRecord(metadata.path_context) ? metadata.path_context : null;
+  const recorded = pathContext?.terminal_session_id;
+  return typeof recorded === "string" && recorded.trim() ? recorded : null;
 }
 
 function parseSafeInteger(value: string): number | null {

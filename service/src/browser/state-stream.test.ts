@@ -21,22 +21,22 @@ function bus(){
 }
 test('denied scope never subscribes; live owner/grant loss closes before delivering a hint',async()=>{
   const events=bus(), denied=new Socket();
-  await attachBrowserState(denied as unknown as WebSocket,events as unknown as BrowserStateEvents,{bud_id:'A'},async()=>false);
+  await attachBrowserState(denied as unknown as WebSocket,events as unknown as BrowserStateEvents,{machine_id:'A'},async()=>false);
   assert.equal(denied.code,4404);assert.equal(events.listeners.size,0);assert.equal(denied.messages.length,0);
   let allowed=true;
   const socket=new Socket();
-  await attachBrowserState(socket as unknown as WebSocket,events as unknown as BrowserStateEvents,{bud_id:'A',thread_id:'thread'},async()=>allowed);
+  await attachBrowserState(socket as unknown as WebSocket,events as unknown as BrowserStateEvents,{machine_id:'A',thread_id:'thread'},async()=>allowed);
   assert.deepEqual(socket.messages,[{type:'ready',revision:0}]);
-  events.publish({bud_id:'B'});events.publish({bud_id:'A',thread_id:'another-thread'});
+  events.publish({machine_id:'B'});events.publish({machine_id:'A',thread_id:'another-thread'});
   await Promise.resolve();assert.equal(socket.messages.length,1);
-  events.publish({bud_id:'A'});await Promise.resolve();assert.equal(socket.messages.at(-1)?.type,'changed');
-  allowed=false;events.publish({bud_id:'A'});await Promise.resolve();
+  events.publish({machine_id:'A'});await Promise.resolve();assert.equal(socket.messages.at(-1)?.type,'changed');
+  allowed=false;events.publish({machine_id:'A'});await Promise.resolve();
   assert.equal(socket.code,4404);assert.equal(socket.messages.length,2);assert.equal(events.listeners.size,0);
 });
 test('heartbeat is transport only; separate expiry check and listener loss clean up',async t=>{
   t.mock.timers.enable({apis:['setInterval','Date']});
   const events=bus(),socket=new Socket();let checks=0;
-  await attachBrowserState(socket as unknown as WebSocket,events as unknown as BrowserStateEvents,{bud_id:'A'},async()=>{checks++;return true;});
+  await attachBrowserState(socket as unknown as WebSocket,events as unknown as BrowserStateEvents,{machine_id:'A'},async()=>{checks++;return true;});
   t.mock.timers.tick(15_000);assert.equal(checks,1);assert.equal(socket.messages.at(-1)?.type,'heartbeat');
   t.mock.timers.tick(15_000);await Promise.resolve();assert.equal(checks,2);
   events.lose();assert.equal(socket.code,1006);assert.equal(events.listeners.size,0);

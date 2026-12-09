@@ -23,7 +23,7 @@ for (const mobile of [false, true]) test(`contextual options are presentation-on
   const targets = [{ target_id: "one", origin: "https://example.test" }];
   let focused = 0;
   globalThis.fetch = async () => { assert.fail('options must not read browser management'); };
-  const props = () => ({ sessionId: 'browser', budId: 'bud', threadId: 'thread', stateFeed: feed,
+  const props = () => ({ sessionId: 'browser', budId: 'bud', machineId: 'machine', threadId: 'thread', stateFeed: feed,
     mobile, embedded: true, active: true, owns, busy: false, canTake: true,
     canSelect: true, canFit: true, fitSupported: false, canShow: true, status: 'Watching agent',
     targets, selectedTarget: 'one', open,
@@ -72,7 +72,7 @@ test('management reads only on entry and thread tab closure requires explicit co
   globalThis.fetch = async (url, init) => { requests.push({url:String(url),body:init?.body}); return Response.json({browser:{browser_id:'resource',revision:1,desired_state:'open'}}); };
   const feed = new BrowserStateFeed('/api/browser/sessions/browser/state');
   let open = false, closed = 0;
-  const props = () => ({ sessionId:'browser',budId:'bud',stateFeed:feed,mobile:false,embedded:true,active:true,owns:false,busy:false,canTake:true,
+  const props = () => ({ sessionId:'browser',budId:'bud',machineId:'machine',stateFeed:feed,mobile:false,embedded:true,active:true,owns:false,busy:false,canTake:true,
     canSelect:false,canFit:false,fitSupported:false,canShow:false,status:'Watching agent',targets:[],selectedTarget:'',open,onOpenChange:(next:boolean)=>{open=next;},
     onTake(){},onReturn(){},onFit(){},onSelect(){},onShow(){},onHide(){},onCloseTabs(){closed++;} });
   let view!:ReactTestRenderer;
@@ -84,7 +84,7 @@ test('management reads only on entry and thread tab closure requires explicit co
     await menu();assert.equal(requests.length,0);
     await click('Browser settings…');
     assert.equal(requests.length,1);
-    assert.equal(requests[0].url,'/api/buds/bud/browser');
+    assert.equal(requests[0].url,'/api/machines/machine/browser');
     await click('Close this thread’s browser tabs…');
     assert.equal(closed,0);
     await click('Cancel');assert.equal(closed,0);

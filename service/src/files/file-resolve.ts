@@ -3,10 +3,11 @@ import { ulid } from "ulid";
 import { z } from "zod";
 import { PROTO_VERSION } from "../config.js";
 import { db } from "../db/client.js";
-import { budTable } from "../db/schema.js";
+import { machineTable } from "../db/schema.js";
 import { daemonTransportRouter } from "../transport/composite-daemon-router.js";
 import { EnvelopeSchema } from "../ws/protocol.js";
 import { DEFAULT_FILE_ROOT_KEY, VIEWER_FILE_SESSION_MAX_BYTES } from "./file-session.js";
+import type { MachineId } from "../db/schema.js";
 
 export const FILE_RESOLVE_TIMEOUT_MS = 15_000;
 
@@ -109,21 +110,21 @@ export function daemonSupportsAbsoluteFileResolve(capabilities: unknown): boolea
   return isRecord(resolve) && resolve.absolute_posix === true;
 }
 
-export async function authorizedBudSupportsAbsoluteFileResolve(args: {
-  budId: string;
+export async function authorizedMachineSupportsAbsoluteFileResolve(args: {
+  machineId: MachineId;
   viewerUserId: string;
 }): Promise<boolean> {
-  const bud = await db.query.budTable.findFirst({
+  const bud = await db.query.machineTable.findFirst({
     where: and(
-      eq(budTable.budId, args.budId),
-      eq(budTable.createdByUserId, args.viewerUserId),
+      eq(machineTable.machineId, args.machineId),
+      eq(machineTable.createdByUserId, args.viewerUserId),
     ),
   });
   return daemonSupportsAbsoluteFileResolve(bud?.capabilities);
 }
 
 export async function sendFileResolveRequest(args: {
-  budId: string;
+  machineId: MachineId;
   operationId: string;
   requestedPath: string;
   maxBytes?: number;
@@ -132,8 +133,8 @@ export async function sendFileResolveRequest(args: {
   const pending = waitForFileResolveResult(args.operationId, args.timeoutMs);
   let sent: boolean;
   try {
-    sent = daemonTransportRouter.sendFrameToBud(
-      args.budId,
+    sent = daemonTransportRouter.sendFrameToMachine(
+      args.machineId,
       buildFileResolveControlFrame({
         operationId: args.operationId,
         requestedPath: args.requestedPath,

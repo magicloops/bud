@@ -33,7 +33,10 @@ test("existing-contact proposals capture once, preserve decisions and roll back 
     }
     const db = drizzle(pool, { schema: s });
     const owner = "fixture-owner", budId = "fixture-bud", threadId = randomUUID(), invocationId = randomUUID();
-    await db.insert(s.budTable).values({ budId, name: "Fixture", os: "test", arch: "test", createdByUserId: owner });
+    // The device, the agent Bud, and the grant that makes the device the Bud's default machine.
+    await db.insert(s.machineTable).values({ machineId: "machine", name: "Fixture", os: "test", arch: "test", createdByUserId: owner });
+    await db.insert(s.budTable).values({ budId, name: "Fixture", createdByUserId: owner });
+    await db.insert(s.budMachineTable).values({ budId, machineId: "machine", isDefault: true, createdByUserId: owner });
     await db.insert(s.threadTable).values({ threadId, budId, createdByUserId: owner });
     const [message] = await db.insert(s.messageTable).values({ threadId, clientId: randomUUID(), role: "user", content: "Review existing contacts", createdByUserId: owner }).returning();
     await db.insert(s.agentInvocationTable).values({ id: invocationId, turnId: randomUUID(), threadId, budId, inputMessageId: message.messageId,

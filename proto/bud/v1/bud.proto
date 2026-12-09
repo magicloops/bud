@@ -18,7 +18,7 @@ message BudEnvelope {
   string operation_id = 4;
   string stream_id = 5;
   string trace_id = 6;
-  string bud_id = 7;
+  string machine_id = 7;
   string device_session_id = 8;
   string transport_session_id = 9;
   string sent_at = 10;
@@ -157,14 +157,14 @@ message Hello {
   string version = 4;
   string installation_id = 5;
   string token = 6;
-  string bud_id = 7;
+  string machine_id = 7;
   bytes capabilities_json = 8;
   bytes frame_json = 99;
 }
 
 message HelloAck {
   string session_id = 1;
-  string bud_id = 2;
+  string machine_id = 2;
   uint32 heartbeat_sec = 3;
   string device_secret = 4;
   bytes frame_json = 99;
@@ -176,7 +176,7 @@ message HelloChallenge {
 }
 
 message HelloProof {
-  string bud_id = 1;
+  string machine_id = 1;
   string hmac = 2;
   bytes frame_json = 99;
 }
@@ -314,7 +314,7 @@ message TerminalEvent {
 }
 
 message ReconnectReport {
-  string bud_id = 1;
+  string machine_id = 1;
   string device_session_id = 2;
   repeated OperationStatus operations = 3;
   repeated StreamStatus streams = 4;
@@ -350,7 +350,7 @@ message ReconciliationDecision {
 }
 
 message DataAttach {
-  string bud_id = 1;
+  string machine_id = 1;
   string device_session_id = 2;
   string control_transport_session_id = 3;
   repeated string streams = 4;
@@ -360,7 +360,7 @@ message DataAttach {
 }
 
 message DataAttachAck {
-  string bud_id = 1;
+  string machine_id = 1;
   string device_session_id = 2;
   string transport_session_id = 3;
   repeated string streams = 4;

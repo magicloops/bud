@@ -1,8 +1,8 @@
 import { Buffer } from "node:buffer";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
 import type { TerminalEventBus } from "../../runtime/event-bus.js";
-import type { TerminalSessionManager } from "../../runtime/terminal-session-manager.js";
+import { MAX_OPEN_TERMINALS_PER_THREAD, TERMINAL_LOST, TerminalOpenError, type TerminalSession, type TerminalSessionManager } from "../../runtime/terminal-session-manager.js";
 import {
   TerminalInputBodySchema,
   TerminalResizeBodySchema,
@@ -10,6 +10,40 @@ import {
   readLastEventId,
   requireAuthorizedThreadAccess,
 } from "./shared.js";
+
+const TerminalParamsSchema = ThreadParamsSchema.extend({
+  sessionId: z.string().min(1).max(64),
+});
+
+const OpenTerminalBodySchema = z.object({
+  ensure_default: z.boolean().optional(),
+  cwd: z.string().min(1).max(4096).optional(),
+  label: z.string().min(1).max(80).optional(),
+  request_key: z.string().min(1).max(128).optional(),
+}).strict();
+
+function serializeTerminal(session: TerminalSession) {
+  return {
+    session_id: session.sessionId,
+    thread_id: session.threadId,
+    machine_id: session.machineId,
+    handle: session.handle,
+    label: session.label,
+    is_default: session.isDefault,
+    state: session.state,
+    // With `state: "lost"`: when the shell was found gone, and why
+    // (`machine_restarted` | `holder_gone`).
+    ...(session.state === "lost"
+      ? { lost_at: session.lostAt?.toISOString() ?? null, lost_reason: session.lostReason ?? "holder_gone" }
+      : {}),
+    cwd: session.cwd,
+    cols: session.cols,
+    rows: session.rows,
+    created_at: session.createdAt?.toISOString(),
+    started_at: session.startedAt?.toISOString(),
+    last_activity_at: session.lastActivityAt?.toISOString(),
+  };
+}
 
 const SNAPSHOT_DEFAULT_LINES = 1000;
 const SNAPSHOT_MAX_LINES = 2000;
@@ -40,82 +74,139 @@ export async function registerThreadTerminalRoutes(
   terminalSessionManager: TerminalSessionManager,
   terminalEvents: TerminalEventBus
 ): Promise<void> {
-  server.post("/api/threads/:threadId/terminal", async (request, reply) => {
+  // A per-terminal route names a session id. It resolves only when the
+  // session belongs to the (already authorized) thread and is still open.
+  const liveSession = async (params: { threadId: string; sessionId: string }) => {
+    const session = await terminalSessionManager.getThreadSession(params.threadId, params.sessionId);
+    return session && !session.closedAt ? session : null;
+  };
+
+  // A lost terminal has no shell to ensure, observe, type into or resize.
+  // 409: the request is fine; the terminal has to be restarted (or closed) first.
+  const sendLost = (reply: FastifyReply, session: TerminalSession) =>
+    reply.code(409).send({
+      error: TERMINAL_LOST,
+      session_id: session.sessionId,
+      lost_reason: session.lostReason ?? "holder_gone",
+    });
+
+  // Every live terminal of the thread, oldest first.
+  server.get("/api/threads/:threadId/terminals", async (request, reply) => {
     const params = ThreadParamsSchema.parse(request.params);
     const access = await requireAuthorizedThreadAccess(request, reply, params.threadId);
     if (!access) {
       return;
+    }
+
+    const sessions = await terminalSessionManager.listSessionsForThread(params.threadId);
+    return { terminals: sessions.map(serializeTerminal) };
+  });
+
+  // Open a terminal. `ensure_default: true` returns the thread's default
+  // terminal, opening it only if the thread has none (what the terminal pane
+  // does on first view). Otherwise this opens another terminal; `request_key`
+  // makes a retry after a lost response return the same one.
+  server.post("/api/threads/:threadId/terminals", async (request, reply) => {
+    const params = ThreadParamsSchema.parse(request.params);
+    const access = await requireAuthorizedThreadAccess(request, reply, params.threadId);
+    if (!access) {
+      return;
+    }
+
+    const body = OpenTerminalBodySchema.safeParse(request.body ?? {});
+    if (!body.success) {
+      return reply.code(400).send({ error: "invalid_body", details: body.error.message });
     }
 
     const { thread, viewer } = access;
-    const ensured = await terminalSessionManager.ensureSessionRecordForThread(
-      params.threadId,
-      thread.budId,
-      thread.createdByUserId ?? viewer.userId,
-    );
-    const session = ensured.session;
-
-    return {
-      session_id: session.sessionId,
-      bud_id: session.budId,
-      state: session.state,
-      created: ensured.created
-    };
+    const owner = { threadId: params.threadId, createdByUserId: thread.createdByUserId ?? viewer.userId };
+    try {
+      const opened = await terminalSessionManager.openTerminal(body.data.ensure_default
+        ? { ...owner, mode: "default" }
+        : { ...owner, mode: "explicit", cwd: body.data.cwd, label: body.data.label, requestKey: body.data.request_key });
+      return reply.code(opened.created ? 201 : 200).send({ ...serializeTerminal(opened.session), created: opened.created });
+    } catch (error) {
+      if (error instanceof TerminalOpenError) {
+        if (error.code === "terminal_limit_reached") {
+          return reply.code(409).send({ error: error.code, limit: MAX_OPEN_TERMINALS_PER_THREAD, open_terminals: error.openHandles });
+        }
+        // The Bud has no machine to open a terminal on, or not the one named.
+        if (error.code === "no_machine" || error.code === "machine_not_granted") {
+          return reply.code(409).send({ error: error.code });
+        }
+        return reply.code(404).send({ error: "thread_not_found" });
+      }
+      throw error;
+    }
   });
 
-  server.post("/api/threads/:threadId/terminal/ensure", async (request, reply) => {
-    const params = ThreadParamsSchema.parse(request.params);
+  server.delete("/api/threads/:threadId/terminals/:sessionId", async (request, reply) => {
+    const params = TerminalParamsSchema.parse(request.params);
     const access = await requireAuthorizedThreadAccess(request, reply, params.threadId);
     if (!access) {
       return;
     }
 
-    const session = await terminalSessionManager.getSessionForThread(params.threadId);
+    const session = await terminalSessionManager.getThreadSession(params.threadId, params.sessionId);
+    if (!session) {
+      return reply.code(404).send({ error: "no_terminal_session" });
+    }
+    if (!session.closedAt) {
+      await terminalSessionManager.closeSession(session.sessionId, "user_closed");
+    }
+    return { ok: true, session_id: session.sessionId };
+  });
+
+  server.post("/api/threads/:threadId/terminals/:sessionId/ensure", async (request, reply) => {
+    const params = TerminalParamsSchema.parse(request.params);
+    const access = await requireAuthorizedThreadAccess(request, reply, params.threadId);
+    if (!access) {
+      return;
+    }
+
+    const session = await liveSession(params);
     if (!session) {
       return reply.code(404).send({ error: "no_terminal_session" });
     }
 
+    if (session.state === "lost") {
+      return sendLost(reply, session);
+    }
+
     const { ok, resumed, error } = await terminalSessionManager.ensureSession(session.sessionId);
     if (!ok) {
+      if (error === TERMINAL_LOST) {
+        return sendLost(reply, (await liveSession(params)) ?? session);
+      }
       return reply.code(503).send({
         error: error ?? "terminal_unavailable",
         session_id: session.sessionId,
-        bud_id: session.budId
+        machine_id: session.machineId
       });
     }
 
     return {
       ok: true,
       session_id: session.sessionId,
-      bud_id: session.budId,
+      machine_id: session.machineId,
       state: session.state,
       resumed
     };
   });
 
-  server.get("/api/threads/:threadId/terminal", async (request, reply) => {
-    const params = ThreadParamsSchema.parse(request.params);
+  server.get("/api/threads/:threadId/terminals/:sessionId", async (request, reply) => {
+    const params = TerminalParamsSchema.parse(request.params);
     const access = await requireAuthorizedThreadAccess(request, reply, params.threadId);
     if (!access) {
       return;
     }
 
-    const session = await terminalSessionManager.getSessionForThread(params.threadId);
+    const session = await liveSession(params);
     if (!session) {
       return reply.code(404).send({ error: "no_terminal_session" });
     }
 
-    return {
-      session_id: session.sessionId,
-      thread_id: session.threadId,
-      bud_id: session.budId,
-      state: session.state,
-      cols: session.cols,
-      rows: session.rows,
-      created_at: session.createdAt?.toISOString(),
-      started_at: session.startedAt?.toISOString(),
-      last_activity_at: session.lastActivityAt?.toISOString()
-    };
+    return serializeTerminal(session);
   });
 
   // Line-oriented terminal snapshot served from the daemon emulator's grid
@@ -123,8 +214,8 @@ export async function registerThreadTerminalRoutes(
   // stream watermark to resume the SSE stream from. Replaces the byte-tail
   // history replay for initial render (raw byte tails render ~no lines after
   // TUI-heavy sessions).
-  server.get("/api/threads/:threadId/terminal/snapshot", async (request, reply) => {
-    const params = ThreadParamsSchema.parse(request.params);
+  server.get("/api/threads/:threadId/terminals/:sessionId/snapshot", async (request, reply) => {
+    const params = TerminalParamsSchema.parse(request.params);
     const access = await requireAuthorizedThreadAccess(request, reply, params.threadId);
     if (!access) {
       return;
@@ -133,13 +224,17 @@ export async function registerThreadTerminalRoutes(
     const query = TerminalSnapshotQuerySchema.safeParse(request.query ?? {});
     const lines = Math.min(query.success ? query.data.lines ?? SNAPSHOT_DEFAULT_LINES : SNAPSHOT_DEFAULT_LINES, SNAPSHOT_MAX_LINES);
 
-    const session = await terminalSessionManager.getSessionForThread(params.threadId);
+    const session = await liveSession(params);
     if (!session) {
       return reply.code(404).send({ error: "no_terminal_session" });
     }
 
-    if (!terminalSessionManager.isBudOnline(session.budId)) {
-      return reply.code(503).send({ error: "bud_offline" });
+    if (session.state === "lost") {
+      return sendLost(reply, session);
+    }
+
+    if (!terminalSessionManager.isMachineOnline(session.machineId)) {
+      return reply.code(503).send({ error: "machine_offline" });
     }
 
     // Two observes on the same session: history (scrollback text) first, then
@@ -161,8 +256,12 @@ export async function registerThreadTerminalRoutes(
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : "observe_failed";
-      if (message === "bud_offline") {
-        return reply.code(503).send({ error: "bud_offline" });
+      if (message === "machine_offline") {
+        return reply.code(503).send({ error: "machine_offline" });
+      }
+      if (message === TERMINAL_LOST) {
+        // Found gone while observing: the row is lost now.
+        return sendLost(reply, (await liveSession(params)) ?? session);
       }
       request.log.warn(
         { err, sessionId: session.sessionId, component: "terminal_snapshot" },
@@ -191,15 +290,15 @@ export async function registerThreadTerminalRoutes(
     };
   });
 
-  server.get("/api/threads/:threadId/terminal/stream", async (request, reply) => {
-    const params = ThreadParamsSchema.parse(request.params);
+  server.get("/api/threads/:threadId/terminals/:sessionId/stream", async (request, reply) => {
+    const params = TerminalParamsSchema.parse(request.params);
     const query = TerminalStreamResumeQuerySchema.parse(request.query ?? {});
     const access = await requireAuthorizedThreadAccess(request, reply, params.threadId);
     if (!access) {
       return;
     }
 
-    const session = await terminalSessionManager.getSessionForThread(params.threadId);
+    const session = await liveSession(params);
     if (!session) {
       reply.code(404).send({ error: "no_terminal_session" });
       return;
@@ -331,8 +430,8 @@ export async function registerThreadTerminalRoutes(
     });
   });
 
-  server.post("/api/threads/:threadId/terminal/input", async (request, reply) => {
-    const params = ThreadParamsSchema.parse(request.params);
+  server.post("/api/threads/:threadId/terminals/:sessionId/input", async (request, reply) => {
+    const params = TerminalParamsSchema.parse(request.params);
     const access = await requireAuthorizedThreadAccess(request, reply, params.threadId);
     if (!access) {
       return;
@@ -344,7 +443,7 @@ export async function registerThreadTerminalRoutes(
       return reply.code(400).send({ error: "input_required" });
     }
 
-    const session = await terminalSessionManager.getSessionForThread(params.threadId);
+    const session = await liveSession(params);
     if (!session) {
       return reply.code(404).send({ error: "no_terminal_session" });
     }
@@ -356,21 +455,34 @@ export async function registerThreadTerminalRoutes(
     );
 
     if (!result.ok) {
+      if (result.error === TERMINAL_LOST) {
+        return sendLost(reply, session);
+      }
       return reply.code(503).send({ error: result.error ?? "terminal_unavailable" });
     }
 
     return { ok: true };
   });
 
-  server.post("/api/threads/:threadId/terminal/interrupt", async (request, reply) => {
-    const params = ThreadParamsSchema.parse(request.params);
+  server.post("/api/threads/:threadId/terminals/:sessionId/interrupt", async (request, reply) => {
+    const params = TerminalParamsSchema.parse(request.params);
     const access = await requireAuthorizedThreadAccess(request, reply, params.threadId);
     if (!access) {
       return;
     }
 
-    const result = await terminalSessionManager.interruptThreadTerminal(params.threadId);
+    const session = await liveSession(params);
+    if (!session) {
+      return reply.code(404).send({ error: "no_terminal_session" });
+    }
+    if (session.state === "lost") {
+      return sendLost(reply, session);
+    }
+    const result = await terminalSessionManager.interruptSession(session.sessionId);
     if (!result.ok) {
+      if (result.error === TERMINAL_LOST) {
+        return sendLost(reply, session);
+      }
       const status = result.error === "no_terminal_session" ? 404 : 503;
       return reply.code(status).send({ error: result.error ?? "terminal_interrupt_failed" });
     }
@@ -383,8 +495,8 @@ export async function registerThreadTerminalRoutes(
     };
   });
 
-  server.post("/api/threads/:threadId/terminal/resize", async (request, reply) => {
-    const params = ThreadParamsSchema.parse(request.params);
+  server.post("/api/threads/:threadId/terminals/:sessionId/resize", async (request, reply) => {
+    const params = TerminalParamsSchema.parse(request.params);
     const access = await requireAuthorizedThreadAccess(request, reply, params.threadId);
     if (!access) {
       return;
@@ -395,7 +507,7 @@ export async function registerThreadTerminalRoutes(
       return reply.code(400).send({ error: "invalid_body", details: body.error.message });
     }
 
-    const session = await terminalSessionManager.getSessionForThread(params.threadId);
+    const session = await liveSession(params);
     if (!session) {
       return reply.code(404).send({ error: "no_terminal_session" });
     }
@@ -406,14 +518,42 @@ export async function registerThreadTerminalRoutes(
       body.data.rows
     );
     if (!result.ok) {
+      if (result.error === TERMINAL_LOST) {
+        return sendLost(reply, session);
+      }
       return reply.code(503).send({ error: result.error ?? "terminal_unavailable" });
     }
 
     return { ok: true };
   });
 
-  server.get("/api/threads/:threadId/terminal/history", async (request, reply) => {
-    const params = ThreadParamsSchema.parse(request.params);
+  // Start a new shell for a lost terminal, in place: same session id, handle
+  // and stored output. Refused (409 `not_lost`) for a terminal that has one.
+  server.post("/api/threads/:threadId/terminals/:sessionId/restart", async (request, reply) => {
+    const params = TerminalParamsSchema.parse(request.params);
+    const access = await requireAuthorizedThreadAccess(request, reply, params.threadId);
+    if (!access) {
+      return;
+    }
+
+    const session = await liveSession(params);
+    if (!session) {
+      return reply.code(404).send({ error: "no_terminal_session" });
+    }
+
+    const result = await terminalSessionManager.restartTerminal(session.sessionId);
+    if (!result.ok) {
+      const status = result.error === "session_not_found" ? 404 : result.error === "machine_offline" ? 503 : 409;
+      return reply.code(status).send({
+        error: result.error === "session_not_found" ? "no_terminal_session" : result.error,
+        session_id: session.sessionId,
+      });
+    }
+    return serializeTerminal(result.session);
+  });
+
+  server.get("/api/threads/:threadId/terminals/:sessionId/history", async (request, reply) => {
+    const params = TerminalParamsSchema.parse(request.params);
     const access = await requireAuthorizedThreadAccess(request, reply, params.threadId);
     if (!access) {
       return;
@@ -423,7 +563,7 @@ export async function registerThreadTerminalRoutes(
     const maxBytes = Math.max(parseInt(query.bytes ?? "4096", 10) || 4096, 0);
     const sinceOffset = query.since_offset ? parseInt(query.since_offset, 10) : undefined;
 
-    const session = await terminalSessionManager.getSessionForThread(params.threadId);
+    const session = await liveSession(params);
     if (!session) {
       return reply.code(404).send({ error: "no_terminal_session" });
     }

@@ -14,7 +14,7 @@ use stem::client::{HolderClient, HolderPush};
 use stem::holder::{run_holder, HolderConfig};
 use stem::ipc::PROTO_VERSION;
 use stem::pty::SpawnSpec;
-use stem::registry::{HolderLauncher, Registry};
+use stem::registry::{HolderLauncher, Registry, Terminated};
 
 fn tick_spec() -> SpawnSpec {
     SpawnSpec {
@@ -57,6 +57,8 @@ fn start_holder(
         spawn,
         ring_cap,
         post_exit_ttl_secs: ttl,
+        min_offset: 0,
+        notice: None,
     };
     std::thread::spawn(move || run_holder(cfg, false).expect("holder body failed"))
 }
@@ -333,6 +335,67 @@ async fn registry_reuse_alive_list_and_gc() {
     client.kill().await.unwrap();
     join_holder(handle).await;
     wait_pid_dead(hello.child_pid).await;
+}
+
+#[tokio::test]
+async fn registry_terminate_kills_a_holder_it_never_attached_to() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().join("term");
+
+    // No directory at all: nothing to kill.
+    let reg = Registry::new(base.clone()).unwrap();
+    assert_eq!(
+        reg.terminate("sess_never").await.unwrap(),
+        Terminated::NoHolder
+    );
+
+    // A live holder with a long-running child.
+    let dir = reg.session_dir("sess_live").unwrap();
+    let handle = start_holder(&dir, tick_spec(), 1 << 20, 3600);
+    wait_for_holder(&dir).await;
+    let child_pid = reg.meta("sess_live").unwrap().child_pid;
+    assert!(pid_alive(child_pid));
+
+    // A second registry stands in for a restarted daemon: it has no client,
+    // no session object, only the directory on disk.
+    let restarted = Registry::new(base.clone()).unwrap();
+    assert_eq!(
+        restarted.terminate("sess_live").await.unwrap(),
+        Terminated::Killed
+    );
+    join_holder(handle).await;
+    wait_pid_dead(child_pid).await;
+    assert!(!restarted.session_alive("sess_live").await);
+    assert!(
+        !dir.exists(),
+        "a terminated session leaves no directory behind"
+    );
+
+    // Asking again is not an error: there is still no holder.
+    assert_eq!(
+        restarted.terminate("sess_live").await.unwrap(),
+        Terminated::NoHolder
+    );
+
+    // Stale metadata naming a pid that is alive but is not a holder (here, this
+    // test process) must not be signalled, and counts as no holder.
+    let stale = base.join("sess_stale");
+    std::fs::create_dir_all(&stale).unwrap();
+    std::fs::write(
+        stale.join("meta.json"),
+        format!(
+            r#"{{"pid":{},"started_at_unix":1,"holder_version":"0.0.0","ipc_proto_version":1,"shell":"/bin/sh","cwd":"/","child_pid":1999999998}}"#,
+            std::process::id()
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        restarted.terminate("sess_stale").await.unwrap(),
+        Terminated::NoHolder
+    );
+    assert!(!stale.exists());
+
+    assert!(restarted.terminate("../escape").await.is_err());
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {

@@ -24,8 +24,8 @@ export class BrowserBroker implements BrowserAgentBackend {
     readonly control = new BrowserControl(),
   ) {}
   async handoffAvailable(context: BrowserAgentContext): Promise<boolean> {
-    if (!browserCarrier(context.budId)?.handoff) return false;
-    const resource = await new BrowserResourceRepository().get(context.ownerUserId,context.budId);
+    if (!context.machineId || !browserCarrier(context.machineId)?.handoff) return false;
+    const resource = await new BrowserResourceRepository().get(context.ownerUserId,context.machineId);
     return !resource || resource.desired_state === "open" && resource.control_state === "agent" && !resource.private_content;
   }
   async park(context: BrowserHandoffContext) {
@@ -33,7 +33,7 @@ export class BrowserBroker implements BrowserAgentBackend {
   }
   async available(context: BrowserAgentContext): Promise<boolean> {
     // Catalog discovery also runs outside a turn; dispatch validates the real lease.
-    const carrier = browserCarrier(context.budId);
+    const carrier = context.machineId ? browserCarrier(context.machineId) : null;
     return Boolean(carrier?.repl);
   }
   async execute(
@@ -54,7 +54,7 @@ export class BrowserBroker implements BrowserAgentBackend {
     context: BrowserAgentContext,
     code: string,
   ): Promise<BrowserBackendResult> {
-    const carrier = browserCarrier(context.budId);
+    const carrier = context.machineId ? browserCarrier(context.machineId) : null;
     if (!carrier) {
       try { await this.repository.prepare(context, "", { action: "exec", code }, "receipt_only"); }
       catch (error) {
@@ -89,7 +89,7 @@ export class BrowserBroker implements BrowserAgentBackend {
         try { vision = Boolean(model && providerRegistry.getProviderForModel(model).getModelCapabilities(model).supportsVision); }
         catch { /* Unavailable provider cannot receive images. */ }
         if (vision) for (let i = 0; i < 2; i++) {
-          cellTransfers.push(beginAgentCapture(request, carrier, context.callId!, context.budId));
+          cellTransfers.push(beginAgentCapture(request, carrier, context.callId!, context.machineId!));
         }
       }
       result = await dispatchBrowser(carrier, { ...request,
@@ -137,7 +137,7 @@ export class BrowserBroker implements BrowserAgentBackend {
     await new BrowserLifecycle(this.control).reconcile(this.shutdown.signal);
     for (const session of await this.repository.cleanupCandidates()) {
       if (this.shutdown.signal.aborted) return;
-      const carrier = browserCarrier(session.bud_id);
+      const carrier = browserCarrier(session.machine_id);
       if (!carrier) continue;
       const request = await this.repository.prepareCleanup(
         session,

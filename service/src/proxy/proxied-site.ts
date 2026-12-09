@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, asc, desc, eq, gt, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import { ulid } from "ulid";
 import { z } from "zod";
 import { config } from "../config.js";
@@ -21,6 +21,8 @@ import {
   type ProxyTransportStatus,
 } from "./proxy-session.js";
 import { closeProxyWebSocketRuntimeSessionsForSite } from "./proxy-ws-runtime.js";
+import type { MachineId } from "../db/schema.js";
+import { threadMayUseMachine } from "../machines/grants.js";
 
 export const PROXIED_SITE_PRIVATE_OWNER = "private_owner";
 export const PROXIED_SITE_TARGET_HOSTS = ["127.0.0.1", "::1", "localhost"] as const;
@@ -222,14 +224,14 @@ async function allocateEndpointHost(title: string): Promise<{ slug: string; endp
 
 export async function createOrReuseProxiedSite(args: {
   viewer: Viewer;
-  budId: string;
+  machineId: MachineId;
   body: CreateProxiedSiteBody;
   transportStatus?: ProxyTransportStatus;
 }): Promise<{ site: ProxiedSiteRow; transportStatus: ProxyTransportStatus; reused: boolean }> {
   const targetHost = normalizeProxiedSiteTargetHost(args.body.target_host);
   const defaultPath = normalizeProxiedSitePath(args.body.path);
   const displayName = args.body.title?.trim() || defaultDisplayName(args.body.target_port);
-  const transportStatus = args.transportStatus ?? resolveProxyTransportStatus(args.budId);
+  const transportStatus = args.transportStatus ?? resolveProxyTransportStatus(args.machineId);
   const now = new Date();
 
   if (args.body.reuse_existing) {
@@ -238,12 +240,15 @@ export async function createOrReuseProxiedSite(args: {
       .from(proxiedSiteTable)
       .where(
         and(
-          eq(proxiedSiteTable.budId, args.budId),
+          eq(proxiedSiteTable.machineId, args.machineId),
           eq(proxiedSiteTable.createdByUserId, args.viewer.userId),
           eq(proxiedSiteTable.targetHost, targetHost),
           eq(proxiedSiteTable.targetPort, args.body.target_port),
           eq(proxiedSiteTable.accessPolicy, PROXIED_SITE_PRIVATE_OWNER),
           eq(proxiedSiteTable.enabled, true),
+          // A site made under another proxy base domain has a host this
+          // service does not serve; reusing it hands out a dead link.
+          sql`${proxiedSiteTable.endpointHost} = ${proxiedSiteTable.slug} || '.' || ${config.proxyBaseDomain.trim().toLowerCase()}`,
         ),
       )
       .orderBy(asc(proxiedSiteTable.createdAt), asc(proxiedSiteTable.proxiedSiteId))
@@ -272,7 +277,7 @@ export async function createOrReuseProxiedSite(args: {
       .insert(proxiedSiteTable)
       .values({
         proxiedSiteId,
-        budId: args.budId,
+        machineId: args.machineId,
         displayName,
         slug: endpoint.slug,
         endpointHost: endpoint.endpointHost,
@@ -295,7 +300,7 @@ export async function createOrReuseProxiedSite(args: {
     await tx.insert(auditEventTable).values({
       auditEventId: `aud_${ulid()}`,
       eventType: "proxied_site.create",
-      budId: args.budId,
+      machineId: args.machineId,
       userId: args.viewer.userId,
       createdByUserId: args.viewer.userId,
       eventData: {
@@ -358,9 +363,9 @@ export async function getProxiedSiteByEndpointHost(endpointHost: string): Promis
   return row ?? null;
 }
 
-export async function listAuthorizedProxiedSitesForBud(args: {
+export async function listAuthorizedProxiedSitesForMachine(args: {
   viewer: Viewer;
-  budId: string;
+  machineId: MachineId;
   limit?: number;
 }): Promise<ProxiedSiteRow[]> {
   return db
@@ -368,7 +373,7 @@ export async function listAuthorizedProxiedSitesForBud(args: {
     .from(proxiedSiteTable)
     .where(
       and(
-        eq(proxiedSiteTable.budId, args.budId),
+        eq(proxiedSiteTable.machineId, args.machineId),
         eq(proxiedSiteTable.createdByUserId, args.viewer.userId),
       ),
     )
@@ -459,7 +464,7 @@ export async function disableAuthorizedProxiedSite(args: {
   await db.insert(auditEventTable).values({
     auditEventId: `aud_${ulid()}`,
     eventType: "proxied_site.disable",
-    budId: existing.budId,
+    machineId: existing.machineId,
     userId: args.viewer.userId,
     createdByUserId: args.viewer.userId,
     eventData: {
@@ -493,7 +498,8 @@ export async function attachThreadWebView(args: {
   selectedPath?: string;
 }): Promise<ThreadWebViewRow | null> {
   const site = await getAuthorizedProxiedSite(args.viewer, args.proxiedSiteId);
-  if (!site || site.budId !== args.thread.budId || !isProxiedSiteOpenable(site)) {
+  // The site's machine must be one this thread's Bud has been granted.
+  if (!site || !isProxiedSiteOpenable(site) || !(await threadMayUseMachine(args.thread.threadId, site.machineId))) {
     return null;
   }
 
@@ -504,7 +510,7 @@ export async function attachThreadWebView(args: {
     .insert(threadWebViewTable)
     .values({
       threadId: args.thread.threadId,
-      budId: args.thread.budId,
+      machineId: site.machineId,
       proxiedSiteId: site.proxiedSiteId,
       selectedPath,
       attachedByUserId: args.viewer.userId,
@@ -512,9 +518,9 @@ export async function attachThreadWebView(args: {
       updatedAt: now,
     })
     .onConflictDoUpdate({
-      target: threadWebViewTable.threadId,
+      target: [threadWebViewTable.threadId, threadWebViewTable.proxiedSiteId],
       set: {
-        budId: args.thread.budId,
+        machineId: site.machineId,
         proxiedSiteId: site.proxiedSiteId,
         selectedPath,
         attachedByUserId: args.viewer.userId,
@@ -539,13 +545,16 @@ export async function getThreadWebViewForThread(args: {
         eq(threadWebViewTable.createdByUserId, args.viewer.userId),
       ),
     )
+    // The thread's current web view is the one attached or updated last.
+    .orderBy(desc(threadWebViewTable.updatedAt))
     .limit(1);
   if (!attachment) {
     return null;
   }
 
   const site = await getAuthorizedProxiedSite(args.viewer, attachment.proxiedSiteId);
-  if (!site) {
+  // The thread's Bud must still hold a grant to the site's machine.
+  if (!site || !(await threadMayUseMachine(args.threadId, site.machineId))) {
     return null;
   }
 
@@ -593,10 +602,10 @@ export function serializeProxiedSite(
   websocketTransportStatus?: ProxyTransportStatus,
 ): Record<string, unknown> {
   const resolvedWebSocketTransportStatus =
-    websocketTransportStatus ?? (transportStatus ? resolveWebSocketProxyTransportStatus(site.budId) : null);
+    websocketTransportStatus ?? (transportStatus ? resolveWebSocketProxyTransportStatus(site.machineId) : null);
   return {
     proxied_site_id: site.proxiedSiteId,
-    bud_id: site.budId,
+    machine_id: site.machineId,
     display_name: site.displayName,
     slug: site.slug,
     endpoint_host: site.endpointHost,
@@ -640,7 +649,7 @@ export async function createViewerGrant(args: {
   await db.insert(proxiedSiteViewerGrantTable).values({
     viewerGrantId: `pvg_${ulid()}`,
     proxiedSiteId: args.site.proxiedSiteId,
-    budId: args.site.budId,
+    machineId: args.site.machineId,
     userId: args.viewer.userId,
     authSessionId: args.viewer.sessionId ?? undefined,
     grantHash: hashToken(token),
@@ -714,7 +723,7 @@ export async function consumeViewerGrant(args: {
     await tx.insert(proxiedSiteViewerSessionTable).values({
       viewerSessionId: `pvs_${ulid()}`,
       proxiedSiteId: site.proxiedSiteId,
-      budId: site.budId,
+      machineId: site.machineId,
       userId: grant.userId,
       authSessionId: grant.authSessionId ?? undefined,
       tokenHash: hashToken(sessionToken),

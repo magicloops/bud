@@ -30,10 +30,12 @@ export type ResolvedSystemPrompt = {
 };
 
 /**
- * The single place that decides which system prompt a thread gets. Today
- * every thread gets the default file. Bud- and thread-level overrides
- * (design/full-transcript-mode.md §4.D) plug in here — callers only ever see
- * `{ text, scope, version }`.
+ * The service's base prompt, shared by every thread and not editable by a Bud.
+ * Today every thread gets the default file.
+ *
+ * A Bud's own instructions are not part of this text. The conversation loader
+ * emits them as a separate system message after it, read at the thread's
+ * revision (`../bud-content/prompt.ts`).
  */
 export async function resolveSystemPrompt(_args: {
   threadId: string;

@@ -1,4 +1,5 @@
 import type { BudEnvelope, TransportKind } from "../proto/envelope.js";
+import type { MachineId } from "../db/schema.js";
 
 export type DaemonTransportPayload = Record<string, unknown> | BudEnvelope;
 
@@ -8,8 +9,8 @@ export type DaemonTransportStatus = {
 };
 
 export interface DaemonTransportRouter {
-  getActiveBudIds(): string[];
-  isBudOnline(budId: string): boolean;
-  sendFrameToBud(budId: string, payload: DaemonTransportPayload): boolean;
-  getTransportStatus(budId: string): DaemonTransportStatus;
+  getActiveMachineIds(): MachineId[];
+  isMachineOnline(machineId: MachineId): boolean;
+  sendFrameToMachine(machineId: MachineId, payload: DaemonTransportPayload): boolean;
+  getTransportStatus(machineId: MachineId): DaemonTransportStatus;
 }

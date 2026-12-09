@@ -13,6 +13,7 @@ import {
   type DataPlaneSessionTracker,
 } from "../transport/data-plane-router.js";
 import { EnvelopeSchema } from "../ws/protocol.js";
+import type { MachineId } from "../db/schema.js";
 
 export const LOCAL_LLM_HTTP_STREAM_TYPE = "local_llm_http";
 export const LOCAL_LLM_DS4_SERVER_ID = "ds4";
@@ -57,7 +58,7 @@ export class BudLocalLlmUnavailableError extends Error {
 type PendingOpenResult = {
   resolve(frame: LocalLlmOpenResultFrame): void;
   reject(error: unknown): void;
-  budId: string;
+  machineId: MachineId;
   operationId: string;
   streamId: string;
   ownerUserId?: string | null;
@@ -69,7 +70,7 @@ type PendingOpenResult = {
 };
 
 type OpenBudLocalLlmHttpArgs = {
-  budId: string;
+  machineId: MachineId;
   threadId?: string | null;
   ownerUserId?: string | null;
   localLlmServerId: string;
@@ -131,7 +132,7 @@ export async function openBudLocalLlmHttp(
   }
 
   const capacity = checkDataPlaneRuntimeStreamCapacity({
-    budId: args.budId,
+    machineId: args.machineId,
     streamType: LOCAL_LLM_HTTP_STREAM_TYPE,
     maxConcurrentStreams: LOCAL_LLM_MAX_CONCURRENT_STREAMS_PER_BUD,
   });
@@ -140,7 +141,7 @@ export async function openBudLocalLlmHttp(
   }
 
   const selection = selectDataPlaneCarrier({
-    budId: args.budId,
+    machineId: args.machineId,
     streamType: LOCAL_LLM_HTTP_STREAM_TYPE,
     policy: config.daemonTransportPolicy,
   });
@@ -179,7 +180,7 @@ export async function openBudLocalLlmHttp(
     });
     void daemonStateStore.appendAuditEvent({
       eventType: "local_llm.stream_reset",
-      budId: args.budId,
+      machineId: args.machineId,
       userId: args.ownerUserId ?? null,
       operationId,
       streamId,
@@ -221,7 +222,7 @@ export async function openBudLocalLlmHttp(
     pendingOpenResults.set(streamId, {
       resolve,
       reject,
-      budId: args.budId,
+      machineId: args.machineId,
       operationId,
       streamId,
       ownerUserId: args.ownerUserId ?? null,
@@ -298,7 +299,7 @@ export async function openBudLocalLlmHttp(
 
   await daemonStateStore.createOperation({
     operationId,
-    budId: args.budId,
+    machineId: args.machineId,
     operationType: LOCAL_LLM_HTTP_STREAM_TYPE,
     trafficClass: "llm",
     state: "offered",
@@ -320,7 +321,7 @@ export async function openBudLocalLlmHttp(
   await daemonStateStore.createStream({
     streamId,
     operationId,
-    budId: args.budId,
+    machineId: args.machineId,
     streamType: LOCAL_LLM_HTTP_STREAM_TYPE,
     trafficClass: "llm",
     state: "opening",
@@ -331,7 +332,7 @@ export async function openBudLocalLlmHttp(
   await daemonStateStore
     .appendAuditEvent({
       eventType: "local_llm.stream_open",
-      budId: args.budId,
+      machineId: args.machineId,
       userId: args.ownerUserId ?? null,
       operationId,
       streamId,
@@ -505,7 +506,7 @@ async function recordLocalLlmOpenResult(
   await daemonStateStore
     .appendAuditEvent({
       eventType: "local_llm.open_result",
-      budId: pending.budId,
+      machineId: pending.machineId,
       userId: pending.ownerUserId ?? null,
       operationId: pending.operationId,
       streamId: pending.streamId,

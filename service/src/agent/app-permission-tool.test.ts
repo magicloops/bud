@@ -14,7 +14,7 @@ const pair = generateKeyPairSync("rsa", { modulusLength: 3072 });
 const input = { app_label: "Contacts", purpose: "Display my contacts", data_access: {
   scopes: ["contacts.read"], contact_fields: ["names"], location_precision: "none", health_types: [], history_days: 30,
 }, destination: { proxied_site_id: "site", public_key: pair.publicKey.export({ type: "spki", format: "pem" }).toString() } };
-const environment = buildAgentEnvironmentSnapshot({ budId: "bud", online: false });
+const environment = buildAgentEnvironmentSnapshot({ budId: "bud", machines: [{ machineId: "machine", name: "Fixture", os: "test", online: false, isDefault: true }] });
 const call = { id: "permission-call", name: "data_request_api_key", input };
 
 test("permission tool is opt-in and parser validates the complete public proposal", () => {

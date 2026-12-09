@@ -4,12 +4,14 @@
 
 ## Overview
 
-Bud is a three-tier system that connects AI agents to physical devices through persistent terminal sessions. Users interact through a chat-based web interface, where an LLM (via the configured OpenAI, Anthropic, direct local ds4, or Bud-local ds4 provider path) can execute commands on remote "buds" (device agents) in real-time.
+Bud is a three-tier system that connects AI agents to physical devices through persistent terminal sessions. Users talk to a **Bud**, an agent, through a chat-based web interface. An LLM (via the configured OpenAI, Anthropic, direct local ds4, or machine-local ds4 provider path) answers, and can run commands in real time on the **machines** that Bud has been granted: devices running the bud daemon.
+
+A Bud and a machine are separate things. A machine is a claimed daemon install and belongs to the user's account. A Bud is the agent a thread talks to; it reaches machines through grants, has one default machine for tools that name none, and can exist with no machine at all.
 
 ### Core Value Proposition
 
 - **Persistent Terminal Sessions**: Unlike ephemeral shell commands, Bud maintains stateful terminal sessions where environment variables, working directories, and running processes persist across interactions.
-- **Thread-Scoped Sessions**: Each conversation thread owns its terminal session, enabling parallel workstreams without state collision.
+- **Thread-Scoped Sessions**: Each conversation thread owns its terminals, enabling parallel workstreams without state collision. A thread has one default terminal (opened on first use) and can open more, each named by a handle (`t1`, `t2`, …).
 - **Context-Aware Agent**: The LLM receives typed terminal facts (command lifecycle with real exit codes, shell/TUI/REPL mode, integration state) from the daemon's `stem` runtime and adapts its behavior accordingly.
 
 ---
@@ -51,27 +53,28 @@ Bud is a three-tier system that connects AI agents to physical devices through p
 ### Primary Entities
 
 ```
-┌─────────────┐       ┌─────────────┐       ┌─────────────┐
-│     Bud     │──────▶│   Thread    │──────▶│   Message   │
-│  (device)   │ 1:N   │ (convo)     │ 1:N   │  (chat)     │
-└─────────────┘       └──────┬──────┘       └─────────────┘
-                             │
-                             │ 1:1
-                             ▼
-                      ┌─────────────┐       ┌─────────────┐
-                      │  Terminal   │──────▶│   Output    │
-                      │   Session   │ 1:N   │   Chunks    │
-                      └─────────────┘       └─────────────┘
+User ─1:N─ Bud ─1:N─ Thread ─1:N─ Terminal ─N:1─ Machine
+            └──────── grant (N:M) ───────────────┘
+
+Thread ─1:N─ Message
+Terminal ─1:N─ Output chunks
 ```
 
 | Entity | Description |
 |--------|-------------|
-| **Bud** | A registered device running the bud daemon. Has a stable `installation_id`, long-lived `device_secret`, capabilities, status (online/offline), and accent color for UI theming. |
-| **Thread** | A conversation belonging to a bud and a single authenticated user. Contains messages and owns at most one active terminal session at a time. |
+| **Machine** | A registered device running the bud daemon. Has a stable `installation_id`, a long-lived `device_secret`, capabilities and status (online/offline). Belongs to a user's account; deleting one deletes no conversation. |
+| **Bud** | The agent a thread talks to: a name, an accent color for UI theming, and the machines it has been granted. Owns no machine and can have none. |
+| **Grant** | Permission for a Bud's threads to use a machine (`bud_machine`). One grant per Bud is the default, used when a tool call names no machine. Owning a machine is not enough: a thread reaches it only through its Bud's grant. |
+| **Thread** | A conversation with a Bud, belonging to a single authenticated user. Contains messages and owns its terminals. |
 | **Message** | A chat message or visible reasoning artifact with role (user/assistant/tool/system/reasoning), content, an owning user id, canonical persisted `message_id`, and stable public/UI `client_id`. Tool/system/reasoning messages inherit thread ownership; reasoning rows are display-only and excluded from model-visible replay, previews, attention, and push notifications. |
 | **Agent Context Checkpoint** | Durable model-context compaction checkpoint for a thread. Stores summary replacement history plus message/provider-ledger boundaries while leaving the visible transcript intact. |
-| **Terminal Session** | A thread-scoped `stem` holder session (detached PTY process) providing persistent terminal access with typed mode/integration facts, command lifecycle records, and cached cwd (OSC 7 first) for file-link resolution. |
+| **Terminal Session** | A thread-scoped `stem` holder session (detached PTY process) on one machine, providing persistent terminal access with typed mode/integration facts, command lifecycle records, and cached cwd (OSC 7 first) for file-link resolution. A thread can hold several. |
 | **Terminal Output** | Chunked binary output from terminal sessions, stored with byte offsets for efficient streaming/backfill. |
+
+`bud_id` always names the agent and `machine_id` always names a device, in the
+database and in REST and SSE. The daemon wire uses `machine_id` too; daemons
+released before the rename send `bud_id`, which the service still accepts
+(see `docs/proto.md`).
 
 ### Session States
 
@@ -82,6 +85,10 @@ pending → creating → ready ↔ active → idle → closed
                        ↑                  │
                        └──────────────────┘
 ```
+
+A terminal whose holder process is gone is `lost` (open, same handle, no
+shell). It leaves that state only by an explicit restart or a close; see
+AGENTS.md §4.2 and `plan/bud-agent-architecture/phase-1b-lost-terminals.md`.
 
 | State | Description |
 |-------|-------------|
@@ -118,7 +125,6 @@ bud/
 │   │   ├── proto_wire.rs   # BudEnvelope protobuf compatibility codec
 │   │   ├── grpc_control.rs # tonic/prost BudControl.Connect client adapter
 │   │   ├── transport.rs    # Transport-neutral sender wrapper for WebSocket or gRPC control
-│   │   ├── journal.rs      # Local daemon reconciliation journal foundation
 │   │   ├── terminal/
 │   │   │   ├── mod.rs      # Shared terminal runtime types
 │   │   │   ├── manager.rs  # stem-backed session manager (spawn/attach holders)
@@ -218,10 +224,10 @@ bud/
 
 ### 1. Device Registration & Authentication
 
-Buds authenticate through browser-mediated device claim or persisted device secrets:
+Machines authenticate through browser-mediated device claim or persisted device secrets:
 
-1. **First connection**: Daemon starts `/api/device-auth/*`, waits for browser approval, and receives `bud_id` plus `device_secret`
-2. **Local automation**: Smoke/dev harnesses may use `BUD_ENROLLMENT_TOKEN` only when it matches the service `DEV_BUD_TOKEN_BYPASS`
+1. **First connection**: Daemon starts `/api/device-auth/*`, waits for browser approval, and receives its `machine_id` plus `device_secret`
+2. **Local automation**: Smoke/dev harnesses may use `BUD_ENROLLMENT_TOKEN` only when it matches the service `DEV_BUD_TOKEN_BYPASS`, and `DEV_BUD_TOKEN_BYPASS_OWNER` names the user who owns machines enrolled that way
 3. **Subsequent connections**: Daemon responds to HMAC challenge using stored secret
 4. **Session establishment**: Successful auth yields `session_id` for message correlation
 
@@ -291,13 +297,14 @@ User Message
 ```
 
 **Available Tools**:
-- `terminal.run` - Run one shell command and await its `command_finished` event; the result carries the real exit code, duration, and command-sliced output
-- `terminal.send` - Interactive input tool for raw text or one semantic key gesture at a time (for example `key:"ctrl+c"`), awaiting settled output plus a delta observation
-- `terminal.observe` - Inspect the rendered terminal screen explicitly
+- `terminal_send` - Send input to the thread terminal: text (a shell command, or input for the foreground program) or one semantic key gesture (for example `key:"ctrl+c"`). At a shell prompt the result carries the real exit code, duration, and output; inside a program it carries the screen delta
+- `terminal_observe` - Inspect the rendered terminal screen explicitly
+- `terminal_wait` - Wait until the terminal needs attention, then return what changed
+- `terminal_open` / `terminal_close` / `terminal_list` - Open another terminal in the thread (`cwd?`, `label?`), close one by handle, list the open ones. `terminal_send`, `terminal_observe` and `terminal_wait` take an optional `terminal` handle (`t2`); omitted means the thread's default terminal
 - `web_view.open` / `web_view.close` / `web_view.list` - Product-level tools for owned local web previews through Bud proxy transports
 - `ask_user_questions` - Structured user prompts that let the agent pause and resume with explicit human input
 
-Bud availability is treated as an agent environment. When a thread's Bud is offline at send time, the message route still starts an assistant turn, exposes `bud_offline` through `/agent/state.environment` and the send response, injects request-time offline guidance, and removes only Bud-specific terminal/web-view tools from the provider catalog. Non-Bud service tools, including `ask_user_questions`, remain available by default, and active turns refresh the environment before provider/tool steps so a reconnect can restore Bud tools mid-turn.
+Machine availability is treated as an agent environment (`normal`, `machine_offline`, or `no_machine` for a Bud with no machine). When the default machine of a thread's Bud is offline at send time, the message route still starts an assistant turn, exposes `machine_offline` through `/agent/state.environment` and the send response, injects request-time offline guidance, and removes only Bud-specific terminal/web-view tools from the provider catalog. Non-Bud service tools, including `ask_user_questions`, remain available by default, and active turns refresh the environment before provider/tool steps so a reconnect can restore Bud tools mid-turn.
 
 Current service ownership split:
 - `conversation-loader` builds canonical transcript context from persisted rows and latest completed context checkpoint boundaries
@@ -393,7 +400,9 @@ Core tables (schema-first locally via `db:push`, with checked-in migrations used
 
 | Table | Purpose |
 |-------|---------|
-| `bud` | Registered devices |
+| `machine` | Registered devices |
+| `bud` | Agents: name, accent, origin machine |
+| `bud_machine` | Grants: which Buds may use which machines, and each Bud's default |
 | `enrollment_token` | One-time registration tokens |
 | `thread` | Conversation containers |
 | `message` | Chat messages |
@@ -410,10 +419,10 @@ The service refactor's final cleanup removes the old standalone `run` / `run_ste
 
 ### Prerequisites
 
-- Node.js 20+
-- Rust (stable)
-- PostgreSQL 14+
-- pnpm (for web/service)
+- Node.js 20.19+ or 22.12+
+- Rust (stable) and `protoc` (`brew install protobuf`), which the daemon build needs
+- PostgreSQL 17, as in production (drizzle-kit's `db:push` misreads 18 and later)
+- pnpm 10 (for web/service), pinned by `packageManager` in each `package.json`
 
 ### Quick Start
 
@@ -626,6 +635,7 @@ grep -rn "SPEC:TODO" --include="*.spec.md" .
 | [plan/ios-local-auth/implementation-spec.md](./plan/ios-local-auth/implementation-spec.md) | Focused implementation plan for the local iOS auth handoff, covering public-origin alignment, deterministic client provisioning, revoke cleanup, and bundle publication |
 | [plan/dev-https-setup-script/dev-https-setup-script.spec.md](./plan/dev-https-setup-script/dev-https-setup-script.spec.md) | Folder spec for the local HTTPS setup-script rollout, covering repo-root Caddy + mkcert process ownership, cert generation, OAuth/JWKS preflights, and iOS provisioning wrapper docs |
 | [plan/dev-https-setup-script/implementation-spec.md](./plan/dev-https-setup-script/implementation-spec.md) | Phased implementation plan for adding `pnpm dev:https`, setup-generated mkcert certs, simple public-origin preflights, and HTTPS-profile iOS OAuth provisioning |
+| [plan/dev-https-http2.md](./plan/dev-https-http2.md) | `pnpm dev:https` without Caddy: the service serves HTTP/2 over TLS itself so a tab's event streams share one connection; the Caddy stack moves to `pnpm dev:ngrok*` |
 | [plan/dev-https-setup-script/progress-checklist.md](./plan/dev-https-setup-script/progress-checklist.md) | Running implementation checklist for the local HTTPS setup-script rollout |
 | [plan/dev-https-setup-script/validation-checklist.md](./plan/dev-https-setup-script/validation-checklist.md) | Validation checklist for local HTTPS setup, launcher process ownership, OAuth/JWKS preflights, iOS provisioning, and unchanged package-local HTTP workflows |
 | [plan/deploy/implementation-spec.md](./plan/deploy/implementation-spec.md) | Phased implementation plan for the prototype Render staging deployment, covering the single-origin contract, service readiness, checked-in Render config, deployed mobile-testing validation, and the post-validation production-provider decision |
@@ -790,6 +800,7 @@ grep -rn "SPEC:TODO" --include="*.spec.md" .
 | [research/research.spec.md](./research/research.spec.md) | Folder spec for current-state research notes that capture implementation findings before promotion to plan, debug, or design docs |
 | [research/terminal-observation-long-waits.md](./research/terminal-observation-long-waits.md) | Research note on the current send/observe wait path, 30-second timeout defaults, output quiescence semantics, optimistic readiness, and post-dispatch quiescence timing for long-running TUIs |
 | [debug/ds4-websocket-stream-limit-saturation.md](./debug/ds4-websocket-stream-limit-saturation.md) | Debug note reviewing the Bud-local ds4 over WebSocket stream-limit error, including single-turn hidden callers, per-Bud concurrency, WebSocket backlog risks, stream cleanup, timeout gaps, error-code semantics, and proposed fixes |
+| [debug/anthropic-prompt-cache-not-used.md](./debug/anthropic-prompt-cache-not-used.md) | Debug note: Anthropic requests set no `cache_control` and report zero cache reads and writes, while OpenAI and ds4 requests are cached; found in agent-architecture phase 0, not yet fixed |
 | [debug/streamdown-paragraph-animation-lag.md](./debug/streamdown-paragraph-animation-lag.md) | Debug note documenting why Streamdown's default word-level animation can lag behind fast assistant deltas and the follow-up no-stagger `blurIn` animation configuration |
 | [debug/streamdown-code-block-line-collapse.md](./debug/streamdown-code-block-line-collapse.md) | Debug note documenting why Streamdown code blocks can collapse multiple highlighted lines into one visual line when Bud disables code line numbers |
 | [debug/streamdown-code-block-rough-edges.md](./debug/streamdown-code-block-rough-edges.md) | Debug note documenting the scoped CSS fix that gives Streamdown code blocks a slightly rounded visible surface aligned with Mermaid and table rich blocks |
@@ -818,7 +829,7 @@ grep -rn "SPEC:TODO" --include="*.spec.md" .
 | [debug/staging-message-client-id-rollout-diagnostics.md](./debug/staging-message-client-id-rollout-diagnostics.md) | Debug note documenting the staging `message.client_id` rollout ambiguity, the deploy-time `db:migrate` vs rollout-time `db:push` mismatch, and the need for a direct inspection script before or after staging backfill |
 | [debug/drizzle-migrations-out-of-sync-with-schema.md](./debug/drizzle-migrations-out-of-sync-with-schema.md) | Debug note documenting the current migration drift where the checked-in SQL chain lagged behind `service/src/db/schema.ts`, specifically missing `message.client_id` and the `terminal_session.tmux_session_name` removal, along with the safe catch-up migration plan |
 | [debug/staging-false-bud-offline-terminal-503s.md](./debug/staging-false-bud-offline-terminal-503s.md) | Debug note documenting the current staging disconnect investigation, with the strongest hypothesis that stale WebSocket tracker cleanup in the service can make a still-connected Bud appear offline, plus the frontend/Cloudflare signals that amplify or accompany that state |
-| [debug/offline-bud-message-persisted-without-agent-turn.md](./debug/offline-bud-message-persisted-without-agent-turn.md) | Debug note reviewing the offline-Bud message-send edge case where `POST /messages` persists a user row before agent startup proves terminal availability, then returns `bud_offline` without an agent `final` event |
+| [debug/offline-bud-message-persisted-without-agent-turn.md](./debug/offline-bud-message-persisted-without-agent-turn.md) | Debug note reviewing the offline-Bud message-send edge case where `POST /messages` persists a user row before agent startup proves terminal availability, then returns `machine_offline` without an agent `final` event |
 | [debug/agent-stream-state-and-resume-implementation.md](./debug/agent-stream-state-and-resume-implementation.md) | Debug note documenting the stale attach replay problem, the split between durable transcript vs in-flight runtime state, and the implemented `/agent/state` plus bounded-resume fix direction |
 | [debug/llm-output-text-and-reasoning-gaps.md](./debug/llm-output-text-and-reasoning-gaps.md) | Debug note reviewing OpenAI/Anthropic stream handling gaps, including live-only assistant text before tool calls, hidden reasoning output, provider ordering/multi-tool issues, and proposed transcript-contract fixes |
 | [debug/agent-sse-stale-tab-reconnect-loop.md](./debug/agent-sse-stale-tab-reconnect-loop.md) | Debug note documenting the validated April 21, 2026 agent-SSE reconnect-loop diagnosis and fix: a single live hook instance could still flap noisily when Bud's manual stale-heartbeat reconnect logic overlapped with the browser's native `EventSource` reconnect behavior, and the resolution was to dedupe manual reconnect scheduling and gate stale-heartbeat escalation to truly open streams |
@@ -887,6 +898,16 @@ grep -rn "SPEC:TODO" --include="*.spec.md" .
 | [design/native-terminal-session-manager.md](./design/native-terminal-session-manager.md) | High-level design and decision register for replacing tmux with a Bud-shipped PTY session manager (`stem`): dumb per-session holder processes for restart survival, daemon-side VT emulation, OSC 133 command lifecycle, mode-based TUI/REPL readiness, and a pre-release hard cutover that also redesigns the terminal wire/tool contracts around typed events (offset-only resume, `terminal_event`, `terminal.run` with exit codes) |
 | [design/reconsidering-terminal-exec-vs-terminal-send.md](./design/reconsidering-terminal-exec-vs-terminal-send.md) | Design review of whether `terminal.exec` still earns a place in the model-facing contract, given its newline restriction, lack of real exit-code authority, and overlap with the now-working `terminal.send` path |
 | [design/removing-terminal-interrupt-in-favor-of-terminal-send.md](./design/removing-terminal-interrupt-in-favor-of-terminal-send.md) | Design review of whether `terminal.interrupt` should be removed from the model-facing contract, arguing that interrupts belong on the general `terminal.send` path and that browser interrupt UX can survive as a thin wrapper over that same send surface |
+| [plan/bud-agent-architecture/bud-agent-architecture.spec.md](./plan/bud-agent-architecture/bud-agent-architecture.spec.md) | Folder spec for the phased plan that turns Buds from claimed devices into portable agents with machine grants, many terminals per thread and skills |
+| [plan/bud-agent-architecture/implementation-spec.md](./plan/bud-agent-architecture/implementation-spec.md) | Parent implementation spec: target model, phase table, cross-phase rules, risks and definition of done |
+| [plan/bud-agent-architecture/phase-0-groundwork.md](./plan/bud-agent-architecture/phase-0-groundwork.md) | Groundwork phase: stale docs, a single thread-creation path, vestigial daemon fields, and provider-cache and mobile-doc verifications |
+| [plan/bud-agent-architecture/phase-1-many-terminals.md](./plan/bud-agent-architecture/phase-1-many-terminals.md) | Phase covering several terminals per thread: handles, tool targeting, session-addressed REST/SSE and the web terminal switcher |
+| [plan/bud-agent-architecture/phase-2-machine-and-bud-split.md](./plan/bud-agent-architecture/phase-2-machine-and-bud-split.md) | Phase covering the `bud` table split into `machine` and `bud`, grants, a Bud with no machine, per-machine agent environment, and the wire field rename |
+| [plan/bud-agent-architecture/phase-3-threads-forks-clones-and-handoff.md](./plan/bud-agent-architecture/phase-3-threads-forks-clones-and-handoff.md) | Phase covering one creation path for new threads, forked threads and cloned Buds, cache-preserving forks, agent hand-off and messaging, and list visibility |
+| [plan/bud-agent-architecture/phase-4-bud-content-and-skills.md](./plan/bud-agent-architecture/phase-4-bud-content-and-skills.md) | Scoped phase, pending a detailed design: `BUD.md`, git-backed Bud repository in a blob store, edit tool, reload at compaction, Bud page, instruction-only skills |
+| [plan/bud-agent-architecture/phase-5-machine-mirror.md](./plan/bud-agent-architecture/phase-5-machine-mirror.md) | Scoped phase, pending a detailed design: one-way read-only mirror of a Bud's repository on its machines, readiness, and skills with scripts |
+| [design/agents-machines-and-skills-overview.md](./design/agents-machines-and-skills-overview.md) | Draft overview and sequencing from today's device-scoped threads to agents with versioned definitions, skills and MCP: phase order, the first-run flow, per-phase blockers, direction decisions, cross-cutting concerns and open questions |
+| [design/bud-as-agent-machines-and-terminals.md](./design/bud-as-agent-machines-and-terminals.md) | Draft design for many terminals per conversation, splitting today's `bud` into machine (daemon) and Bud (portable agent with one or more threads) with per-Bud machine grants, and one creation path for new threads, forked threads, cloned Buds and agent-started threads; includes a code audit of current blockers, decisions, debt to avoid and open questions |
 | [render.yaml](./render.yaml) | Render Blueprint for the prototype staging deployment, declaring the separate `bud-web`, `bud-service`, and `bud-postgres` resources along with monorepo build boundaries (the web build fetches tags first so its baked build tag resolves), auth/env placeholders, and hosted web-view proxy env placeholders |
 | [deploy/cloudflare/bud-front-door-worker.js](./deploy/cloudflare/bud-front-door-worker.js) | Cloudflare Worker module that forwards service-owned app paths and `*.bud.show` web-view proxy traffic to `bud-service` while preserving forwarded host/proto/port context and the proxy edge secret |
 | [deploy/get-bud-dev/release-hosting.md](./deploy/get-bud-dev/release-hosting.md) | Handoff for publishing CI-generated Bud daemon archives and the stable manifest under `https://get.bud.dev` |

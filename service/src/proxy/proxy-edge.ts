@@ -8,7 +8,7 @@ import { db } from "../db/client.js";
 import { proxiedSiteTable, proxySessionTable } from "../db/schema.js";
 import { DaemonStateStore } from "../runtime/daemon-state.js";
 import {
-  getActiveDataPlaneSessionForBud,
+  getActiveDataPlaneSessionForMachine,
   checkDataPlaneRuntimeStreamCapacity,
   registerDataPlaneRuntimeStream,
   sendDataPlaneControlFrame,
@@ -75,7 +75,7 @@ export async function openProxiedSiteEdgeStream(args: {
     viewer: args.viewer,
     session: {
       proxySessionId: args.site.proxiedSiteId,
-      budId: args.site.budId,
+      machineId: args.site.machineId,
       threadId: null,
       operationId: args.site.operationId,
       activeStreamId: args.site.activeStreamId,
@@ -132,8 +132,8 @@ async function openLocalhostProxyEdgeStream(args: {
   }
   const requestHeaders = requestHeadersResult.headers;
 
-  const dataTracker = getActiveDataPlaneSessionForBud({
-    budId: args.session.budId,
+  const dataTracker = getActiveDataPlaneSessionForMachine({
+    machineId: args.session.machineId,
     deviceSessionId: args.transportStatus.deviceSessionId,
     streamType: LOCALHOST_PROXY_STREAM_TYPE,
     transportKind: args.transportStatus.transportKind,
@@ -156,14 +156,14 @@ async function openLocalhostProxyEdgeStream(args: {
 
   const daemonStateStore = new DaemonStateStore();
   const capacity = checkDataPlaneRuntimeStreamCapacity({
-    budId: args.session.budId,
+    machineId: args.session.machineId,
     streamType: LOCALHOST_PROXY_STREAM_TYPE,
-    maxConcurrentStreams: config.dataPlaneMaxConcurrentProxyStreamsPerBud,
+    maxConcurrentStreams: config.dataPlaneMaxConcurrentProxyStreamsPerMachine,
   });
   if (!capacity.ok) {
     await daemonStateStore.appendAuditEvent({
       eventType: "proxy.stream_denied",
-      budId: args.session.budId,
+      machineId: args.session.machineId,
       userId: args.viewer.userId,
       createdByUserId: args.viewer.userId,
       eventData: {
@@ -171,7 +171,7 @@ async function openLocalhostProxyEdgeStream(args: {
         reason: "concurrent_stream_limit",
         ...resourceAuditData,
         active_streams: capacity.activeStreams,
-        max_concurrent_streams: config.dataPlaneMaxConcurrentProxyStreamsPerBud,
+        max_concurrent_streams: config.dataPlaneMaxConcurrentProxyStreamsPerMachine,
         transport_kind: dataTracker.transportKind,
         data_transport_session_id: dataTracker.transportSessionId ?? null,
       },
@@ -179,7 +179,7 @@ async function openLocalhostProxyEdgeStream(args: {
     return args.reply.status(429).send({
       error: capacity.code,
       message: capacity.message,
-      max_concurrent_streams: config.dataPlaneMaxConcurrentProxyStreamsPerBud,
+      max_concurrent_streams: config.dataPlaneMaxConcurrentProxyStreamsPerMachine,
     });
   }
   const operationId = `op_${ulid()}`;
@@ -188,7 +188,7 @@ async function openLocalhostProxyEdgeStream(args: {
 
   await daemonStateStore.createOperation({
     operationId,
-    budId: args.session.budId,
+    machineId: args.session.machineId,
     operationType: LOCALHOST_PROXY_STREAM_TYPE,
     trafficClass: "proxy_active",
     state: "offered",
@@ -207,7 +207,7 @@ async function openLocalhostProxyEdgeStream(args: {
   await daemonStateStore.createStream({
     streamId,
     operationId,
-    budId: args.session.budId,
+    machineId: args.session.machineId,
     streamType: LOCALHOST_PROXY_STREAM_TYPE,
     trafficClass: "proxy_active",
     state: "opening",
@@ -237,7 +237,7 @@ async function openLocalhostProxyEdgeStream(args: {
   }
   await daemonStateStore.appendAuditEvent({
     eventType: "proxy.stream_open",
-    budId: args.session.budId,
+    machineId: args.session.machineId,
     userId: args.viewer.userId,
     operationId,
     streamId,
@@ -328,7 +328,7 @@ async function openLocalhostProxyEdgeStream(args: {
     await daemonStateStore
       .appendAuditEvent({
         eventType: "proxy.stream_denied",
-        budId: args.session.budId,
+        machineId: args.session.machineId,
         userId: args.viewer.userId,
         operationId,
         streamId,
@@ -446,7 +446,7 @@ async function openLocalhostProxyEdgeStream(args: {
         await daemonStateStore
           .appendAuditEvent({
             eventType: "proxy.stream_denied",
-            budId: args.session.budId,
+            machineId: args.session.machineId,
             userId: args.viewer.userId,
             operationId,
             streamId,
@@ -577,7 +577,7 @@ async function openLocalhostProxyEdgeStream(args: {
     };
     await daemonStateStore.appendAuditEvent({
       eventType: "proxy.stream_denied",
-      budId: args.session.budId,
+      machineId: args.session.machineId,
       userId: args.viewer.userId,
       operationId,
       streamId,
@@ -698,7 +698,7 @@ async function openLocalhostProxyEdgeStream(args: {
     };
     await daemonStateStore.appendAuditEvent({
       eventType: "proxy.stream_denied",
-      budId: args.session.budId,
+      machineId: args.session.machineId,
       userId: args.viewer.userId,
       operationId,
       streamId,
@@ -744,7 +744,7 @@ async function openLocalhostProxyEdgeStream(args: {
     await daemonStateStore
       .appendAuditEvent({
         eventType: "proxy.stream_denied",
-        budId: args.session.budId,
+        machineId: args.session.machineId,
         userId: args.viewer.userId,
         operationId,
         streamId,

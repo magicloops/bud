@@ -614,3 +614,76 @@ async fn private_stream_model_backed_deletion() {
     browser.close().await.unwrap();
     result.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires local Chrome; creates only a disposable headless profile"]
+async fn fit_resizes_again_after_the_emulated_size_is_dropped() {
+    let runtime = crate::browser::addon::test_runtime(
+        std::env::var_os("BUD_BROWSER_EXECUTABLE").expect("Chrome path"),
+    );
+    let mut browser = Browser::launch_mode(&runtime, false).await.unwrap();
+    let target = browser.targets().await.unwrap().remove(0).target_id;
+    let session = browser.session(&target).await.unwrap();
+    // A tall page, so a classic scrollbar (where the platform draws one) is in play.
+    browser
+        .cdp
+        .call(
+            Some(&session),
+            "Page.navigate",
+            json!({"url":"data:text/html,<div style='height:4000px'>fixture</div>"}),
+        )
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let document = browser.document(&session).await.unwrap();
+    let layout = |metrics: serde_json::Value| {
+        let viewport = &metrics["cssLayoutViewport"];
+        (
+            viewport["clientWidth"].as_f64().unwrap(),
+            viewport["clientHeight"].as_f64().unwrap(),
+        )
+    };
+
+    let first = browser
+        .resize_viewport(&target, &document, 440, 816)
+        .await
+        .unwrap();
+    // The same size again, with the emulated size intact, changes nothing.
+    let same = browser
+        .resize_viewport(&target, &document, 440, 816)
+        .await
+        .unwrap();
+    assert_eq!(same["viewport_id"], first["viewport_id"]);
+
+    // The emulated size is dropped behind the adapter's back, as when the
+    // connection that set it detaches: the page takes the window's size.
+    browser
+        .cdp
+        .call(
+            Some(&session),
+            "Emulation.clearDeviceMetricsOverride",
+            json!({}),
+        )
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let metrics = browser
+        .cdp
+        .call(Some(&session), "Page.getLayoutMetrics", json!({}))
+        .await
+        .unwrap();
+    assert!(!size_matches(&metrics, 440, 816), "{:?}", layout(metrics));
+
+    // Fit to the recorded size now really resizes, with a new viewport id.
+    let again = browser
+        .resize_viewport(&target, &document, 440, 816)
+        .await
+        .unwrap();
+    assert_ne!(again["viewport_id"], first["viewport_id"]);
+    let metrics = browser
+        .cdp
+        .call(Some(&session), "Page.getLayoutMetrics", json!({}))
+        .await
+        .unwrap();
+    assert!(size_matches(&metrics, 440, 816), "{:?}", layout(metrics));
+}

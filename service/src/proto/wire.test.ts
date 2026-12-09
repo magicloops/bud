@@ -165,7 +165,7 @@ test("round-trips reconnect reports with typed protobuf fields", () => {
     id: "msg_reconnect_report",
     ts: 1777132800000,
     ext: {},
-    bud_id: "bud_test",
+    machine_id: "bud_test",
     device_session_id: "dev_test",
     operations: [
       {
@@ -205,7 +205,7 @@ test("round-trips core data-plane frames with typed protobuf fields", () => {
       id: "msg_data_attach",
       ts: 1777132800000,
       ext: {},
-      bud_id: "b_test",
+      machine_id: "b_test",
       device_session_id: "s_test",
       control_transport_session_id: "ts_control",
       streams: ["file_read", "localhost_http_proxy"],
@@ -218,7 +218,7 @@ test("round-trips core data-plane frames with typed protobuf fields", () => {
       id: "msg_data_attach_ack",
       ts: 1777132800000,
       ext: {},
-      bud_id: "b_test",
+      machine_id: "b_test",
       device_session_id: "s_test",
       transport_session_id: "ts_data",
       streams: ["file_read"],
@@ -524,6 +524,23 @@ test("round-trips awaited terminal observe frames (await + quiet_ms survive the 
   const bytes = encodeLegacyJsonFrame(frame);
 
   assert.equal(decodeBudEnvelopePayloadCase(bytes), "terminal_observe");
+  assert.equal(decodeBudEnvelopePayloadEncoding(bytes), "typed_fields");
+  assert.deepEqual(decodeLegacyJsonFrame(bytes), frame);
+});
+
+test("terminal_ensure carries its mode as a typed field", () => {
+  const frame = {
+    proto: "0.3",
+    type: "terminal_ensure",
+    id: "msg_terminal_ensure_mode",
+    ts: 1777132800000,
+    ext: {},
+    session_id: "sess_test",
+    mode: "start",
+    config: { cols: 120, rows: 40, cwd: "/srv/app" },
+    resume_from_offset: 900,
+  };
+  const bytes = encodeLegacyJsonFrame(frame);
   assert.equal(decodeBudEnvelopePayloadEncoding(bytes), "typed_fields");
   assert.deepEqual(decodeLegacyJsonFrame(bytes), frame);
 });

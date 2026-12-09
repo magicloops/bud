@@ -10,7 +10,7 @@ import { db } from "../db/client.js";
 import { proxiedSiteTable } from "../db/schema.js";
 import { DaemonStateStore } from "../runtime/daemon-state.js";
 import {
-  getActiveDataPlaneSessionForBud,
+  getActiveDataPlaneSessionForMachine,
   registerDataPlaneRuntimeStream,
   sendDataPlaneControlFrame,
 } from "../transport/data-plane-router.js";
@@ -21,7 +21,7 @@ import {
 import type { ProxiedSiteRow } from "./proxied-site.js";
 import {
   ProxyWebSocketRuntimeSession,
-  countActiveProxyWebSocketRuntimeSessionsForBud,
+  countActiveProxyWebSocketRuntimeSessionsForMachine,
   countActiveProxyWebSocketRuntimeSessionsForSite,
   deleteProxyWebSocketRuntimeSession,
   registerProxyWebSocketRuntimeSession,
@@ -42,8 +42,8 @@ export async function openProxiedSiteWebSocketEdge(args: {
   request: FastifyRequest;
   socket: WebSocket;
 }): Promise<void> {
-  const dataTracker = getActiveDataPlaneSessionForBud({
-    budId: args.site.budId,
+  const dataTracker = getActiveDataPlaneSessionForMachine({
+    machineId: args.site.machineId,
     deviceSessionId: args.transportStatus.deviceSessionId,
     streamType: LOCALHOST_WEBSOCKET_PROXY_STREAM_TYPE,
     transportKind: args.transportStatus.transportKind,
@@ -80,8 +80,8 @@ export async function openProxiedSiteWebSocketEdge(args: {
     return;
   }
 
-  const budActive = countActiveProxyWebSocketRuntimeSessionsForBud(args.site.budId);
-  if (budActive >= config.proxyWebSocketMaxConnectionsPerBud) {
+  const machineActive = countActiveProxyWebSocketRuntimeSessionsForMachine(args.site.machineId);
+  if (machineActive >= config.proxyWebSocketMaxConnectionsPerMachine) {
     await appendWsDeniedEvent({
       daemonStateStore,
       viewer: args.viewer,
@@ -94,11 +94,11 @@ export async function openProxiedSiteWebSocketEdge(args: {
       },
       eventData: {
         ...resourceAuditData,
-        active_connections: budActive,
-        max_connections: config.proxyWebSocketMaxConnectionsPerBud,
+        active_connections: machineActive,
+        max_connections: config.proxyWebSocketMaxConnectionsPerMachine,
       },
     });
-    closeSocket(args.socket, 1013, "Bud WebSocket proxy limit exceeded");
+    closeSocket(args.socket, 1013, "Machine WebSocket proxy limit exceeded");
     return;
   }
 
@@ -109,7 +109,7 @@ export async function openProxiedSiteWebSocketEdge(args: {
 
   await daemonStateStore.createOperation({
     operationId,
-    budId: args.site.budId,
+    machineId: args.site.machineId,
     operationType: LOCALHOST_WEBSOCKET_PROXY_STREAM_TYPE,
     trafficClass: "proxy_active",
     state: "offered",
@@ -128,7 +128,7 @@ export async function openProxiedSiteWebSocketEdge(args: {
   await daemonStateStore.createStream({
     streamId: wsSessionId,
     operationId,
-    budId: args.site.budId,
+    machineId: args.site.machineId,
     streamType: LOCALHOST_WEBSOCKET_PROXY_STREAM_TYPE,
     trafficClass: "proxy_active",
     state: "opening",
@@ -221,7 +221,7 @@ export async function openProxiedSiteWebSocketEdge(args: {
   runtime = new ProxyWebSocketRuntimeSession(
     wsSessionId,
     operationId,
-    args.site.budId,
+    args.site.machineId,
     args.site.proxiedSiteId,
     args.socket,
     (frame) => sendDataPlaneControlFrame(dataTracker, frame),
@@ -366,7 +366,7 @@ export async function openProxiedSiteWebSocketEdge(args: {
   });
   await daemonStateStore.appendAuditEvent({
     eventType: "proxy.websocket_open",
-    budId: args.site.budId,
+    machineId: args.site.machineId,
     userId: args.viewer.userId,
     operationId,
     streamId: wsSessionId,
@@ -482,7 +482,7 @@ async function appendWsDeniedEvent(args: {
   await args.daemonStateStore
     .appendAuditEvent({
       eventType: "proxy.websocket_denied",
-      budId: args.site.budId,
+      machineId: args.site.machineId,
       userId: args.viewer.userId,
       createdByUserId: args.viewer.userId,
       eventData: {

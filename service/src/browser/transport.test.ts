@@ -54,7 +54,7 @@ const capability = {
 };
 function fixture() {
   const tracker = {
-    budId: randomUUID(),
+    machineId: randomUUID(),
     sessionId: randomUUID(),
   } as SessionTracker;
   const frames: Record<string, unknown>[] = [];
@@ -156,7 +156,7 @@ test("old daemon capability is omitted; captured carrier cannot move to a replac
   const id = randomUUID();
   const sent: Buffer[] = [];
   const tracker = {
-    budId: id,
+    machineId: id,
     sessionId: "device",
     lastHeartbeat: Date.now(),
     socket: {

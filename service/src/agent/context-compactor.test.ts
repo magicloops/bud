@@ -87,7 +87,7 @@ test("compaction forwards the Bud invocation context to the provider", async (t)
     ): AsyncIterable<CanonicalStreamEvent> {
       capturedContexts.push(context);
       capturedTools.push(tools);
-      if (!context?.budId) {
+      if (!context?.machineId) {
         throw new Error("Bud-local provider requires Bud invocation context");
       }
       yield { type: "message_start", id: "resp-1" };
@@ -106,7 +106,7 @@ test("compaction forwards the Bud invocation context to the provider", async (t)
   const compactor = new AgentContextCompactor(createLogger());
   const result = await compactor.compact({
     threadId: "thread-ctx-1",
-    budId: "bud-ctx-1",
+    machineId: "machine-ctx-1",
     turnId: "01KQG8FX9YZAR32E4RGWVVA67G",
     phase: "pre_turn",
     trigger: "auto",
@@ -134,7 +134,7 @@ test("compaction forwards the Bud invocation context to the provider", async (t)
   assert.equal(capturedContexts.length, 1);
   assert.deepEqual(capturedContexts[0], {
     threadId: "thread-ctx-1",
-    budId: "bud-ctx-1",
+    machineId: "machine-ctx-1",
     ownerUserId: "user-1",
   });
   // Tool schemas ride along (with tool_choice "none") for prompt-cache reuse.

@@ -41,7 +41,7 @@ test("management requests preserve exact versions and explicit cancellation scop
 });
 
 test("model parsing preserves automation arguments and catalog exposure is opt-in", () => {
-  const environment = buildAgentEnvironmentSnapshot({ budId: "bud", online: false });
+  const environment = buildAgentEnvironmentSnapshot({ budId: "bud", machines: [{ machineId: "machine", name: "Fixture", os: "test", online: false, isDefault: true }] });
   assert.equal(resolveAgentToolsForEnvironment(environment).some(tool => isAutomationToolName(tool.name)), false);
   const tools = resolveAgentToolsForEnvironment(environment, { automations: true });
   assert.deepEqual(tools.filter(tool => isAutomationToolName(tool.name)).map(tool => tool.name), AUTOMATION_CANONICAL_TOOLS.map(tool => tool.name));

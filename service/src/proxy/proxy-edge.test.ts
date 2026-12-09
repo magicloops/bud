@@ -162,7 +162,7 @@ test("proxied HTTP edge stream cleans up when data-plane carrier resets after op
   mockDaemonStateStore();
   const controlFrames: Record<string, unknown>[] = [];
   const dataFrames: Record<string, unknown>[] = [];
-  mock.method(websocketDaemonTransportRouter, "sendFrameToBud", (_budId: string, payload: Record<string, unknown>) => {
+  mock.method(websocketDaemonTransportRouter, "sendFrameToMachine", (_machineId: string, payload: Record<string, unknown>) => {
     controlFrames.push(payload);
     return true;
   });
@@ -281,7 +281,7 @@ class TestReply {
 
 const PROXIED_SITE_ROW = {
   proxiedSiteId: "site_http_test",
-  budId: "bud-1",
+  machineId: "machine-1",
   operationId: null,
   activeStreamId: null,
   displayName: "HTTP app",
@@ -309,7 +309,7 @@ const PROXIED_SITE_ROW = {
 
 function registerHttpDataPlaneForTest(sentFrames: Record<string, unknown>[]): DataPlaneSessionTracker {
   const tracker: DataPlaneSessionTracker = {
-    budId: PROXIED_SITE_ROW.budId,
+    machineId: PROXIED_SITE_ROW.machineId,
     deviceSessionId: "ds_test",
     controlTransportSessionId: "ts_control_data",
     transportSessionId: "ts_control_data",

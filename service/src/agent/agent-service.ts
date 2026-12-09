@@ -19,11 +19,13 @@ import { db } from "../db/client.js";
 import { generateMessageClientId } from "../db/message-client-id.js";
 import { recordThreadMessageMetadata } from "../db/thread-metadata.js";
 import type { SerializedCompactionMessage } from "./compaction-message.js";
-import { budTable, messageTable, threadTable } from "../db/schema.js";
-import type {
-  TerminalPathContext,
-  TerminalSession,
-  TerminalSessionManager,
+import { messageTable, threadTable, type BudId, type MachineId } from "../db/schema.js";
+import { listGrantedMachines } from "../machines/grants.js";
+import {
+  TERMINAL_LOST,
+  type TerminalPathContext,
+  type TerminalSession,
+  type TerminalSessionManager,
 } from "../runtime/terminal-session-manager.js";
 import type { AgentRuntimeStateManager } from "../runtime/agent-runtime-state.js";
 import {
@@ -57,10 +59,13 @@ import {
 	  type ExecutedAgentTool,
 	  type ExecutedTerminalTool,
 	  type UserQuestionToolCallDirective,
-	  isBudDisconnectedTransportError,
+	  isMachineDisconnectedTransportError,
 	  isTerminalToolDirective,
+	  isTerminalManageToolDirective,
 	  isUserQuestionToolDirective,
       isPersonalDataToolDirective,
+      isThreadToolDirective,
+      isBudToolDirective,
       isAutomationToolDirective,
       isSourceRequestToolDirective,
 	} from "./contracts.js";
@@ -69,10 +74,13 @@ import {
   buildAgentEnvironmentSnapshot,
   type AgentEnvironmentSnapshot,
 } from "./environment.js";
-import { TerminalToolExecutor } from "./terminal-tool-executor.js";
+import { TerminalToolExecutor, UnknownTerminalError } from "./terminal-tool-executor.js";
 import { AgentTranscriptWriter } from "./transcript-writer.js";
 import { WebViewToolExecutor } from "./web-view-tool-executor.js";
 import { PersonalDataToolExecutor } from "./personal-data-tool-executor.js";
+import { ThreadToolExecutor, parseThreadWaitArgs, threadToolResult, threadWaitResult, type ExecutedThreadTool } from "./thread-tool-executor.js";
+import { BudToolExecutor, budToolResult } from "./bud-tool-executor.js";
+import { ThreadWaitError } from "./thread-waits.js";
 import {
   AgentUserQuestionRegistry,
   type ResolvedUserQuestionResponse,
@@ -121,6 +129,9 @@ export class AgentService {
   private readonly webRetrievalToolExecutor = new WebRetrievalToolExecutor(undefined,
     metrics => this.logger.info({ component: "web_retrieval", ...metrics }, "Web retrieval completed"));
   private readonly personalDataToolExecutor = new PersonalDataToolExecutor();
+  // `thread_stop` interrupts work running in memory on the stopped thread, as the Stop button does.
+  private readonly threadToolExecutor = Object.assign(new ThreadToolExecutor(), { stopThread: (id: string) => this.cancelThread(id, { interruptCommands: true }) });
+  private readonly budToolExecutor = new BudToolExecutor();
   private readonly transcriptWriter: AgentTranscriptWriter;
   private readonly contextCompactor: AgentContextCompactor;
   private readonly cancellations = new AgentCancellationRegistry();
@@ -158,7 +169,7 @@ export class AgentService {
       logger,
       debugEnabled,
       openaiDebugEnabled,
-      async (threadId) => this.getOrCreateSession(threadId),
+      async (threadId, terminal) => this.getOrCreateSession(threadId, undefined, terminal),
     );
     this.webViewToolExecutor = new WebViewToolExecutor(logger, debugEnabled);
     this.transcriptWriter = new AgentTranscriptWriter(runtime);
@@ -220,7 +231,7 @@ export class AgentService {
 	        try {
 	          session = await this.getOrCreateSession(threadId, ownerUserId);
 	        } catch (err) {
-	          if (!isBudDisconnectedTransportError(err)) {
+	          if (!isMachineDisconnectedTransportError(err)) {
 	            throw err;
 	          }
 	          environment = await this.getEnvironmentForThread(threadId);
@@ -271,7 +282,7 @@ export class AgentService {
 
   async getContextTools(environment: AgentEnvironmentSnapshot, threadId: string, ownerUserId: string | null,
     hooks?: AgentExecutionHooks): Promise<CanonicalTool[]> {
-    const context: BrowserAgentContext = { threadId, turnId: "", budId: environment.bud_id, ownerUserId: ownerUserId ?? "", signal: new AbortController().signal, invocation: hooks?.invocation };
+    const context: BrowserAgentContext = { threadId, turnId: "", budId: environment.bud_id, machineId: environment.machine_id, ownerUserId: ownerUserId ?? "", signal: new AbortController().signal, invocation: hooks?.invocation };
     const durable = Boolean(this.durableInvocations);
     const browserEligible = hooks ? Boolean(hooks.invocation) : durable;
     const browser = Boolean(browserEligible && this.browserToolExecutor && ownerUserId && environment.mode === "normal" &&
@@ -285,16 +296,28 @@ export class AgentService {
       sourceRequests: hooks ? Boolean(hooks.parkSourceRequest) : durable,
       automations: this.automationToolsEnabled && (hooks ? Boolean(hooks.executeAutomationTool && hooks.parkAutomationProposal) : durable),
       existingContactReviews: this.existingContactReviewsEnabled && (hooks ? Boolean(hooks.parkBootstrapProposal) : durable),
+      // Handing work to other threads needs a durable invocation: for attribution, and to register a wait.
+      threads: Boolean(ownerUserId) && (hooks ? Boolean(hooks.invocation && hooks.registerThreadWait) : durable),
+      // The Bud's own files need a durable invocation, for attribution.
+      budContent: Boolean(ownerUserId) && (hooks ? Boolean(hooks.invocation) : durable),
+      budContentEdit: hooks ? hooks.budContentEdit === true : durable,
     });
   }
 
-  async cancelThread(threadId: string): Promise<void> {
+  /**
+   * Stop the thread's in-memory work. With `interruptCommands` (a thread stopped
+   * from another thread: `thread_stop`, the waiting strip, or Stop's cascade to
+   * the threads it started), commands still running in its terminals get
+   * ctrl+c too; the thread's own Stop leaves its terminals alone.
+   */
+  async cancelThread(threadId: string, options: { interruptCommands?: boolean } = {}): Promise<void> {
     await this.withThreadTransition(threadId, async () => {
       this.cancellations.cancel(threadId);
       this.userQuestions.rejectThread(threadId, new Error("agent_canceled"));
       await markPendingAgentQuestionRequestsCanceled({ threadId });
       await this.terminalSessionManager.rejectPendingRequestsForThread(threadId, "agent_canceled");
     });
+    if (options.interruptCommands) await this.terminalSessionManager.interruptRunningCommands(threadId);
   }
 
   isThreadActive(threadId: string): boolean {
@@ -319,23 +342,18 @@ export class AgentService {
 	    return this.getEnvironmentForBud(thread.budId);
 	  }
 
-	  async getEnvironmentForBud(budId: string): Promise<AgentEnvironmentSnapshot> {
-	    const bud = await db.query.budTable.findFirst({
-	      where: eq(budTable.budId, budId),
-	      columns: {
-	        budId: true,
-	        status: true,
-	        lastSeenAt: true,
-	      },
-	    });
+	  async getEnvironmentForBud(budId: BudId): Promise<AgentEnvironmentSnapshot> {
+	    const machines = await listGrantedMachines(budId);
 	    const manager = this.terminalSessionManager as {
-	      isBudOnline?: (budId: string) => boolean;
+	      isMachineOnline?: (machineId: MachineId) => boolean;
 	    };
-	    const online = manager.isBudOnline?.(budId) ?? bud?.status === "online";
 	    return buildAgentEnvironmentSnapshot({
 	      budId,
-	      online,
-	      lastSeenAt: bud?.lastSeenAt ?? null,
+	      machines: machines.map(machine => ({
+	        machineId: machine.machineId, name: machine.name, os: machine.os, isDefault: machine.isDefault,
+	        online: manager.isMachineOnline?.(machine.machineId) ?? machine.status === "online",
+	        lastSeenAt: machine.lastSeenAt,
+	      })),
 	    });
 	  }
 
@@ -558,7 +576,7 @@ export class AgentService {
     let reconstruction = loadedConversation.reconstruction;
     const compactedBoundaryKeys = new Set<string>();
     const browserContext = (): BrowserAgentContext => ({ threadId, turnId,
-      budId: environment.bud_id, ownerUserId: ownerUserId ?? "", signal: controller.signal,
+      budId: environment.bud_id, machineId: environment.machine_id, ownerUserId: ownerUserId ?? "", signal: controller.signal,
       invocation: args.executionHooks?.invocation });
     const browserHandoffAvailable = async () => Boolean(this.browserToolExecutor && ownerUserId &&
       environment.mode === "normal" &&
@@ -599,7 +617,7 @@ export class AgentService {
       await args.executionHooks?.checkpoint();
       const preTurnCompaction = await this.compactConversationIfNeeded({
 	        threadId,
-	        budId: environment.bud_id,
+	        machineId: environment.machine_id,
 	        turnId,
 	        sessionId: currentSessionId,
         model,
@@ -665,7 +683,7 @@ export class AgentService {
 	          modelTools,
 	          {
 	            threadId,
-	            budId: environment.bud_id,
+	            machineId: environment.machine_id,
 	            ownerUserId: ownerUserId ?? null,
 	          },
 	          { llmCallId },
@@ -680,7 +698,7 @@ export class AgentService {
           await args.executionHooks?.checkpoint();
           const retryCompaction = await this.compactConversationIfNeeded({
 	            threadId,
-	            budId: environment.bud_id,
+	            machineId: environment.machine_id,
 	            turnId,
 	            sessionId: currentSessionId,
 	            model,
@@ -717,7 +735,7 @@ export class AgentService {
 	            modelTools,
 	            {
 	              threadId,
-	              budId: environment.bud_id,
+	              machineId: environment.machine_id,
 	              ownerUserId: ownerUserId ?? null,
 	            },
 	            { llmCallId },
@@ -815,6 +833,8 @@ export class AgentService {
           });
 
           const toolResultBlocks: CanonicalContentBlock[] = [];
+          // Set when a `thread_wait` in this step registered a delivery: the turn ends after the step.
+          let waitingForThreads = false;
 
           for (const toolCall of toolCalls) {
             if(await parkForUserBrowser(toolCall))return {status:"waiting_for_user"};
@@ -896,6 +916,24 @@ export class AgentService {
                 sourceRequestFailure = failure;
               }
             }
+            // A wait on other threads is delegation: it returns their results at once if they
+            // are already done, or registers a delivery and ends the turn after this step.
+            let threadWaitSettled: ExecutedThreadTool | null = null;
+            if (isThreadToolDirective(toolCall) && toolCall.tool === "thread_wait") {
+              if (!args.executionHooks?.registerThreadWait) throw new Error("thread_tools_unavailable");
+              await args.executionHooks.beforeTool(toolCall);
+              if (controller.signal.aborted) throw new Error("agent_canceled");
+              const parsed = parseThreadWaitArgs(toolCall.args);
+              try {
+                if ("error" in parsed) throw new ThreadWaitError("invalid_arguments", parsed.error);
+                const result = await args.executionHooks.registerThreadWait(toolCall.callId, toolClientId, parsed);
+                if (result.kind === "waiting") waitingForThreads = true;
+                threadWaitSettled = threadToolResult(toolCall, threadWaitResult(result));
+              } catch (failure) {
+                if (!(failure instanceof ThreadWaitError)) throw failure;
+                threadWaitSettled = threadToolResult(toolCall, { error: failure.code, message: failure.message });
+              }
+            }
             let effectiveToolCall = toolCall;
             let durableQuestionRequestId: string | null = null;
             let pendingQuestionResponse:
@@ -942,7 +980,7 @@ export class AgentService {
 
 	            if (
 	              isTerminalToolDirective(effectiveToolCall) ||
-	              (!isGoogleToolDirective(effectiveToolCall) && !isUserQuestionToolDirective(effectiveToolCall) && !isWebRetrievalToolDirective(effectiveToolCall) && !isPersonalDataToolDirective(effectiveToolCall) && !isAutomationToolDirective(effectiveToolCall) && !isSourceRequestToolDirective(effectiveToolCall))
+	              (!isGoogleToolDirective(effectiveToolCall) && !isUserQuestionToolDirective(effectiveToolCall) && !isWebRetrievalToolDirective(effectiveToolCall) && !isPersonalDataToolDirective(effectiveToolCall) && !isAutomationToolDirective(effectiveToolCall) && !isSourceRequestToolDirective(effectiveToolCall) && !isThreadToolDirective(effectiveToolCall) && !isBudToolDirective(effectiveToolCall))
 	            ) {
 	              const refreshedToolEnvironment = await this.refreshEnvironmentForProviderStep({
 	                threadId,
@@ -956,13 +994,17 @@ export class AgentService {
 
 	            let execution: ExecutedAgentTool;
 	            let shouldRefreshContext = false;
+	            // The terminal this call targets: the one it names, else the default.
+	            const targetSessionId = isTerminalToolDirective(effectiveToolCall) && effectiveToolCall.terminal
+	              ? (await this.terminalSessionManager.getSessionByHandle(threadId, effectiveToolCall.terminal))?.sessionId ?? null
+	              : currentSessionId;
 	            const pathContextBefore = isTerminalToolDirective(effectiveToolCall)
-	              ? currentSessionId
-	                ? await this.getPathContextForSession(currentSessionId)
+	              ? targetSessionId
+	                ? await this.getPathContextForSession(targetSessionId)
 	                : null
 	              : null;
 
-            if (!reviewRequestFailure && !bootstrapNoWork && !isSourceRequestToolDirective(effectiveToolCall)) await args.executionHooks?.beforeTool(effectiveToolCall);
+            if (!reviewRequestFailure && !bootstrapNoWork && !isSourceRequestToolDirective(effectiveToolCall) && !threadWaitSettled) await args.executionHooks?.beforeTool(effectiveToolCall);
             if (controller.signal.aborted) throw new Error("agent_canceled");
             if (durableQuestionRequestId && args.executionHooks?.parkQuestion) {
               await args.executionHooks.parkQuestion(effectiveToolCall, durableQuestionRequestId);
@@ -970,8 +1012,10 @@ export class AgentService {
               return { status: "waiting_for_user" };
             }
             if (isTerminalToolDirective(effectiveToolCall)) {
-              execution = await this.toolExecutor.execute(threadId, effectiveToolCall);
+              execution = await this.toolExecutor.execute(threadId, effectiveToolCall, { machines: environment.machines });
               shouldRefreshContext = effectiveToolCall.tool !== "terminal.observe";
+            } else if (isTerminalManageToolDirective(effectiveToolCall)) {
+              execution = await this.toolExecutor.executeManage(threadId, effectiveToolCall, { ownerUserId, machines: environment.machines });
             } else if (isBrowserToolDirective(effectiveToolCall)) {
               if (!this.browserToolExecutor) throw new Error("browser_unavailable");
               try {
@@ -993,6 +1037,14 @@ export class AgentService {
                 result: { kind: "source_access", ok, ...(sourceRequestFailure ? { error: sourceRequestFailure.code } : {}) },
                 payload: { tool: effectiveToolCall.tool, call_id: effectiveToolCall.callId, args: effectiveToolCall.args,
                   kind: "source_access", ok, ...data, summary } };
+            } else if (isThreadToolDirective(effectiveToolCall)) {
+              execution = threadWaitSettled ?? (args.executionHooks?.invocation && ownerUserId
+                ? await this.threadToolExecutor.execute({ threadId, ownerUserId, invocationId: args.executionHooks.invocation.id }, effectiveToolCall)
+                : threadToolResult(effectiveToolCall, { error: "unavailable", message: "Starting and messaging other threads is not available in this turn." }));
+            } else if (isBudToolDirective(effectiveToolCall)) {
+              execution = args.executionHooks?.invocation && ownerUserId
+                ? await this.budToolExecutor.execute({ threadId, ownerUserId, invocationId: args.executionHooks.invocation.id }, effectiveToolCall)
+                : budToolResult(effectiveToolCall, { error: "unavailable", message: "This Bud's own files are not available in this turn." });
             } else if (isGoogleToolDirective(effectiveToolCall)) {
               execution = await this.googleToolExecutor.execute(threadId, effectiveToolCall, ownerUserId, controller.signal, args.executionHooks);
             } else if (isWebRetrievalToolDirective(effectiveToolCall)) {
@@ -1043,16 +1095,20 @@ export class AgentService {
 
 	            const finishedAt = new Date();
 	            const timing = buildToolExecutionTiming(startedAt, finishedAt);
+	            // Stamp the result with the terminal the call actually ran in.
+	            const usedSessionId = isTerminalToolDirective(execution.directive)
+	              ? (execution as ExecutedTerminalTool).result.sessionId ?? targetSessionId
+	              : currentSessionId;
 	            const pathContextAfter = shouldRefreshContext
-	              ? currentSessionId
-	                ? await this.getPathContextForSession(currentSessionId)
+	              ? usedSessionId
+	                ? await this.getPathContextForSession(usedSessionId)
 	                : null
 	              : null;
 	            let terminalVisibility: TerminalVisibilityMetadata | null = null;
-	            if (isTerminalToolDirective(execution.directive) && currentSessionId) {
+	            if (isTerminalToolDirective(execution.directive) && usedSessionId) {
 	              const terminalExecution = execution as ExecutedTerminalTool;
 	              terminalVisibility = await this.buildTerminalVisibilityForToolResult(
-	                currentSessionId,
+	                usedSessionId,
 	                terminalExecution.directive.tool === "terminal.observe"
 	                  ? "terminal_observe"
 	                  : "terminal_send",
@@ -1147,11 +1203,23 @@ export class AgentService {
             });
           }
 
+          if (waitingForThreads) {
+            // The results arrive later as a message in this thread, which starts
+            // the next turn. Nothing more to do now: no further provider call.
+            this.runtime.emit(threadId, {
+              event: "final",
+              data: { turn_id: turnId, status: "succeeded", reason: "waiting_for_threads" },
+            });
+            this.runtime.finishTurn(threadId);
+            this.cancellations.clear(threadId);
+            return { status: "succeeded", reason: "waiting_for_threads" };
+          }
+
           steps += toolCalls.length;
 	          await args.executionHooks?.checkpoint();
           const midTurnCompaction = await this.compactConversationIfNeeded({
 	            threadId,
-	            budId: environment.bud_id,
+	            machineId: environment.machine_id,
 	            turnId,
 	            sessionId: currentSessionId,
             model,
@@ -1267,18 +1335,6 @@ export class AgentService {
     }
   }
 
-	  private async fetchBudForThread(threadId: string): Promise<{ budId: string }> {
-	    const thread = await db.query.threadTable.findFirst({
-      where: eq(threadTable.threadId, threadId),
-      columns: { budId: true },
-    });
-    if (!thread) {
-      throw new Error("thread not found");
-    }
-	    this.logger.info({ threadId, budId: thread.budId }, "Resolved budId for thread");
-	    return { budId: thread.budId };
-	  }
-
 	  private async refreshEnvironmentForProviderStep(args: {
 	    threadId: string;
 	    ownerUserId?: string | null;
@@ -1292,7 +1348,7 @@ export class AgentService {
 	        const session = await this.getOrCreateSession(args.threadId, args.ownerUserId);
 	        sessionId = session.sessionId;
 	      } catch (err) {
-	        if (!isBudDisconnectedTransportError(err)) {
+	        if (!isMachineDisconnectedTransportError(err)) {
 	          throw err;
 	        }
 	        environment = await this.getEnvironmentForThread(args.threadId);
@@ -1305,7 +1361,7 @@ export class AgentService {
 
 	  private async compactConversationIfNeeded(args: {
 	    threadId: string;
-	    budId: string;
+	    machineId: MachineId | null;
 	    turnId: string;
 	    sessionId: string | null;
     model: string;
@@ -1433,7 +1489,7 @@ export class AgentService {
     try {
       compaction = await this.contextCompactor.compact({
         threadId: args.threadId,
-        budId: args.budId,
+        machineId: args.machineId,
         turnId: args.turnId,
         phase: args.phase,
         trigger,
@@ -1445,7 +1501,7 @@ export class AgentService {
         tools: args.tools,
         inputTokensBefore: estimatedTokens,
         ownerUserId: args.ownerUserId,
-        currentTerminalContext: formatTerminalPathContext(pathContext),
+        currentTerminalContext: await this.buildCompactionTerminalContext(args.threadId, pathContext),
         signal: args.controller.signal,
       });
     } catch (error) {
@@ -1508,32 +1564,71 @@ export class AgentService {
     return thread?.createdByUserId ?? null;
   }
 
+  /**
+   * What the model is told about its terminals after a compaction. With one
+   * terminal this is that terminal's path context, as before. With several,
+   * every open terminal is listed so handles survive the summary.
+   */
+  private async buildCompactionTerminalContext(
+    threadId: string,
+    pathContext: TerminalPathContext | null,
+  ): Promise<string | null> {
+    const base = formatTerminalPathContext(pathContext);
+    const manager = this.terminalSessionManager as { listSessionsForThread?: (threadId: string) => Promise<TerminalSession[]> };
+    const sessions = (await manager.listSessionsForThread?.(threadId)) ?? [];
+    if (sessions.length <= 1) {
+      return base;
+    }
+    const open = JSON.stringify(sessions.map((session) => ({
+      terminal: session.handle,
+      ...(session.label ? { label: session.label } : {}),
+      default: session.isDefault,
+      cwd: session.cwd,
+    })));
+    return `${base ? `${base}\n` : ""}Open terminals in this thread (pass a handle as \`terminal\`; omit it for the default): ${open}`;
+  }
+
   private async getOrCreateSession(
     threadId: string,
     ownerUserId?: string | null,
+    terminal?: string,
   ): Promise<TerminalSession> {
-    const existing = await this.terminalSessionManager.getSessionForThread(threadId);
-    let session = existing;
+    // A named terminal must already be open; only the default opens on first use.
+    let session = terminal
+      ? await this.terminalSessionManager.getSessionByHandle(threadId, terminal)
+      : await this.terminalSessionManager.getDefaultSessionForThread(threadId);
+    if (!session && terminal) {
+      throw new UnknownTerminalError(terminal, await this.terminalSessionManager.listSessionsForThread(threadId));
+    }
 
     if (!session) {
-      const bud = await this.fetchBudForThread(threadId);
-      const ensured = await this.terminalSessionManager.ensureSessionRecordForThread(
+      // No machine is named: the store opens it on the default machine of the thread's Bud.
+      const ensured = await this.terminalSessionManager.openTerminal({
         threadId,
-        bud.budId,
-        ownerUserId,
-      );
+        createdByUserId: ownerUserId,
+        mode: "default",
+      });
       session = ensured.session;
 
       if (ensured.created) {
         this.logger.info(
-          { threadId, sessionId: session.sessionId, budId: bud.budId, component: "agent" },
+          { threadId, sessionId: session.sessionId, machineId: session.machineId, component: "agent" },
           "Created new terminal session for thread",
         );
       }
     }
 
+    // A terminal whose shell is gone is handed to the tool as it is: the tool
+    // decides whether the call restarts it (`TerminalToolExecutor`).
+    if (session.state === "lost") {
+      return session;
+    }
+
     const { ok, resumed, error } = await this.terminalSessionManager.ensureSession(session.sessionId);
     if (!ok) {
+      if (error === TERMINAL_LOST) {
+        return (await this.terminalSessionManager.getSession(session.sessionId)) ?? session;
+      }
       throw new Error(error ?? "Failed to ensure terminal session");
     }
 
@@ -1930,9 +2025,9 @@ function contextCheckpointBoundaryKey(
   boundaries: Awaited<ReturnType<typeof getCurrentContextCheckpointBoundary>>,
 ): string {
   return [
-    boundaries.messageCreatedAt?.toISOString() ?? "",
+    boundaries.messageCreatedAt ?? "",
     boundaries.messageId ?? "",
-    boundaries.llmCallCreatedAt?.toISOString() ?? "",
+    boundaries.llmCallCreatedAt ?? "",
     boundaries.llmCallId ?? "",
   ].join("|");
 }

@@ -121,7 +121,7 @@ type UseAgentStreamArgs = {
   onInvocationChanged?: (invocation: ApiAgentInvocation) => void
   onTurnTiming?: (timing: ApiTurnTiming) => void
   onStreamEvent: () => void
-  onOutputActivity: (event: { turnId: string; llmCallId: string; state: ApiOutputActivity["state"] | null }) => void
+  onOutputActivity: (event: { turnId: string; llmCallId: string; state: ApiOutputActivity["state"] | null; tool: ApiOutputActivity["tool"] | null }) => void
   threadId: string | null
   initialStreamCursor: string | null
   onStatusChange: (
@@ -502,7 +502,10 @@ export function useAgentStream({
             ![null, 'working', 'text', 'awaiting_completion'].includes(data.state)) return
         lastEventTimeRef.current = Date.now()
         cursorRef.current = evt.lastEventId || cursorRef.current
-        callbacksRef.current.onOutputActivity({ turnId: data.turn_id, llmCallId: data.llm_call_id, state: data.state })
+        const tool = data.tool && typeof data.tool.name === 'string' && typeof data.tool.bytes === 'number' &&
+          typeof data.tool.started_at === 'string'
+          ? { name: data.tool.name, bytes: data.tool.bytes, started_at: data.tool.started_at } : null
+        callbacksRef.current.onOutputActivity({ turnId: data.turn_id, llmCallId: data.llm_call_id, state: data.state, tool })
       } catch (error) {
         console.warn('[agent-sse] failed to parse output activity', error)
       }

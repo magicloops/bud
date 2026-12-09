@@ -19,7 +19,7 @@ test("retirement fallback preserves valid effort and adjusts unsupported effort"
 });
 
 test("local model disappearance does not authorize cloud fallback", () => {
-  for (const model of ["bud-local:owned:offline-model", "ds4-deepseek-v4-flash"]) {
+  for (const model of ["machine-local:owned:offline-model", "ds4-deepseek-v4-flash"]) {
     const result = resolveSavedAutomationModel(model, "low", "gpt-5.6-luna");
     assert.equal(result.model, model);
     assert.equal(result.fallback, false);
@@ -32,12 +32,15 @@ test("owner-scoped inheritance and migration preserve original model evidence", 
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    for (const table of ["bud", "thread", "automation", "automation_revision", "automation_proposal", "automation_bootstrap_proposal"]) {
+    for (const table of ["machine", "bud", "bud_machine", "thread", "automation", "automation_revision", "automation_proposal", "automation_bootstrap_proposal"]) {
       await client.query(`CREATE TEMP TABLE ${table} (LIKE public.${table} INCLUDING DEFAULTS) ON COMMIT DROP`);
     }
     const database = drizzle(client, { schema });
     const id = randomUUID(), foreignId = randomUUID();
-    await database.insert(schema.budTable).values([{ budId: "owned", name: "Owned", os: "test", arch: "test", createdByUserId: "alice" }, { budId: "foreign", name: "Foreign", os: "test", arch: "test", createdByUserId: "bob" }]);
+    await database.insert(schema.machineTable).values([{ machineId: "granted", name: "Granted", os: "test", arch: "test", createdByUserId: "alice" }, { machineId: "ungranted", name: "Ungranted", os: "test", arch: "test", createdByUserId: "alice" },
+      { machineId: "foreign-machine", name: "Foreign", os: "test", arch: "test", createdByUserId: "bob" }]);
+    await database.insert(schema.budTable).values([{ budId: "owned", name: "Owned", createdByUserId: "alice" }, { budId: "foreign", name: "Foreign", createdByUserId: "bob" }]);
+    await database.insert(schema.budMachineTable).values([{ budId: "owned", machineId: "granted", isDefault: true, createdByUserId: "alice" }, { budId: "foreign", machineId: "foreign-machine", isDefault: true, createdByUserId: "bob" }]);
     await database.insert(schema.threadTable).values([{ threadId: id, budId: "owned", modelId: "gpt-6-astra", reasoningEffort: "medium", createdByUserId: "alice" }, { threadId: foreignId, budId: "foreign", modelId: "gpt-5.6-sol", createdByUserId: "bob" }]);
     const definition = automationDefinitionSchema.parse({ name: "Fixture", instruction: "Test", event_type: "contact.added", bud_id: "owned", sources: { source_ids: [] }, target: { mode: "existing_thread", thread_id: id }, model_mode: "inherit", model: "gpt-5.5", reasoning_effort: "none", data_access: { scopes: ["contacts.read"], history_days: 30 }, latest_start_seconds: 60, max_invocations_per_day: 5 });
     const resolve = await automationModelResolver(database, "alice", [definition]);
@@ -45,6 +48,15 @@ test("owner-scoped inheritance and migration preserve original model evidence", 
     assert.equal(resolve(definition).source, "destination_thread");
     assert.equal(resolve({ ...definition, model_mode: "explicit" }).fallback_reason, "model_retired");
     assert.throws(() => resolve({ ...definition, target: { mode: "existing_thread", thread_id: foreignId } }), { code: "automation_target_not_found" });
+    // A machine-local model is valid only through a machine granted to the definition's Bud.
+    const local = (machine: string) => ({ ...definition, model_mode: "explicit" as const, model: `machine-local:${machine}:served-model` });
+    assert.equal(resolve(local("granted")).model, "machine-local:granted:served-model");
+    assert.equal(resolve(local("granted")).fallback_reason, null);
+    for (const machine of ["ungranted", "foreign-machine"]) assert.throws(() => resolve(local(machine)), { code: "invalid_automation_model" });
+    await client.query("DELETE FROM bud_machine WHERE bud_id='owned'");
+    const ungranted = await automationModelResolver(database, "alice", [definition]);
+    assert.throws(() => ungranted(local("granted")), { code: "invalid_automation_model" }, "a removed grant withdraws the machine's models");
+    assert.equal(ungranted(definition).model, "gpt-6-astra", "cloud models do not depend on a grant");
     const newThread = { ...definition, target: { mode: "new_thread" as const }, origin_thread_id: id };
     assert.equal((await automationModelResolver(database, "alice", [newThread]))(newThread).source, "origin_thread");
     await client.query("UPDATE thread SET model_id='gpt-5.6-terra', reasoning_effort='low' WHERE thread_id=$1", [id]);

@@ -78,9 +78,14 @@ function setup() {
   const reveal = () => { reveals++ }
   const onError = (message: string | null) => errors.push(message)
   const errors: (string | null)[] = []
-  function Terminal({ thread }: { thread: string | null }) {
-    terminal = useTerminalSession({ budId: 'bud', threadId: thread, viewMode: 'chat', threadPanelOpen: true,
-      onError, shouldAbortForUnauthorized: authorized, updateBudStatus: noop })
+  const resolved: string[] = []
+  const gone: string[] = []
+  const presence: string[] = []
+  const updateMachineStatus = (machineId: string, status: string) => { presence.push(`${machineId}:${status}`) }
+  function Terminal({ thread, session = null }: { thread: string | null; session?: string | null }) {
+    terminal = useTerminalSession({ threadId: thread, sessionId: session, viewMode: 'chat', threadPanelOpen: true,
+      onTerminalResolved: t => resolved.push(t.session_id), onTerminalGone: id => gone.push(id),
+      onError, shouldAbortForUnauthorized: authorized, updateMachineStatus })
     return null
   }
   function Pane({ thread }: { thread: string }) {
@@ -98,7 +103,13 @@ function setup() {
     return null
   }
   return {
-    requests, logs, errors, timers,
+    requests, logs, errors, timers, resolved, gone, presence,
+    async select(session: string | null, thread = 'A') {
+      await act(async () => {
+        const node = createElement(Terminal, { thread, session })
+        if (view) view.update(node); else view = create(node)
+      })
+    },
     get list() { return list }, get terminal() { return terminal }, get pane() { return pane }, get reveals() { return reveals },
     setResponse(fn: typeof response) { response = fn }, setBootstrap(fn: typeof bootstrap) { bootstrap = fn },
     async mount(kind = 'terminal', thread: string | null = 'A', strict = false) {
@@ -137,7 +148,7 @@ function setup() {
     },
   }
 }
-const offline = () => Response.json({ error: 'bud_offline' }, { status: 503 })
+const offline = () => Response.json({ error: 'machine_offline' }, { status: 503 })
 const count = (requests: string[], path: string) => requests.filter(url => url.includes(path)).length
 
 test('60-second offline mount: six ensures, no snapshots or warnings; missed online event recovers', async () => fixture(async f => {
@@ -157,7 +168,37 @@ test('60-second offline mount: six ensures, no snapshots or warnings; missed onl
   assert.equal(count(f.requests, '/snapshot'), 1)
 }))
 
-for (const outcome of ['success', 'offline'] as const) test(`Bud-online racing with pending ${outcome} coalesces without losing wake-up`, async () => fixture(async f => {
+test('presence is recorded for the machine named by ensure and by stream events', async () => fixture(async f => {
+  let online = true
+  f.setResponse(url => url.endsWith('/ensure')
+    ? online ? Response.json({ machine_id: 'm_1' }) : Response.json({ error: 'machine_offline', machine_id: 'm_1' }, { status: 503 })
+    : url.includes('/snapshot') ? Response.json({ ring_next_offset: 42, history_text: 'out' })
+    : Response.json({ session_id: 's' }))
+  await f.mount(); await f.open()
+  assert.deepEqual(f.presence, ['m_1:online'])
+  online = false
+  await act(async () => Source.all.at(-1)!.emit('terminal.machine_offline', { machine_id: 'm_1', reason: 'disconnected' }))
+  assert.equal(f.terminal.terminalState, 'machine_offline')
+  await f.advance(2000)
+  assert.deepEqual(f.presence, ['m_1:online', 'm_1:offline', 'm_1:offline'])
+  online = true
+  await act(async () => Source.all.at(-1)!.emit('terminal.machine_online', { machine_id: 'm_1' }))
+  await f.advance(0); await f.open()
+  assert.deepEqual(f.presence.slice(3), ['m_1:online', 'm_1:online'])
+  assert.equal(f.terminal.terminalConnection, 'connected')
+}))
+
+test('a Bud with no machine: the default terminal is unavailable, without retries', async () => fixture(async f => {
+  f.setResponse(() => Response.json({ error: 'no_machine' }, { status: 409 }))
+  await f.mount()
+  await f.advance(60_000)
+  assert.equal(f.requests.length, 1)
+  assert.equal(f.terminal.terminalState, 'no_machine')
+  assert.equal(f.terminal.terminalConnection, 'disconnected')
+  assert.deepEqual(f.presence, [])
+}))
+
+for (const outcome of ['success', 'offline'] as const) test(`Machine-online racing with pending ${outcome} coalesces without losing wake-up`, async () => fixture(async f => {
   await f.mount(); await f.open()
   const source = Source.all.at(-1)!
   const before = f.requests.length
@@ -170,10 +211,10 @@ for (const outcome of ['success', 'offline'] as const) test(`Bud-online racing w
     }
     return Response.json({ ring_next_offset: 99, history_text: 'new' })
   })
-  await act(async () => source.emit('terminal.bud_offline'))
+  await act(async () => source.emit('terminal.machine_offline'))
   await f.advance(2000)
   assert.equal(ensures, 1)
-  await act(async () => { source.emit('terminal.bud_online'); source.emit('terminal.bud_online') })
+  await act(async () => { source.emit('terminal.machine_online'); source.emit('terminal.machine_online') })
   assert.equal(ensures, 1)
   await act(async () => resolve(outcome === 'success' ? Response.json({}) : offline()))
   await f.advance(0); await f.open()
@@ -190,7 +231,7 @@ test('CONNECTING waits for open; online bypasses capped delay and keeps output',
   const retained = f.terminal.terminalGridState.scrollback
   const source = Source.all.at(-1)!
   f.setResponse(url => url.endsWith('/ensure') ? offline() : Response.json({}))
-  await act(async () => source.emit('terminal.bud_offline'))
+  await act(async () => source.emit('terminal.machine_offline'))
   source.readyState = 0
   const before = f.requests.length
   await f.advance(8000)
@@ -199,7 +240,7 @@ test('CONNECTING waits for open; online bypasses capped delay and keeps output',
   assert.equal(f.requests.length, before + 1)
   assert.deepEqual(f.terminal.terminalGridState.scrollback, retained)
   f.setResponse(url => Response.json(url.includes('/snapshot') ? { ring_next_offset: 100, history_text: 'new' } : {}))
-  await act(async () => source.emit('terminal.bud_online'))
+  await act(async () => source.emit('terminal.machine_online'))
   await f.advance(0); await f.open()
   assert.equal(f.terminal.terminalConnection, 'connected')
 }))
@@ -217,7 +258,7 @@ test('service 502 and simultaneous stream errors recover once without recreating
   await f.advance(2000)
   assert.equal(f.terminal.terminalConnection, 'connected')
   assert.equal(count(f.requests, '/snapshot'), 1)
-  assert.equal(f.requests.filter(u => u.endsWith('/terminal')).length, 1)
+  assert.equal(f.requests.filter(u => u.endsWith('/terminals')).length, 1)
   assert.equal(Source.all.filter(s => s.readyState !== 2).length, 1)
 }))
 
@@ -239,7 +280,7 @@ test('obsolete decoded snapshot cannot publish across A → B → A or logout', 
 for (const status of [401, 403, 404, 410]) test(`terminal ${status} stops and clears protected view`, async () => fixture(async f => {
   await f.mount(); await f.open()
   f.setResponse(() => Response.json({}, { status }))
-  await act(async () => Source.all.at(-1)!.emit('terminal.bud_offline'))
+  await act(async () => Source.all.at(-1)!.emit('terminal.machine_offline'))
   await f.advance(2000)
   assert.equal(f.terminal.terminalConnection, 'disconnected')
   assert.equal(f.terminal.currentSessionId, null)
@@ -370,4 +411,64 @@ test('list buffers changes during a read, applies healthy patches without refetc
   await act(async () => pending.shift()!(page('B snapshot', 'new', 'B')))
   assert.equal(f.list.threads[0].title, 'B snapshot')
   assert.equal(Source.all.filter(source => source.readyState !== 2).length, 1)
+}))
+
+test('no terminal selected: resolves the default once, then ensures and streams that session', async () => fixture(async f => {
+  const bodies: string[] = []
+  f.setResponse((url, init) => {
+    if (init?.body) bodies.push(String(init.body))
+    if (url.endsWith('/ensure')) return Response.json({})
+    if (url.includes('/snapshot')) return Response.json({ ring_next_offset: 1, history_text: 'default' })
+    return Response.json({ session_id: 'sess_default', handle: 't1', label: null, state: 'pending', is_default: true, created: true })
+  })
+  await f.mount(); await f.open()
+  assert.deepEqual(f.requests, [
+    '/api/threads/A/terminals',
+    '/api/threads/A/terminals/sess_default/ensure',
+    '/api/threads/A/terminals/sess_default/snapshot?lines=1000',
+  ])
+  assert.deepEqual(bodies, ['{"ensure_default":true}'])
+  assert.deepEqual(f.resolved, ['sess_default'])
+  assert.equal(f.terminal.currentSessionId, 'sess_default')
+  assert.equal(Source.all.at(-1)!.url, '/api/threads/A/terminals/sess_default/stream?grid=1')
+  // The owner adopting the resolved terminal must not reconnect it.
+  await f.select('sess_default'); await f.advance(0)
+  assert.equal(f.requests.length, 3)
+  assert.equal(Source.all.length, 1)
+  assert.equal(f.terminal.terminalConnection, 'connected')
+}))
+
+test('a selected terminal skips the default bootstrap; switching terminals replaces the stream and view', async () => fixture(async f => {
+  f.setResponse(url => url.includes('/snapshot')
+    ? Response.json({ ring_next_offset: 1, history_text: url.includes('/sess_two/') ? 'two' : 'one' }) : Response.json({}))
+  await f.select('sess_one'); await f.open()
+  assert.equal(count(f.requests, '/api/threads/A/terminals/sess_one/ensure'), 1)
+  assert.equal(f.requests.some(url => url.endsWith('/terminals')), false)
+  assert.deepEqual(f.terminal.terminalGridState.scrollback.map(row => row.map(run => run.t).join('')), ['one'])
+  const first = Source.all.at(-1)!
+  await f.select('sess_two'); await f.open()
+  assert.equal(first.readyState, 2)
+  assert.equal(Source.all.at(-1)!.url, '/api/threads/A/terminals/sess_two/stream?grid=1')
+  assert.equal(f.terminal.currentSessionId, 'sess_two')
+  assert.deepEqual(f.terminal.terminalGridState.scrollback.map(row => row.map(run => run.t).join('')), ['two'])
+  assert.equal(Source.all.filter(s => s.readyState !== 2).length, 1)
+  assert.deepEqual(f.resolved, [])
+}))
+
+test('a terminal closed elsewhere reports gone and stops; clearing the selection resolves a new default', async () => fixture(async f => {
+  await f.select('sess_one'); await f.open()
+  f.setResponse(url => url.includes('/sess_one/') ? Response.json({ error: 'no_terminal_session' }, { status: 404 })
+    : url.includes('/snapshot') ? Response.json({ ring_next_offset: 1, history_text: 'fresh' })
+    : Response.json({ session_id: 'sess_new' }))
+  await act(async () => Source.all.at(-1)!.fail())
+  await f.advance(500)
+  assert.deepEqual(f.gone, ['sess_one'])
+  assert.equal(f.terminal.terminalConnection, 'disconnected')
+  const before = f.requests.length
+  await f.advance(60_000)
+  assert.equal(f.requests.length, before)
+  await f.select(null); await f.open()
+  assert.deepEqual(f.resolved, ['sess_new'])
+  assert.equal(f.terminal.currentSessionId, 'sess_new')
+  assert.equal(f.terminal.terminalConnection, 'connected')
 }))

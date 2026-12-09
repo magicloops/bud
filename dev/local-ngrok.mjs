@@ -1,12 +1,23 @@
 #!/usr/bin/env node
+// The Caddy stack behind `pnpm dev:ngrok`: Caddy serves https://localhost:3443
+// (app, API and daemon WebSocket on one origin, previews on *.bud-show.test)
+// and ngrok forwards the public URL to it. The service and Vite stay plain HTTP.
 
 import { spawn } from "node:child_process";
-import { X509Certificate } from "node:crypto";
 import dns from "node:dns/promises";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import net from "node:net";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  UserError,
+  commandMustExist,
+  ensureCertFiles as ensureSharedCertFiles,
+  resolveRootCaPath as resolveSharedRootCaPath,
+  runCapture,
+  runInherited,
+  setupCertificate,
+} from "./local-certs.mjs";
 import { developmentTrustedOrigins } from "./local-dev.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
@@ -20,153 +31,69 @@ const WEB_HOST = "localhost";
 const WEB_PORT = 5173;
 const CADDY_HOST = "localhost";
 const CADDY_PORT = 3443;
-const HTTPS_ORIGIN = process.env.BUD_DEV_HTTPS_ORIGIN ?? "https://localhost:3443";
+const SETUP_COMMAND = "pnpm dev:ngrok:setup";
+const localSettings = resolve(rootDir, "dev/.env.local");
+if (existsSync(localSettings)) process.loadEnvFile(localSettings); // Shell values win.
+// The launcher passes BUD_DEV_HTTPS_ORIGIN; check and provision-ios use the ngrok URL.
+const configuredOrigin = process.env.BUD_DEV_HTTPS_ORIGIN || process.env.BUD_DEV_NGROK_URL;
+const HTTPS_ORIGIN = configuredOrigin ? new URL(configuredOrigin).origin : "";
 const API_AUDIENCE = `${HTTPS_ORIGIN}/api`;
 const AUTH_ISSUER = `${HTTPS_ORIGIN}/api/auth`;
 const JWKS_URL = `${AUTH_ISSUER}/jwks`;
 const PROXY_BASE_DOMAIN = "bud-show.test";
 const PUBLIC_PROXY_BASE_DOMAIN = process.env.BUD_DEV_PROXY_BASE_DOMAIN ?? PROXY_BASE_DOMAIN;
 const PUBLIC_PROXY_PORT = process.env.BUD_DEV_PROXY_PUBLIC_PORT ?? "3443";
-const LEGACY_PROXY_BASE_DOMAIN = "bud-proxy.localhost";
 const PROXY_DNS_TEST_HOST = `smoke.${PROXY_BASE_DOMAIN}`;
 const PROXY_DNS_WILDCARD_TEST_HOST = `wildcard-${process.pid}.${PROXY_BASE_DOMAIN}`;
 const PROXY_DNS_EXPECTED_ADDRESS = "127.0.0.1";
-const REQUIRED_CERT_DNS_NAMES = [
-  "localhost",
-  PROXY_BASE_DOMAIN,
-  `*.${PROXY_BASE_DOMAIN}`,
-];
-const CERT_DIR = resolve(rootDir, ".certs");
-const CERT_FILE = resolve(CERT_DIR, "bud-local.pem");
-const KEY_FILE = resolve(CERT_DIR, "bud-local-key.pem");
 const CADDYFILE = resolve(rootDir, "dev/caddy/Caddyfile.https-local");
 const SHUTDOWN_TIMEOUT_MS = 5_000;
 const TRACE_SERVICE_WARNINGS_FLAG = "--trace-service-warnings";
 const TRACE_WARNINGS_NODE_OPTION = "--trace-warnings";
 
-class UserError extends Error {
-  constructor(message) {
-    super(message);
-    this.name = "UserError";
+function log(message = "") {
+  console.log(`[dev:ngrok] ${message}`);
+}
+
+function requireOrigin() {
+  if (!HTTPS_ORIGIN) {
+    throw new UserError("Set BUD_DEV_NGROK_URL in dev/.env.local or your shell.");
   }
 }
 
-function log(message = "") {
-  console.log(`[dev:https] ${message}`);
-}
-
 function printHelp() {
-  console.log(`Usage: node dev/local-https.mjs <command>
+  console.log(`Usage: node dev/local-ngrok.mjs <command>
 
 Commands:
-  setup          Install/validate mkcert root, generate .certs files, and check DNS
-  start          Start service, web, and Caddy for https://localhost:3443
-  check          Check an already-running local HTTPS profile
-  provision-ios  Run local iOS OAuth provisioning with HTTPS profile env
-  print-env      Print the derived HTTPS profile environment
+  setup          Install/validate mkcert root, generate .certs files, check Caddy and DNS
+  start          Start service, web, and Caddy on https://localhost:3443 (pnpm dev:ngrok adds ngrok)
+  check          Check the running stack through the ngrok URL
+  provision-ios  Run local iOS OAuth provisioning for the ngrok URL
+  print-env      Print the derived environment
 
 Options:
   --trace-service-warnings  Add NODE_OPTIONS=--trace-warnings to the service process
 
-Environment overrides (export in the launching shell):
-  BUD_DEV_HTTPS_ORIGIN        Public app origin, e.g. an existing ngrok HTTPS URL
+Settings (dev/.env.local or the launching shell):
+  BUD_DEV_NGROK_URL           Public app origin, the ngrok HTTPS URL
   BUD_DEV_PROXY_BASE_DOMAIN   Public preview domain, e.g. bud.systems
   BUD_DEV_PROXY_PUBLIC_PORT   Public preview port; set empty for HTTPS port 443
 
-Local Caddy certificates and .test DNS keep their normal configuration.
-
 Repo scripts:
-  pnpm dev:https:setup
-  pnpm dev:https
-  pnpm dev:https:check
-  pnpm dev:https:provision-ios`);
+  pnpm dev:ngrok:setup
+  pnpm dev:ngrok
+  pnpm dev:ngrok:check
+  pnpm dev:ngrok:provision-ios`);
 }
 
 function sleep(ms) {
   return new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
 }
 
-function formatCommand(command, args = []) {
-  return [command, ...args].join(" ");
-}
-
 function cliOptions() {
   return {
     traceServiceWarnings: process.argv.includes(TRACE_SERVICE_WARNINGS_FLAG),
   };
-}
-
-function runCapture(command, args, options = {}) {
-  const {
-    cwd = rootDir,
-    env = process.env,
-    timeoutMs = 15_000,
-  } = options;
-
-  return new Promise((resolveRun, rejectRun) => {
-    const child = spawn(command, args, {
-      cwd,
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      rejectRun(new UserError(`${formatCommand(command, args)} timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
-
-    child.stdout.on("data", (chunk) => {
-      stdout += chunk.toString();
-    });
-    child.stderr.on("data", (chunk) => {
-      stderr += chunk.toString();
-    });
-    child.on("error", (err) => {
-      clearTimeout(timer);
-      rejectRun(err);
-    });
-    child.on("close", (code, signal) => {
-      clearTimeout(timer);
-      if (code === 0) {
-        resolveRun({ stdout, stderr });
-        return;
-      }
-
-      const detail = stderr.trim() || stdout.trim() || `exit ${code ?? signal}`;
-      rejectRun(new UserError(`${formatCommand(command, args)} failed: ${detail}`));
-    });
-  });
-}
-
-function runInherited(command, args, options = {}) {
-  const { cwd = rootDir, env = process.env } = options;
-
-  return new Promise((resolveRun, rejectRun) => {
-    const child = spawn(command, args, {
-      cwd,
-      env,
-      stdio: "inherit",
-    });
-
-    child.on("error", rejectRun);
-    child.on("close", (code, signal) => {
-      if (code === 0) {
-        resolveRun();
-        return;
-      }
-      rejectRun(new UserError(`${formatCommand(command, args)} failed with ${code ?? signal}`));
-    });
-  });
-}
-
-async function commandMustExist(command, args, installHint) {
-  try {
-    await runCapture(command, args);
-  } catch (err) {
-    const suffix = installHint ? ` ${installHint}` : "";
-    throw new UserError(`Required command not available: ${command}.${suffix}`);
-  }
 }
 
 function dnsmasqRunbook() {
@@ -215,67 +142,12 @@ async function assertLocalHttpsDnsConfigured() {
   }
 }
 
-async function resolveMkcertRoot() {
-  try {
-    const { stdout } = await runCapture("mkcert", ["-CAROOT"]);
-    const caRoot = stdout.trim();
-    if (!caRoot) {
-      throw new UserError("mkcert -CAROOT returned an empty path");
-    }
-    return caRoot;
-  } catch (err) {
-    if (err instanceof UserError) {
-      throw err;
-    }
-    throw new UserError("Required command not available: mkcert. Install it with: brew install mkcert");
-  }
-}
-
-async function resolveRootCaPath() {
-  const caRoot = await resolveMkcertRoot();
-  const rootCaPath = resolve(caRoot, "rootCA.pem");
-  if (!existsSync(rootCaPath)) {
-    throw new UserError(`mkcert root CA not found at ${rootCaPath}. Run: pnpm dev:https:setup`);
-  }
-  return rootCaPath;
+function resolveRootCaPath() {
+  return resolveSharedRootCaPath(SETUP_COMMAND);
 }
 
 function ensureCertFiles() {
-  const missing = [];
-  if (!existsSync(CERT_FILE)) {
-    missing.push(CERT_FILE);
-  }
-  if (!existsSync(KEY_FILE)) {
-    missing.push(KEY_FILE);
-  }
-  if (missing.length > 0) {
-    throw new UserError(
-      `Missing local HTTPS certificate file(s):\n${missing.map((path) => `  - ${path}`).join("\n")}\nRun: pnpm dev:https:setup`,
-    );
-  }
-
-  const missingDnsNames = missingCertificateDnsNames();
-  if (missingDnsNames.length > 0) {
-    throw new UserError(
-      `Local HTTPS certificate is missing required DNS name(s): ${missingDnsNames.join(", ")}\nRun: pnpm dev:https:setup -- --force`,
-    );
-  }
-}
-
-function missingCertificateDnsNames() {
-  if (!existsSync(CERT_FILE)) {
-    return REQUIRED_CERT_DNS_NAMES;
-  }
-
-  let certificate;
-  try {
-    certificate = new X509Certificate(readFileSync(CERT_FILE));
-  } catch {
-    return REQUIRED_CERT_DNS_NAMES;
-  }
-
-  const subjectAltName = certificate.subjectAltName ?? "";
-  return REQUIRED_CERT_DNS_NAMES.filter((name) => !subjectAltName.includes(`DNS:${name}`));
+  return ensureSharedCertFiles(SETUP_COMMAND);
 }
 
 function withNodeOption(env, option) {
@@ -348,48 +220,9 @@ function printDerivedEnv(rootCaPath, options = {}) {
 }
 
 async function setup() {
-  await commandMustExist("mkcert", ["-help"], "Install it with: brew install mkcert");
   await commandMustExist("caddy", ["version"], "Install it with: brew install caddy");
-
-  log("Installing or validating the mkcert local root. This may prompt for your macOS password.");
-  await runInherited("mkcert", ["-install"]);
-
-  mkdirSync(CERT_DIR, { recursive: true });
-
-  const certFilesExist = existsSync(CERT_FILE) && existsSync(KEY_FILE);
-  const missingDnsNames = certFilesExist ? missingCertificateDnsNames() : REQUIRED_CERT_DNS_NAMES;
-  if (certFilesExist && missingDnsNames.length === 0 && !process.argv.includes("--force")) {
-    log(`Certificate files already exist:
-  ${CERT_FILE}
-  ${KEY_FILE}
-Use pnpm dev:https:setup -- --force to regenerate them.`);
-  } else {
-    if (certFilesExist && missingDnsNames.length > 0) {
-      log(`Regenerating local certificate because it is missing: ${missingDnsNames.join(", ")}`);
-    } else {
-      log("Generating repo-local Caddy certificate files.");
-    }
-    await runInherited("mkcert", [
-      "-cert-file",
-      CERT_FILE,
-      "-key-file",
-      KEY_FILE,
-      "localhost",
-      "127.0.0.1",
-      "::1",
-      PROXY_BASE_DOMAIN,
-      `*.${PROXY_BASE_DOMAIN}`,
-      LEGACY_PROXY_BASE_DOMAIN,
-      `*.${LEGACY_PROXY_BASE_DOMAIN}`,
-    ]);
-  }
-
-  const rootCaPath = await resolveRootCaPath();
+  await setupCertificate({ force: process.argv.includes("--force"), log });
   await assertLocalHttpsDnsConfigured();
-  log(`mkcert root: ${rootCaPath}`);
-  log(`Caddy cert: ${CERT_FILE}`);
-  log(`Caddy key:  ${KEY_FILE}`);
-  log(`Local HTTPS origin: ${HTTPS_ORIGIN}`);
   log(`Proxy endpoint base domain: ${PROXY_BASE_DOMAIN}`);
   log(`Wildcard DNS resolves ${PROXY_DNS_TEST_HOST} and ${PROXY_DNS_WILDCARD_TEST_HOST} to ${PROXY_DNS_EXPECTED_ADDRESS}`);
 }
@@ -532,6 +365,7 @@ console.log(JSON.stringify({
 }
 
 async function checkRunningProfile() {
+  requireOrigin();
   const rootCaPath = await resolveRootCaPath();
   ensureCertFiles();
   await assertLocalHttpsDnsConfigured();
@@ -541,7 +375,7 @@ async function checkRunningProfile() {
     await waitForTcp(WEB_HOST, WEB_PORT, "web", 2_000);
     await waitForTcp(CADDY_HOST, CADDY_PORT, "Caddy HTTPS", 2_000);
   } catch (err) {
-    throw new UserError(`${err.message}\nLocal HTTPS profile is not running. Start it with: pnpm dev:https`);
+    throw new UserError(`${err.message}\nThe ngrok stack is not running. Start it with: pnpm dev:ngrok`);
   }
 
   const result = await runHttpsProbe(rootCaPath);
@@ -549,6 +383,7 @@ async function checkRunningProfile() {
 }
 
 async function start() {
+  requireOrigin();
   await commandMustExist("pnpm", ["--version"], "Install pnpm before running repo scripts.");
   await commandMustExist("caddy", ["version"], "Install it with: brew install caddy");
   const rootCaPath = await resolveRootCaPath();
@@ -564,7 +399,7 @@ async function start() {
       return;
     }
     stopping = true;
-    log("Stopping local HTTPS profile.");
+    log("Stopping the ngrok stack.");
     await stopChildren(children);
     process.exitCode = code;
   };
@@ -622,16 +457,17 @@ async function start() {
     await fatalExit;
   } catch (err) {
     if (!stopping) {
-      console.error(`[dev:https] ${err.message}`);
+      console.error(`[dev:ngrok] ${err.message}`);
       await shutdown(1);
     }
   }
 }
 
 async function provisionIos() {
+  requireOrigin();
   await commandMustExist("pnpm", ["--version"], "Install pnpm before running repo scripts.");
   const rootCaPath = await resolveRootCaPath();
-  log("Running local iOS OAuth provisioning with HTTPS profile env.");
+  log(`Running local iOS OAuth provisioning for ${HTTPS_ORIGIN}.`);
   await runInherited("pnpm", ["--dir", "service", "oauth:provision:ios-local"], {
     cwd: rootDir,
     env: buildServiceEnv(rootCaPath),
@@ -663,6 +499,7 @@ async function main() {
     return;
   }
   if (command === "print-env") {
+    requireOrigin();
     const rootCaPath = await resolveRootCaPath();
     printDerivedEnv(rootCaPath, cliOptions());
     return;
@@ -673,7 +510,7 @@ async function main() {
 
 main().catch((err) => {
   if (err instanceof UserError) {
-    console.error(`[dev:https] ${err.message}`);
+    console.error(`[dev:ngrok] ${err.message}`);
     process.exitCode = 1;
     return;
   }

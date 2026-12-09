@@ -58,7 +58,7 @@ function mockCurrentContextCheckpointBoundary() {
 
 type CompactConversationIfNeeded = (args: {
   threadId: string;
-  budId: string;
+  machineId: string | null;
   turnId: string;
   sessionId: string | null;
   model: string;
@@ -81,8 +81,8 @@ type CompactConversationIfNeeded = (args: {
 function buildNormalEnvironment(): AgentEnvironmentSnapshot {
   return buildAgentEnvironmentSnapshot({
     budId: "bud-1",
-    online: true,
-    lastSeenAt: new Date("2026-05-01T00:00:00.000Z"),
+    machines: [{ machineId: "machine-1", name: "Fixture", os: "test", online: true, isDefault: true,
+      lastSeenAt: new Date("2026-05-01T00:00:00.000Z") }],
   });
 }
 
@@ -95,7 +95,7 @@ function stubNormalEnvironment(service: AgentService): AgentEnvironmentSnapshot 
 function buildCompactionArgs() {
   return {
     threadId: "017dbb12-3865-44fc-8228-17bc55af2cd5",
-    budId: "bud-1",
+    machineId: "machine-1",
     turnId: "01KQG8FX9YZAR32E4RGWVVA67G",
     sessionId: "sess_test",
     model: "gpt-6-astra",
@@ -399,7 +399,7 @@ test("agent flow stores sanitized runtime error after non-cancel provider failur
     async invokeModel() {
       throw {
         code: "DATA_PLANE_STREAM_LIMIT_EXCEEDED",
-        message: "Bud already has 1 active local_llm_http stream(s)",
+        message: "Machine already has 1 active local_llm_http stream(s)",
         retryable: true,
       };
     },
@@ -1123,4 +1123,94 @@ test("supersedePendingTerminalWaitForFollowUp is a no-op unless the turn is park
     { superseded: 0 },
   );
   assert.deepEqual(terminalCalls, []);
+});
+
+test("a step that registers a thread_wait runs its other calls, then ends the turn without another provider call", async (t) => {
+  t.after(() => {
+    mock.restoreAll();
+  });
+  mock.method(db, "transaction", async (callback: (tx: unknown) => Promise<unknown>) =>
+    callback({ insert: db.insert.bind(db) } as never));
+  mock.method(db, "insert", () => ({ values() { return {}; } }) as never);
+
+  const events: Array<{ event: string; data: Record<string, unknown> }> = [];
+  let finished = 0;
+  const runtime = {
+    markThinking() {}, setEnvironment() {}, setContextBudget() {},
+    finishTurn() { finished += 1; },
+    emit(_threadId: string, event: { event: string; data: Record<string, unknown> }) { events.push(event); return "cursor"; },
+  };
+  const service = new AgentService({ async getSession() { return null; } } as never, runtime as never, createLogger() as never, false, false);
+  const environment = stubNormalEnvironment(service);
+  Reflect.set(service, "conversationLoader", {
+    async loadWithDiagnostics() {
+      return { messages: [{ role: "user", content: "Research both in parallel" }], reconstruction: { mode: "canonical_only" } };
+    },
+  });
+  const waitArgs = { threads: [{ thread: "11111111-1111-4111-8111-111111111111" }, { thread: "22222222-2222-4222-8222-222222222222" }] };
+  let invokeCount = 0;
+  Reflect.set(service, "modelRunner", {
+    resolveProviderName() { return "openai"; },
+    async invokeModel() {
+      invokeCount += 1;
+      const calls = [{ id: "call-wait", name: "thread_wait", input: waitArgs }, { id: "call-list", name: "bud_list", input: {} }];
+      return { assistantClientId: null, response: { id: "resp", stopReason: "tool_use",
+        content: [{ type: "text", text: "Both are running; I will report when they finish." },
+          ...calls.map(call => ({ type: "tool_use", ...call }))], toolCalls: calls } };
+    },
+    extractToolCalls() {
+      return [{ type: "tool_call", tool: "thread_wait", args: waitArgs, callId: "call-wait" },
+        { type: "tool_call", tool: "bud_list", args: {}, callId: "call-list" }];
+    },
+    completeAssistantDraft() {},
+    parseFinalResponse() { assert.fail("no final answer in this turn"); },
+  });
+  const executed: string[] = [];
+  Reflect.set(service, "threadToolExecutor", {
+    async execute(_context: unknown, directive: { tool: string; callId: string; args: Record<string, unknown> }) {
+      executed.push(directive.tool);
+      return { directive, args: directive.args, summary: "1 Bud.", outputTruncationReason: null, result: { kind: "thread", ok: true },
+        payload: { tool: directive.tool, call_id: directive.callId, kind: "thread", ok: true } };
+    },
+  });
+  const recorded: Array<Record<string, unknown>> = [];
+  Reflect.set(service, "transcriptWriter", {
+    async recordAssistantTextSegment() { return { message_id: "message-intermediate" }; },
+    emitToolCall() { return { cursor: "cursor" }; },
+    async recordToolResult({ execution }: { execution: { payload: Record<string, unknown> } }) {
+      recorded.push(execution.payload);
+      return { payload: execution.payload, message: { message_id: `message-tool-${recorded.length}` }, cursor: "cursor" };
+    },
+    async recordFinalAssistant() { assert.fail("no final assistant message"); },
+  });
+
+  const registered: unknown[] = [];
+  const hooks = {
+    invocation: { id: "inv-1", fence: 1, workerId: "worker" },
+    async checkpoint() {}, async beforeTool() {}, async afterTool() {},
+    async registerThreadWait(callId: string, _clientId: string, input: unknown) {
+      registered.push({ callId, input });
+      return { kind: "waiting", until: "all", wait: { id: "wait-1" }, outcomes: [
+        { thread_id: "t1", bud_id: "b", title: "A", invocation_id: "i1", status: "running", final_message: null, reason: null, summary: "Still working." },
+        { thread_id: "t2", bud_id: "b", title: "B", invocation_id: "i2", status: "running", final_message: null, reason: null, summary: "Still working." },
+      ] };
+    },
+  };
+  const result = await Reflect.get(service, "runAgentFlow").call(service, {
+    threadId: "017dbb12-3865-44fc-8228-17bc55af2cd5", turnId: "01KQG8FX9YZAR32E4RGWVVA67G", sessionId: "sess_test",
+    model: "gpt-6-astra", modelReasoning: { providerModel: "gpt-6-astra", reasoningLevel: "low" },
+    modelSelection: { model: "gpt-6-astra", reasoningEffort: "low", source: "service_default" },
+    environment, ownerUserId: "user-1", controller: new AbortController(), executionHooks: hooks,
+  });
+
+  assert.deepEqual(result, { status: "succeeded", reason: "waiting_for_threads" });
+  assert.equal(invokeCount, 1, "no provider call after the step that registered the wait");
+  assert.deepEqual(registered, [{ callId: "call-wait", input: { targets: [
+    { threadId: "11111111-1111-4111-8111-111111111111", invocationId: null },
+    { threadId: "22222222-2222-4222-8222-222222222222", invocationId: null }], until: "all" } }]);
+  assert.deepEqual(executed, ["bud_list"], "the sibling call in the same step still runs");
+  assert.deepEqual(recorded.map(payload => [payload.tool, payload.status ?? null]), [["thread_wait", "waiting"], ["bud_list", null]]);
+  assert.match(String(recorded[0].summary), /^Waiting for 2 threads\. When all of them have finished, the results arrive in this thread/);
+  assert.deepEqual(events.filter(event => event.event === "final").map(event => event.data.reason), ["waiting_for_threads"]);
+  assert.equal(finished, 1);
 });

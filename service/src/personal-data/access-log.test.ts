@@ -48,9 +48,9 @@ test("the access log lists, groups and names reads per owner, and shows what cha
     { threadId: deleted, budId: "bud", title: "Gone", createdByUserId: "alice", deletedAt: new Date() },
     { threadId: foreign, budId: "bud", title: "Bob's thread", createdByUserId: "bob" }]);
   await db.insert(s.automationTable).values({ id: "auto-1", draft: { name: "Evening summary" }, createdByUserId: "alice", updatedByUserId: "alice" });
-  await db.insert(s.dataAccessRequestTable).values({ id: "req-1", invocationId: "inv", threadId: thread, budId: "bud", callId: "call",
+  await db.insert(s.dataAccessRequestTable).values({ id: "req-1", invocationId: "inv", threadId: thread, budId: "bud", machineId: "machine", callId: "call",
     proxiedSiteId: "site", definition: { app_label: "Week in review", data_access: { scopes: ["location.read"] } }, definitionHash: "hash",
-    status: "approved", decisionRequest: {}, decisionIdempotencyKey: "decision", decidedByUserId: "alice", decidedAt: new Date(), createdByUserId: "alice", expiresAt: new Date(Date.now() + 86400_000) } as typeof s.dataAccessRequestTable.$inferInsert);
+    status: "approved", decisionRequest: {}, decisionIdempotencyKey: "decision", decidedByUserId: "alice", decidedAt: new Date(), createdByUserId: "alice", expiresAt: new Date(Date.now() + 86400_000) });
   await db.insert(s.dataAppKeyTable).values({ id: "key-1", requestId: "req-1", verificationHash: "v", status: "installed", ciphertextDigest: "d",
     setupExpiresAt: new Date(), installedAt: new Date("2026-11-10T09:00:00Z"), createdByUserId: "alice" });
 

@@ -176,14 +176,15 @@ startup.
 | `POST` | `/api/me/oauth/revoke` | Revoke an OAuth access or refresh token through a Bud-owned route |
 | `GET` | `/api/models` | Available LLM models for authenticated product clients |
 | `GET` | `/api/buds` | List registered buds |
-| `GET` | `/api/buds/:id/sessions` | List bud's terminal sessions |
-| `POST` | `/api/buds/:id/proxy-sessions` | Create a short-lived owned localhost proxy session |
-| `GET` | `/api/buds/:id/proxy-sessions` | List owned localhost proxy sessions for a Bud |
+| `GET` | `/api/machines` | List the viewer's machines |
+| `GET` | `/api/machines/:machine_id/sessions` | List a machine's open terminals |
+| `POST` | `/api/machines/:machine_id/proxy-sessions` | Create a short-lived owned localhost proxy session |
+| `GET` | `/api/machines/:machine_id/proxy-sessions` | List owned localhost proxy sessions for a machine |
 | `GET` | `/api/proxy-sessions/:id` | Read one owned proxy session |
 | `DELETE` | `/api/proxy-sessions/:id` | Revoke one owned proxy session |
 | `GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS` | `/api/proxy/:id/*` | Authorize a proxy edge request; stream GET/HEAD through the daemon over the selected data-plane carrier; fail closed for unsupported methods or missing transport |
-| `POST` | `/api/buds/:id/proxied-sites` | Create or reuse an owned durable proxied site for a Bud loopback web server |
-| `GET` | `/api/buds/:id/proxied-sites` | List owned proxied sites for a Bud |
+| `POST` | `/api/machines/:machine_id/proxied-sites` | Create or reuse an owned durable proxied site for a machine's loopback web server |
+| `GET` | `/api/machines/:machine_id/proxied-sites` | List owned proxied sites for a machine |
 | `GET` | `/api/proxied-sites/:id` | Read one owned proxied site |
 | `PATCH` | `/api/proxied-sites/:id` | Rename, update path, enable, or disable one owned proxied site |
 | `DELETE` | `/api/proxied-sites/:id` | Disable one owned proxied site |
@@ -192,8 +193,8 @@ startup.
 | `DELETE` | `/api/threads/:id/web-view` | Detach the current thread web view |
 | `POST` | `/api/proxied-sites/:id/viewer-grants` | Mint a one-time private proxy-domain viewer bootstrap URL |
 | `GET/HEAD` | `/*` on configured proxy endpoint hosts | Bootstrap viewer cookies and stream authorized proxied-site traffic through the daemon |
-| `POST` | `/api/buds/:id/file-sessions` | Create a short-lived owned file session for a workspace-relative path |
-| `GET` | `/api/buds/:id/file-sessions` | List owned file sessions for a Bud |
+| `POST` | `/api/machines/:machine_id/file-sessions` | Create a short-lived owned file session for a workspace-relative path |
+| `GET` | `/api/machines/:machine_id/file-sessions` | List owned file sessions for a machine |
 | `GET` | `/api/file-sessions/:id` | Read one owned file session |
 | `DELETE` | `/api/file-sessions/:id` | Revoke one owned file session |
 | `GET/HEAD` | `/api/files/:id` | Authorize a file edge request; stream stat/read/range work through the daemon over the selected data-plane carrier |
@@ -232,7 +233,7 @@ startup.
 | Path | Events |
 |------|--------|
 | `/api/threads/:id/agent/stream` | `agent.message_start`, `agent.message_delta`, `agent.message_done`, `agent.tool_call`, `agent.tool_result`, `agent.message`, `thread.title`, `agent.resync_required`, `final`, `heartbeat` |
-| `/api/threads/:id/terminal/stream` | `terminal.output`, `terminal.ready`, `terminal.status`, `terminal.bud_offline`, `terminal.bud_online`, `heartbeat` |
+| `/api/threads/:id/terminal/stream` | `terminal.output`, `terminal.ready`, `terminal.status`, `terminal.machine_offline`, `terminal.machine_online`, `heartbeat` |
 
 The thread agent contract now splits into:
 - `GET /api/threads/:id/agent/state` for authoritative best-effort in-flight state

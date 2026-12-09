@@ -6,9 +6,9 @@
   "type": "module",
   "main": "dist/server.js",
   "scripts": {
-    "dev": "tsx watch --include src/agent/default-system-prompt.md src/server.ts",
+    "dev": "tsx watch --include src/agent/default-system-prompt.md --include 'src/agent/skills/**/*.md' src/server.ts",
     "build": "tsc --project tsconfig.json",
-    "postbuild": "node -e \"const fs=require('node:fs'); fs.mkdirSync('dist/agent',{recursive:true}); fs.copyFileSync('src/agent/default-system-prompt.md','dist/agent/default-system-prompt.md'); fs.mkdirSync('dist/personal-data',{recursive:true}); fs.copyFileSync('src/personal-data/app-key-backend.mjs','dist/personal-data/app-key-backend.mjs')\"",
+    "postbuild": "node -e \"const fs=require('node:fs'); fs.mkdirSync('dist/agent',{recursive:true}); fs.copyFileSync('src/agent/default-system-prompt.md','dist/agent/default-system-prompt.md'); fs.cpSync('src/agent/skills','dist/agent/skills',{recursive:true,filter:(source)=>!source.endsWith('.ts')}); fs.mkdirSync('dist/personal-data',{recursive:true}); fs.copyFileSync('src/personal-data/app-key-backend.mjs','dist/personal-data/app-key-backend.mjs')\"",
     "start": "node dist/server.js",
     "lint": "eslint \"src/**/*.ts\"",
     "test": "node --import tsx --test $(find src -name '*.test.ts')",
@@ -28,6 +28,7 @@
     "smoke:grpc-data-terminal:fallback": "cargo build --manifest-path ../bud/Cargo.toml && SMOKE_GRPC_DATA_MODE=control-fallback tsx src/scripts/smoke-grpc-data-terminal.ts",
     "smoke:grpc-data-terminal:large": "cargo build --manifest-path ../bud/Cargo.toml && SMOKE_GRPC_DATA_MODE=large-output tsx src/scripts/smoke-grpc-data-terminal.ts",
     "smoke:ws-terminal": "cargo build --manifest-path ../bud/Cargo.toml && tsx src/scripts/smoke-ws-terminal.ts",
+    "smoke:ws-terminal:offline-close": "cargo build --manifest-path ../bud/Cargo.toml && SMOKE_WS_TERMINAL_MODE=offline-close tsx src/scripts/smoke-ws-terminal.ts",
     "smoke:grpc-proxy": "cargo build --manifest-path ../bud/Cargo.toml && tsx src/scripts/smoke-grpc-proxy.ts",
     "smoke:grpc-file": "cargo build --manifest-path ../bud/Cargo.toml && tsx src/scripts/smoke-grpc-file.ts",
     "smoke:ws-file": "cargo build --manifest-path ../bud/Cargo.toml && tsx src/scripts/smoke-ws-file.ts",
@@ -39,18 +40,22 @@
   "engines": {
     "node": ">=20.19.0 || >=22.12.0"
   },
+  "packageManager": "pnpm@10.34.9",
   "dependencies": {
     "@anthropic-ai/sdk": "^0.91.0",
+    "@aws-sdk/client-s3": "^3.1183.0",
     "@better-auth/oauth-provider": "^1.5.5",
     "@fastify/websocket": "^10.0.1",
     "@grpc/grpc-js": "^1.14.3",
     "@grpc/proto-loader": "^0.7.15",
     "better-auth": "^1.5.5",
+    "diff": "9.0.0",
     "dotenv": "^16.4.5",
     "drizzle-orm": "^0.44.7",
     "fastify": "^4.28.1",
     "fastify-sse-v2": "^2.2.1",
     "google-auth-library": "10.9.1",
+    "isomorphic-git": "1.44.20",
     "openai": "^6.39.0",
     "opening_hours": "3.15.0",
     "pg": "^8.13.1",
@@ -58,6 +63,7 @@
     "ulid": "^2.3.0",
     "uuid": "^13.0.0",
     "ws": "^8.18.0",
+    "yaml": "^2.9.1",
     "zod": "^3.23.8"
   },
   "devDependencies": {

@@ -3,12 +3,13 @@ import { desc, eq } from "drizzle-orm";
 import { db } from "../../db/client.js";
 import { terminalCommandTable } from "../../db/schema.js";
 import type { TerminalSession } from "./session-types.js";
+import type { MachineId } from "../../db/schema.js";
 
 export type TerminalCommandRecord = {
   commandId: string;
   terminalSessionId: string;
   threadId: string | null;
-  budId: string;
+  machineId: MachineId;
   createdByUserId: string | null;
   tenantId: string | null;
   commandStartedAt: Date;
@@ -65,7 +66,7 @@ class DrizzleTerminalCommandPersistence implements TerminalCommandPersistence {
         commandId: row.commandId,
         terminalSessionId: row.terminalSessionId,
         threadId: row.threadId,
-        budId: row.budId,
+        machineId: row.machineId,
         createdByUserId: row.createdByUserId ?? undefined,
         tenantId: row.tenantId ?? undefined,
         commandStartedAt: row.commandStartedAt,
@@ -127,7 +128,7 @@ function mapCommandRow(row: typeof terminalCommandTable.$inferSelect): TerminalC
     commandId: row.commandId,
     terminalSessionId: row.terminalSessionId,
     threadId: row.threadId,
-    budId: row.budId,
+    machineId: row.machineId,
     createdByUserId: row.createdByUserId,
     tenantId: row.tenantId,
     commandStartedAt: row.commandStartedAt,
@@ -162,7 +163,7 @@ export class TerminalCommandStore {
         commandId: event.commandId,
         terminalSessionId: session.sessionId,
         threadId: session.threadId,
-        budId: session.budId,
+        machineId: session.machineId,
         createdByUserId: session.createdByUserId ?? null,
         tenantId: session.tenantId ?? null,
         commandStartedAt: new Date(event.ts),
@@ -208,7 +209,7 @@ export class TerminalCommandStore {
         commandId: event.commandId,
         terminalSessionId: session.sessionId,
         threadId: session.threadId,
-        budId: session.budId,
+        machineId: session.machineId,
         createdByUserId: session.createdByUserId ?? null,
         tenantId: session.tenantId ?? null,
         commandStartedAt: startedAt,

@@ -12,7 +12,7 @@ for (const [model, effort] of [
 ] as const) {
   test(`${model} accepts the full enabled tool catalog without forwarding uniqueItems`, async () => {
     const tools = resolveAgentToolsForEnvironment(
-      buildAgentEnvironmentSnapshot({ budId: "fixture", online: true }),
+      buildAgentEnvironmentSnapshot({ budId: "fixture", machines: [{ machineId: "machine", name: "Fixture", os: "test", online: true, isDefault: true }] }),
       { automations: true, existingContactReviews: true, appPermissions: true },
     );
     const original = structuredClone(tools);

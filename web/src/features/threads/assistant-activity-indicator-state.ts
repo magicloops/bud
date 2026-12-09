@@ -1,5 +1,5 @@
 import { invocationAllowsLiveActivity, invocationSummary } from './invocation-state.ts'
-import type { ApiAgentState, ApiMessage, ApiOutputActivity } from '../../lib/api-types'
+import type { ApiAgentState, ApiMessage, ApiOutputActivity, ApiToolWriting } from '../../lib/api-types'
 
 export type AssistantActivityStatus = 'idle' | 'dispatching' | 'streaming' | 'waiting_for_user' | 'waiting_for_terminal'
 export type AssistantActivityGateState = {
@@ -8,14 +8,16 @@ export type AssistantActivityGateState = {
   activeTurnId: string | null
   llmCallId: string | null
   final: boolean
+  /** The tool call being written during `working`, when the service names one. */
+  toolWriting: ApiToolWriting | null
 }
 export type AssistantActivityGateEvent =
-  | { type: 'output_activity'; turnId: string; llmCallId: string; state: ApiOutputActivity['state'] | null }
+  | { type: 'output_activity'; turnId: string; llmCallId: string; state: ApiOutputActivity['state'] | null; tool?: ApiToolWriting | null }
   | { type: 'assistant_message_persisted'; turnId: string; message?: Pick<ApiMessage, 'role' | 'metadata'> | null }
   | { type: 'final'; turnId?: string }
 
 export const createIdleAssistantActivityGate = (): AssistantActivityGateState => ({
-  workStarted: false, suppressIndicator: false, activeTurnId: null, llmCallId: null, final: false,
+  workStarted: false, suppressIndicator: false, activeTurnId: null, llmCallId: null, final: false, toolWriting: null,
 })
 export const createAssistantActivityGateFromAgentState = (
   snapshot: Pick<ApiAgentState, 'active' | 'turn_id' | 'output_activity'>,
@@ -25,6 +27,7 @@ export const createAssistantActivityGateFromAgentState = (
   activeTurnId: snapshot.active ? snapshot.turn_id : null,
   llmCallId: snapshot.active ? snapshot.output_activity?.llm_call_id ?? null : null,
   final: false,
+  toolWriting: snapshot.active && snapshot.output_activity?.state === 'working' ? snapshot.output_activity.tool ?? null : null,
 })
 export function reduceAssistantActivityGate(state: AssistantActivityGateState, event: AssistantActivityGateEvent): AssistantActivityGateState {
   switch (event.type) {
@@ -37,14 +40,15 @@ export function reduceAssistantActivityGate(state: AssistantActivityGateState, e
         workStarted: event.state !== null || state.workStarted,
         suppressIndicator: event.state === 'text' || event.state === 'awaiting_completion',
         activeTurnId: event.turnId, llmCallId: event.state === null ? null : event.llmCallId, final: false,
+        toolWriting: event.state === 'working' ? event.tool ?? null : null,
       }
     case 'assistant_message_persisted':
       if (state.activeTurnId !== event.turnId || !isFinalAssistantMessage(event.message)) return state
-      return { ...state, suppressIndicator: true, final: true }
+      return { ...state, suppressIndicator: true, final: true, toolWriting: null }
     case 'final':
       if (!event.turnId) return createIdleAssistantActivityGate()
       if (state.activeTurnId && state.activeTurnId !== event.turnId) return state
-      return { workStarted: false, suppressIndicator: true, activeTurnId: event.turnId, llmCallId: null, final: true }
+      return { workStarted: false, suppressIndicator: true, activeTurnId: event.turnId, llmCallId: null, final: true, toolWriting: null }
   }
 }
 
@@ -83,4 +87,31 @@ export function getStatusFromAgentState(agentState: ApiAgentState): AssistantAct
     return 'waiting_for_terminal'
   }
   return 'streaming'
+}
+
+const TOOL_WRITING_LABELS: Record<string, string> = {
+  terminal_send: 'Writing a terminal command',
+  browser_exec: 'Writing a browser script',
+  bud_apply_patch: 'Writing a change to this Bud',
+  thread_start: 'Writing a task for another thread',
+  thread_send: 'Writing a message to another thread',
+}
+/** Size and elapsed time appear once a call has been in progress this long. */
+export const TOOL_WRITING_DETAIL_AFTER_MS = 3_000
+
+/**
+ * The indicator label while the model writes a tool call. A long call (a whole
+ * file in one command) otherwise shows nothing for minutes; the growing size
+ * and elapsed time show it is still being written.
+ */
+export function describeToolWriting(tool: ApiToolWriting, nowMs: number): string {
+  const label = TOOL_WRITING_LABELS[tool.name.replace(/\./g, '_')] ?? 'Preparing a tool call'
+  const startedMs = Date.parse(tool.started_at)
+  const elapsedMs = Number.isFinite(startedMs) ? Math.max(0, nowMs - startedMs) : 0
+  if (elapsedMs < TOOL_WRITING_DETAIL_AFTER_MS) return `${label}...`
+  const seconds = Math.floor(elapsedMs / 1000)
+  const elapsed = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`
+  const size = tool.bytes < 1024 ? `${tool.bytes} B` : tool.bytes < 10 * 1024
+    ? `${(tool.bytes / 1024).toFixed(1)} KB` : `${Math.round(tool.bytes / 1024)} KB`
+  return `${label}... ${size} · ${elapsed}`
 }

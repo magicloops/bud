@@ -150,8 +150,60 @@ const dataPlaneMaxInFlightBytes = toPositiveInteger(
   dataPlaneInitialCreditBytes,
 );
 
+/**
+ * Where the service keeps blobs (Bud content packs). `local` writes files under
+ * `BLOB_DIR`; `s3` uses a bucket. Production has no durable disk, so `local`
+ * is refused there, and with nothing configured (no `BLOB_STORE`, or `s3`
+ * without a bucket) the store reports itself unconfigured on first use instead
+ * of writing to a disk a deploy erases. `render.yaml` sets `BLOB_STORE=s3`, so a
+ * deploy made before the bucket variable is set lands in that second case.
+ */
+export type BlobStoreKind = "local" | "s3" | "unconfigured";
+export function resolveBlobStoreKind(value: string | undefined, nodeEnv: string | undefined, s3Bucket?: string | null): BlobStoreKind {
+  const kind = value?.trim().toLowerCase();
+  const production = nodeEnv === "production";
+  if (kind === "s3") return production && !s3Bucket?.trim() ? "unconfigured" : "s3";
+  if (kind === "local") {
+    if (production) throw new Error("BLOB_STORE=local is not allowed in production: the disk does not survive a deploy. Use BLOB_STORE=s3.");
+    return "local";
+  }
+  if (kind) throw new Error(`BLOB_STORE must be "local" or "s3", got "${value}"`);
+  return production ? "unconfigured" : "local";
+}
+
+/**
+ * Local development only (`pnpm dev:https`): a certificate and key for the
+ * service to serve HTTPS itself, with HTTP/2 for browsers and HTTP/1.1 for
+ * WebSocket upgrades. Both or neither; deployments leave them unset because
+ * TLS ends at the edge.
+ */
+export type HttpsListenerFiles = { certFile: string; keyFile: string };
+export function resolveHttpsListenerFiles(
+  certFile: string | undefined,
+  keyFile: string | undefined,
+): HttpsListenerFiles | null {
+  const cert = toNullable(certFile);
+  const key = toNullable(keyFile);
+  if (!cert && !key) return null;
+  if (!cert || !key) throw new Error("Set both HTTPS_CERT_FILE and HTTPS_KEY_FILE, or neither");
+  return { certFile: cert, keyFile: key };
+}
+
 export const config = {
   port: defaultPort,
+  https: resolveHttpsListenerFiles(process.env.HTTPS_CERT_FILE, process.env.HTTPS_KEY_FILE),
+  blob: {
+    kind: resolveBlobStoreKind(process.env.BLOB_STORE, process.env.NODE_ENV, process.env.BLOB_S3_BUCKET),
+    dir: process.env.BLOB_DIR ?? new URL("../.data/blobs", import.meta.url).pathname,
+    s3: {
+      bucket: toNullable(process.env.BLOB_S3_BUCKET),
+      region: process.env.BLOB_S3_REGION ?? "us-east-1",
+      // Only for S3-compatible servers; unset means Amazon S3.
+      endpoint: toNullable(process.env.BLOB_S3_ENDPOINT),
+      accessKeyId: toNullable(process.env.BLOB_S3_ACCESS_KEY_ID),
+      secretAccessKey: toNullable(process.env.BLOB_S3_SECRET_ACCESS_KEY),
+    },
+  },
   host: process.env.HOST ?? "0.0.0.0",
   logLevel: process.env.LOG_LEVEL ?? "info",
   databaseUrl: process.env.DATABASE_URL ?? defaultDatabaseUrl,
@@ -205,11 +257,11 @@ export const config = {
   dataPlaneMaxChunkBytes,
   dataPlaneInitialCreditBytes,
   dataPlaneMaxInFlightBytes,
-  dataPlaneMaxConcurrentFileStreamsPerBud: toPositiveInteger(
+  dataPlaneMaxConcurrentFileStreamsPerMachine: toPositiveInteger(
     process.env.DATA_PLANE_MAX_CONCURRENT_FILE_STREAMS_PER_BUD,
     8,
   ),
-  dataPlaneMaxConcurrentProxyStreamsPerBud: toPositiveInteger(
+  dataPlaneMaxConcurrentProxyStreamsPerMachine: toPositiveInteger(
     process.env.DATA_PLANE_MAX_CONCURRENT_PROXY_STREAMS_PER_BUD,
     16,
   ),
@@ -254,7 +306,7 @@ export const config = {
     process.env.PROXY_WEBSOCKET_MAX_CONNECTIONS_PER_SITE,
     16,
   ),
-  proxyWebSocketMaxConnectionsPerBud: toPositiveInteger(
+  proxyWebSocketMaxConnectionsPerMachine: toPositiveInteger(
     process.env.PROXY_WEBSOCKET_MAX_CONNECTIONS_PER_BUD,
     64,
   ),
@@ -284,6 +336,9 @@ export const config = {
   ),
   enrollmentHashSecret: process.env.ENROLLMENT_HASH_SECRET ?? "dev-secret",
   devTokenBypass: process.env.DEV_BUD_TOKEN_BYPASS ?? "",
+  // The user who owns machines enrolled through the dev bypass. A machine
+  // always has an owner, so the bypass refuses to enroll without this.
+  devTokenBypassOwner: process.env.DEV_BUD_TOKEN_BYPASS_OWNER ?? "",
   openaiApiKey: process.env.OPENAI_API_KEY ?? "",
   ds4DirectBaseUrl: toNullable(process.env.DS4_DIRECT_BASE_URL),
   ds4DirectModel: process.env.DS4_DIRECT_MODEL ?? "deepseek-v4-flash",

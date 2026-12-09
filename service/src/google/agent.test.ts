@@ -18,7 +18,7 @@ import { googleFixture } from "./test-fixture.js";
 import { GoogleError, GoogleHttpError } from "./config.js";
 
 const logger = { info() {}, warn() {}, error() {} };
-const offline = buildAgentEnvironmentSnapshot({ budId: "bud", online: false, lastSeenAt: null });
+const offline = buildAgentEnvironmentSnapshot({ budId: "bud", machines: [{ machineId: "machine", name: "Fixture", os: "test", online: false, isDefault: true, lastSeenAt: null }] });
 const hooks: AgentExecutionHooks = {
   googleEnabled: true, invocation: { id: "invocation", workerId: "worker", fence: 1 },
   async checkpoint() {}, async beforeTool() {}, async afterTool() {},

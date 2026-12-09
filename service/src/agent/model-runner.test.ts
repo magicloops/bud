@@ -9,7 +9,7 @@ import {
   type ModelCapabilities,
   type ModelConfig,
 } from "../llm/index.js";
-import { buildAgentEnvironmentSnapshot } from "./environment.js";
+import { buildAgentEnvironmentInstruction, buildAgentEnvironmentSnapshot } from "./environment.js";
 import { AgentModelResponseError, AgentModelRunner } from "./model-runner.js";
 import type {
   ModelContextDriftPromptCaptureArgs,
@@ -33,6 +33,7 @@ function createRuntime() {
       return `cursor_${events.length}`;
     },
     setOutputActivity() {},
+    clearToolWriting() {},
     setDraftAssistant() {
       // noop
     },
@@ -280,8 +281,9 @@ test("invokeModel advertises only public wait modes and no timeout_ms", async (t
 
   const sendProperties = sendTool.parameters.properties as Record<string, unknown>;
   const observeProperties = observeTool.parameters.properties as Record<string, unknown>;
-  assert.deepEqual(Object.keys(sendProperties).sort(), ["key", "submit", "text"]);
-  assert.deepEqual(Object.keys(observeProperties).sort(), ["lines", "view"]);
+  // Every terminal I/O tool takes an optional `terminal` handle and nothing else new.
+  assert.deepEqual(Object.keys(sendProperties).sort(), ["key", "submit", "terminal", "text"]);
+  assert.deepEqual(Object.keys(observeProperties).sort(), ["lines", "terminal", "view"]);
   assert.deepEqual(
     (observeProperties.view as { enum?: unknown }).enum,
     ["delta", "screen", "history"],
@@ -289,8 +291,15 @@ test("invokeModel advertises only public wait modes and no timeout_ms", async (t
   // terminal_wait is knobless: no parameters at all — the daemon races the
   // facts; the model never chooses a wait mode.
   const waitProperties = waitTool.parameters.properties as Record<string, unknown>;
-  assert.deepEqual(Object.keys(waitProperties), []);
+  assert.deepEqual(Object.keys(waitProperties), ["terminal"]);
   assert.deepEqual(waitTool.parameters.required, []);
+  assert.deepEqual(sendTool.parameters.required, []);
+  // Terminal management tools: open takes optional cwd/label, close requires a handle.
+  const byName = (name: string) => capturedTools.find((tool) => tool.name === name)!;
+  assert.deepEqual(Object.keys(byName("terminal_open").parameters.properties as object).sort(), ["cwd", "label", "machine"]);
+  assert.deepEqual(byName("terminal_open").parameters.required, []);
+  assert.deepEqual(byName("terminal_close").parameters.required, ["terminal"]);
+  assert.deepEqual(Object.keys(byName("terminal_list").parameters.properties as object), []);
   // Retired 0.2 vocabulary must not appear in any tool schema.
   const serializedTools = JSON.stringify(capturedTools);
   for (const retired of ["wait_for", "shell_ready", "screen_stable", "readiness", "looks_like", "observe_after_ms", "timeout_ms"]) {
@@ -344,7 +353,7 @@ test("offline environment tool catalog removes Bud-specific tools only", async (
     false,
     false,
   );
-  const environment = buildAgentEnvironmentSnapshot({ budId: "bud-1", online: false });
+  const environment = buildAgentEnvironmentSnapshot({ budId: "bud-1", machines: [{ machineId: "machine", name: "Fixture", os: "test", online: false, isDefault: true }] });
 
   await runner.invokeModel(
     "thread_test",
@@ -359,6 +368,55 @@ test("offline environment tool catalog removes Bud-specific tools only", async (
   assert.deepEqual(capturedTools.map((tool) => tool.name), [
     "contacts_get", "contacts_search", "contacts_history", "location_context", "timeline_query", "location_recent", "location_visits", "places_list", "places_create", "places_nearby", "place_details", "health_workouts", "health_sleep", "ask_user_questions",
   ]);
+});
+
+test("environment snapshot follows the Bud's default machine across zero, one and two granted machines", () => {
+  const seen = new Date("2026-05-01T00:00:00.000Z");
+  const machine = (machineId: string, online: boolean, isDefault: boolean) =>
+    ({ machineId, name: machineId, os: "test", online, isDefault, lastSeenAt: seen });
+  const toolNames = (environment: ReturnType<typeof buildAgentEnvironmentSnapshot>) =>
+    resolveAgentToolsForEnvironment(environment, { webRetrieval: false }).map((tool) => tool.name);
+  const unavailable = { terminal: "unavailable", web_view: "unavailable", ask_user_questions: "available" };
+
+  // A Bud with no grant: nothing to run on, which is not the same as offline.
+  const none = buildAgentEnvironmentSnapshot({ budId: "bud-1", machines: [] });
+  assert.deepEqual(none, { mode: "no_machine", bud_id: "bud-1", machine_id: null, machine_status: "none",
+    reason: "no_machine", last_seen_at: null, machines: [], tools: unavailable });
+  assert.match(buildAgentEnvironmentInstruction(none) ?? "", /has no machine connected yet/);
+  assert.ok(!toolNames(none).includes("terminal_send"));
+  assert.ok(toolNames(none).includes("ask_user_questions"));
+
+  const online = buildAgentEnvironmentSnapshot({ budId: "bud-1", machines: [machine("m-1", true, true)] });
+  assert.deepEqual(online, { mode: "normal", bud_id: "bud-1", machine_id: "m-1", machine_status: "online",
+    reason: null, last_seen_at: seen.toISOString(),
+    machines: [{ machine_id: "m-1", name: "m-1", os: "test", status: "online", is_default: true, last_seen_at: seen.toISOString() }],
+    tools: { terminal: "available", web_view: "available", ask_user_questions: "available" } });
+  assert.equal(buildAgentEnvironmentInstruction(online), null);
+  assert.ok(toolNames(online).includes("terminal_send"));
+
+  const offline = buildAgentEnvironmentSnapshot({ budId: "bud-1", machines: [machine("m-1", false, true)] });
+  assert.deepEqual([offline.mode, offline.machine_id, offline.machine_status, offline.reason, offline.machines[0].status],
+    ["machine_offline", "m-1", "offline", "machine_disconnected", "offline"]);
+  assert.deepEqual(offline.tools, unavailable);
+  assert.match(buildAgentEnvironmentInstruction(offline) ?? "", /machine is currently offline/);
+  assert.ok(!toolNames(offline).includes("terminal_send"));
+
+  // Two machines: the mode is the default's, whatever the other one is doing.
+  const defaultDown = buildAgentEnvironmentSnapshot({ budId: "bud-1", machines: [machine("m-1", false, true), machine("m-2", true, false)] });
+  assert.deepEqual([defaultDown.mode, defaultDown.machine_id, defaultDown.machine_status], ["machine_offline", "m-1", "offline"]);
+  assert.deepEqual(defaultDown.machines.map((entry) => [entry.machine_id, entry.status, entry.is_default]),
+    [["m-1", "offline", true], ["m-2", "online", false]]);
+  // Terminal tools stay: they work on the machine that is online. Web views are on the default machine.
+  assert.deepEqual(defaultDown.tools, { terminal: "available", web_view: "unavailable", ask_user_questions: "available" });
+  assert.ok(toolNames(defaultDown).includes("terminal_open"));
+  assert.ok(!toolNames(defaultDown).includes("web_view_open"));
+  assert.match(buildAgentEnvironmentInstruction(defaultDown) ?? "", /default machine is currently offline.*m-1 \(test, offline, default\); m-2 \(test, online\).*terminal_open/);
+  const otherDown = buildAgentEnvironmentSnapshot({ budId: "bud-1", machines: [machine("m-1", false, false), machine("m-2", true, true)] });
+  assert.deepEqual([otherDown.mode, otherDown.machine_id, otherDown.machine_status, otherDown.reason], ["normal", "m-2", "online", null]);
+  assert.equal(otherDown.machines.length, 2);
+  // Several machines, default online: the model is told what they are. One machine: nothing is added.
+  assert.match(buildAgentEnvironmentInstruction(otherDown) ?? "", /can use several machines: m-1 \(test, offline\); m-2 \(test, online, default\)/);
+  assert.deepEqual(otherDown.tools, { terminal: "available", web_view: "available", ask_user_questions: "available" });
 });
 
 test("invokeModel carries provider diagnostics from message_done", async (t) => {
@@ -588,47 +646,6 @@ test("invokeModel captures model context drift prompt and response when recorder
   assert.equal(responseCaptures[0]?.threadId, "thread_test");
   assert.equal(responseCaptures[0]?.turnId, "turn_test");
   assert.equal(responseCaptures[0]?.response, response);
-});
-
-test("OpenAI debug logging emits structured LLM response payload", () => {
-  const logs: Array<{ meta: Record<string, unknown>; message: string }> = [];
-  const logger = {
-    info(meta: Record<string, unknown>, message: string) {
-      logs.push({ meta, message });
-    },
-    warn() {
-      // noop
-    },
-    error() {
-      // noop
-    },
-  };
-  const runner = new AgentModelRunner(
-    createRuntime() as never,
-    logger as never,
-    false,
-    true,
-  );
-  const canonicalResponse = {
-    id: "resp_debug",
-    content: [{ type: "text" as const, text: "hello\nworld" }],
-    stopReason: "end_turn" as const,
-    usage: {
-      input_tokens: 1,
-      output_tokens: 2,
-    },
-  };
-
-  const debugCanonicalResponse = Reflect.get(runner, "debugCanonicalResponse").bind(runner) as (
-    response: typeof canonicalResponse,
-  ) => void;
-  debugCanonicalResponse(canonicalResponse);
-
-  assert.equal(logs.length, 1);
-  assert.equal(logs[0]?.message, "LLM response payload");
-  assert.equal(logs[0]?.meta.component, "agent");
-  assert.equal(typeof logs[0]?.meta.llm_response, "object");
-  assert.deepEqual(logs[0]?.meta.llm_response, canonicalResponse);
 });
 
 test("invokeModel keeps text blocks around multiple tool calls", async (t) => {

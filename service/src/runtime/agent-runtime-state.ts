@@ -6,7 +6,9 @@ import type { SseEvent } from "./event-bus.js";
 import { toolPresentation, type ToolPresentation } from "../agent/message-view.js";
 
 export type AgentOutputActivityState = "working" | "text" | "awaiting_completion";
-export type AgentOutputActivity = { llm_call_id: string; state: AgentOutputActivityState };
+/** The tool call the model is writing now: its name and how much of its arguments has arrived. */
+export type AgentToolWriting = { name: string; bytes: number; started_at: string };
+export type AgentOutputActivity = { llm_call_id: string; state: AgentOutputActivityState; tool?: AgentToolWriting };
 
 export type AgentRuntimePhase =
   | "idle"
@@ -148,20 +150,37 @@ export class AgentRuntimeStateManager {
   setOutputActivity(
     threadId: string, turnId: string, llmCallId: string,
     state: AgentOutputActivityState | null, begin = false,
+    toolWriting?: AgentToolWriting | null,
   ): void {
     const snapshot = this.ensureSnapshot(threadId);
     if (!snapshot.active || snapshot.turnId !== turnId) return;
     const current = snapshot.output_activity;
     if (!begin && current?.llm_call_id !== llmCallId) return;
-    if (current?.llm_call_id === llmCallId && current.state === state) return;
+    // Only work in progress names a tool; text and completion states never do.
+    // A working update that names none keeps the one already being written.
+    const kept = current?.llm_call_id === llmCallId && current.state === "working" ? current.tool : undefined;
+    const named = toolWriting === undefined ? kept : toolWriting;
+    const tool = state === "working" && named ? { ...named } : null;
+    if (current?.llm_call_id === llmCallId && current.state === state &&
+        (current.tool?.name ?? null) === (tool?.name ?? null) &&
+        (current.tool?.bytes ?? null) === (tool?.bytes ?? null) &&
+        (current.tool?.started_at ?? null) === (tool?.started_at ?? null)) return;
     this.emit(threadId, {
       event: "agent.output_activity",
-      data: { turn_id: turnId, llm_call_id: llmCallId, state },
+      data: { turn_id: turnId, llm_call_id: llmCallId, state, ...(tool ? { tool } : {}) },
     }, (cursor) => {
-      snapshot.output_activity = state ? { llm_call_id: llmCallId, state } : null;
+      snapshot.output_activity = state ? { llm_call_id: llmCallId, state, ...(tool ? { tool } : {}) } : null;
       snapshot.streamCursor = cursor;
       snapshot.updatedAt = new Date();
     });
+  }
+
+  /** The model call has finished writing its tool calls; what follows is their execution. */
+  clearToolWriting(threadId: string, turnId: string, llmCallId: string): void {
+    const current = this.ensureSnapshot(threadId).output_activity;
+    if (current?.tool && current.llm_call_id === llmCallId) {
+      this.setOutputActivity(threadId, turnId, llmCallId, current.state, false, null);
+    }
   }
 
   clearOutputActivity(threadId: string): void {

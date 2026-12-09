@@ -96,6 +96,20 @@ impl RingFile {
         Ok(true)
     }
 
+    /// Never hand out an offset below `min`. A ring that is new (its session
+    /// directory was removed) or was reset after damage would otherwise start
+    /// again at 0, below what a consumer has already stored, and its output
+    /// would be taken for bytes already seen. Raising the offset drops what
+    /// the ring retained: those bytes sit below `min`.
+    pub fn ensure_min_offset(&mut self, min: u64) -> Result<()> {
+        if self.next_offset >= min {
+            return Ok(());
+        }
+        self.next_offset = min;
+        self.len = 0;
+        self.write_header()
+    }
+
     fn reset(&mut self) -> Result<()> {
         self.next_offset = 0;
         self.len = 0;

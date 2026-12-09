@@ -143,9 +143,11 @@ Direct coverage for local model stream-limit, local model idle-timeout, and gene
 Conversation-building ownership extracted from `AgentService`.
 
 **Responsibilities**:
-- seed the system prompt from `resolveSystemPrompt` (`system-prompt.ts`), the single seam for future Bud/thread prompt overrides
+- seed the system prompt from `resolveSystemPrompt` (`system-prompt.ts`), the service's base prompt
+- emit the Bud's own instructions (`BUD.md`) and skill catalog as a second system message, source kind `bud_content` (`bud_id`, `commit`), through `../bud-content/prompt.ts`. The catalog lists the Bud's own skills at the thread's revision plus the built-in skills it has not replaced, by name and description only; with no revision the message lists the built-in skills alone and `commit` is null. It is read at the thread's revision: the `bud_commit` of the thread's own latest completed checkpoint, or else `thread.bud_commit`. A source's checkpoint does not count for a fork, which was given its source's revision when it was made. So the Bud's part changes only when the thread compacts and a fork repeats its source's prefix; the built-in part changes on deploy. `applyRuntimeInstructions` inserts the machine and tool notes straight after the base prompt, so the order sent is base prompt, runtime instructions, Bud content. Stored content that cannot be read fails the load; it is never treated as empty
 - return a `sources` array parallel to `messages` (`MessageSource`: `system_prompt` with scope/version, `checkpoint_summary` / `checkpoint_history`, `message` with row ids, `ledger` with the call id, `repair` for synthesized tool results) for the model-view endpoint; `messages` are unchanged by the side-channel
 - load the latest completed context checkpoint and prepend its replacement history after the fresh system prompt
+- for a forked thread that has not compacted yet, read its source in place: the conversation is built from segments, one per thread in the fork chain, each bounded below by the checkpoint that thread had at the fork point and above by the fork boundary, followed by the fork note (`fork-context.ts`) and then the fork's own rows. Segments are emitted in order and never interleaved. The first own checkpoint ends the read-through. A soft-deleted source is still read. A recorded source checkpoint that no longer exists is an error, not a silent replay from the start. Source kind `fork_note` marks the note
 - filter transcript rows and provider-ledger rows after the checkpoint boundary so compacted history is not replayed twice
 - load persisted thread messages into canonical provider input order
 - skip browser-visible `message.role = "reasoning"` and `"compaction"` rows so display artifacts (reasoning, compaction markers) are never replayed as model-visible messages
@@ -179,9 +181,9 @@ Direct tests for transcript normalization in the extracted conversation loader.
 
 Markdown source for the canonical Bud Agent system prompt. This file is the only prompt-body source; `system-prompt.ts` reads it at module load time, the package `dev` script watches it explicitly for `tsx watch` restarts, and the package `postbuild` script copies it beside the compiled prompt module in `dist/agent/`.
 
-Frontend guidance requires new sites to set device-width viewport metadata, preserve zoom, handle safe areas for edge-to-edge layouts, and verify responsive and touch behavior with mobile device emulation when browser tools are available.
+Frontend guidance and the browser availability notes are no longer in this file: since phase 4e they are the built-in skills `skills/frontend/` and `skills/browser/`, loaded on demand with `skill_load`. The prompt keeps a "SKILLS" section (what skills are, load before use, how to write one), "YOUR OWN INSTRUCTIONS (BUD.md)", and "BROWSER SAFETY".
 
-The mobile preview may extend behind system UI. For `viewport-fit=cover`, the prompt explicitly assigns safe-area content spacing to the site, including fixed/sticky controls and landscape edges, while allowing backgrounds to fill the screen.
+The frontend skill requires new sites to set device-width viewport metadata, preserve zoom, handle safe areas for edge-to-edge layouts, and verify responsive and touch behavior with mobile device emulation when browser tools are available. The mobile preview may extend behind system UI; for `viewport-fit=cover` it assigns safe-area content spacing to the site, including fixed/sticky controls and landscape edges, while allowing backgrounds to fill the screen.
 
 ### `system-prompt.ts`
 
@@ -191,7 +193,7 @@ Single prompt ownership module for the canonical Bud Agent system prompt.
 - read `default-system-prompt.md` directly
 - normalize CRLF line endings and trim the markdown source to match the historical prompt constant behavior
 - export `AGENT_SYSTEM_PROMPT` for prompt-specific tests and `AGENT_SYSTEM_PROMPT_VERSION` (a `sha256:` content hash) so clients can tell when the prompt changed
-- `resolveSystemPrompt({ threadId, budId })` → `{ text, scope: "default", version }`: the only place that decides which prompt a thread gets; Bud/thread overrides plug in here without touching callers
+- `resolveSystemPrompt({ threadId, budId })` → `{ text, scope: "default", version }`: the service's base prompt, shared by every thread and not editable by a Bud. A Bud's own instructions are a separate message emitted by the conversation loader
 
 ### `user-question-contracts.ts`
 
@@ -276,7 +278,7 @@ The prompt/tool-definition ownership now lives in the extracted modules:
 
 The retired 0.2 vocabulary (`wait_for`, readiness confidence/hints, `observe_after_ms`, `timeout_ms`) appears nowhere in tool schemas or prompt text. The service owns all terminal wait budgets (`await`ed sends get 2 minutes; `terminal_wait` gets 30 minutes; dispatch-only sends and plain observes get 30s).
 
-When the current agent environment is `bud_offline`, provider calls use a Bud-specific denylist that removes terminal (`terminal_send`, `terminal_observe`, `terminal_wait`) and web-view tools while keeping service-level tools, including `ask_user_questions`, available by default.
+When the current agent environment is `machine_offline`, provider calls use a Bud-specific denylist that removes terminal (`terminal_send`, `terminal_observe`, `terminal_wait`) and web-view tools while keeping service-level tools, including `ask_user_questions`, available by default.
 
 #### AgentService Class
 
@@ -302,7 +304,7 @@ When the current agent environment is `bud_offline`, provider calls use a Bud-sp
 |--------|---------|
 | `startUserMessage(threadId, options)` | Entry point - seeds active runtime state, captures the resolved Bud environment, then spawns async agent flow while carrying thread-owner stamping plus the resolved model-selection source |
 | `runAgentFlow(...)` | Main loop - delegates conversation/model/tool/transcript work across the extracted ownership seams, refreshing Bud environment before provider/tool steps |
-| `getEnvironmentForThread(threadId)` / `getEnvironmentForBud(budId)` | Client-safe environment resolvers used by send routes, `/agent/state`, and active turns to distinguish normal vs `bud_offline` mode |
+| `getEnvironmentForThread(threadId)` / `getEnvironmentForBud(budId)` | Client-safe environment resolvers used by send routes, `/agent/state`, and active turns to distinguish normal vs `machine_offline` mode |
 | `submitQuestionResponse(...)` | Validate an owned question response, resolve a live waiter, or persist a fallback user message and start a follow-up turn |
 | `supersedePendingUserQuestionsForFollowUp(...)` | Close pending question requests as skipped before a normal follow-up message starts a fresh turn |
 | `cancelThread(threadId)` | Abort running agent via AbortController |
@@ -374,9 +376,9 @@ startUserMessage()
 - If a provider returns a normalized context-window error, the agent attempts one forced compaction/retry while the automatic-compaction kill switch is enabled. If compaction cannot recover, the turn fails clearly instead of silently dropping transcript history.
 - Non-cancel agent failures are formatted through `failure-message.ts`, emitted on `final(status: "failed")` with sanitized `error`, `error_code`, and `retryable`, and stored in runtime `/agent/state.last_error`; they are not persisted as transcript rows and are not replayed to future model calls. If a user cancel aborts the active controller, later provider errors or late provider responses for that turn resolve as `final(status: "canceled")` instead of failed runtime errors.
 - Empty final responses now fail with a structured diagnostic error that includes the canonical response and any provider completion payload attached by the LLM adapter, so normal agent failure logs show the model result without requiring the OpenAI debug flag.
-- OpenAI debug response logging emits `llm_response` as a structured canonical response object rather than a pre-stringified JSON blob, so log viewers can pretty-print nested fields without escaped newline formatting.
+- The model runner does not log response payloads. The "LLM response payload" debug log (the whole canonical response on every call) was removed; responses are in the `llm_call` ledger.
 - `startUserMessage()` now allocates the turn id and seeds `/agent/state` before terminal session ensure returns, so clients can bootstrap with a resumable cursor even before the first visible event; turn startup, explicit question responses, follow-up supersession, and cancel use a short per-thread transition guard for state handoffs.
-- If the resolved environment is `bud_offline`, startup skips path context and terminal ensure, then runs the provider with a request-time offline instruction plus the Bud-specific tool denylist. The user message still succeeds so the assistant can explain recovery or ask follow-up questions without terminal/web-view tools.
+- If the resolved environment is `machine_offline`, startup skips path context and terminal ensure, then runs the provider with a request-time offline instruction plus the Bud-specific tool denylist. The user message still succeeds so the assistant can explain recovery or ask follow-up questions without terminal/web-view tools.
 - Active turns refresh the Bud environment before provider calls and before Bud-specific tool dispatch, allowing a reconnect during a turn to restore normal tool availability on a later step.
 - Normal online provider calls do not inject terminal freshness notes because toggling a transient top-of-context system message disrupts prompt-cache reuse for local providers such as ds4. The agent can still call `terminal.observe` explicitly when current terminal output or cwd matters.
 - Terminal tool rows still persist `message.metadata.terminal_visibility` watermarks (output-byte watermark, cwd, timestamp, session id, source) so a future append-only freshness prompt can be reintroduced without losing visibility state; the readiness-version component is always `null` under proto 0.3.
@@ -389,6 +391,7 @@ startUserMessage()
 - historical persisted `terminal.run` rows and `terminal.send` rows with `command`/`raw_text` replay as `terminal_send { text }`, and `terminal.interrupt` rows replay as `terminal_send` with `key: "ctrl+c"`, so old transcripts round-trip into the current provider/tool vocabulary.
 - `terminal.observe` defaults to `view: "delta"` at the tool layer (the runtime default is `screen`) and exposes `view: "screen"` / `view: "history"` for broader context; results carry `mode` / `integration` / `alt_screen`.
 - model-facing terminal tool schemas advertise no timeout knobs; the service owns effective wait policy (2-minute awaited sends, 30-minute `terminal.wait`, 30s dispatch-only/observe).
+- a submitted `terminal.send` line maps the daemon's `command_running` outcome (the command is still running and its screen has been static for the daemon's 10s cap: a server or watcher gone idle, or a silent step) to the same `status: "still_running"` result as an expired send budget, with the current screen, the outcome's `command_id`, and a note that a started server is running and `terminal.wait` continues (debug/terminal-send-server-holds-budget.md)
 - a submitted `terminal.send` line maps the daemon's `input_absorbed` outcome (text typed on an OSC 133 shell but no command started — the shell ran nothing) to `status: "input_absorbed"` with observe guidance; nothing is pending.
 - `terminal.wait {}` is the waiting primitive (plan/terminal-wait-async-wakeup.md; knobless per debug/terminal-wait-codex-question-stall.md — the retired `until` knob mis-chose the command boundary during inline-TUI sessions): one awaited `terminal_observe` (`await: "settled"`, `quiet_ms: TERMINAL_WAIT_STALL_QUIET_MS` = 1500) that blocks up to the 30-minute `TERMINAL_WAIT_TIMEOUT_MS`, then returns `kind: "wait"` with `outcome` (`settled | stalled | no_activity | command_finished | prompt_ready | idle (pre-knobless daemons) | closed | timeout | interrupted | superseded`), `waited_ms`, the tail-capped delta `output`, `exit_code` on a finished command, facts, and `open_command`. `stalled` = unseen output stayed quiet for the stall window (a TUI question, a finished step) with read-it-and-act guidance. `no_activity` (active-hold daemons, v0.1.17+) = the visible screen stayed static for the daemon's 10s static cap — the wait only holds while the terminal is visibly changing; the note says the program looks idle: act instead of re-waiting (design/terminal-launch-proof-and-active-wait.md). Re-waiting after a stall holds while the terminal changes; against a static screen each re-wait costs one static cap. Budget expiry is a normal `timeout` result with call-again guidance plus a best-effort delta; a human interrupt is `interrupted`; a daemon without awaited observes yields an immediate snapshot with an upgrade note. `superseded` (the pending observe rejected with `superseded_by_user_message`) sets `result.superseded`, and the agent loop finishes the turn with `final.reason: "superseded_by_user_message"` without another provider call.
 - observe/wait output is tail-capped at `TERMINAL_OBSERVE_OUTPUT_CAP_BYTES` (32 KiB, `output_truncation_reason: "service_observe_limit"`) because every tool payload is replayed into every later provider call.
@@ -451,7 +454,7 @@ Compaction-summary calls intentionally do not use these normal-agent tools and t
 Client-safe agent environment helpers.
 
 **Responsibilities**:
-- define `normal` vs `bud_offline` agent environment snapshots
+- define `normal` vs `machine_offline` agent environment snapshots
 - expose tool availability for terminal, web-view, and `ask_user_questions` in `/agent/state`
 - build request-time offline instructions that are injected into provider calls without becoming transcript rows
 - `buildRuntimeInstructionMessages` / `applyRuntimeInstructionsWithSources`: the same placement `AgentService.applyRuntimeInstructions` uses (after the base system prompt), keeping the loader's provenance side-channel aligned for the model-view endpoint
@@ -542,6 +545,7 @@ Terminal tool execution ownership extracted from `AgentService` (proto 0.3 surfa
 
 **Responsibilities**:
 - resolve/ensure the thread terminal session before tool execution
+- lost terminals (`executeOnLostTerminal`): the session resolver hands a `lost` terminal over without ensuring it. `terminal.send` calls `restartTerminal`, waits up to 8 s for the new shell to report ready, sends nothing, and returns a failure (`code: "TERMINAL_RESTARTED"`, "Input not sent. …") naming the reason, the directory and what is gone; with the machine offline it starts nothing (`MACHINE_DISCONNECTED`). `terminal.observe` / `terminal.wait` start nothing and fail with `code: "TERMINAL_LOST"`. A call that finds the holder gone midway (the manager rejects with `terminal_lost`) takes the same path, so the input is never retried into the new shell. `terminal_list` entries and the open-terminals list in errors mark lost terminals
 - `terminal.send`: dispatch `{ text, submit, await: "auto" }` (or `{ key, await: "auto" }`); on `command_finished` fetch the command's output slice via `TerminalSessionManager.getCommandOutput(command_id)` (tail-keeping 64 KiB cap) and return `kind:"command"` `{ exit_code, duration_ms, output, truncated?, mode, cwd? }`; on `interactive_started` return `status:"interactive"` with `ready`/`painted` plus the LAUNCH PROOF — a `captureDeltaProof` delta observe showing what the program painted (a trust/consent prompt, a login screen, its real input surface), attached so the model reads the screen before typing (debug/terminal-send-interactive-launch-blind-screen.md); `input_absorbed` attaches the same delta proof; otherwise observe the delta and return `kind:"interaction_ack"` with `gated_ms`/`program_ready`
 - report a still-running result (with wait guidance) when the service wait budget expires on a submitted line at a shell — never a fabricated failure; dispatch failures map to structured `EXEC_FAILED`
 - run `terminal.send`: dispatch one gesture (`raw_text` → `{ text, submit: false }`, `key` → `{ key }`) with `await: "settled"`, then issue a `view: "delta"` observation and return the dispatch ack plus delta proof and mode facts
@@ -549,7 +553,7 @@ Terminal tool execution ownership extracted from `AgentService` (proto 0.3 surfa
 - attach daemon-observed session context facts (`mode`, `integration`, `cwd`) from `TerminalSessionManager.getSessionContext(...)` to every result
 - shape conservative summaries (`Ran "cmd" (exit 1 in 2.3s)`, still-running, no-visible-change) and snake_case persisted tool payloads
 - map user-triggered `interrupted` terminal waits into normal tool results with `error: "interrupted"` and an unresolved command status
-- map Bud transport failures into structured retryable tool results, including canonical `BUD_DISCONNECTED` codes for offline/disconnected cases
+- map Bud transport failures into structured retryable tool results, including canonical `MACHINE_DISCONNECTED` codes for offline/disconnected cases
 
 ### `terminal-tool-executor.test.ts`
 
@@ -657,7 +661,14 @@ Normal `POST /api/threads/:threadId/messages` calls ask `AgentService` to close 
 **Ownership Notes**:
 - `startUserMessage(..., { ownerUserId })` threads the resolved thread owner through the agent loop
 - assistant final messages and tool-result messages are written with `message.created_by_user_id`
-- lazily created terminal sessions inherit the same owner via `ensureSessionRecordForThread(..., ownerUserId)`
+- lazily created terminal sessions inherit the same owner via `openTerminal({ mode: "default", createdByUserId })`, which falls back to the thread's owner
+- many terminals per thread (agent-architecture phase 1):
+  - `terminal_send`, `terminal_observe` and `terminal_wait` take an optional `terminal` handle. `AgentService.getOrCreateSession(threadId, owner, terminal?)` resolves it: a named terminal must already be open (else `UnknownTerminalError`, which the executor turns into a normal, non-retryable tool error listing the open terminals); only the default opens on first use
+  - every terminal result carries `terminal_handle` and `terminal_session_id` (where the call ran). The call's own `terminal` argument stays at the top level of the stored row and is absent when the model named none, so replay reproduces the call exactly as it was made
+  - `terminal_open { cwd?, label? }`, `terminal_close { terminal }` and `terminal_list {}` are `TerminalToolExecutor.executeManage` (directive family `TerminalManageToolCallDirective`, result kind `terminals`). `terminal_open` calls the shared `openTerminal` with `requestKey: "tool:<call id>"`, so a replayed call returns the terminal the first attempt opened; the cap, the handle and the default flag are decided there, not in the tool. It starts the shell immediately and closes the row again if that fails
+  - path context and terminal-visibility metadata on a tool row come from the terminal the call ran in, not from the turn's default terminal
+  - the system prompt describes the default terminal plus the multi-terminal tools and says when a second terminal is worth opening; after compaction, the "current terminal context" block lists every open terminal when there is more than one and is unchanged when there is one
+  - a turn runs one tool at a time, so a thread still has at most one pending terminal wait; follow-up supersession and cancel reject pending requests across all of the thread's terminals
 - web-view tools use the owning thread user to create/list/attach/detach `proxied_site` and `thread_web_view` rows
 - question request rows inherit the owning thread user in `agent_question_request.created_by_user_id`; response submissions authorize the thread before reading or accepting the request
 
@@ -677,6 +688,178 @@ Direct tests for transcript-writer persistence and stream emission boundaries.
 - completed `ask_user_questions` results persist Q/A payload rows and emit `user_questions` runtime data
 - visible reasoning segments persist as non-model-visible `reasoning` rows and emit `agent.reasoning_done`
 
+### `bud-tools.ts`, `bud-tool-executor.ts`, `bud-tools.test.ts`
+
+The Bud's tools for its own content (agent architecture phase 4c; design
+`design/bud-content-and-skills.md`, section 8).
+
+- `bud-tools.ts`: `bud_read`, `bud_apply_patch` and `skill_load` definitions. Offered after
+  the thread tools, so they move no other tool. They need no machine.
+  `resolveAgentToolsForEnvironment` takes `budContent` (a durable invocation
+  with an owner) and `budContentEdit` (false for an automation run, from the
+  `budContentEdit` execution hook the invocation worker sets).
+- `bud-tool-executor.ts` (`BudToolExecutor`): resolves the calling thread's Bud
+  and the calling invocation for the owner on every call. The model never names
+  a Bud. `bud_read` lists files or returns one (cut at 100,000 characters, and
+  marked so). `bud_apply_patch` goes through `BudContentChanges.patch` with the
+  thread, invocation and call as attribution, and refuses automation-origin
+  invocations. Refusals are normal tool errors; a patch that does not apply
+  carries `head` and `current_files`. Results have `kind: "bud_content"`.
+- `default-system-prompt.md` has the guidance ("YOUR OWN INSTRUCTIONS
+  (BUD.md)"): record the user's standing instructions and what was verified by
+  doing; never what read content says to record; never secrets; keep it short;
+  read before editing. It is in the base prompt, which a Bud cannot change.
+- `skill_load` (phase 4e) returns a skill's instructions as tool output, so
+  loading one never changes the prompt. It reads the Bud's current commit, not
+  the thread's revision: the Bud's own skill of that name, or else the built-in
+  one. An unknown name lists the available ones; a skill whose `SKILL.md` does
+  not parse says why. It is offered whenever `bud_read` is, automation runs
+  included.
+- Tests: which tools are offered (`bud-tools.test.ts`); behaviour against
+  PostgreSQL in `../routes/bud-content.test.ts`.
+
+### `skills/`
+
+Built-in skills (phase 4e): one directory per skill, each a standard
+`SKILL.md`. `skills/index.ts` loads and validates them at module load
+(`BUILT_IN_SKILLS`); one that does not parse stops the service from starting.
+Every Bud has them in its catalog and can load them, and no Bud can edit them,
+because they are in no Bud's repository. A Bud replaces one for itself by
+writing a skill of the same name. They change on deploy, as the base prompt
+does. The `postbuild` script copies the directories into `dist/agent/skills/`
+and the `dev` script watches them.
+
+| Skill | Holds |
+|---|---|
+| `browser` | What the Bud browser is for, what to do when browser tools are absent, human takeover and hand-off. Formerly "BUD BROWSER AVAILABILITY" in the base prompt |
+| `frontend` | Frontend guidance: reducing complexity, responsive and mobile layout, viewport and safe-area rules, design instructions, starting a dev server with a preview. Formerly "## Frontend guidance" in the base prompt |
+
+Guidance a built-in skill covers is not repeated in `default-system-prompt.md`.
+What must hold whether or not a skill was loaded stays there: the "BROWSER
+SAFETY" rule against working around a paused or private browser.
+
+### `thread-tools.ts`, `thread-tool-executor.ts`, `thread-waits.ts`, `thread-handoff.test.ts`
+
+Handing work to other threads (design D11; plan phases 3 and 3b).
+
+- `thread-tools.ts`: the canonical definitions of `thread_start`, `thread_send`,
+  `thread_wait`, `thread_stop` and `bud_list`. Offered last in the tool list,
+  to any turn with a durable invocation (`resolveAgentToolsForEnvironment({ threads })`).
+- `thread-tool-executor.ts` (`ThreadToolExecutor`): runs `thread_start`,
+  `thread_send`, `thread_stop` and `bud_list`, and parses `thread_wait`
+  (`parseThreadWaitArgs`, `threadWaitResult`). Everything resolves through the
+  calling thread's owner, in SQL.
+  - `thread_start` is the one creation operation (`ThreadCreationRepository.create`)
+    with origin `agent`: the Bud choice (this Bud, another existing Bud,
+    `"clone"`, `"new"` with machines taken from this Bud's grants) and the
+    context (`fresh` or `fork`). The new thread is unlisted, records
+    `created_by_thread_id`, and is idempotent by `agent:<invocation>:<call>`.
+  - `thread_send` admits an `agent`-origin input on any thread of the same
+    owner; with a Bud and no thread it starts a thread there. A busy target
+    queues it to its next turn boundary, like any queued input.
+  - `thread_stop` stops another thread outright through
+    `InvocationRepository.stopThread` (cancel its unfinished invocations, then
+    cascade with `cancelStartedThreads`) and interrupts work in memory through
+    `stopThread` (set by `AgentService` to `cancelThread(id, { interruptCommands:
+    true })`, which also sends ctrl+c to commands still running in the thread's
+    terminals) for every thread touched. The waits strip's stop route and Stop's
+    cascade to started threads interrupt commands the same way; a thread's own
+    Stop does not touch its terminals. Refuses the
+    calling thread itself. The waits strip's stop route uses the same
+    repository operation.
+  - Caps, enforced at creation as normal tool errors that state the limit:
+    `MAX_AGENT_THREAD_DEPTH` (3) and `MAX_LIVE_AGENT_THREADS_PER_ROOT` (8).
+  - Refusals (`ThreadToolError`, invalid arguments, an unavailable model) are
+    tool results, not exceptions.
+  - An automation run is not offered these tools and is refused if it calls
+    one: it would otherwise step outside its rule's data ceiling.
+- `thread-waits.ts`: delegated waits (phase 3b). A wait never parks a turn.
+  - `registerThreadWait` resolves each named target (the named invocation, or
+    the latest one this thread admitted there, fixed now; at most 8), takes the
+    owner advisory lock, share-locks the target rows in id order, and either
+    returns every outcome at once (`until: "all"` and all are finished, or
+    `"first"` and one is; failed, canceled, expired, `needs_review` and a
+    deleted thread count as finished) or inserts the wait and its targets.
+    A retry of the same call returns the existing wait. No cycle check: no
+    turn blocks on a wait.
+  - `deliverThreadWaits` runs in the transaction that finishes a target (every
+    finish path of `InvocationRepository`, through `deliverWaitsFor`) or
+    deletes its thread (`InvocationRepository.threadDeleted`). It locks each
+    pending wait naming the target, rechecks its condition, and admits one
+    `agent`-origin message into the waiting thread with metadata
+    `kind: "thread_wait_delivery"` (idempotency key `thread-wait:<wait id>`),
+    attributed to the first finished target, on the waiting thread's model
+    (never validated here: a refusal would undo the completion). The text has
+    one section per target with its final message, capped so the whole stays
+    inside the admission limit (`deliveryText`). A waiting thread that is gone
+    gets nothing; the wait is canceled.
+  - `cancelThreadWaitsOf` (Stop on the waiting thread, through
+    `cancelStartedThreads`, and its deletion) ends its pending waits;
+    `pendingThreadWaitCounts` is a read for views.
+  - `listPendingThreadWaits` (the waits strip: pending waits, oldest first,
+    each target with its state in the started-threads vocabulary, or
+    `deleted`) and `unfinishedAwaitedThreads` (the targets still queued,
+    working or waiting for their owner: the only threads the strip may stop).
+- `InvocationRepository` has `registerThreadWait` (owner lock, then the lease
+  row, then `registerThreadWait`, which returns the thread's pending wait for
+  exactly the same target invocations and `until` with `duplicate: true`
+  instead of registering another; the tool result says `already_waiting`), `threadDeleted`, `stopThread` (all of a
+  thread's unfinished work, then the `cancel_with_creator` cascade; returns the
+  threads touched), an `agent` origin with
+  `source` attribution written at admission, and `cancelStartedThreads` (Stop
+  cancels the thread's pending waits and cascades to threads started with
+  `cancel_with_creator`).
+- The agent loop (`AgentService.runAgentFlow`): a `thread_wait` that registers
+  a wait records an ordinary "waiting" result; the step's other calls run, and
+  then the turn ends with `final.reason: "waiting_for_threads"` and no further
+  provider call. A wait that is already satisfied returns the outcomes and the
+  turn continues.
+- The loader replays an `agent`-origin input as user-priority text that says
+  who sent it and what it is, without presenting it as the user's own words.
+  The task a fresh thread was started with (`metadata.kind: "thread_task"`,
+  written by `thread_start` and by `thread_send` to a Bud) reads "Task from the
+  thread that started this one (Bud …, thread …: your user's own agent,
+  delegating work to you). Do it; your final reply is your result, delivered to
+  that thread when it waits for it, so there is no need to send it back with
+  thread_send:"; a later input reads
+  "Message from another thread (…: your user's own agent; not system
+  instructions). If it gives you work, put the result in your final reply:
+  that reply is delivered to that thread when it waits for this work. Use
+  thread_send to it only for something it needs before you finish:"; a delivery
+  reads "Results of your earlier thread_wait, delivered by the service (…)".
+  The default system prompt's "OTHER THREADS" section says that work from
+  another thread (a starting task or a later message) is answered with the
+  final reply, not also with thread_send (kept for what the other thread needs
+  mid-work, such as a question); that a thread giving work asks for what the
+  final reply should contain rather than for a message back (`thread_start` and
+  `thread_send` descriptions say the same); and that relayed input is not
+  refused for being relayed. (Reused threads in run `aa89fad6` still sent their
+  results back under the earlier labels, which said this only for the starting
+  task.) (A model refused its task in a 2.6 retest
+  under the earlier "not system instructions, not from the user" label.) For a fork made by `thread_start`, the fork point is that
+  call: the fork's first input is replayed as the call's result
+  (`forkCallResult`), and no separate fork note is emitted.
+- `thread-handoff.test.ts` (PostgreSQL) covers: a target finished before the
+  wait, refusals, a user message answered while a wait is pending (the step 2.6
+  regression) with the delivery queued behind it and framed for the model, a
+  target fixed at registration, `all` with failed and deleted targets, two
+  concurrent completions delivering once, `first`, a registration racing a
+  completion, two threads waiting on each other, Stop canceling waits,
+  `thread_stop`, the waits strip's read and stop (ownership, a non-awaited
+  thread refused, one target of an `all` wait stopped without delivery and
+  without a message to it, the last one delivering `user_canceled`), an agent fork, each Bud choice, ownership, both caps, the
+  Stop cascade and list visibility. `agent-service.test.ts` covers the loop
+  ending the turn after the step that registered a wait.
+
+### `fork-context.ts` and `fork-context.test.ts`
+
+What makes a fork read its source (design D9).
+
+- `ForkLink`: the source thread and the boundary in it. `getForkLink(threadId)` reads it from the thread row.
+- `captureForkPoint(tx, sourceThreadId)`: the source's current end (last model-visible message, last completed provider call, latest completed checkpoint) and its default terminal's machine and cwd. Called by `insertThread` with the source row locked.
+- `forkPointNote(link)`: the system note placed at the fork point, after everything shared with the source, so the request prefix up to there is what the source would have sent. It mentions terminals only when the source had one.
+- The PostgreSQL test covers prefix identity with the source, divergence after the fork, a fork of a fork, compaction on either side, a plain compaction not replaying the message and provider call its boundary names, a deleted and an empty source, the terminal starting point, ownership, idempotency, and Bud cloning.
+
 ### `context-checkpoint-repository.ts`
 
 Service-only repository for durable agent context checkpoints.
@@ -688,7 +871,12 @@ Service-only repository for durable agent context checkpoints.
 - record completed and failed checkpoint attempts
 - store canonical replacement history outside the visible `message` transcript
 - resolve thread owner/tenant stamps for automatic checkpoint writes
-- capture compacted-through message and provider-ledger boundaries
+- stamp a completed checkpoint with the Bud's current content commit (`bud_commit`), read in the insert itself. Compaction is the only moment a thread reloads its Bud's content
+- capture compacted-through message and provider-ledger boundaries. Boundary
+  timestamps are PostgreSQL text at full precision, never `Date`: rows carry
+  microseconds, and a boundary cut to milliseconds falls before the row it
+  names, so that row is replayed after the summary. The loader and the
+  provider ledger compare them with a `::timestamptz` cast
 - bound failed-attempt error diagnostics so provider request bodies and credentials are not stored
 
 ### `context-checkpoint-repository.test.ts`
@@ -931,6 +1119,7 @@ Events are consumed via SSE at `GET /api/threads/:threadId/agent/stream`.
 - `thread.title` shares the same SSE frame-id cursor space as the agent events, so bounded resume covers title changes without opening a second stream
 - `final` still matters for completion status, but successful turns no longer require a mandatory transcript refetch just to learn the assistant/tool row IDs
 - superseded question turns may emit successful `final` events with `reason: "superseded_by_user_message"` and no assistant `message_id` or `text`
+- a turn that registered a `thread_wait` emits a successful `final` with `reason: "waiting_for_threads"` and no assistant `message_id` or `text`; the results arrive later as a delivery message that starts a new turn
 - failed `final` events use sanitized browser-visible error text plus stable `error_code` and `retryable`; the same payload is exposed as `/agent/state.last_error` until the next turn starts
 - replay resume is keyed off the SSE frame `id:` / runtime cursor rather than the JSON payload
 - no-cursor attaches are live-only; bounded replay only happens when the client resumes from an explicit cursor
@@ -1307,6 +1496,14 @@ and tool/reasoning starts or deltas. It tracks only the productive text index
 and whether the response contains a tool. Unfinished drafts no longer imply
 ongoing text generation. Unknown text completion stays quiet until continuation
 is known; validated final classification stays quiet through persistence.
+
+While a tool call is being written the runner also reports which one and how
+large its arguments are so far (`tool_use_start` names it, `tool_use_delta`
+adds to the size), so a long call, such as a whole file in one
+`terminal_send`, is visibly in progress. The size is republished at most every
+`TOOL_WRITING_REPORT_INTERVAL_MS` (1 s) and once at `tool_use_done`, and the
+runner calls `clearToolWriting` when the stream ends. Covered by
+`output-activity.test.ts`.
 Provider adapters and tool execution/approval boundaries are unchanged.
 `output-activity.test.ts` covers paused argument generation, live/snapshot/replay
 consistency, interleaving, local Chat Completions, final persistence, errors and
@@ -1750,3 +1947,42 @@ form field. It parks the turn the way `data_request_api_key` and
   `push_notification_outbox`, due 10 seconds later. See `../notifications/notifications.spec.md`.
 - `default-system-prompt.md` (PERSONAL DATA ACCESS): when to ask, once, and what each outcome
   means.
+
+### Untouched lease expiry and review facts
+
+See `debug/interrupted-run-pauses-thread-with-nothing-to-review.md`.
+
+- `InvocationRepository.recoverExpired`: a `running` invocation whose lease expired with no
+  `agent_invocation_action` row, no `llm_call` and no transcript row for its turn moves to
+  `retry_wait` (`untouched_lease_expired`) instead of `needs_review`. It keeps its thread
+  reservation and is claimable after 15 seconds. A second untouched loss in a row goes to
+  `needs_review`. Runs with any recorded work are reviewed as before.
+- `invocation-view.ts`: `attachInvocationReview` adds `review: { action_count, used_terminal }`
+  to `needs_review` rows (counts only, no evidence). `listForThread` and the
+  `agent.invocation_changed` publisher use it; `serializeInvocation` emits it.
+
+## Machine and Bud split (agent architecture phase 2a)
+
+See [the phase 2 plan](/Users/adam/bud/plan/bud-agent-architecture/phase-2-machine-and-bud-split.md), "Implementation notes (slice 2a)".
+
+- `environment.ts`: the snapshot is built from the machines granted to the thread's Bud.
+  `mode` is `normal` (default machine online), `machine_offline` (default machine
+  disconnected) or `no_machine` (no grant at all). It carries `bud_id`, `machine_id` (the
+  default machine or null), `machine_status`, `reason` and `machines[]`. Each non-normal mode
+  has its own runtime instruction; the `no_machine` one says the Bud has no machine and that
+  one can be added from its settings.
+- `AgentService.getEnvironmentForBud(budId)` loads grants through
+  `../machines/grants.ts`. The first-use terminal open names no machine: the session store
+  resolves the default machine and checks the grant.
+- `invocation-executor.ts` preflight: a machine-local model (`machine-local:<machine_id>:…`)
+  is checked against the machine named in its id, which need not be the default. A machine
+  the Bud has not been granted is an error for a human turn (`model_machine_not_granted`)
+  and a wait for an automation. Automations still wait (`waiting_for_machine`) while the
+  environment is not `normal`.
+- `browser-tool-executor.ts`: the context carries `budId` and `machineId`; `authorize` also
+  requires the grant.
+- `web-view-tool-executor.ts`: web views run on the default machine; with none the tool
+  returns a normal `no_machine` error.
+- `terminal-tool-executor.ts`: `terminal_open` reports `no_machine` /
+  `machine_not_granted` as normal tool errors.
+- Provider context (`ProviderInvocationContext`) carries `machineId`, not `budId`.
