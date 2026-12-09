@@ -314,7 +314,7 @@ turn runs, and a waiting thread is idle.
   invocation no longer touches waits.
 - **Started-thread state.** `waiting_on_thread` now means: no turn in progress
   and a pending wait.
-- **Migrations.** `0081` (end parked turns, drop the old table) and `0082`
+- **Migrations.** `0084` (end parked turns, drop the old table) and `0085`
   (new tables) were generated as two steps so drizzle-kit had no rename to
   ask about.
 - **Repeated waits (2026-12-08).** In a 2.6 retest the model answered a

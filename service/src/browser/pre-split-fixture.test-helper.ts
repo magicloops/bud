@@ -4,7 +4,7 @@ import type { Pool } from "pg";
 /**
  * Test fixture for the browser repositories: the few pre-split tables the
  * browser tables hang off, then the checked-in migrations that built the
- * browser schema, ending with the machine/Bud split (0072). The tests run
+ * browser schema, ending with the machine/Bud split (0075). The tests run
  * against what a deploy produces, including its foreign keys and triggers.
  */
 
@@ -21,13 +21,13 @@ export async function applyMigration(database: Pool, schema: string, file: strin
 }
 
 /**
- * Run 0072 against a fixture that holds only some of the tables. A statement
+ * Run 0075 against a fixture that holds only some of the tables. A statement
  * that names a table or index the fixture lacks is skipped; every other
  * statement runs exactly as written, so a missing column, constraint or
  * trigger on a table the fixture does hold still fails the test.
  */
 export async function applyMachineBudSplit(database: Pool, schema: string) {
-  for (const statement of await statements("0072_fancy_hardball.sql", schema)) {
+  for (const statement of await statements("0075_fancy_hardball.sql", schema)) {
     const code = statement.replace(/^\s*--.*$/gm, "");
     const named = [...code.matchAll(
       /\b(?:ALTER TABLE|ALTER INDEX|DROP INDEX|UPDATE|DELETE FROM|INSERT INTO|FROM|JOIN|ON)\s+"([a-z0-9_]+)"/g,
@@ -41,7 +41,7 @@ export async function applyMachineBudSplit(database: Pool, schema: string) {
 }
 
 /**
- * Pre-split tables in the shape the browser migrations and 0072 expect: the
+ * Pre-split tables in the shape the browser migrations and 0075 expect: the
  * device table is still `bud`, and constraint names match the deployed ones.
  * `devices` are claimed daemons, each of which the split turns into a machine
  * plus a Bud holding a default grant to it.

@@ -599,6 +599,8 @@ export class AgentConversationLoader {
             args: payload.args && typeof payload.args === "object" && !Array.isArray(payload.args) ? payload.args : {} };
         case "browser_exec":
         case "browser_request_handoff":
+        case "google_search_tools":
+        case "google_call":
         case "web_search":
         case "web_read":
         case "contacts_get":

@@ -10,6 +10,8 @@ export type AgentTurnOutcome = {
 // Internal worker hooks. None of these callbacks or identities come from model
 // arguments or browser request bodies. Rejection must prevent the next dispatch.
 export interface AgentExecutionHooks {
+  /** Only the invocation executor grants GOOGLE access to human-origin turns. */
+  googleEnabled?: boolean;
   invocation?: { id: string; fence: number; workerId: string };
   /** Whether this turn may change its Bud's own files. False for an automation run. */
   budContentEdit?: boolean;

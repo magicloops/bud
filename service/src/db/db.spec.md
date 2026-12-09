@@ -1,5 +1,30 @@
 # db
 
+## Connected Google account
+
+`googleConnectionTable` / `google_connection` (0070) stores direct Google OAuth
+connections. Migration 0072 changes uniqueness to (Bud owner, verified Google subject).
+Pending Add attempts have a null subject and remain hidden from inventory. Owner is required with cascading auth-user FK;
+tenant is nullable. AES-GCM credentials bind owner/row/OAuth client. Google subject,
+email and granted scopes describe the connected account. OAuth state/session are
+hashed and expire in 10 minutes; PKCE and tokens remain encrypted. Row locks are
+held only for local edits, never across a request to Google; `grant_epoch` rises
+when authorization changes, and refresh, API use and the OAuth callback compare
+it before sending or saving. `refresh_lease_until` is set by the one service
+instance refreshing the tokens (see the Google spec, Concurrency). Encrypted per-service
+access (`none|read_only|read_write`) intersects actual scopes before dispatch;
+revocation clears pending OAuth state. Inventory filters by owner in SQL.
+Migration 0072 changes only the unique constraint. `google-accounts-migration.test.ts`
+checks existing encrypted grants, pending consent, refresh leases, and account uniqueness.
+See [validation](../../../debug/multiple-google-accounts-validation.md).
+
+`googleDriveWriteLeaseTable` / `google_drive_write_lease` (0071) coordinates
+Bud writes to a shared Drive file across service instances. Its primary key
+is the SHA-256 hash of the Drive file ID. Each claim stores the holder,
+acting Bud user, nullable tenant and database expiry. Keeping the owner stamp
+independent of the auth user row lets an in-flight reservation survive account
+deletion. Access to file contents still requires the caller's own Google grant.
+
 ## Atomic opening-message receipt
 
 `thread_creation_receipt` reserves `(created_by_user_id, creation_key)` durably.
@@ -114,10 +139,10 @@ Migration `0024_true_luminals.sql` was generated and reviewed; equivalent schema
 
 | Table | Purpose | Key Columns |
 |-------|---------|-------------|
-| `terminalSessionTable` | Thread-scoped terminal sessions. A thread can hold several live rows (cap 8, enforced in `openTerminal`); historical closed rows are kept | `sessionId`, `threadId`, `budId`, `handle` (`t1`, `t2`, …; unique per thread; null only on rows closed before handles existed), `isDefault` (at most one live per thread), `label`, `openRequestKey` (idempotency key of an explicit open; unique per thread), `state` (`lost`: open, but the holder process on the machine is gone), `lostAt` / `lostReason` (`machine_restarted` \| `holder_gone`; set only while `state` is `lost`, added in `0080`), `stateSnapshot`, `createdByUserId`, `closedAt` |
+| `terminalSessionTable` | Thread-scoped terminal sessions. A thread can hold several live rows (cap 8, enforced in `openTerminal`); historical closed rows are kept | `sessionId`, `threadId`, `budId`, `handle` (`t1`, `t2`, …; unique per thread; null only on rows closed before handles existed), `isDefault` (at most one live per thread), `label`, `openRequestKey` (idempotency key of an explicit open; unique per thread), `state` (`lost`: open, but the holder process on the machine is gone), `lostAt` / `lostReason` (`machine_restarted` \| `holder_gone`; set only while `state` is `lost`, added in `0083`), `stateSnapshot`, `createdByUserId`, `closedAt` |
 | `terminalSessionOutputTable` | Terminal output chunks keyed by `(sessionId, byteOffset)` (proto 0.3 dropped `seq`) | `sessionId`, `byteOffset`, `data` (bytea) |
 | `terminalSessionInputLogTable` | Input audit log | `sessionId`, `source`, `userId`, `createdAt` |
-| `terminalCommandTable` | Command lifecycle rows minted from proto 0.3 `terminal_event` frames (`command_started`/`command_finished`); daemon-minted ULID PK; output sliced from `terminal_session_output` by byte range; owner stamping inherited from the owning terminal session (AGENTS.md §4.6) | `commandId`, `terminalSessionId` (FK cascade), `threadId` (FK to `thread`, set null; added in `0070`), `budId` (no FK; renamed in the machine/Bud split), `createdByUserId`, `tenantId`, `commandStartedAt`, `commandFinishedAt`, `exitCode`, `outputByteStart`, `outputByteEnd` |
+| `terminalCommandTable` | Command lifecycle rows minted from proto 0.3 `terminal_event` frames (`command_started`/`command_finished`); daemon-minted ULID PK; output sliced from `terminal_session_output` by byte range; owner stamping inherited from the owning terminal session (AGENTS.md §4.6) | `commandId`, `terminalSessionId` (FK cascade), `threadId` (FK to `thread`, set null; added in `0073`), `budId` (no FK; renamed in the machine/Bud split), `createdByUserId`, `tenantId`, `commandStartedAt`, `commandFinishedAt`, `exitCode`, `outputByteStart`, `outputByteEnd` |
 
 **stateSnapshot Column** (JSONB): Legacy — populated by the deleted 0.2-era `ContextSyncService`; nothing writes or reads it anymore (dropping the column is a separate migration decision). Historical shape:
 ```typescript
@@ -193,7 +218,7 @@ const byteaColumn = customType<{ data: Buffer }>({
 - `bud_installation_id_idx` - Device continuity lookup by stable installation identity
 - `device_auth_flow_installation_idx` / `device_auth_flow_status_idx` - Claim lookup, expiry, and polling
 - `device_install_claim_token_hash_idx` / `device_install_claim_owner_expires_idx` - Install-claim bearer lookup and owner-scoped status reads
-- `terminal_session_thread_handle_unique_idx` (`thread_id`, `handle`), `terminal_session_thread_default_unique_idx` (one live default per thread) and `terminal_session_thread_open_request_unique_idx` (`thread_id`, `open_request_key`) - partial unique indexes behind many terminals per thread. The earlier `terminal_session_thread_active_unique_idx` (one live row per thread) was dropped in `0071`. `thread.terminal_handle_seq` is the per-thread handle counter
+- `terminal_session_thread_handle_unique_idx` (`thread_id`, `handle`), `terminal_session_thread_default_unique_idx` (one live default per thread) and `terminal_session_thread_open_request_unique_idx` (`thread_id`, `open_request_key`) - partial unique indexes behind many terminals per thread. The earlier `terminal_session_thread_active_unique_idx` (one live row per thread) was dropped in `0074`. `thread.terminal_handle_seq` is the per-thread handle counter
 - Various terminal session indexes for efficient queries
 
 `message.client_id` is now required and uniquely constrained in the schema. The historical backfill remains in the repo for staged environments that still need the Stage A -> backfill -> Stage B rollout order.
@@ -727,7 +752,7 @@ tool action (unique on invocation + call). It holds `source`, the agent's `purpo
 first showed the card; a seen request sends no push). An answered status requires `settled`
 and `answered_at`. A trigger publishes pending-request hints for the thread.
 
-## Phase 2b schema (migrations `0073`, `0074`)
+## Phase 2b schema (migrations `0076`, `0077`)
 
 - `terminal_pending_close (machine_id, session_id, reason, attempts, last_sent_at, last_error,
   created_at)`, primary key `(machine_id, session_id)`, cascade from `machine`. No reference
@@ -736,7 +761,7 @@ and `answered_at`. A trigger publishes pending-request hints for the thread.
 - `thread_web_view` primary key is `(thread_id, proxied_site_id)`.
 - `device_install_claim.grant_bud_id` (set null on Bud delete).
 
-## Phase 3a schema (migration `0075`)
+## Phase 3a schema (migration `0078`)
 
 - `thread.forked_from_thread_id` (no cascade: a source is only ever
   soft-deleted) with the fork boundary: `fork_message_created_at` and
@@ -767,19 +792,19 @@ and `answered_at`. A trigger publishes pending-request hints for the thread.
   checkpoint was recorded. A thread uses its own latest completed checkpoint's
   value, or else its own. Null means no Bud content.
 
-## Phase 3b schema (migration `0076`)
+## Phase 3b schema (migration `0079`)
 
 - `agent_invocation.origin` is `human`, `automation` or `agent`. An `agent`
   invocation was admitted by another thread's agent and records it in
   `source_thread_id` and `source_invocation_id` (indexed with `thread_id` and
   `created_at`: a wait with no invocation named resolves to the latest one a
   thread admitted on the target).
-- `thread_wait`: replaced in migrations `0081`/`0082`; see "Delegated waits" below.
+- `thread_wait`: replaced in migrations `0084`/`0085`; see "Delegated waits" below.
 - `thread.fork_call_id`: the `thread_start` call that made an agent's fork.
   `thread.cancel_with_creator`: whether Stop on the creating thread stops this
   one.
 
-## Delegated waits (migrations `0081`, `0082`)
+## Delegated waits (migrations `0084`, `0085`)
 
 - `thread_wait (id, waiting_thread_id, waiting_invocation_id, call_id,
   tool_client_id, until, status, delivered_invocation_id, delivered_message_id,

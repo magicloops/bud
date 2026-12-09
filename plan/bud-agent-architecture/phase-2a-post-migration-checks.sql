@@ -1,4 +1,4 @@
--- Post-migration checks for 0072_fancy_hardball.sql (phase 2a: machine and Bud split).
+-- Post-migration checks for 0075_fancy_hardball.sql (phase 2a: machine and Bud split).
 --
 -- Run after the migration, on the local copy during development and on
 -- production after the deploy:

@@ -30,7 +30,7 @@ test('committed changes reach separate service listeners; rollback and sequence/
       id text, bud_id text, session_id text)`);
   await writer.query('create table bud_machine(bud_id text, machine_id text)');
   // The hint function and its five triggers as the machine/Bud split left them.
-  await applyMigration(writer, schema, '0072_fancy_hardball.sql', /CREATE (OR REPLACE FUNCTION|TRIGGER) "browser_state_/);
+  await applyMigration(writer, schema, '0075_fancy_hardball.sql', /CREATE (OR REPLACE FUNCTION|TRIGGER) "browser_state_/);
   await events.ready(); await other.ready();
   const seen:BrowserStateHint[] = [], remote:BrowserStateHint[] = [];
   let losses = 0;

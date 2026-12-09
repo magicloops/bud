@@ -24,6 +24,7 @@ test("browser catalog is available for durable execution and idle accounting wit
   );
   const environment = buildAgentEnvironmentSnapshot({ budId, machines: [{ machineId, name: "Fixture", os: "test", online: true, isDefault: true }] });
   const hooks: AgentExecutionHooks = {
+    googleEnabled: true,
     invocation: { id: "invocation", fence: 1, workerId: "worker" },
     // A turn the user started can change its Bud's own files, as the idle catalog assumes.
     budContentEdit: true,

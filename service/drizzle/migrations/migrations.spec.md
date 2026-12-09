@@ -1,5 +1,32 @@
 # migrations
 
+### `0072_multiple_google_accounts.sql`
+
+Changes the unique constraint on `google_connection` to cover both the Bud owner
+and the verified Google subject. Existing rows, credentials, grant epochs and
+refresh leases carry forward. Pending Google choosers can share a null subject.
+Apply via `pnpm db:migrate` before deploying matching service and web builds.
+See the [implementation plan](../../../plan/multiple-google-accounts.md).
+
+### `0070_google_connections.sql`
+
+Generated from main’s `0069_motionless_reaper` snapshot. Adds one owned
+Google OAuth connection per user with encrypted credentials, granted scopes,
+expiring session-bound state, ownership FK and status/flow checks. The SQL matches
+the previously reviewed Google DDL plus `grant_epoch` (integer, default 0) and
+`refresh_lease_until` (nullable timestamp), added
+in place before the table reached production: a local database that applied the
+earlier 0070 takes the columns with `pnpm db:push`. Deploy with `pnpm db:migrate` before the
+matching service and web builds.
+See [setup](../../../docs/google-calendar.md) and [debug note](../../../debug/google-direct-oauth.md).
+
+### `0071_google_drive_write_lease.sql`
+
+Creates the internal Drive file reservation table keyed by hashed file ID,
+with a holder, acting user, nullable tenant and indexed expiration time.
+Apply with `pnpm db:migrate` before deploying the service that reserves files
+for edits. Existing Google grants need no backfill.
+
 ### `0048_lush_timeslip.sql`
 
 Generated additive thread-creation receipt table, owner/key uniqueness, fingerprint
@@ -270,7 +297,24 @@ constraint prompt. No table rebuild, grant-version change or deployment.
 
 Earlier files follow Drizzle Kit's `{sequence}_{adjective}_{noun}.sql` pattern. Later files may use explicit semantic names when they are authored to preserve a deliberate rollout.
 
-### `0070_narrow_cable.sql`
+### Agent architecture migrations, renumbered (`0073` to `0085`)
+
+The agent architecture branch wrote these as `0070` to `0082`. They were renumbered
+when `main` was merged in (2026-12-08), to follow main's Google migrations `0070` to
+`0072`, with their SQL unchanged. Their journal `when` values were also reset to the
+time of the merge. This matters because `drizzle-kit migrate` applies only the entries
+later than the newest one the database has run. Production had already run
+`0073_user_files` (from #158, since reverted, `when` 1796770481265), and that is later
+than these migrations' original values. With their old values they would have been
+skipped. Their snapshots carry main's two Google tables.
+
+The reverted `0073_user_files` is no longer in the folder, but production still has
+its `user_file` table and its journal row. The table is unused and is kept until the
+upload feature returns. That feature's migration must have a `when` value later than
+`0085` and must account for the existing table. The plan is
+[merge-main-into-bud-agent-architecture.md](../../../plan/merge-main-into-bud-agent-architecture.md).
+
+### `0073_narrow_cable.sql`
 
 Groundwork for the agent architecture plan (phase 0). Generated, then one
 statement added by hand ahead of the generated one: it nulls
@@ -283,7 +327,7 @@ Applied locally as exact SQL; no local rows needed the cleanup.
 
 <!-- SPEC:TODO --> Migrations `0066` to `0069` have no entry in this file.
 
-### `0071_clumsy_fabian_cortez.sql`
+### `0074_clumsy_fabian_cortez.sql`
 
 Many terminals per thread (agent architecture phase 1). Generated, with two
 hand-written parts.
@@ -304,7 +348,7 @@ flag publishes a thread-summary hint, since the summary now carries them.
 
 Applied locally as exact SQL (168 live sessions backfilled).
 
-### `0072_fancy_hardball.sql`
+### `0075_fancy_hardball.sql`
 
 Machine and Bud split (agent architecture phase 2a). **Hand-written.** The
 snapshot was generated from `schema.ts`; the SQL Drizzle proposed (drop and
@@ -358,7 +402,7 @@ after it runs: every check must report 0. Tested on a copy of the local
 database (4 machines, 198 threads, 594 invocations, 11 automations): all 29
 checks pass and row counts are unchanged.
 
-### `0073_illegal_silverclaw.sql`
+### `0076_illegal_silverclaw.sql`
 
 Agent architecture phase 2b. Generated, with one hand-written statement:
 drizzle-kit cannot name an existing primary key, so the `DROP CONSTRAINT
@@ -368,12 +412,12 @@ Adds `terminal_pending_close`; `bud.default_model_id`,
 `thread_web_view` by `(thread_id, proxied_site_id)` (existing rows already
 satisfy the wider key). Additive otherwise.
 
-### `0074_dark_orphan.sql`
+### `0077_dark_orphan.sql`
 
 Generated and additive: `device_install_claim.grant_bud_id`, the Bud a claimed
 machine is added to (set null when that Bud's row goes).
 
-### `0075_new_colossus.sql`
+### `0078_new_colossus.sql`
 
 Generated and additive (agent architecture phase 3a): `thread.created_by_thread_id`
 (set null on delete), `thread.forked_from_thread_id` with the fork boundary
@@ -384,14 +428,14 @@ point (`fork_terminal_machine_id`, `fork_terminal_cwd`), `thread.listed`;
 `thread_creation_receipt.bud_id`. No backfill: existing rows are listed and
 are not forks.
 
-### `0076_uneven_white_tiger.sql`
+### `0079_uneven_white_tiger.sql`
 
 Generated and additive (agent architecture phase 3b): `agent_invocation.origin`
 gains `agent` (check constraint replaced) with `source_thread_id` and
 `source_invocation_id`; new table `thread_wait`; `thread.fork_call_id` and
 `thread.cancel_with_creator` (default true).
 
-### `0077_compaction_boundary_precision.sql`
+### `0080_compaction_boundary_precision.sql`
 
 Custom data repair, no schema change. Compaction boundaries
 (`agent_context_checkpoint.compacted_through_message_created_at` and
@@ -404,7 +448,7 @@ row is gone, and is safe to run twice.
 
 Applied locally as exact SQL (9 checkpoints, both boundaries each).
 
-### `0078_confused_roxanne_simpson.sql`
+### `0081_confused_roxanne_simpson.sql`
 
 Generated and additive (agent architecture phase 4a): `bud.content_commit`
 (nullable text), the pointer to a Bud's current content commit. No data step:
@@ -412,7 +456,7 @@ existing Buds have null, which reads as empty content.
 
 Applied locally as exact SQL.
 
-### `0079_young_havok.sql`
+### `0082_young_havok.sql`
 
 Generated and additive (agent architecture phase 4b): `thread.bud_commit` and
 `agent_context_checkpoint.bud_commit` (nullable text), the Bud content commit a
@@ -422,7 +466,7 @@ compaction.
 
 Applied locally as exact SQL.
 
-### `0080_naive_longshot.sql`
+### `0083_naive_longshot.sql`
 
 Generated and additive (agent architecture phase 1b, lost terminals):
 `terminal_session.lost_at` (nullable timestamptz) and
@@ -433,7 +477,7 @@ it is used or its machine reconnects.
 
 Applied locally as exact SQL.
 
-### `0081_retire_parked_thread_waits.sql`
+### `0084_retire_parked_thread_waits.sql`
 
 Phase 3b (delegated waits). Generated drop of the old `thread_wait` table, with
 two data statements added before it: any invocation still parked on a
@@ -441,17 +485,17 @@ two data statements added before it: any invocation still parked on a
 `thread_wait`) is canceled with `outcome_code = 'thread_wait_retired'` and its
 thread released, and those actions are completed with
 `evidence.retired = "thread_wait_parking"`. Existing waits are development data;
-nothing is delivered for them. Generated as a separate step from `0082` so
+nothing is delivered for them. Generated as a separate step from `0085` so
 drizzle-kit had no table or column rename to ask about.
 
 Applied locally as exact SQL.
 
-### `0082_delegated_thread_waits.sql`
+### `0085_delegated_thread_waits.sql`
 
 Phase 3b. Generated and additive: the new `thread_wait` (a delegated wait:
 `until`, `status` `pending | delivered | canceled`, the delivered invocation and
 message) and `thread_wait_target` (its targets, composite owner foreign key to
-the wait). Apply after `0081`.
+the wait). Apply after `0084`.
 
 Applied locally as exact SQL.
 
@@ -461,7 +505,7 @@ Applied locally as exact SQL.
 
 Drizzle Kit metadata tracking migration state. Contains:
 - `_journal.json` - Migration history
-- Snapshot files, one per generated migration; the latest is `0082_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
+- Snapshot files, one per generated migration; the latest is `0085_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
 
 `meta/` is operationally important, not disposable. `drizzle-kit generate` uses the latest snapshot chain as its diff baseline; if `_journal.json` entries exist without matching `*_snapshot.json` files, future migration generation can drift into bogus rename prompts instead of clean SQL diffs.
 

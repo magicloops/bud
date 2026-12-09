@@ -256,7 +256,7 @@ After this slice every Bud has exactly one machine, as today.
 
 Written while building, so a later reader does not have to rediscover them.
 
-**Schema** (`service/src/db/schema.ts`, migration `0072_fancy_hardball.sql`)
+**Schema** (`service/src/db/schema.ts`, migration `0075_fancy_hardball.sql`)
 
 - `machine` is the old `bud` table renamed, with `bud_id` renamed to
   `machine_id`. Foreign keys that pointed at it followed the rename, which is
@@ -378,7 +378,7 @@ proto schema. `BUD_BUSY` is produced by the daemon and is renamed with it.
 
 **Service (slice 2b)**
 
-Schema (migrations `0073_illegal_silverclaw.sql`, `0074_*.sql`):
+Schema (migrations `0076_illegal_silverclaw.sql`, `0077_*.sql`):
 `terminal_pending_close (machine_id, session_id, reason, attempts,
 last_sent_at, last_error)`; `bud.default_model_id`,
 `bud.default_reasoning_effort`, `bud.deleted_at`; `thread_web_view` keyed by

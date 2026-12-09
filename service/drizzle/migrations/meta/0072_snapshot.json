@@ -1,6 +1,6 @@
 {
-  "id": "b2571f2e-cdb2-4c44-83eb-efa01676186a",
-  "prevId": "4b4f126a-0106-42bd-afcf-3b47749204d9",
+  "id": "1cc79591-834c-4000-83d9-905dee571799",
+  "prevId": "ad3f4ffc-1908-42c3-8ed8-3c4c51bb72a3",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -915,7 +915,7 @@
       "checkConstraints": {
         "agent_invocation_status_check": {
           "name": "agent_invocation_status_check",
-          "value": "\"agent_invocation\".\"status\" in ('pending','retry_wait','leased','waiting_for_machine','waiting_for_model','running','waiting_for_user','succeeded','failed','canceled','expired','needs_review')"
+          "value": "\"agent_invocation\".\"status\" in ('pending','retry_wait','leased','waiting_for_bud','waiting_for_model','running','waiting_for_user','succeeded','failed','canceled','expired','needs_review')"
         },
         "agent_invocation_origin_check": {
           "name": "agent_invocation_origin_check",
@@ -1176,8 +1176,8 @@
           "primaryKey": true,
           "notNull": true
         },
-        "machine_id": {
-          "name": "machine_id",
+        "bud_id": {
+          "name": "bud_id",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -1234,11 +1234,11 @@
         }
       },
       "indexes": {
-        "audit_event_machine_idx": {
-          "name": "audit_event_machine_idx",
+        "audit_event_bud_idx": {
+          "name": "audit_event_bud_idx",
           "columns": [
             {
-              "expression": "machine_id",
+              "expression": "bud_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -1308,15 +1308,15 @@
         }
       },
       "foreignKeys": {
-        "audit_event_machine_id_machine_machine_id_fk": {
-          "name": "audit_event_machine_id_machine_machine_id_fk",
+        "audit_event_bud_id_bud_bud_id_fk": {
+          "name": "audit_event_bud_id_bud_bud_id_fk",
           "tableFrom": "audit_event",
-          "tableTo": "machine",
+          "tableTo": "bud",
           "columnsFrom": [
-            "machine_id"
+            "bud_id"
           ],
           "columnsTo": [
-            "machine_id"
+            "bud_id"
           ],
           "onDelete": "set null",
           "onUpdate": "no action"
@@ -4399,8 +4399,8 @@
           "primaryKey": true,
           "notNull": true
         },
-        "machine_id": {
-          "name": "machine_id",
+        "bud_id": {
+          "name": "bud_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -4547,11 +4547,11 @@
         }
       },
       "indexes": {
-        "browser_resource_active_machine_idx": {
-          "name": "browser_resource_active_machine_idx",
+        "browser_resource_active_bud_idx": {
+          "name": "browser_resource_active_bud_idx",
           "columns": [
             {
-              "expression": "machine_id",
+              "expression": "bud_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -4573,7 +4573,7 @@
               "nulls": "last"
             },
             {
-              "expression": "machine_id",
+              "expression": "bud_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -4623,15 +4623,15 @@
         }
       },
       "foreignKeys": {
-        "browser_resource_machine_id_machine_machine_id_fk": {
-          "name": "browser_resource_machine_id_machine_machine_id_fk",
+        "browser_resource_bud_id_bud_bud_id_fk": {
+          "name": "browser_resource_bud_id_bud_bud_id_fk",
           "tableFrom": "browser_resource",
-          "tableTo": "machine",
+          "tableTo": "bud",
           "columnsFrom": [
-            "machine_id"
+            "bud_id"
           ],
           "columnsTo": [
-            "machine_id"
+            "bud_id"
           ],
           "onDelete": "no action",
           "onUpdate": "no action"
@@ -4644,7 +4644,7 @@
           "nullsNotDistinct": false,
           "columns": [
             "id",
-            "machine_id",
+            "bud_id",
             "created_by_user_id"
           ]
         }
@@ -4696,12 +4696,6 @@
         },
         "bud_id": {
           "name": "bud_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "machine_id": {
-          "name": "machine_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -4866,7 +4860,7 @@
           "name": "browser_session_cleanup_idx",
           "columns": [
             {
-              "expression": "machine_id",
+              "expression": "bud_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -4897,12 +4891,12 @@
           "tableTo": "browser_resource",
           "columnsFrom": [
             "browser_id",
-            "machine_id",
+            "bud_id",
             "created_by_user_id"
           ],
           "columnsTo": [
             "id",
-            "machine_id",
+            "bud_id",
             "created_by_user_id"
           ],
           "onDelete": "no action",
@@ -5126,128 +5120,6 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.bud_machine": {
-      "name": "bud_machine",
-      "schema": "",
-      "columns": {
-        "bud_id": {
-          "name": "bud_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "machine_id": {
-          "name": "machine_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "is_default": {
-          "name": "is_default",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_by_user_id": {
-          "name": "created_by_user_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "bud_machine_default_idx": {
-          "name": "bud_machine_default_idx",
-          "columns": [
-            {
-              "expression": "bud_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"bud_machine\".\"is_default\"",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "bud_machine_machine_idx": {
-          "name": "bud_machine_machine_idx",
-          "columns": [
-            {
-              "expression": "machine_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "bud_machine_bud_owner_fk": {
-          "name": "bud_machine_bud_owner_fk",
-          "tableFrom": "bud_machine",
-          "tableTo": "bud",
-          "columnsFrom": [
-            "bud_id",
-            "created_by_user_id"
-          ],
-          "columnsTo": [
-            "bud_id",
-            "created_by_user_id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "bud_machine_machine_owner_fk": {
-          "name": "bud_machine_machine_owner_fk",
-          "tableFrom": "bud_machine",
-          "tableTo": "machine",
-          "columnsFrom": [
-            "machine_id",
-            "created_by_user_id"
-          ],
-          "columnsTo": [
-            "machine_id",
-            "created_by_user_id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "bud_machine_pk": {
-          "name": "bud_machine_pk",
-          "columns": [
-            "bud_id",
-            "machine_id"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.bud_operation": {
       "name": "bud_operation",
       "schema": "",
@@ -5258,8 +5130,8 @@
           "primaryKey": true,
           "notNull": true
         },
-        "machine_id": {
-          "name": "machine_id",
+        "bud_id": {
+          "name": "bud_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -5410,11 +5282,11 @@
         }
       },
       "indexes": {
-        "bud_operation_machine_state_idx": {
-          "name": "bud_operation_machine_state_idx",
+        "bud_operation_bud_state_idx": {
+          "name": "bud_operation_bud_state_idx",
           "columns": [
             {
-              "expression": "machine_id",
+              "expression": "bud_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -5456,7 +5328,7 @@
           "name": "bud_operation_idempotency_idx",
           "columns": [
             {
-              "expression": "machine_id",
+              "expression": "bud_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -5475,15 +5347,15 @@
         }
       },
       "foreignKeys": {
-        "bud_operation_machine_id_machine_machine_id_fk": {
-          "name": "bud_operation_machine_id_machine_machine_id_fk",
+        "bud_operation_bud_id_bud_bud_id_fk": {
+          "name": "bud_operation_bud_id_bud_bud_id_fk",
           "tableFrom": "bud_operation",
-          "tableTo": "machine",
+          "tableTo": "bud",
           "columnsFrom": [
-            "machine_id"
+            "bud_id"
           ],
           "columnsTo": [
-            "machine_id"
+            "bud_id"
           ],
           "onDelete": "cascade",
           "onUpdate": "no action"
@@ -5563,8 +5435,8 @@
           "primaryKey": false,
           "notNull": false
         },
-        "machine_id": {
-          "name": "machine_id",
+        "bud_id": {
+          "name": "bud_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -5712,11 +5584,11 @@
           "method": "btree",
           "with": {}
         },
-        "bud_stream_machine_state_idx": {
-          "name": "bud_stream_machine_state_idx",
+        "bud_stream_bud_state_idx": {
+          "name": "bud_stream_bud_state_idx",
           "columns": [
             {
-              "expression": "machine_id",
+              "expression": "bud_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -5769,15 +5641,15 @@
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
-        "bud_stream_machine_id_machine_machine_id_fk": {
-          "name": "bud_stream_machine_id_machine_machine_id_fk",
+        "bud_stream_bud_id_bud_bud_id_fk": {
+          "name": "bud_stream_bud_id_bud_bud_id_fk",
           "tableFrom": "bud_stream",
-          "tableTo": "machine",
+          "tableTo": "bud",
           "columnsFrom": [
-            "machine_id"
+            "bud_id"
           ],
           "columnsTo": [
-            "machine_id"
+            "bud_id"
           ],
           "onDelete": "cascade",
           "onUpdate": "no action"
@@ -5825,11 +5697,41 @@
           "primaryKey": true,
           "notNull": true
         },
+        "installation_id": {
+          "name": "installation_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "name": {
           "name": "name",
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "display_name": {
+          "name": "display_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "os": {
+          "name": "os",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "arch": {
+          "name": "arch",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "version": {
+          "name": "version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "accent_color": {
           "name": "accent_color",
@@ -5837,8 +5739,41 @@
           "primaryKey": false,
           "notNull": false
         },
-        "origin_machine_id": {
-          "name": "origin_machine_id",
+        "tags": {
+          "name": "tags",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
+        },
+        "capabilities": {
+          "name": "capabilities",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'offline'"
+        },
+        "last_seen_at": {
+          "name": "last_seen_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "device_secret": {
+          "name": "device_secret",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "device_pubkey": {
+          "name": "device_pubkey",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -5853,7 +5788,7 @@
           "name": "created_by_user_id",
           "type": "text",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "created_at": {
           "name": "created_at",
@@ -5864,54 +5799,25 @@
         }
       },
       "indexes": {
-        "bud_owner_idx": {
-          "name": "bud_owner_idx",
+        "bud_installation_id_idx": {
+          "name": "bud_installation_id_idx",
           "columns": [
             {
-              "expression": "created_by_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
+              "expression": "installation_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             }
           ],
-          "isUnique": false,
+          "isUnique": true,
           "concurrently": false,
           "method": "btree",
           "with": {}
         }
       },
-      "foreignKeys": {
-        "bud_origin_machine_id_machine_machine_id_fk": {
-          "name": "bud_origin_machine_id_machine_machine_id_fk",
-          "tableFrom": "bud",
-          "tableTo": "machine",
-          "columnsFrom": [
-            "origin_machine_id"
-          ],
-          "columnsTo": [
-            "machine_id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        }
-      },
+      "foreignKeys": {},
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "bud_owner_key": {
-          "name": "bud_owner_key",
-          "nullsNotDistinct": false,
-          "columns": [
-            "bud_id",
-            "created_by_user_id"
-          ]
-        }
-      },
+      "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
@@ -6721,12 +6627,6 @@
           "primaryKey": false,
           "notNull": true
         },
-        "machine_id": {
-          "name": "machine_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
         "proxied_site_id": {
           "name": "proxied_site_id",
           "type": "text",
@@ -6935,12 +6835,12 @@
           "tableTo": "proxied_site",
           "columnsFrom": [
             "proxied_site_id",
-            "machine_id",
+            "bud_id",
             "created_by_user_id"
           ],
           "columnsTo": [
             "proxied_site_id",
-            "machine_id",
+            "bud_id",
             "created_by_user_id"
           ],
           "onDelete": "no action",
@@ -8740,8 +8640,8 @@
           "primaryKey": false,
           "notNull": false
         },
-        "machine_id": {
-          "name": "machine_id",
+        "bud_id": {
+          "name": "bud_id",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -8864,15 +8764,15 @@
           "onDelete": "set null",
           "onUpdate": "no action"
         },
-        "device_auth_flow_machine_id_machine_machine_id_fk": {
-          "name": "device_auth_flow_machine_id_machine_machine_id_fk",
+        "device_auth_flow_bud_id_bud_bud_id_fk": {
+          "name": "device_auth_flow_bud_id_bud_bud_id_fk",
           "tableFrom": "device_auth_flow",
-          "tableTo": "machine",
+          "tableTo": "bud",
           "columnsFrom": [
-            "machine_id"
+            "bud_id"
           ],
           "columnsTo": [
-            "machine_id"
+            "bud_id"
           ],
           "onDelete": "set null",
           "onUpdate": "no action"
@@ -9263,8 +9163,8 @@
           "primaryKey": false,
           "notNull": false
         },
-        "redeemed_machine_id": {
-          "name": "redeemed_machine_id",
+        "redeemed_bud_id": {
+          "name": "redeemed_bud_id",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -9339,11 +9239,11 @@
           "method": "btree",
           "with": {}
         },
-        "device_install_claim_redeemed_machine_idx": {
-          "name": "device_install_claim_redeemed_machine_idx",
+        "device_install_claim_redeemed_bud_idx": {
+          "name": "device_install_claim_redeemed_bud_idx",
           "columns": [
             {
-              "expression": "redeemed_machine_id",
+              "expression": "redeemed_bud_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -9370,15 +9270,15 @@
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
-        "device_install_claim_redeemed_machine_id_machine_machine_id_fk": {
-          "name": "device_install_claim_redeemed_machine_id_machine_machine_id_fk",
+        "device_install_claim_redeemed_bud_id_bud_bud_id_fk": {
+          "name": "device_install_claim_redeemed_bud_id_bud_bud_id_fk",
           "tableFrom": "device_install_claim",
-          "tableTo": "machine",
+          "tableTo": "bud",
           "columnsFrom": [
-            "redeemed_machine_id"
+            "redeemed_bud_id"
           ],
           "columnsTo": [
-            "machine_id"
+            "bud_id"
           ],
           "onDelete": "set null",
           "onUpdate": "no action"
@@ -9400,8 +9300,8 @@
           "primaryKey": true,
           "notNull": true
         },
-        "machine_id": {
-          "name": "machine_id",
+        "bud_id": {
+          "name": "bud_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -9485,11 +9385,11 @@
         }
       },
       "indexes": {
-        "device_session_machine_status_idx": {
-          "name": "device_session_machine_status_idx",
+        "device_session_bud_status_idx": {
+          "name": "device_session_bud_status_idx",
           "columns": [
             {
-              "expression": "machine_id",
+              "expression": "bud_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -9523,15 +9423,15 @@
         }
       },
       "foreignKeys": {
-        "device_session_machine_id_machine_machine_id_fk": {
-          "name": "device_session_machine_id_machine_machine_id_fk",
+        "device_session_bud_id_bud_bud_id_fk": {
+          "name": "device_session_bud_id_bud_bud_id_fk",
           "tableFrom": "device_session",
-          "tableTo": "machine",
+          "tableTo": "bud",
           "columnsFrom": [
-            "machine_id"
+            "bud_id"
           ],
           "columnsTo": [
-            "machine_id"
+            "bud_id"
           ],
           "onDelete": "cascade",
           "onUpdate": "no action"
@@ -9591,8 +9491,8 @@
           "primaryKey": true,
           "notNull": true
         },
-        "machine_id": {
-          "name": "machine_id",
+        "bud_id": {
+          "name": "bud_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -9745,11 +9645,11 @@
           "method": "btree",
           "with": {}
         },
-        "file_session_machine_state_idx": {
-          "name": "file_session_machine_state_idx",
+        "file_session_bud_state_idx": {
+          "name": "file_session_bud_state_idx",
           "columns": [
             {
-              "expression": "machine_id",
+              "expression": "bud_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -9810,15 +9710,15 @@
         }
       },
       "foreignKeys": {
-        "file_session_machine_id_machine_machine_id_fk": {
-          "name": "file_session_machine_id_machine_machine_id_fk",
+        "file_session_bud_id_bud_bud_id_fk": {
+          "name": "file_session_bud_id_bud_bud_id_fk",
           "tableFrom": "file_session",
-          "tableTo": "machine",
+          "tableTo": "bud",
           "columnsFrom": [
-            "machine_id"
+            "bud_id"
           ],
           "columnsTo": [
-            "machine_id"
+            "bud_id"
           ],
           "onDelete": "cascade",
           "onUpdate": "no action"
@@ -9877,6 +9777,231 @@
           "onUpdate": "no action"
         }
       },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.google_connection": {
+      "name": "google_connection",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "oauth_client_id": {
+          "name": "oauth_client_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "account_subject": {
+          "name": "account_subject",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "account_email": {
+          "name": "account_email",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "granted_scopes": {
+          "name": "granted_scopes",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::text[]"
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "encrypted_credentials": {
+          "name": "encrypted_credentials",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "oauth_state_hash": {
+          "name": "oauth_state_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "oauth_session_hash": {
+          "name": "oauth_session_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "oauth_expires_at": {
+          "name": "oauth_expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "grant_epoch": {
+          "name": "grant_epoch",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "refresh_lease_until": {
+          "name": "refresh_lease_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_by_user_id": {
+          "name": "created_by_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "google_connection_oauth_state_idx": {
+          "name": "google_connection_oauth_state_idx",
+          "columns": [
+            {
+              "expression": "oauth_state_hash",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "google_connection_created_by_user_id_user_id_fk": {
+          "name": "google_connection_created_by_user_id_user_id_fk",
+          "tableFrom": "google_connection",
+          "tableTo": "user",
+          "schemaTo": "auth",
+          "columnsFrom": [
+            "created_by_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "google_connection_owner_subject_key": {
+          "name": "google_connection_owner_subject_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "created_by_user_id",
+            "account_subject"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "google_connection_status_check": {
+          "name": "google_connection_status_check",
+          "value": "\"google_connection\".\"status\" in ('connecting','connected','reconnect_required','disconnected')"
+        },
+        "google_connection_credentials_check": {
+          "name": "google_connection_credentials_check",
+          "value": "\"google_connection\".\"status\" <> 'disconnected' or \"google_connection\".\"encrypted_credentials\" is null"
+        },
+        "google_connection_flow_check": {
+          "name": "google_connection_flow_check",
+          "value": "(\"google_connection\".\"oauth_state_hash\" is null and \"google_connection\".\"oauth_session_hash\" is null and \"google_connection\".\"oauth_expires_at\" is null) or (\"google_connection\".\"oauth_state_hash\" is not null and \"google_connection\".\"oauth_session_hash\" is not null and \"google_connection\".\"oauth_expires_at\" is not null and \"google_connection\".\"status\" = 'connecting')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.google_drive_write_lease": {
+      "name": "google_drive_write_lease",
+      "schema": "",
+      "columns": {
+        "file_key": {
+          "name": "file_key",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "holder": {
+          "name": "holder",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_by_user_id": {
+          "name": "created_by_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "google_drive_write_lease_expiry_idx": {
+          "name": "google_drive_write_lease_expiry_idx",
+          "columns": [
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
@@ -11248,159 +11373,6 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.machine": {
-      "name": "machine",
-      "schema": "",
-      "columns": {
-        "machine_id": {
-          "name": "machine_id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "installation_id": {
-          "name": "installation_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "name": {
-          "name": "name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "os": {
-          "name": "os",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "arch": {
-          "name": "arch",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "version": {
-          "name": "version",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "tags": {
-          "name": "tags",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'[]'::jsonb"
-        },
-        "capabilities": {
-          "name": "capabilities",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'{}'::jsonb"
-        },
-        "status": {
-          "name": "status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'offline'"
-        },
-        "last_seen_at": {
-          "name": "last_seen_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "device_secret": {
-          "name": "device_secret",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "device_pubkey": {
-          "name": "device_pubkey",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_by_user_id": {
-          "name": "created_by_user_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "machine_installation_id_idx": {
-          "name": "machine_installation_id_idx",
-          "columns": [
-            {
-              "expression": "installation_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "machine_owner_idx": {
-          "name": "machine_owner_idx",
-          "columns": [
-            {
-              "expression": "created_by_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "machine_owner_key": {
-          "name": "machine_owner_key",
-          "nullsNotDistinct": false,
-          "columns": [
-            "machine_id",
-            "created_by_user_id"
-          ]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.message": {
       "name": "message",
       "schema": "",
@@ -11954,8 +11926,8 @@
           "primaryKey": true,
           "notNull": true
         },
-        "machine_id": {
-          "name": "machine_id",
+        "bud_id": {
+          "name": "bud_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -12132,7 +12104,7 @@
               "nulls": "last"
             },
             {
-              "expression": "machine_id",
+              "expression": "bud_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -12143,11 +12115,11 @@
           "method": "btree",
           "with": {}
         },
-        "proxied_site_machine_enabled_idx": {
-          "name": "proxied_site_machine_enabled_idx",
+        "proxied_site_bud_enabled_idx": {
+          "name": "proxied_site_bud_enabled_idx",
           "columns": [
             {
-              "expression": "machine_id",
+              "expression": "bud_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -12174,7 +12146,7 @@
           "name": "proxied_site_reuse_idx",
           "columns": [
             {
-              "expression": "machine_id",
+              "expression": "bud_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -12226,15 +12198,15 @@
         }
       },
       "foreignKeys": {
-        "proxied_site_machine_id_machine_machine_id_fk": {
-          "name": "proxied_site_machine_id_machine_machine_id_fk",
+        "proxied_site_bud_id_bud_bud_id_fk": {
+          "name": "proxied_site_bud_id_bud_bud_id_fk",
           "tableFrom": "proxied_site",
-          "tableTo": "machine",
+          "tableTo": "bud",
           "columnsFrom": [
-            "machine_id"
+            "bud_id"
           ],
           "columnsTo": [
-            "machine_id"
+            "bud_id"
           ],
           "onDelete": "cascade",
           "onUpdate": "no action"
@@ -12287,7 +12259,7 @@
           "nullsNotDistinct": false,
           "columns": [
             "proxied_site_id",
-            "machine_id",
+            "bud_id",
             "created_by_user_id"
           ]
         }
@@ -12312,8 +12284,8 @@
           "primaryKey": false,
           "notNull": true
         },
-        "machine_id": {
-          "name": "machine_id",
+        "bud_id": {
+          "name": "bud_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -12434,15 +12406,15 @@
         }
       },
       "foreignKeys": {
-        "proxied_site_viewer_grant_machine_id_machine_machine_id_fk": {
-          "name": "proxied_site_viewer_grant_machine_id_machine_machine_id_fk",
+        "proxied_site_viewer_grant_bud_id_bud_bud_id_fk": {
+          "name": "proxied_site_viewer_grant_bud_id_bud_bud_id_fk",
           "tableFrom": "proxied_site_viewer_grant",
-          "tableTo": "machine",
+          "tableTo": "bud",
           "columnsFrom": [
-            "machine_id"
+            "bud_id"
           ],
           "columnsTo": [
-            "machine_id"
+            "bud_id"
           ],
           "onDelete": "cascade",
           "onUpdate": "no action"
@@ -12511,8 +12483,8 @@
           "primaryKey": false,
           "notNull": true
         },
-        "machine_id": {
-          "name": "machine_id",
+        "bud_id": {
+          "name": "bud_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -12646,15 +12618,15 @@
         }
       },
       "foreignKeys": {
-        "proxied_site_viewer_session_machine_id_machine_machine_id_fk": {
-          "name": "proxied_site_viewer_session_machine_id_machine_machine_id_fk",
+        "proxied_site_viewer_session_bud_id_bud_bud_id_fk": {
+          "name": "proxied_site_viewer_session_bud_id_bud_bud_id_fk",
           "tableFrom": "proxied_site_viewer_session",
-          "tableTo": "machine",
+          "tableTo": "bud",
           "columnsFrom": [
-            "machine_id"
+            "bud_id"
           ],
           "columnsTo": [
-            "machine_id"
+            "bud_id"
           ],
           "onDelete": "cascade",
           "onUpdate": "no action"
@@ -12717,8 +12689,8 @@
           "primaryKey": true,
           "notNull": true
         },
-        "machine_id": {
-          "name": "machine_id",
+        "bud_id": {
+          "name": "bud_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -12859,11 +12831,11 @@
           "method": "btree",
           "with": {}
         },
-        "proxy_session_machine_state_idx": {
-          "name": "proxy_session_machine_state_idx",
+        "proxy_session_bud_state_idx": {
+          "name": "proxy_session_bud_state_idx",
           "columns": [
             {
-              "expression": "machine_id",
+              "expression": "bud_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -12924,15 +12896,15 @@
         }
       },
       "foreignKeys": {
-        "proxy_session_machine_id_machine_machine_id_fk": {
-          "name": "proxy_session_machine_id_machine_machine_id_fk",
+        "proxy_session_bud_id_bud_bud_id_fk": {
+          "name": "proxy_session_bud_id_bud_bud_id_fk",
           "tableFrom": "proxy_session",
-          "tableTo": "machine",
+          "tableTo": "bud",
           "columnsFrom": [
-            "machine_id"
+            "bud_id"
           ],
           "columnsTo": [
-            "machine_id"
+            "bud_id"
           ],
           "onDelete": "cascade",
           "onUpdate": "no action"
@@ -13523,8 +13495,8 @@
           "primaryKey": false,
           "notNull": false
         },
-        "machine_id": {
-          "name": "machine_id",
+        "bud_id": {
+          "name": "bud_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -13623,11 +13595,11 @@
           "method": "btree",
           "with": {}
         },
-        "terminal_command_machine_idx": {
-          "name": "terminal_command_machine_idx",
+        "terminal_command_bud_idx": {
+          "name": "terminal_command_bud_idx",
           "columns": [
             {
-              "expression": "machine_id",
+              "expression": "bud_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -13651,19 +13623,6 @@
             "session_id"
           ],
           "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "terminal_command_thread_fk": {
-          "name": "terminal_command_thread_fk",
-          "tableFrom": "terminal_command",
-          "tableTo": "thread",
-          "columnsFrom": [
-            "thread_id"
-          ],
-          "columnsTo": [
-            "thread_id"
-          ],
-          "onDelete": "set null",
           "onUpdate": "no action"
         }
       },
@@ -13842,39 +13801,14 @@
           "primaryKey": false,
           "notNull": false
         },
-        "machine_id": {
-          "name": "machine_id",
+        "bud_id": {
+          "name": "bud_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
         },
         "instance_id": {
           "name": "instance_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "handle": {
-          "name": "handle",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "is_default": {
-          "name": "is_default",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
-        "label": {
-          "name": "label",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "open_request_key": {
-          "name": "open_request_key",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -13990,11 +13924,11 @@
         }
       },
       "indexes": {
-        "terminal_session_machine_state_idx": {
-          "name": "terminal_session_machine_state_idx",
+        "terminal_session_bud_state_idx": {
+          "name": "terminal_session_bud_state_idx",
           "columns": [
             {
-              "expression": "machine_id",
+              "expression": "bud_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -14041,30 +13975,8 @@
           "method": "btree",
           "with": {}
         },
-        "terminal_session_thread_handle_unique_idx": {
-          "name": "terminal_session_thread_handle_unique_idx",
-          "columns": [
-            {
-              "expression": "thread_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "handle",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"terminal_session\".\"thread_id\" is not null and \"terminal_session\".\"handle\" is not null",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "terminal_session_thread_default_unique_idx": {
-          "name": "terminal_session_thread_default_unique_idx",
+        "terminal_session_thread_active_unique_idx": {
+          "name": "terminal_session_thread_active_unique_idx",
           "columns": [
             {
               "expression": "thread_id",
@@ -14074,29 +13986,7 @@
             }
           ],
           "isUnique": true,
-          "where": "\"terminal_session\".\"thread_id\" is not null and \"terminal_session\".\"is_default\" and \"terminal_session\".\"closed_at\" is null",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "terminal_session_thread_open_request_unique_idx": {
-          "name": "terminal_session_thread_open_request_unique_idx",
-          "columns": [
-            {
-              "expression": "thread_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "open_request_key",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"terminal_session\".\"thread_id\" is not null and \"terminal_session\".\"open_request_key\" is not null",
+          "where": "\"terminal_session\".\"thread_id\" is not null and \"terminal_session\".\"closed_at\" is null",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -14116,15 +14006,15 @@
           "onDelete": "set null",
           "onUpdate": "no action"
         },
-        "terminal_session_machine_id_machine_machine_id_fk": {
-          "name": "terminal_session_machine_id_machine_machine_id_fk",
+        "terminal_session_bud_id_bud_bud_id_fk": {
+          "name": "terminal_session_bud_id_bud_bud_id_fk",
           "tableFrom": "terminal_session",
-          "tableTo": "machine",
+          "tableTo": "bud",
           "columnsFrom": [
-            "machine_id"
+            "bud_id"
           ],
           "columnsTo": [
-            "machine_id"
+            "bud_id"
           ],
           "onDelete": "cascade",
           "onUpdate": "no action"
@@ -14504,13 +14394,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "terminal_handle_seq": {
-          "name": "terminal_handle_seq",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
         "tenant_id": {
           "name": "tenant_id",
           "type": "text",
@@ -14521,7 +14404,7 @@
           "name": "created_by_user_id",
           "type": "text",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "created_at": {
           "name": "created_at",
@@ -14604,8 +14487,8 @@
           "primaryKey": true,
           "notNull": true
         },
-        "machine_id": {
-          "name": "machine_id",
+        "bud_id": {
+          "name": "bud_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -14713,15 +14596,15 @@
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
-        "thread_web_view_machine_id_machine_machine_id_fk": {
-          "name": "thread_web_view_machine_id_machine_machine_id_fk",
+        "thread_web_view_bud_id_bud_bud_id_fk": {
+          "name": "thread_web_view_bud_id_bud_bud_id_fk",
           "tableFrom": "thread_web_view",
-          "tableTo": "machine",
+          "tableTo": "bud",
           "columnsFrom": [
-            "machine_id"
+            "bud_id"
           ],
           "columnsTo": [
-            "machine_id"
+            "bud_id"
           ],
           "onDelete": "cascade",
           "onUpdate": "no action"
@@ -14776,8 +14659,8 @@
           "primaryKey": false,
           "notNull": false
         },
-        "machine_id": {
-          "name": "machine_id",
+        "bud_id": {
+          "name": "bud_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -14881,11 +14764,11 @@
           "method": "btree",
           "with": {}
         },
-        "transport_session_machine_kind_status_idx": {
-          "name": "transport_session_machine_kind_status_idx",
+        "transport_session_bud_kind_status_idx": {
+          "name": "transport_session_bud_kind_status_idx",
           "columns": [
             {
-              "expression": "machine_id",
+              "expression": "bud_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -14910,15 +14793,15 @@
         }
       },
       "foreignKeys": {
-        "transport_session_machine_id_machine_machine_id_fk": {
-          "name": "transport_session_machine_id_machine_machine_id_fk",
+        "transport_session_bud_id_bud_bud_id_fk": {
+          "name": "transport_session_bud_id_bud_bud_id_fk",
           "tableFrom": "transport_session",
-          "tableTo": "machine",
+          "tableTo": "bud",
           "columnsFrom": [
-            "machine_id"
+            "bud_id"
           ],
           "columnsTo": [
-            "machine_id"
+            "bud_id"
           ],
           "onDelete": "cascade",
           "onUpdate": "no action"

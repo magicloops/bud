@@ -37,7 +37,7 @@
   boundary is selected as `::text`, stored as given, and compared with a
   `::timestamptz` cast in `conversation-loader.ts` and `provider-ledger.ts`.
   No column type changes.
-- Migration `0077_compaction_boundary_precision.sql` restores existing
+- Migration `0080_compaction_boundary_precision.sql` restores existing
   boundaries from the rows they name.
 - Regression test in `service/src/agent/fork-context.test.ts` ("A checkpoint
   covers the very rows its boundary names"); it fails when the boundary is cut

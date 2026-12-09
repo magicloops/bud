@@ -2991,7 +2991,7 @@ If the Bud reconnects before a later provider step, the service refreshes enviro
   - Stopping a thread from another thread (`thread_stop`, the waiting strip, Stop's cascade) sends ctrl+c to its running terminal commands. Deliveries for stopped, failed or expired work suggest retrying in the same thread with `thread_send`.
   - A repeated `thread_wait` for the same work returns the pending wait (`already_waiting: true`) instead of a second delivery.
   - Waits strip (phase 3b.4): `GET /api/threads/:thread_id/waits` and `POST /api/threads/:thread_id/waits/stop`.
-  - Delegated thread waits (phase 3b, plan/bud-agent-architecture/phase-3b-delegated-waits.md): `thread_wait` takes `threads: [{ thread, invocation? }]` and `until: "all" | "first"`, never parks, and ends the turn (`final.reason: "waiting_for_threads"`) when the results are not ready; they arrive as one `thread_wait_delivery` message. New `thread_stop` tool row. Service and web together, with migrations `0081`/`0082`; no daemon change.
+  - Delegated thread waits (phase 3b, plan/bud-agent-architecture/phase-3b-delegated-waits.md): `thread_wait` takes `threads: [{ thread, invocation? }]` and `until: "all" | "first"`, never parks, and ends the turn (`final.reason: "waiting_for_threads"`) when the results are not ready; they arrive as one `thread_wait_delivery` message. New `thread_stop` tool row. Service and web together, with migrations `0084`/`0085`; no daemon change.
   - Inline-TUI misroute fixes (codex endgame; debug/terminal-send-codex-endgame-misclassification.md, plan/terminal-send-codex-misroute-fix.md). Daemon: per-attachment facts (open command, real-marker evidence) are seeded from ring replay on (re)attach; a bracketed-paste enable with no open command and no boundary within 1 s marks `interactive_foreground`, which `await:"auto"` treats as "not at a prompt"; sentinel command-awaits resolve `input_absorbed` (`data.bracketed_paste: true`) at a quiet point while `?2004` is enabled instead of riding the service budget; every auto resolution logs its decision inputs. Service (effective for all daemon versions): a durable open `terminal_command` row forces `await:"settled"` (reattach-amnesia override); still-running send reports attach a capped current-screen observation; the `terminal_send` tool description routes interrupts through `key` gestures. No frame shape changes.
   - Active hold for command sends: `terminal_send` `await:"command"` (and
     `auto` resolved to a command) resolves a new `command_running` outcome
@@ -4729,3 +4729,28 @@ Migration 0050 must precede service startup; coordinate web/mobile cursor resets
 and budget endpoint adoption. No daemon protocol changes or new auth-revocation
 guarantees. See [handoff](../plan/client-state-performance/mobile-api-handoff.md)
 and [mutation coverage](../plan/client-state-performance/mutation-coverage.md).
+
+
+## Google task consent and service access
+
+Google tools return `connect_request:{provider,thread_id,access}` when the requested
+service or access is missing. `provider` identifies the supported Google service;
+`access` is `read_only` for a read task and `read_write` for a task that changes
+Google data. The chat card requests that exact access through Google OAuth after
+an explicit click. Settings Connect requests `read_write` for the selected service.
+`POST /api/google/connect` carries `selections:[{service,access}]` and optional
+`thread_id`; canceled or partial upgrades retain usable existing access. The
+callback never performs the requested Google operation automatically.
+
+Authenticated connection inventory reports effective per-service read/write access.
+`DELETE /api/google/connection/:connection_id/services/:service` revokes Bud's access
+to that service while retaining the other services. Account-wide disconnect remains
+separate. Service revocation must not be presented as revoking individual Google
+OAuth scopes. Browser mutations require a trusted Origin for cookie authentication;
+foreign connections and return threads resolve as 404 before mutation. Credentials
+remain service-only; ownership derives from the signed-in viewer and human invocation.
+
+Google calls use normal tool results and existing transcript recovery. There is no
+per-action approval endpoint, approval card, pending-review collection or global
+write-policy switch. Deploy matching service/web for the task-access card contract;
+no new daemon message is required. See [Google setup and ownership](./google-calendar.md).

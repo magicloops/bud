@@ -1,5 +1,5 @@
 {
-  "id": "0d5298a2-e96b-4da0-9870-8350759694a9",
+  "id": "53c9e113-2b85-405b-a91f-56542bcb7e5b",
   "prevId": "acae73ea-3030-41be-874d-ec8d5de8a600",
   "version": "7",
   "dialect": "postgresql",
@@ -9783,6 +9783,171 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.google_connection": {
+      "name": "google_connection",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "oauth_client_id": {
+          "name": "oauth_client_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "account_subject": {
+          "name": "account_subject",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "account_email": {
+          "name": "account_email",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "granted_scopes": {
+          "name": "granted_scopes",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::text[]"
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "encrypted_credentials": {
+          "name": "encrypted_credentials",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "oauth_state_hash": {
+          "name": "oauth_state_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "oauth_session_hash": {
+          "name": "oauth_session_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "oauth_expires_at": {
+          "name": "oauth_expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "grant_epoch": {
+          "name": "grant_epoch",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "refresh_lease_until": {
+          "name": "refresh_lease_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_by_user_id": {
+          "name": "created_by_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "google_connection_oauth_state_idx": {
+          "name": "google_connection_oauth_state_idx",
+          "columns": [
+            {
+              "expression": "oauth_state_hash",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "google_connection_created_by_user_id_user_id_fk": {
+          "name": "google_connection_created_by_user_id_user_id_fk",
+          "tableFrom": "google_connection",
+          "tableTo": "user",
+          "schemaTo": "auth",
+          "columnsFrom": [
+            "created_by_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "google_connection_owner_key": {
+          "name": "google_connection_owner_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "created_by_user_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "google_connection_status_check": {
+          "name": "google_connection_status_check",
+          "value": "\"google_connection\".\"status\" in ('connecting','connected','reconnect_required','disconnected')"
+        },
+        "google_connection_credentials_check": {
+          "name": "google_connection_credentials_check",
+          "value": "\"google_connection\".\"status\" <> 'disconnected' or \"google_connection\".\"encrypted_credentials\" is null"
+        },
+        "google_connection_flow_check": {
+          "name": "google_connection_flow_check",
+          "value": "(\"google_connection\".\"oauth_state_hash\" is null and \"google_connection\".\"oauth_session_hash\" is null and \"google_connection\".\"oauth_expires_at\" is null) or (\"google_connection\".\"oauth_state_hash\" is not null and \"google_connection\".\"oauth_session_hash\" is not null and \"google_connection\".\"oauth_expires_at\" is not null and \"google_connection\".\"status\" = 'connecting')"
+        }
+      },
+      "isRLSEnabled": false
+    },
     "public.health_sample_deletion": {
       "name": "health_sample_deletion",
       "schema": "",
@@ -13398,19 +13563,6 @@
             "session_id"
           ],
           "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "terminal_command_thread_fk": {
-          "name": "terminal_command_thread_fk",
-          "tableFrom": "terminal_command",
-          "tableTo": "thread",
-          "columnsFrom": [
-            "thread_id"
-          ],
-          "columnsTo": [
-            "thread_id"
-          ],
-          "onDelete": "set null",
           "onUpdate": "no action"
         }
       },

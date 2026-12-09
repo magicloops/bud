@@ -54,6 +54,7 @@
     "drizzle-orm": "^0.44.7",
     "fastify": "^4.28.1",
     "fastify-sse-v2": "^2.2.1",
+    "google-auth-library": "10.9.1",
     "isomorphic-git": "1.44.20",
     "openai": "^6.39.0",
     "opening_hours": "3.15.0",

@@ -44,7 +44,7 @@ items further down; tick it here when those pass, with the date.
   checked-in migrations (2026-12-05), so it holds no data from before the
   phase 2 migration. The "After the migration (existing data)" items need a
   copy of a database from before it (production, or the earlier machine's,
-  whose pre-0072 dump was kept only in that machine's `/tmp`).
+  whose pre-0075 dump was kept only in that machine's `/tmp`).
 - Bud ids changed in the migration, so bookmarked `/buds/<id>/…` URLs from
   before it no longer resolve. Machine ids did not change.
 - [manual-test-session.md](./manual-test-session.md) has scripts for covering

@@ -97,7 +97,7 @@ daemon, Anthropic).
 
 ### `phase-2a-post-migration-checks.sql`
 
-Read-only checks to run after migrations 0072 to 0074. Every check row should
+Read-only checks to run after migrations 0075 to 0077. Every check row should
 report 0.
 
 ## Dependencies

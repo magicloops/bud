@@ -64,7 +64,7 @@ Its section 12 records the choices made there and their review. It settles:
 ### 4a: repository and storage
 
 **Built 2026-12-01, not deployed.** `service/src/blob/` and
-`service/src/bud-content/`; migration `0078`. Nothing calls it from a route or
+`service/src/bud-content/`; migration `0081`. Nothing calls it from a route or
 a tool yet.
 
 - Blob store interface with local and S3-compatible backends.
@@ -76,7 +76,7 @@ a tool yet.
 
 ### 4b: prompt and reload
 
-**Built 2026-12-01, not deployed.** Migration `0079`. Nothing can write Bud
+**Built 2026-12-01, not deployed.** Migration `0082`. Nothing can write Bud
 content until 4c, so no thread shows a difference yet.
 
 - The loader emits `BUD.md` at the thread's commit as a system message after

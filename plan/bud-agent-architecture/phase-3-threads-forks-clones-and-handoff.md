@@ -211,7 +211,7 @@ A thread started by an agent is a normal thread with an origin and
 
 Written while building, so a later reader does not have to rediscover them.
 
-**Slice 3a (migration `0075`)**
+**Slice 3a (migration `0078`)**
 
 - One creation operation: `BudChoice` (`existing`, `new`, `clone`) and
   `ThreadContext` (`fresh`, `fork`) in
@@ -234,7 +234,7 @@ Written while building, so a later reader does not have to rediscover them.
   checkpoints stored their boundaries through a `Date` (milliseconds), so each
   boundary fell before the row it names and the last compacted message and
   provider call were replayed after the summary. Boundaries are now read,
-  written and compared as PostgreSQL timestamp text, and migration `0077`
+  written and compared as PostgreSQL timestamp text, and migration `0080`
   restores existing checkpoints. See
   [`debug/compaction-boundary-precision.md`](../../debug/compaction-boundary-precision.md).
 - **Boundary precision.** Fork boundaries are captured, stored and compared as
@@ -247,7 +247,7 @@ Written while building, so a later reader does not have to rediscover them.
 - Web: fork button on the rail row and the thread top bar, fork marker, clone
   in Bud settings.
 
-**Slice 3b (migration `0076`)**
+**Slice 3b (migration `0079`)**
 
 - (The parking notes below are replaced by
   [phase 3b](./phase-3b-delegated-waits.md).)
