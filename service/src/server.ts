@@ -5,6 +5,9 @@ import { fillHostFromAuthority, httpsListenerOptions } from "./http-listener.js"
 import { registerGoogleRoutes } from "./google/routes.js";
 import { googleConfigured } from "./google/config.js";
 import { readGoogleEncryptionKey } from "./google/credentials.js";
+import { messagingConfig } from "./messaging/config.js";
+import { registerMessagingRoutes } from "./messaging/routes.js";
+import { MessagingWorker } from "./messaging/worker.js";
 import { retrievalAvailable } from "./web-retrieval/config.js";
 import { BrowserBroker } from "./browser/broker.js";
 import { BrowserMedia } from "./browser/media.js";
@@ -101,6 +104,7 @@ function createFastify(options: FastifyServerOptions): FastifyInstance {
 
 export async function buildServer(): Promise<FastifyInstance> {
   const invocationSettings = readInvocationSettings();
+  const imessageConfig = messagingConfig();
   const server = createFastify({
     disableRequestLogging: true,
     bodyLimit: config.proxySessionMaxRequestBodyBytes,
@@ -209,6 +213,8 @@ export async function buildServer(): Promise<FastifyInstance> {
   const unsubscribeBrowserInvocations = subscribeInvocationChanges(pool, committedInvocations);
   const automationWorker = invocationSettings.automationsEnabled ? new AutomationWorker(undefined,
     code => server.log.error({ code, component: "automation_worker" }, "Automation worker error")) : undefined;
+  const messagingWorker = imessageConfig ? new MessagingWorker(undefined, undefined,
+    code => server.log.error({ code, component: "imessage" }, "Messaging worker error")) : undefined;
   let retrievalCleanupTimer: NodeJS.Timeout | undefined;
   let retrievalCleanup: Promise<void> | undefined;
   const cleanRetrieval = () => {
@@ -219,6 +225,10 @@ export async function buildServer(): Promise<FastifyInstance> {
   };
   let releaseInvocationMode: (() => Promise<void>) | undefined;
   server.addHook("onReady", async () => {
+    if (imessageConfig) {
+      await pool.query("select id, thread_id, status, challenge_hash from messaging_connection limit 0");
+      await pool.query("select id, source_key, status, callback_token_hash, provider_message_id from messaging_delivery limit 0");
+    }
     if (googleConfigured()) {
       readGoogleEncryptionKey();
       await pool.query("select id, status, encrypted_credentials, oauth_state_hash, grant_epoch, refresh_lease_until from google_connection limit 0");
@@ -257,6 +267,7 @@ export async function buildServer(): Promise<FastifyInstance> {
     await pool.query("select id, session_id, invocation_id, call_id, status from browser_handoff limit 0");
     await browserBroker.control.repository.recover();
     invocationWorker?.start();
+    messagingWorker?.start();
     browserBroker.start(() => server.log.warn({component:"browser",code:"cleanup_failed"},"Browser cleanup failed"));
     server.log.info({ admission_mode: invocationSettings.mode,
       automation_concurrency_per_bud: invocationSettings.automationConcurrencyPerBud,
@@ -284,10 +295,12 @@ export async function buildServer(): Promise<FastifyInstance> {
     await browserBroker.stop();
     await automationWorker?.stop();
     await invocationWorker?.stop();
+    await messagingWorker?.stop();
   });
   server.addHook("onClose", async () => {
     await automationWorker?.stop();
     await invocationWorker?.stop();
+    await messagingWorker?.stop();
     clearInterval(retrievalCleanupTimer);
     await retrievalCleanup;
     await stopPersonalData();
@@ -321,6 +334,7 @@ export async function buildServer(): Promise<FastifyInstance> {
   await registerDeviceAuthRoutes(server);
   await registerMeRoutes(server);
   await registerGoogleRoutes(server);
+  await registerMessagingRoutes(server);
   ({ stop: stopPersonalData } = await registerPersonalDataRoutes(server, {
     automationActivationEnabled: invocationSettings.automationsEnabled,
     appKeysEnabled: invocationSettings.appKeysEnabled,

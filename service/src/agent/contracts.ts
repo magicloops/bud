@@ -1,4 +1,5 @@
 import type { GoogleToolName } from "../google/agent-tools.js";
+import type { IMessageToolName } from "../messaging/agent-tools.js";
 import { isBrowserToolName, type BrowserToolName } from "./browser-tools.js";
 import { isWebTool, type WebTool } from "../web-retrieval/contracts.js";
 import { isAutomationToolName, type AutomationToolName } from "../personal-data/automation-tool-contracts.js";
@@ -20,6 +21,7 @@ import {
 } from "./user-question-contracts.js";
 
 export type AgentToolCallDirective =
+  | { type: "tool_call"; tool: IMessageToolName; args: Record<string, unknown>; callId: string }
   | { type: "tool_call"; tool: GoogleToolName; args: Record<string, unknown>; callId: string }
   | { type: "tool_call"; tool: BrowserToolName; args: Record<string, unknown>; callId: string }
   | { type: "tool_call"; tool: WebTool; args: Record<string, unknown>; callId: string }
@@ -391,7 +393,16 @@ export type ExecutedGoogleTool = {
 export function isGoogleToolDirective(directive: AgentToolCallDirective): directive is GoogleToolCallDirective {
   return directive.tool === "google_search_tools" || directive.tool === "google_call";
 }
+export type IMessageToolCallDirective = Extract<AgentToolCallDirective, { tool: IMessageToolName }>;
+export type ExecutedIMessageTool = {
+  directive: IMessageToolCallDirective; args: Record<string, unknown>; summary: string; outputTruncationReason: null;
+  result: { kind: "imessage"; ok: boolean; error?: string; retryable: false }; payload: Record<string, unknown>;
+};
+export function isIMessageToolDirective(directive: AgentToolCallDirective): directive is IMessageToolCallDirective {
+  return directive.tool === "imessage_send";
+}
 export type ExecutedAgentTool =
+  | ExecutedIMessageTool
   | ExecutedGoogleTool
   | ExecutedSourceRequestTool
   | ExecutedBrowserTool
@@ -453,6 +464,7 @@ export function toolNameForConversation(
   | "web_view_close"
   | "web_view_list"
   | GoogleToolName
+  | IMessageToolName
   | BrowserToolName
   | PersonalDataTool
   | WebTool
@@ -485,6 +497,7 @@ export function toolNameForConversation(
     case "browser_request_handoff":
     case "google_search_tools":
     case "google_call":
+    case "imessage_send":
     case "web_search":
     case "web_read":
     case "contacts_get":
@@ -593,6 +606,7 @@ export function buildToolArgs(
     case "browser_request_handoff":
     case "google_search_tools":
     case "google_call":
+    case "imessage_send":
     case "web_search":
     case "web_read":
     case "contacts_get":

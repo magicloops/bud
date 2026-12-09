@@ -1,5 +1,37 @@
 # db
 
+## Verified two-way messaging
+
+Migration `0086_two_way_imessage.sql` adds two tables. Both require an auth-user
+owner (cascading FK), carry a nullable tenant, and use stable thread/message UUIDs
+without introducing a device FK. Repository code must authorize the thread and
+stamp its owner before insertion; ordinary foreign keys do not establish ownership.
+
+`messagingConnectionTable` / `messaging_connection` records the provider, service
+number, verified recipient number, and persistent conversation thread. A partial
+unique index permits one pending or connected link per owner; another permits one
+connected owner per provider/service-number/recipient combination. Verification
+stores a unique challenge hash and expiry, never the challenge itself. Connection
+statuses are constrained to `pending`, `connected`, `disconnected`, and `expired`.
+
+`messagingDeliveryTable` / `messaging_delivery` records inbound receipts and
+outbound deliveries with canonical message/thread references, optional invocation
+and turn IDs, server-selected address snapshots, text, provider message handle,
+hashed callback token, attempts and safe error code. Global source-key uniqueness
+and nullable provider-handle uniqueness prevent replayed inbound messages or
+outbound tool/final events from producing duplicate deliveries. Status, connection
+history, and thread/turn indexes support delivery work and transcript correlation.
+Direction is checked as `inbound|outbound`; status is checked as
+`pending|sending|sent|delivered|read|failed|unknown|canceled|received`; attempts cannot
+be negative. An ambiguous provider send becomes `unknown` rather than an automatic
+retry. The canonical transcript remains in `message`; delivery rows describe its
+transport. See the [messaging spec](../messaging/messaging.spec.md) and
+[implementation plan](../../../plan/two-way-imessage.md).
+
+The migration follows the Bud/Machine architecture's `0085` snapshot. Existing
+thread UUIDs remain the routing identity; no machine grant, device claim, or
+additional Bud association is stored by messaging.
+
 ## Connected Google account
 
 `googleConnectionTable` / `google_connection` (0070) stores direct Google OAuth

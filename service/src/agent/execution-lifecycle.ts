@@ -12,6 +12,8 @@ export type AgentTurnOutcome = {
 export interface AgentExecutionHooks {
   /** Only the invocation executor grants GOOGLE access to human-origin turns. */
   googleEnabled?: boolean;
+  /** Only configured, durable human turns may enqueue to their linked iMessage thread. */
+  imessageEnabled?: boolean;
   invocation?: { id: string; fence: number; workerId: string };
   /** Whether this turn may change its Bud's own files. False for an automation run. */
   budContentEdit?: boolean;

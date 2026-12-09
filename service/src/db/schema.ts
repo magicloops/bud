@@ -2615,3 +2615,63 @@ export const deviceDiagnosticEntryTable = pgTable("device_diagnostic_entry", {
   levelCheck: check("device_diagnostic_entry_level_check", sql`${t.level} between 0 and 4`),
 }));
 
+// Messaging identity and routing are independent of device identity. The stable
+// thread UUID survives the Bud/Machine architecture migration.
+export const messagingConnectionTable = pgTable("messaging_connection", {
+  id: text("id").primaryKey(),
+  provider: text("provider").notNull().default("sendblue"),
+  threadId: uuid("thread_id").notNull().references(() => threadTable.threadId, { onDelete: "cascade" }),
+  fromNumber: text("from_number").notNull(),
+  phoneNumber: text("phone_number").notNull(),
+  status: text("status").notNull().default("pending"),
+  challengeHash: text("challenge_hash"),
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
+  verifiedAt: timestamp("verified_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  tenantId: text("tenant_id"),
+  createdByUserId: text("created_by_user_id").notNull().references(() => authUserTable.id, { onDelete: "cascade" }),
+}, t => ({
+  activeOwnerKey: uniqueIndex("messaging_connection_active_owner_idx").on(t.createdByUserId)
+    .where(sql`${t.status} in ('pending','connected')`),
+  activePhoneKey: uniqueIndex("messaging_connection_active_phone_idx").on(t.provider, t.fromNumber, t.phoneNumber)
+    .where(sql`${t.status} = 'connected'`),
+  challengeKey: uniqueIndex("messaging_connection_challenge_idx").on(t.challengeHash),
+  statusCheck: check("messaging_connection_status_check", sql`${t.status} in ('pending','connected','disconnected','expired')`),
+}));
+
+// One durable inbound receipt or outbound delivery per canonical message. An
+// uncertain send remains unknown until reconciliation; it must not auto-retry.
+export const messagingDeliveryTable = pgTable("messaging_delivery", {
+  id: text("id").primaryKey(),
+  connectionId: text("connection_id").notNull().references(() => messagingConnectionTable.id, { onDelete: "cascade" }),
+  threadId: uuid("thread_id").notNull().references(() => threadTable.threadId, { onDelete: "cascade" }),
+  messageId: uuid("message_id").notNull().references(() => messageTable.messageId, { onDelete: "cascade" }),
+  invocationId: text("invocation_id"),
+  turnId: text("turn_id"),
+  direction: text("direction").notNull(),
+  sourceKey: text("source_key").notNull(),
+  text: text("text").notNull(),
+  status: text("status").notNull().default("pending"),
+  fromNumber: text("from_number").notNull(),
+  toNumber: text("to_number").notNull(),
+  providerMessageId: text("provider_message_id"),
+  callbackTokenHash: text("callback_token_hash"),
+  errorCode: text("error_code"),
+  attempts: integer("attempts").notNull().default(0),
+  startedAt: timestamp("started_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  tenantId: text("tenant_id"),
+  createdByUserId: text("created_by_user_id").notNull().references(() => authUserTable.id, { onDelete: "cascade" }),
+}, t => ({
+  sourceKey: unique("messaging_delivery_source_key").on(t.sourceKey),
+  providerMessageKey: unique("messaging_delivery_provider_message_key").on(t.providerMessageId),
+  statusIdx: index("messaging_delivery_status_idx").on(t.status, t.createdAt, t.id),
+  connectionIdx: index("messaging_delivery_connection_idx").on(t.connectionId, t.createdAt, t.id),
+  threadTurnIdx: index("messaging_delivery_thread_turn_idx").on(t.threadId, t.turnId),
+  directionCheck: check("messaging_delivery_direction_check", sql`${t.direction} in ('inbound','outbound')`),
+  statusCheck: check("messaging_delivery_status_check", sql`${t.status} in ('pending','sending','sent','delivered','read','failed','unknown','canceled','received')`),
+  attemptsCheck: check("messaging_delivery_attempts_check", sql`${t.attempts} >= 0`),
+}));
+

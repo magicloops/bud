@@ -11,6 +11,8 @@ import type { AgentService } from "./agent-service.js";
 import { InvocationError, type Invocation } from "./invocation-repository.js";
 import type { InvocationExecutor, InvocationPreflight } from "./invocation-worker.js";
 import type { AgentExecutionHooks } from "./execution-lifecycle.js";
+import { messagingConfigured } from "../messaging/config.js";
+import { messagingService } from "../messaging/service.js";
 
 /** The invocation's Bud, as its owner still holds it, with the machines it has been granted. */
 type OwnedBud = { machines: Array<Pick<GrantedMachine, "machineId" | "capabilities" | "isDefault">> };
@@ -32,11 +34,13 @@ export class ServiceInvocationExecutor implements InvocationExecutor {
     private readonly directDs4 = Boolean(config.ds4DirectBaseUrl),
     private readonly interruptWaits: (threadId: string) => Promise<unknown> = async () => {},
     private readonly automationPolicy = checkAutomationPolicy,
+    private readonly checkMessageConnection = (invocation: Invocation) => messagingService.assertInvocationConnection(invocation),
   ) {}
 
   async preflight(invocation: Invocation, checkPause = true): Promise<InvocationPreflight> {
     const bud = await this.ownedBud(invocation);
     if (!bud) throw new InvocationError("invocation_authority_lost");
+    if (invocation.origin === "human") await this.checkMessageConnection(invocation);
     const policy = await this.automationPolicy(invocation, checkPause);
     if (policy !== "ready") return policy;
     const environment = await this.agent.getEnvironmentForBud(invocation.budId);
@@ -97,7 +101,8 @@ export class ServiceInvocationExecutor implements InvocationExecutor {
       model: selection.model, reasoningEffort: selection.reasoningEffort,
       modelSelectionSource: "explicit_request", ownerUserId: invocation.createdByUserId,
       reservedTurnId: invocation.turnId, signal,
-      executionHooks: { ...hooks, googleEnabled: invocation.origin === "human", checkpoint,
+      executionHooks: { ...hooks, googleEnabled: invocation.origin === "human",
+        imessageEnabled: invocation.origin === "human" && messagingConfigured(), checkpoint,
         beforeTool: async directive => { await checkpoint(); await hooks.beforeTool(directive); } },
     });
       return await started.completion;

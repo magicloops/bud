@@ -19,7 +19,7 @@ const localCapabilities = { llm: { servers: [{ id: "local", provider: "bud_local
 
 test("automation waits for its machine while manual cloud chat remains available offline", async () => {
   const agent = { getEnvironmentForBud: async () => environment(false) } as never;
-  const executor = new ServiceInvocationExecutor(agent, owned(), () => true, false, undefined, async () => "ready");
+  const executor = new ServiceInvocationExecutor(agent, owned(), () => true, false, undefined, async () => "ready", async () => {});
   assert.equal(await executor.preflight(invocation), "waiting_for_machine");
   assert.equal(await executor.preflight({ ...invocation, origin: "human" }), "ready");
   const absent = new ServiceInvocationExecutor(agent, async () => null, () => true, false, undefined, async () => "ready");
@@ -29,7 +29,7 @@ test("automation waits for its machine while manual cloud chat remains available
 test("an automation runs on a Bud with no machine and waits only while all its machines are offline", async () => {
   let env = buildAgentEnvironmentSnapshot({ budId: "bud", machines: [] });
   const executor = new ServiceInvocationExecutor({ getEnvironmentForBud: async () => env } as never,
-    async () => ({ machines: [] }), () => true, false, undefined, async () => "ready");
+    async () => ({ machines: [] }), () => true, false, undefined, async () => "ready", async () => {});
   // No machine: nothing to wait for. The turn gets the "no machine" environment.
   assert.equal(env.mode, "no_machine");
   assert.equal(await executor.preflight(invocation), "ready");
@@ -51,7 +51,7 @@ test("an automation runs on a Bud with no machine and waits only while all its m
 
 test("preflight preserves exact provider and rejects a local model on a machine the Bud is not granted", async () => {
   const agent = { getEnvironmentForBud: async () => environment(true) } as never;
-  const executor = new ServiceInvocationExecutor(agent, owned(), () => false, false, undefined, async () => "ready");
+  const executor = new ServiceInvocationExecutor(agent, owned(), () => false, false, undefined, async () => "ready", async () => {});
   assert.equal(await executor.preflight(invocation), "waiting_for_model");
   await assert.rejects(executor.preflight({ ...invocation, origin: "human", model: "machine-local:other:llama", reasoningEffort: "none" }),
     /model_machine_not_granted/);
@@ -100,7 +100,7 @@ test("a machine-local model runs on the granted machine named in its id, default
   let env = machines(true, true);
   const executor = new ServiceInvocationExecutor({ getEnvironmentForBud: async () => env } as never,
     owned({}, [{ machineId: "second", capabilities: localCapabilities, isDefault: false }]),
-    provider => provider === "bud_local", false, undefined, async () => "ready");
+    provider => provider === "bud_local", false, undefined, async () => "ready", async () => {});
   const onSecond = { ...invocation, model: "machine-local:second:fixture-local", reasoningEffort: "none" } as Invocation;
   assert.equal(await executor.preflight(onSecond), "ready");
   // The default machine does not serve the model, so its id is not a route to it.
@@ -179,3 +179,43 @@ test("retired automation model fails explicitly without running or selecting a r
     owned(), () => true, false, undefined, async () => "ready");
   await assert.rejects(executor.preflight({ ...invocation, model: "gpt-5.5" }), { code: "invalid_model" });
 });
+
+test("iMessage grants are limited to configured human turns and incoming connection revocation fences tools", async t => {
+  const vars = { SENDBLUE_API_KEY: "fixture", SENDBLUE_API_SECRET: "fixture", SENDBLUE_FROM_NUMBER: "+15555550123",
+    SENDBLUE_WEBHOOK_SECRET: "x".repeat(32), SENDBLUE_PUBLIC_BASE_URL: "https://bud.example" };
+  const previous = Object.fromEntries(Object.keys(vars).map(key => [key, process.env[key]]));
+  Object.assign(process.env, vars);
+  t.after(() => { for (const [key, value] of Object.entries(previous)) {
+    if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  } });
+  let guarded!: AgentExecutionHooks, revoked = false, checked = 0, dispatched = false;
+  const agent = { getEnvironmentForBud: async () => environment(true),
+    startUserMessage: async (_thread: string, options: { executionHooks: AgentExecutionHooks }) => {
+      guarded = options.executionHooks;
+      return { completion: Promise.resolve({ status: "succeeded" }) };
+    } } as never;
+  const executor = new ServiceInvocationExecutor(agent, owned(), () => true, false,
+    undefined, async () => "ready", async () => { checked++; if (revoked) throw new Error("imessage_disconnected"); });
+  const lifecycle = { ...hooksForTest(), imessageEnabled: true, beforeTool: async () => { dispatched = true; } };
+  await executor.execute(invocation, new AbortController().signal, lifecycle);
+  assert.equal(guarded.imessageEnabled, false, "automation cannot grant itself messaging access");
+  assert.equal(checked, 0);
+  await executor.execute({ ...invocation, origin: "agent" }, new AbortController().signal, lifecycle);
+  assert.equal(guarded.imessageEnabled, false, "delegated and forked agents cannot inherit human messaging access");
+  assert.equal(checked, 0, "agent-origin inputs are not mistaken for phone replies");
+  const human = { ...invocation, origin: "human" as const };
+  await executor.execute(human, new AbortController().signal, lifecycle);
+  assert.equal(guarded.imessageEnabled, true);
+  assert.ok(checked > 0);
+  revoked = true;
+  await assert.rejects(guarded.beforeTool({ type: "tool_call", tool: "imessage_send", callId: "call", args: { text: "Hi" } }), /imessage_disconnected/);
+  assert.equal(dispatched, false);
+  revoked = false;
+  delete process.env.SENDBLUE_API_KEY;
+  await executor.execute(human, new AbortController().signal, lifecycle);
+  assert.equal(guarded.imessageEnabled, false, "partial credentials do not expose messaging");
+});
+
+function hooksForTest(): AgentExecutionHooks {
+  return { checkpoint: async () => {}, beforeTool: async () => {}, afterTool: async () => {} };
+}
