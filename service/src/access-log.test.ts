@@ -81,3 +81,24 @@ test('SSE timing records one complete frame across split CRLF without contents',
   assert.ok(Number(frames[0].first_event_ms) >= Number(frames[0].headers_ms));
   assert.equal(JSON.stringify(records).includes('secret'), false);
 });
+
+test('an error emitted on a response is logged, not thrown out of the process', async () => {
+  // Node turns an 'error' event with no listener into an uncaught exception. A write
+  // after end on an SSE response took production down that way on 2026-12-09.
+  const records:Record<string,unknown>[]=[];
+  const server=Fastify({disableRequestLogging:true,logger:{level:'debug',stream:new Writable({write(chunk,_encoding,done){records.push(JSON.parse(String(chunk)));done()}})}});
+  registerAccessLog(server);
+  server.get('/stream', async (_request, reply) => {
+    reply.raw.emit('error', Object.assign(new Error('write after end'), {code: 'ERR_STREAM_WRITE_AFTER_END'}));
+    return {ok: true};
+  });
+  await server.listen({port: 0, host: '127.0.0.1'});
+  const {port} = server.server.address() as {port: number};
+  const response = await fetch(`http://127.0.0.1:${port}/stream`);
+  await response.text();
+  await server.close();
+  assert.equal(response.status, 200);
+  const logged = records.find(row => row.msg === 'Response stream error');
+  assert.equal(logged?.code, 'ERR_STREAM_WRITE_AFTER_END');
+  assert.equal(logged?.route, '/stream');
+});

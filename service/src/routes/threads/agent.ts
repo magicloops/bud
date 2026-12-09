@@ -4,6 +4,7 @@ import { activeTurnContextBudget, loadThreadAgentState } from "./state-loader.js
 import { AgentQuestionRequestError } from "../../agent/user-question-repository.js";
 import { AskUserQuestionsContractError } from "../../agent/user-question-contracts.js";
 import type { AgentRuntimeStateManager } from "../../runtime/agent-runtime-state.js";
+import { endSseStream } from "../../runtime/sse-stream.js";
 import {
   StreamResumeQuerySchema,
   ThreadParamsSchema,
@@ -187,7 +188,7 @@ export async function registerThreadAgentRoutes(
           provided_cursor: attachment.provided_cursor,
         }),
       });
-      reply.raw.end();
+      endSseStream(reply);
       return;
     }
 

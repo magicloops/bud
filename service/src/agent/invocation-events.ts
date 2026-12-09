@@ -11,7 +11,7 @@ export class InvocationEvents {
   private draining: Promise<void> | undefined;
   constructor(
     private readonly publish: (row: Invocation) => void,
-    private readonly failed: () => void,
+    private readonly failed: (error: unknown) => void,
     private readonly load: (id: string) => Promise<Invocation | null>,
   ) {}
   changed(ids: string[]) {
@@ -28,12 +28,12 @@ export class InvocationEvents {
       try {
         const current = await this.load(id);
         if (current) this.publish(current);
-      } catch { this.failed(); }
+      } catch (error) { this.failed(error); }
     }
   }
 }
 
-export function invocationEvents(runtime: AgentRuntimeStateManager, failed: () => void, database: Database = db) {
+export function invocationEvents(runtime: AgentRuntimeStateManager, failed: (error: unknown) => void, database: Database = db) {
   return new InvocationEvents(row => {
     runtime.emit(row.threadId, { event: "agent.invocation_changed", data: serializeInvocation(row) });
   }, failed, async id => {

@@ -65,6 +65,17 @@ The route-level `context_budget` response prefers this runtime-owned active snap
 - `setContextBudget(...)` and `clearContextBudget(...)` update the client-safe budget snapshot without emitting a standalone SSE event
 - `setLastError(...)` and `clearLastError(...)` update the runtime-only failure snapshot without writing transcript rows; `finishTurn(...)` preserves it so `/agent/state` can recover missed fast failure events
 
+### `sse-stream.ts`
+
+`endSseStream(reply)` ends an SSE response by ending `fastify-sse-v2`'s event queue
+(`reply.sseContext.source`), so the queued events are written and the plugin's pipe then ends
+the response. Calling `reply.raw.end()` after `reply.sse()` let the pipe write queued events
+after the end. Node raises that as an `'error'` on the response, which crashed production on
+2026-12-09 ([debug note](../../../debug/sse-write-after-end-crash.md)). Every SSE stream that
+closes itself uses it: the agent stream on `agent.resync_required` (both at attach and live),
+and the thread-list stream. The live agent listener also removes itself after its resync and
+ignores later events. `sse-stream.test.ts` runs both against a real server.
+
 ### `event-bus.ts`
 
 Generic SSE event bus with buffering for replay.

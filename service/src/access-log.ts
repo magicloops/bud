@@ -34,6 +34,13 @@ export function registerAccessLog(server: FastifyInstance) {
   server.addHook('onRequest', async (request, reply) => {
     const metric = { started: performance.now() } as NonNullable<ReturnType<typeof metrics.get>>;
     metrics.set(request, metric);
+    // An 'error' on a response with no listener is an uncaught exception that
+    // ends the process (a write after end on an SSE stream once did). Log it;
+    // only that response is affected.
+    reply.raw.on('error', (error: NodeJS.ErrnoException) => {
+      request.log.error({ route: request.routeOptions.url ?? '<unmatched>', code: error.code ?? error.name,
+        component: 'http_response' }, 'Response stream error');
+    });
     // SSE uses the raw response and bypasses Fastify's onSend hook. Observe only
     // timing/frame boundaries; never retain or log stream contents.
     const writeHead = reply.raw.writeHead;

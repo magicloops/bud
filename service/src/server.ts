@@ -14,6 +14,7 @@ import { RetrievalRepository } from "./web-retrieval/repository.js";
 import Fastify, { FastifyInstance, FastifyReply, FastifyRequest, FastifyServerOptions } from "fastify";
 import websocketPlugin from "@fastify/websocket";
 import fastifySseV2 from "fastify-sse-v2";
+import { installProcessHandlers } from "./process-handlers.js";
 import { authPool, registerAuthRoutes } from "./auth/auth.js";
 import { registerBudRoutes } from "./routes/buds.js";
 import { registerBudContentRoutes } from "./routes/bud-content.js";
@@ -196,9 +197,9 @@ export async function buildServer(): Promise<FastifyInstance> {
       threadId => terminalSessionManager.rejectPendingRequestsForThread(threadId, "invocation_interrupted")), invocations,
     code => server.log.error({ code, component: "invocation_worker" }, "Invocation worker error"),
   ) : undefined;
-  const invocationPublisher = invocationEvents(agentRuntime, () => {
+  const invocationPublisher = invocationEvents(agentRuntime, (error) => {
     agentRuntime.invalidateReplay();
-    server.log.warn({ code: "invocation_publication_failed" }, "Invocation state recovery required");
+    server.log.warn({ code: "invocation_publication_failed", err: error }, "Invocation state recovery required");
   });
   const committedInvocations = (ids: string[]) => {
     invocationWorker?.wake();
@@ -393,7 +394,7 @@ export async function buildServer(): Promise<FastifyInstance> {
 async function start() {
   const server = await buildServer();
   let shuttingDown = false;
-  const shutdown = async (signal: NodeJS.Signals) => {
+  const shutdown = async (signal: NodeJS.Signals | "uncaughtException") => {
     if (shuttingDown) {
       return;
     }
@@ -413,6 +414,7 @@ async function start() {
       void shutdown(signal);
     });
   }
+  installProcessHandlers({ log: server.log, shutdown: () => shutdown("uncaughtException") });
 
   // A prior process may have died mid-tool (deploy/crash — most visibly
   // mid-terminal.wait). Close those holes durably before accepting traffic;

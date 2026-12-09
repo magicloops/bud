@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { getAuthorizedBud, getAuthorizedMachine, getAuthorizedThread, getOptionalViewer } from "../../auth/session.js";
 import { subscribePresence } from "../../transport/presence-events.js";
+import { endSseStream } from "../../runtime/sse-stream.js";
 import { daemonTransportRouter } from "../../transport/composite-daemon-router.js";
 import type { ThreadChangeListener } from "./change-listener.js";
 import { ThreadListFeed, type ListEvent } from "./list-feed.js";
@@ -24,7 +25,7 @@ export async function registerThreadListStream(server: FastifyInstance,
     const queue: Array<ListEvent | PresenceEvent> = [];
     const stop = () => {
       if (closed) return;
-      closed = true; clearInterval(heartbeat); unsubscribe(); unsubscribePresence(); queue.length = 0; reply.raw.end();
+      closed = true; clearInterval(heartbeat); unsubscribe(); unsubscribePresence(); queue.length = 0; endSseStream(reply);
     };
     const drain = async () => {
       if (closed || checking) return;

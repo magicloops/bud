@@ -67,7 +67,25 @@ Thread-scoped SSE is mounted in route modules (`/api/threads/:thread_id/agent/st
 
 **Exports**:
 - `buildServer()` - Create configured Fastify instance
-- `start()` - Entry point when run directly
+- `start()` - Entry point when run directly; installs the SIGINT/SIGTERM shutdown and the process handlers below
+
+### `process-handlers.ts` / `process-handlers.test.ts`
+
+`installProcessHandlers({ log, shutdown })`, the safety net for failures nothing else caught.
+Before 2026-12-09 the service had none, so any unhandled rejection or uncaught exception
+ended the process; with one instance, that is an outage for every user until Render restarts
+it ([debug note](../../debug/sse-write-after-end-crash.md)).
+
+- `unhandledRejection`: logged at error level (`Unhandled promise rejection`), and the
+  service keeps running. One operation failed; the rest of the process is sound.
+- `uncaughtException`: logged at fatal level, then the server is closed and the process
+  exits with status 1 for Render to restart it. After a synchronous throw, in-memory state
+  may be half-updated, so it is not resumed. If the close takes longer than 10 seconds, the
+  process exits anyway. A second exception during that shutdown is logged and does not start
+  another.
+
+A failure these handlers log is still a bug: fix it where it happens. The open gaps are in
+`TODO.md` ("Unhandled failures that reach the process handlers").
 
 ### `http-listener.ts` / `http-listener.test.ts`
 
@@ -537,6 +555,10 @@ timing. These exclude transfer/decode and do not expose payloads or query string
 Serialization/send measurements use synchronous callback hooks so instrumentation
 does not defer explicit replies from existing async handlers. Tests cover that
 lifecycle alongside timing, privacy, severity and SSE frame boundaries.
+Every response also gets an `'error'` listener that logs `Response stream error` with the
+route and error code. Without it, an error emitted on one response (such as a write after
+end on an SSE stream) is an uncaught exception that ends the process
+([debug note](../../debug/sse-write-after-end-crash.md)).
 `server.ts` exposes Server-Timing through allowed-origin CORS, connects committed
 invocation hints to the worker and ordered public lifecycle publisher, and drains
 publication before database shutdown. See the backend-mobile-performance plan.

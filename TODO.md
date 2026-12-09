@@ -6,6 +6,36 @@
 > local mode) were resolved or obsoleted by the stem migration, the grid
 > renderer, and the managed-daemon-lifecycle work. History is in git.
 
+## Unhandled failures that reach the process handlers
+
+Since 2026-12-09, `service/src/process-handlers.ts` logs an unhandled rejection
+(`Unhandled promise rejection`) and keeps running, and shuts down and restarts on an uncaught
+exception. These are a safety net; the gaps below should be fixed where they happen. Found in a
+review after the SSE crash ([debug note](debug/sse-write-after-end-crash.md)).
+
+- **Postgres pools have no `'error'` listener.** `pool` (`service/src/db/client.ts`) and
+  `authPool` (`service/src/auth/auth.ts`). When Postgres drops an idle connection (Render
+  maintenance, restart, network), `pg` emits `'error'` on the pool. With no listener that is an
+  uncaught exception, so the service restarts. Highest priority: add a listener that logs. The
+  pool replaces the client by itself.
+- **The daemon frame handler.** `ws/bud-connection.ts` calls `void this.handleIncoming(raw)` for
+  every daemon frame. Only decoding is inside a `try`; the handlers after it await database work.
+  A failed query now logs `Unhandled promise rejection` instead of crashing, but the frame is
+  silently lost. Catch it there, log with the frame type and machine, and decide per frame
+  whether to report an error to the daemon.
+- **About 50 other fire-and-forget calls (`void fn()` with no `.catch`).** Each is only a gap if
+  the function can reject. Already checked and safe: the push worker loop, the thread-list
+  `drain` and presence lookup, and the thread-title calls. To check: the gRPC gateways
+  (`handleClose`, `maybeEnd`, `handleTrackerTimeout`), the proxy and file edges
+  (`resetFromServiceLimit`, `resetRemote`, `closeFromService`, the transition calls), the
+  local-LLM data plane (`daemonStateStore` calls, `resetLocalLlmStream`), the browser media and
+  control code (`frame`, `checkViewer`, `reconcile`, `drain`), `attachBrowserState`,
+  `addGridViewer` / `removeGridViewer`, `invocation-worker` `renew`, and the `ws/bud-connection.ts`
+  close and tracker calls. Find them with
+  `grep -rnE "(^|[^a-zA-Z_])void [a-zA-Z_.]+\(" service/src | grep -v test`.
+- **Then enforce it:** turn on `@typescript-eslint/no-floating-promises` with `ignoreVoid: false`,
+  so a new fire-and-forget call has to say how it handles failure.
+
 ## Started threads that need the owner — UX
 
 A thread an agent started (`thread_start`) is unlisted. When it needs its owner (a question, an

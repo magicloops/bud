@@ -3,6 +3,7 @@ import { monotonicFactory } from "ulid";
 import type { ContextBudgetSnapshot } from "../agent/context-budget-state.js";
 import type { AgentEnvironmentSnapshot } from "../agent/environment.js";
 import type { SseEvent } from "./event-bus.js";
+import { endSseStream } from "./sse-stream.js";
 import { toolPresentation, type ToolPresentation } from "../agent/message-view.js";
 
 export type AgentOutputActivityState = "working" | "text" | "awaiting_completion";
@@ -525,13 +526,23 @@ export class AgentRuntimeStateManager {
       return attachment;
     }
 
+    // A resync ends the stream. The listener stays registered until the client's
+    // close is seen, so it ignores what arrives after it has ended the stream.
+    let ended = false;
     const listener: Listener = (event) => {
+      if (ended || reply.raw.writableEnded || reply.raw.destroyed) return;
       reply.log.info(
         { channelId: threadId, event: event.event, component: "agent_sse" },
         "Agent SSE event emit",
       );
       reply.sse({ event: event.event, data: JSON.stringify(event.data), id: event.id });
-      if (event.event === "agent.resync_required") reply.raw.end();
+      if (event.event === "agent.resync_required") {
+        ended = true;
+        const set = this.listeners.get(threadId);
+        set?.delete(listener);
+        if (set?.size === 0) this.listeners.delete(threadId);
+        endSseStream(reply);
+      }
     };
 
     const listeners = this.listeners.get(threadId) ?? new Set<Listener>();
