@@ -2128,6 +2128,8 @@ export const automationTable = pgTable("automation", {
   draft: jsonb("draft").$type<Record<string, unknown>>().notNull(),
   state: text("state").notNull().default("draft"),
   activeRevision: integer("active_revision"),
+  // Initiative checks share an internal chat; notifications use the separately approved destination.
+  executionThreadId: uuid("execution_thread_id").references(() => threadTable.threadId, { onDelete: "set null" }),
   createdByUserId: text("created_by_user_id").notNull().references(() => authUserTable.id),
   updatedByUserId: text("updated_by_user_id").notNull().references(() => authUserTable.id),
   tenantId: text("tenant_id"),
@@ -2155,10 +2157,54 @@ export const automationRevisionTable = pgTable("automation_revision", {
   revisionCheck: check("automation_revision_number_check", sql`${t.revision} > 0 and ${t.publicationBoundary} >= 0 and ${t.grantVersion} >= 0`),
 }));
 
+/** Provider/chat observation state. The automation revision owns all standing-work permission. */
+export const initiativeSourceTable = pgTable("initiative_source", {
+  id: text("id").primaryKey(), automationId: text("automation_id").notNull(), revision: integer("revision").notNull(),
+  sourceKey: text("source_key").notNull(), kind: text("kind", { enum: ["gmail", "calendar", "conversation"] }).notNull(),
+  connectionId: text("connection_id"), calendarId: text("calendar_id"), grantEpoch: integer("grant_epoch"), accountEmail: text("account_email"),
+  cursor: jsonb("cursor").$type<Record<string, unknown> | null>(), generation: integer("generation").notNull().default(0),
+  ready: boolean("ready").notNull().default(false), nextPollAt: timestamp("next_poll_at", { withTimezone: true }).notNull().defaultNow(),
+  leaseOwner: text("lease_owner"), leaseFence: integer("lease_fence").notNull().default(0),
+  leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }), lastError: text("last_error"),
+  createdByUserId: text("created_by_user_id").notNull().references(() => authUserTable.id), tenantId: text("tenant_id"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => ({
+  ownerKey: unique("initiative_source_owner_key").on(t.id, t.createdByUserId),
+  sourceKey: unique("initiative_source_revision_key").on(t.automationId, t.revision, t.sourceKey),
+  revisionFk: foreignKey({ name: "initiative_source_revision_fk", columns: [t.automationId, t.revision, t.createdByUserId], foreignColumns: [automationRevisionTable.automationId, automationRevisionTable.revision, automationRevisionTable.createdByUserId] }),
+  dueIdx: index("initiative_source_due_idx").on(t.nextPollAt, t.leaseExpiresAt),
+  kindCheck: check("initiative_source_kind_check", sql`${t.kind} in ('gmail','calendar','conversation') and ((${t.kind} = 'conversation' and ${t.connectionId} is null and ${t.calendarId} is null) or (${t.kind} = 'gmail' and ${t.connectionId} is not null and ${t.calendarId} is null) or (${t.kind} = 'calendar' and ${t.connectionId} is not null and ${t.calendarId} is not null))`),
+  leaseCheck: check("initiative_source_lease_check", sql`(${t.leaseOwner} is null) = (${t.leaseExpiresAt} is null)`),
+  counterCheck: check("initiative_source_counter_check", sql`${t.generation} >= 0 and ${t.leaseFence} >= 0 and (${t.grantEpoch} is null or ${t.grantEpoch} >= 0)`),
+}));
+
+/** Immutable bounded source evidence; baseline rows provide previous Calendar state without scheduling work. */
+export const initiativeItemTable = pgTable("initiative_item", {
+  id: text("id").primaryKey(), sourceId: text("source_id").notNull(), generation: integer("generation").notNull(),
+  itemId: text("item_id").notNull(), itemRevision: text("item_revision").notNull(),
+  evidence: jsonb("evidence").$type<Record<string, unknown>>().notNull(), previous: jsonb("previous").$type<Record<string, unknown> | null>(),
+  change: text("change", { enum: ["received", "created", "updated", "cancelled"] }).notNull(),
+  observedAt: timestamp("observed_at", { withTimezone: true }).notNull(), baseline: boolean("baseline").notNull(),
+  grantEpoch: integer("grant_epoch"), decision: text("decision", { enum: ["send", "skip", "defer"] }),
+  decisionReason: text("decision_reason"), decisionInvocationId: text("decision_invocation_id"),
+  reconsiderAt: timestamp("reconsider_at", { withTimezone: true }),
+  createdByUserId: text("created_by_user_id").notNull().references(() => authUserTable.id), tenantId: text("tenant_id"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => ({
+  ownerKey: unique("initiative_item_owner_key").on(t.id, t.createdByUserId),
+  observationKey: unique("initiative_item_observation_key").on(t.sourceId, t.generation, t.itemId, t.itemRevision),
+  sourceFk: foreignKey({ name: "initiative_item_source_fk", columns: [t.sourceId, t.createdByUserId], foreignColumns: [initiativeSourceTable.id, initiativeSourceTable.createdByUserId] }),
+  snapshotIdx: index("initiative_item_snapshot_idx").on(t.sourceId, t.generation, t.itemId, t.createdAt),
+  decisionCheck: check("initiative_item_decision_check", sql`${t.decision} is null or ${t.decision} in ('send','skip','defer')`),
+  changeCheck: check("initiative_item_change_check", sql`${t.change} in ('received','created','updated','cancelled')`),
+}));
+
 export const automationDeliveryTable = pgTable("automation_delivery", {
   id: text("id").primaryKey(), automationId: text("automation_id").notNull(), revision: integer("revision").notNull(),
-  // Exactly one trigger reference: a published domain event or a schedule window.
+  // Exactly one trigger reference: a domain event, schedule window or initiative observation.
   domainEventId: text("domain_event_id"), scheduledFor: timestamp("scheduled_for", { withTimezone: true }),
+  initiativeItemId: text("initiative_item_id"), initiativeAttempt: integer("initiative_attempt").notNull().default(0),
   invocationId: text("invocation_id"),
   // A straggler (an event older than one already told to its conversation) becomes a quiet
   // timeline entry instead of a run: status `folded`, and this is that message (Phase 7.3).
@@ -2173,7 +2219,10 @@ export const automationDeliveryTable = pgTable("automation_delivery", {
   eventKey: unique("automation_delivery_event_key").on(t.automationId, t.revision, t.domainEventId),
   // Across revisions: editing a schedule never runs the same window twice.
   scheduleKey: unique("automation_delivery_schedule_key").on(t.automationId, t.scheduledFor),
-  triggerCheck: check("automation_delivery_trigger_check", sql`(${t.domainEventId} is null) <> (${t.scheduledFor} is null)`),
+  triggerCheck: check("automation_delivery_trigger_check", sql`num_nonnulls(${t.domainEventId}, ${t.scheduledFor}, ${t.initiativeItemId}) = 1`),
+  initiativeKey: unique("automation_delivery_initiative_key").on(t.automationId, t.revision, t.initiativeItemId, t.initiativeAttempt),
+  initiativeFk: foreignKey({ name: "automation_delivery_initiative_fk", columns: [t.initiativeItemId, t.createdByUserId], foreignColumns: [initiativeItemTable.id, initiativeItemTable.createdByUserId] }),
+  initiativeAttemptCheck: check("automation_delivery_initiative_attempt_check", sql`${t.initiativeAttempt} >= 0 and (${t.initiativeItemId} is not null or ${t.initiativeAttempt} = 0)`),
   // Several location deliveries for one conversation can share a run (Phase 7.3).
   invocationIdx: index("automation_delivery_invocation_idx").on(t.invocationId),
   ownerIdx: index("automation_delivery_owner_idx").on(t.createdByUserId, t.createdAt, t.id),

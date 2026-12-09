@@ -79,7 +79,7 @@ test("schedule drafts and replacements accept provider nulls for the other trigg
     definition: { ...definition, schedule: null } }), "a schedule replacement still requires its schedule");
   const create = AUTOMATION_CANONICAL_TOOLS.find(tool => tool.name === "automations_create_draft")!;
   assert.deepEqual((create.parameters.properties!.event_type as { enum: string[] }).enum, ["contact.added", "schedule", "workout.completed",
-    "place.arrived", "place.departed", "visit.ended"]);
+    "place.arrived", "place.departed", "visit.ended", "initiative"]);
 });
 
 test("workout drafts accept provider nulls for other triggers and expose their own settings", () => {
@@ -103,4 +103,18 @@ test("place drafts require place IDs and accept provider nulls for other trigger
   assert.equal(ended.event_type, "visit.ended");
   const create = AUTOMATION_CANONICAL_TOOLS.find(tool => tool.name === "automations_create_draft")!;
   assert.ok(create.parameters.properties!.place_trigger && create.parameters.properties!.visit_filter);
+});
+
+test("phone reminder shorthand does not invent destination IDs or enable arbitrary trigger access", () => {
+  const common = { name: "Reminder", instruction: "Remind me to stretch", notification: { channel: "imessage", connection_id: null, thread_id: null } };
+  const schedule = { event_type: "schedule", schedule: { local_time: "12:00", weekdays: [1], timezone: "UTC" } };
+  const parsed = parseAutomationToolInput("automations_create_draft", { ...common, ...schedule, initiative: null });
+  assert.deepEqual("notification" in parsed && parsed.notification, { channel: "imessage" });
+  assert.throws(() => parseAutomationToolInput("automations_create_draft", { ...common, ...schedule,
+    notification: { channel: "imessage", connection_id: "guessed" } }));
+  assert.throws(() => parseAutomationToolInput("automations_create_draft", { ...common, event_type: "contact.added" }));
+  assert.throws(() => parseAutomationToolInput("automations_create_draft", { ...common, event_type: "initiative" }), "sources require explicit selection");
+  const initiative = parseAutomationToolInput("automations_create_draft", { ...common, event_type: "initiative",
+    initiative: { google: [], conversation_history: true }, schedule: null });
+  assert.equal(initiative.event_type, "initiative");
 });

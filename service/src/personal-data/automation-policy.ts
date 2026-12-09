@@ -10,6 +10,7 @@ import { InvocationError, type Invocation } from "../agent/invocation-repository
 import { automationDefinitionSchema, grantCoversDefinition, parseAutomationInput } from "./automation-contracts.js";
 import type { AgentDataCeiling } from "./agent-queries.js";
 import { DataRequestError } from "./contracts.js";
+import { loadNotificationExecution, notificationFor } from "../initiative/repository.js";
 
 type PolicyRow = { state: string; definition: unknown; grantVersion: number; scopes: string[] | null;
   historyDays: number | null; currentGrantVersion: number | null; domainEventId?: string | null;
@@ -71,9 +72,11 @@ export async function checkAutomationPolicy(invocation: Invocation, checkPause =
   if (snapshot && (snapshot.model !== invocation.model || snapshot.reasoning_effort !== invocation.reasoningEffort))
     throw new InvocationError("automation_target_changed");
   let paused = false;
+  let notification = false;
   for (const policy of policies) {
     if (!policy || policy.state === "deleted") throw new InvocationError("automation_authority_lost");
     const definition = parseAutomationInput(automationDefinitionSchema, policy.definition);
+    notification ||= Boolean(notificationFor(definition));
     if (definition.bud_id !== invocation.budId ||
       (definition.target.mode === "existing_thread" && definition.target.thread_id !== invocation.threadId)) {
       throw new InvocationError("automation_target_changed");
@@ -85,6 +88,7 @@ export async function checkAutomationPolicy(invocation: Invocation, checkPause =
     // cancel-active semantics; revocation still applies at every checkpoint.
     if (policy.state !== "enabled") paused = true;
   }
+  if (notification) await loadNotificationExecution(invocation, database);
   return checkPause && paused ? "retry_wait" : "ready";
 }
 

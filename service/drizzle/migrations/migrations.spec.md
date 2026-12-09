@@ -900,3 +900,14 @@ distance. Candidates for a visit away from saved places. Existing names get null
 until they're named again.
 
 Applied locally as exact SQL.
+### `0087_bud_initiative.sql`
+
+Generated migration for the existing automation engine's notification-only
+initiative extension. Adds owner/tenant-stamped `initiative_source` and
+`initiative_item`, source lease/cursor/generation state, evidence version and
+decision receipts, composite owner foreign keys and due/snapshot indexes.
+Adds `automation.execution_thread_id` and the delivery's initiative item/attempt,
+plus attempt uniqueness and exactly-one trigger constraints. The changed
+`automation_delivery_trigger_check` is explicitly dropped/recreated; `db:push`
+alone did not update that existing check during local validation. No data backfill
+or external provider provisioning is required. Apply before the new service.

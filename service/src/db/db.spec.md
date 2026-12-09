@@ -1,5 +1,29 @@
 # db
 
+## Initiative sources and evidence
+
+Migration `0087_bud_initiative.sql` adds `initiative_source` and `initiative_item`,
+both owner-stamped with nullable tenant. Sources bind an immutable automation
+revision through a composite owner foreign key and keep selected account/service/
+calendar, cursor, grant epoch, generation and fenced poll lease. Items bind the
+source/owner and deduplicate resource versions within a generation; they retain
+bounded evidence, previous state, baseline status and decision/reconsideration.
+Google account identifiers are reauthorized at use rather than foreign keys that
+would prevent disconnect/removal. Worker transactions commit evidence and existing
+automation deliveries before advancing their cursor.
+
+`automation.execution_thread_id` points to a reusable unlisted evaluation chat;
+runtime always rechecks its owner and Bud. `automation_delivery.initiative_item_id`
+uses a composite item/owner foreign key, with `initiative_attempt` for durable
+reconsideration. The trigger check requires exactly one of domain event, schedule
+occurrence or initiative item, and the new unique key prevents duplicate attempts.
+No independent task queue or memory store is added. Apply 0087 before starting the
+updated service; pre-change rows satisfy the expanded trigger constraint.
+
+Drizzle push currently misses the changed existing trigger check. The generated
+migration explicitly drops/recreates it; independent migration verification is
+recorded in [persistence validation](../../../debug/bud-initiative-persistence.md).
+
 ## Verified two-way messaging
 
 Migration `0086_two_way_imessage.sql` adds two tables. Both require an auth-user

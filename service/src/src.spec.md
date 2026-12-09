@@ -263,6 +263,17 @@ starts a worker that drains before database shutdown. No provider-managed memory
 or Google watcher; routing uses the owned agent Bud and its granted default
 machine, while conversation authority remains attached to the thread.
 
+### `initiative/` → [initiative.spec.md](./initiative/initiative.spec.md)
+
+Approved notification-only initiative reuses automation rules, deliveries and
+invocation leases. Source workers discover new Gmail/Calendar changes and completed
+human chats; the Google importance gate and tool-free context judgment select
+useful iMessages. Verified phone binding, current revision, source grant and owner
+are checked again before delivery. `server.ts` checks the initiative tables and
+new automation columns and starts its collector only when Sendblue is configured;
+shutdown aborts and drains collection before admission, invocation and DB shutdown.
+See [implementation plan](../../plan/bud-initiative.md).
+
 ### `google/` → [google.spec.md](./google/google.spec.md)
 
 Direct Google OAuth with owner-scoped encrypted credentials and Calendar, Gmail

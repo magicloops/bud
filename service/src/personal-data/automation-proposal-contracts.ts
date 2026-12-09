@@ -2,6 +2,7 @@ import { getCatalogEntry } from "../llm/model-catalog.js";
 import { z } from "zod";
 import { automationDefinitionSchema, contactAddedDefinitionSchema, scheduleDefinitionSchema, workoutCompletedDefinitionSchema,
   placeArrivedDefinitionSchema, placeDepartedDefinitionSchema, visitEndedDefinitionSchema,
+  initiativeDefinitionSchema,
   type AutomationDefinition, type AutomationEventType } from "./automation-contracts.js";
 import { DataRequestError } from "./contracts.js";
 
@@ -13,13 +14,21 @@ export const AUTOMATION_PROPOSAL_LIMITS = {
 
 const identifier = z.string().min(1).max(128);
 const version = z.number().int().nonnegative().safe();
+/** Human turns may request the currently verified phone without guessing its stored IDs. */
+const agentNotification = z.object({ channel: z.literal("imessage"), connection_id: identifier.optional(),
+  thread_id: z.string().uuid().optional() }).strict().refine(value => Boolean(value.connection_id) === Boolean(value.thread_id),
+  "Provide both destination IDs or omit both");
 
 /** Omitted model settings persist inherited intent, not an invocation snapshot. */
 /** Omitting event_type means a new-contact rule; schedule rules name their type and schedule. */
 export const automationAgentDraftSchema = z.union([
   contactAddedDefinitionSchema.omit({ origin_thread_id: true }).partial().required({ name: true, instruction: true }),
-  scheduleDefinitionSchema.omit({ origin_thread_id: true }).partial()
-    .required({ event_type: true, name: true, instruction: true, schedule: true }),
+  scheduleDefinitionSchema.omit({ origin_thread_id: true, notification: true }).partial()
+    .required({ event_type: true, name: true, instruction: true, schedule: true })
+    .extend({ notification: agentNotification.optional() }),
+  initiativeDefinitionSchema.omit({ origin_thread_id: true, notification: true }).partial()
+    .required({ event_type: true, name: true, instruction: true, initiative: true })
+    .extend({ notification: agentNotification }),
   workoutCompletedDefinitionSchema.omit({ origin_thread_id: true }).partial()
     .required({ event_type: true, name: true, instruction: true }),
   placeArrivedDefinitionSchema.omit({ origin_thread_id: true }).partial()

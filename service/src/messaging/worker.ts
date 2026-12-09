@@ -1,11 +1,15 @@
 import { randomBytes } from "node:crypto";
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { agentInvocationTable as inv, budTable, threadTable, messageTable, messagingConnectionTable as connections,
-  messagingDeliveryTable as deliveries } from "../db/schema.js";
+  messagingDeliveryTable as deliveries, dataOwnerStateTable as owners } from "../db/schema.js";
 import { MessagingError } from "./config.js";
 import { resolveMessagingThread } from "./routing.js";
-import { MessagingService, messagingService, hashMessagingValue, equalMessagingSecret, messagingThreadUrl } from "./service.js";
+import { MessagingService, messagingService, hashMessagingValue, equalMessagingSecret, messagingThreadUrl, lockInitiativeGoogleGrant } from "./service.js";
 import { SendblueError, SendblueProvider, type SendblueStatus, type SendblueWebhook } from "./sendblue.js";
+import { authorizeNotificationInvocation } from "../initiative/repository.js";
+import { InvocationError } from "../agent/invocation-repository.js";
+import { DataRequestError } from "../personal-data/contracts.js";
+import { GoogleError } from "../google/config.js";
 
 type StatusEvent = Extract<SendblueWebhook, { kind: "status" }>;
 const waitingStatuses = ["waiting_for_user", "needs_review", "waiting_for_model", "waiting_for_machine", "failed"] as const;
@@ -56,7 +60,8 @@ export class MessagingWorker {
     await this.queueWaitingNotices();
     // Known blocked successors must not fill the bounded batch ahead of other
     // connections. Ready successors remain eligible to drain in the same batch.
-    const candidates = await database.select({ id: deliveries.id, connectionId: deliveries.connectionId }).from(deliveries)
+    const candidates = await database.select({ id: deliveries.id, connectionId: deliveries.connectionId,
+      owner: deliveries.createdByUserId, sourceKey: deliveries.sourceKey, invocationId: deliveries.invocationId }).from(deliveries)
       .where(and(eq(deliveries.direction, "outbound"), eq(deliveries.status, "pending"),
         sql`(${deliveries.attempts} = 0 or ${deliveries.updatedAt} < now() - interval '15 seconds')`,
         sql`not exists (select 1 from ${deliveries} blocker
@@ -68,11 +73,27 @@ export class MessagingWorker {
     for (const candidate of candidates) {
       const token = randomBytes(32).toString("hex");
       const claimed = await database.transaction(async tx => {
+        if (candidate.sourceKey.startsWith("initiative:")) {
+          await tx.select().from(owners).where(eq(owners.createdByUserId, candidate.owner)).for("update");
+          if (candidate.invocationId) await lockInitiativeGoogleGrant(tx, candidate.owner, candidate.invocationId);
+        }
         const [connection] = await tx.select().from(connections).where(eq(connections.id, candidate.connectionId)).for("no key update").limit(1);
         const [row] = await tx.select().from(deliveries).where(and(eq(deliveries.id, candidate.id), eq(deliveries.status, "pending"))).for("no key update").limit(1);
         if (!row || !connection) return null;
         if (row.attempts > 0 && row.updatedAt.getTime() > Date.now() - 15_000) return null;
-        if (row.invocationId) {
+        if (row.invocationId && row.sourceKey === `initiative:${row.invocationId}`) {
+          try {
+            await authorizeNotificationInvocation(tx, row.createdByUserId, row.invocationId, connection.id, row.threadId);
+            const [origin] = await tx.select().from(inv).where(and(eq(inv.id, row.invocationId),
+              eq(inv.createdByUserId, row.createdByUserId), eq(inv.turnId, row.turnId ?? ""))).limit(1);
+            if (!origin || origin.origin !== "automation" || origin.cancelRequestedAt || !["running", "succeeded"].includes(origin.status))
+              throw new MessagingError("initiative_authority_lost");
+          } catch (error) {
+            if (!(error instanceof MessagingError || error instanceof InvocationError || error instanceof DataRequestError || error instanceof GoogleError)) throw error;
+            await tx.update(deliveries).set({ status: "canceled", errorCode: "initiative_authority_lost", updatedAt: new Date() }).where(eq(deliveries.id, row.id));
+            return null;
+          }
+        } else if (row.invocationId) {
           const [origin] = await tx.select({ origin: inv.origin, status: inv.status, cancelRequestedAt: inv.cancelRequestedAt }).from(inv)
             .where(and(eq(inv.id, row.invocationId), eq(inv.createdByUserId, row.createdByUserId),
               eq(inv.threadId, row.threadId), eq(inv.turnId, row.turnId ?? ""))).limit(1);

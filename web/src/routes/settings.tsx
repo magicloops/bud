@@ -2,7 +2,7 @@ import { SettingsNavigation } from '@/components/settings-layout'
 import { ConnectedAppsSettings } from '@/features/connected-apps/settings'
 import { IMessageSettings } from '@/features/connected-apps/imessage-settings'
 import { Chrome, Github, Loader2, LogOut, Save } from 'lucide-react'
-import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { useAuthSession } from '@/contexts/auth-session-context'
@@ -239,6 +239,11 @@ function SettingsView() {
           <div className="flex flex-col gap-6">
             <ConnectedAppsSettings key={currentUser.user.id} />
             <IMessageSettings key={`imessage:${currentUser.user.id}`} />
+            <section className="rounded-xl border-2 border-border bg-card p-5 space-y-3">
+              <h2 className="font-mono text-xs uppercase tracking-[0.2em] text-muted-foreground">Bud initiative</h2>
+              <p className="text-sm">Let Bud text you when an update or follow-up is worth your attention. Start with a restrained default, choose the sources, and adjust or pause it in Automations.</p>
+              <div className="flex flex-wrap gap-4 text-sm"><Link className="underline" to="/automations" search={{ rule: 'new', trigger: 'initiative' }}>Set up initiative</Link><Link className="underline" to="/automations" search={{}}>Manage automations</Link></div>
+            </section>
             <section className="rounded-xl border-2 border-border bg-card p-6 shadow-[2px_2px_0px_var(--border)]">
               <div className="space-y-2">
                 <h2 className="font-mono text-xs uppercase tracking-[0.2em] text-muted-foreground">

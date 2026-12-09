@@ -8,6 +8,7 @@ import { readGoogleEncryptionKey } from "./google/credentials.js";
 import { messagingConfig } from "./messaging/config.js";
 import { registerMessagingRoutes } from "./messaging/routes.js";
 import { MessagingWorker } from "./messaging/worker.js";
+import { InitiativeSourceWorker } from "./initiative/worker.js";
 import { retrievalAvailable } from "./web-retrieval/config.js";
 import { BrowserBroker } from "./browser/broker.js";
 import { BrowserMedia } from "./browser/media.js";
@@ -214,6 +215,8 @@ export async function buildServer(): Promise<FastifyInstance> {
     code => server.log.error({ code, component: "automation_worker" }, "Automation worker error")) : undefined;
   const messagingWorker = imessageConfig ? new MessagingWorker(undefined, undefined,
     code => server.log.error({ code, component: "imessage" }, "Messaging worker error")) : undefined;
+  const initiativeWorker = imessageConfig && invocationSettings.automationsEnabled ? new InitiativeSourceWorker(undefined,
+    code => server.log.warn({ code, component: "initiative" }, "Initiative source unavailable")) : undefined;
   let retrievalCleanupTimer: NodeJS.Timeout | undefined;
   let retrievalCleanup: Promise<void> | undefined;
   const cleanRetrieval = () => {
@@ -227,6 +230,12 @@ export async function buildServer(): Promise<FastifyInstance> {
     if (imessageConfig) {
       await pool.query("select id, thread_id, status, challenge_hash from messaging_connection limit 0");
       await pool.query("select id, source_key, status, callback_token_hash, provider_message_id from messaging_delivery limit 0");
+    }
+    if (initiativeWorker) {
+      await pool.query("select id from initiative_source limit 0");
+      await pool.query("select id from initiative_item limit 0");
+      await pool.query("select initiative_item_id from automation_delivery limit 0");
+      await pool.query("select execution_thread_id from automation limit 0");
     }
     if (googleConfigured()) {
       readGoogleEncryptionKey();
@@ -267,6 +276,7 @@ export async function buildServer(): Promise<FastifyInstance> {
     await browserBroker.control.repository.recover();
     invocationWorker?.start();
     messagingWorker?.start();
+    initiativeWorker?.start();
     browserBroker.start(() => server.log.warn({component:"browser",code:"cleanup_failed"},"Browser cleanup failed"));
     server.log.info({ admission_mode: invocationSettings.mode,
       automation_concurrency_per_bud: invocationSettings.automationConcurrencyPerBud,
@@ -292,11 +302,13 @@ export async function buildServer(): Promise<FastifyInstance> {
   server.addHook("preClose", async () => {
     browserMedia.stop();
     await browserBroker.stop();
+    await initiativeWorker?.stop();
     await automationWorker?.stop();
     await invocationWorker?.stop();
     await messagingWorker?.stop();
   });
   server.addHook("onClose", async () => {
+    await initiativeWorker?.stop();
     await automationWorker?.stop();
     await invocationWorker?.stop();
     await messagingWorker?.stop();

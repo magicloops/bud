@@ -59,6 +59,7 @@ export function describeLocationTrigger(definition: { event_type: string; place_
 export function describeTrigger(definition: Pick<ApiAutomationDefinition, 'event_type'> & Partial<{ schedule: ApiAutomationSchedule; workout_filter: ApiWorkoutFilter
   place_trigger: ApiPlaceTrigger; visit_filter: ApiVisitFilter }>, placeNames?: ReadonlyMap<string, string>) {
   if (definition.event_type === 'schedule' && definition.schedule) return describeSchedule(definition.schedule)
+  if (definition.event_type === 'initiative') return 'When Bud finds a useful opportunity'
   if (definition.event_type === 'workout.completed' && definition.workout_filter) return describeWorkoutFilter(definition.workout_filter)
   const location = describeLocationTrigger(definition, placeNames)
   if (location) return location

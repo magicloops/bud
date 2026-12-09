@@ -19,16 +19,16 @@ const localCapabilities = { llm: { servers: [{ id: "local", provider: "bud_local
 
 test("automation waits for its machine while manual cloud chat remains available offline", async () => {
   const agent = { getEnvironmentForBud: async () => environment(false) } as never;
-  const executor = new ServiceInvocationExecutor(agent, owned(), () => true, false, undefined, async () => "ready", async () => {});
+  const executor = executorForTest(agent, owned(), () => true, false, undefined, async () => "ready", async () => {});
   assert.equal(await executor.preflight(invocation), "waiting_for_machine");
   assert.equal(await executor.preflight({ ...invocation, origin: "human" }), "ready");
-  const absent = new ServiceInvocationExecutor(agent, async () => null, () => true, false, undefined, async () => "ready");
+  const absent = executorForTest(agent, async () => null, () => true, false, undefined, async () => "ready");
   await assert.rejects(absent.preflight(invocation), /invocation_authority_lost/);
 });
 
 test("an automation runs on a Bud with no machine and waits only while all its machines are offline", async () => {
   let env = buildAgentEnvironmentSnapshot({ budId: "bud", machines: [] });
-  const executor = new ServiceInvocationExecutor({ getEnvironmentForBud: async () => env } as never,
+  const executor = executorForTest({ getEnvironmentForBud: async () => env } as never,
     async () => ({ machines: [] }), () => true, false, undefined, async () => "ready", async () => {});
   // No machine: nothing to wait for. The turn gets the "no machine" environment.
   assert.equal(env.mode, "no_machine");
@@ -51,7 +51,7 @@ test("an automation runs on a Bud with no machine and waits only while all its m
 
 test("preflight preserves exact provider and rejects a local model on a machine the Bud is not granted", async () => {
   const agent = { getEnvironmentForBud: async () => environment(true) } as never;
-  const executor = new ServiceInvocationExecutor(agent, owned(), () => false, false, undefined, async () => "ready", async () => {});
+  const executor = executorForTest(agent, owned(), () => false, false, undefined, async () => "ready", async () => {});
   assert.equal(await executor.preflight(invocation), "waiting_for_model");
   await assert.rejects(executor.preflight({ ...invocation, origin: "human", model: "machine-local:other:llama", reasoningEffort: "none" }),
     /model_machine_not_granted/);
@@ -76,7 +76,7 @@ test("executor preserves invocation identity and fences tools if availability ch
     },
   } as never;
   let dispatched = 0;
-  const executor = new ServiceInvocationExecutor(agent, owned(), () => true, false, undefined, async () => "ready");
+  const executor = executorForTest(agent, owned(), () => true, false, undefined, async () => "ready");
   assert.deepEqual(await executor.execute(invocation, new AbortController().signal, {
     checkpoint: async () => {}, beforeTool: async () => { dispatched++; }, afterTool: async () => {},
   }), { status: "succeeded" });
@@ -87,7 +87,7 @@ test("executor preserves invocation identity and fences tools if availability ch
 
 test("healthy advertised local models are reconstructed after service restart", async () => {
   const capabilities = localCapabilities;
-  const executor = new ServiceInvocationExecutor({ getEnvironmentForBud: async () => environment(true) } as never,
+  const executor = executorForTest({ getEnvironmentForBud: async () => environment(true) } as never,
     owned(capabilities), provider => provider === "bud_local", false, undefined, async () => "ready");
   assert.equal(await executor.preflight({ ...invocation, model: "machine-local:machine:fixture-local", reasoningEffort: "none" }), "ready");
 });
@@ -98,7 +98,7 @@ test("a machine-local model runs on the granted machine named in its id, default
     { machineId: "second", name: "Second", os: "test", online: secondOnline, isDefault: false },
   ] });
   let env = machines(true, true);
-  const executor = new ServiceInvocationExecutor({ getEnvironmentForBud: async () => env } as never,
+  const executor = executorForTest({ getEnvironmentForBud: async () => env } as never,
     owned({}, [{ machineId: "second", capabilities: localCapabilities, isDefault: false }]),
     provider => provider === "bud_local", false, undefined, async () => "ready", async () => {});
   const onSecond = { ...invocation, model: "machine-local:second:fixture-local", reasoningEffort: "none" } as Invocation;
@@ -124,7 +124,7 @@ test("lease interruption releases pending waits and removes its listener after c
   const entered = new Promise<void>(resolve => { started = resolve; });
   const completion = new Promise<{ status: "canceled" }>(resolve => { finish = resolve; });
   let interrupts = 0;
-  const executor = new ServiceInvocationExecutor({
+  const executor = executorForTest({
     getEnvironmentForBud: async () => environment(true),
     startUserMessage: async () => { started(); return { completion }; },
   } as never, owned(), () => true, false, async threadId => {
@@ -158,7 +158,7 @@ test("automation policy defers paused work and rejects revoked authority before 
       return { completion: Promise.resolve({ status: "succeeded" }) };
     },
   } as never;
-  const executor = new ServiceInvocationExecutor(agent, owned(), () => true, false,
+  const executor = executorForTest(agent, owned(), () => true, false,
     undefined, async (_invocation, checkPause) => {
       if (revoked) throw new Error("data_permission_changed");
       return checkPause ? "retry_wait" : "ready";
@@ -175,7 +175,7 @@ test("automation policy defers paused work and rejects revoked authority before 
 
 
 test("retired automation model fails explicitly without running or selecting a replacement", async () => {
-  const executor = new ServiceInvocationExecutor({ getEnvironmentForBud: async () => environment(true) } as never,
+  const executor = executorForTest({ getEnvironmentForBud: async () => environment(true) } as never,
     owned(), () => true, false, undefined, async () => "ready");
   await assert.rejects(executor.preflight({ ...invocation, model: "gpt-5.5" }), { code: "invalid_model" });
 });
@@ -194,7 +194,7 @@ test("iMessage grants are limited to configured human turns and incoming connect
       guarded = options.executionHooks;
       return { completion: Promise.resolve({ status: "succeeded" }) };
     } } as never;
-  const executor = new ServiceInvocationExecutor(agent, owned(), () => true, false,
+  const executor = executorForTest(agent, owned(), () => true, false,
     undefined, async () => "ready", async () => { checked++; if (revoked) throw new Error("imessage_disconnected"); });
   const lifecycle = { ...hooksForTest(), imessageEnabled: true, beforeTool: async () => { dispatched = true; } };
   await executor.execute(invocation, new AbortController().signal, lifecycle);
@@ -219,3 +219,36 @@ test("iMessage grants are limited to configured human turns and incoming connect
 function hooksForTest(): AgentExecutionHooks {
   return { checkpoint: async () => {}, beforeTool: async () => {}, afterTool: async () => {} };
 }
+
+function executorForTest(...args: ConstructorParameters<typeof ServiceInvocationExecutor>) {
+  args[7] ??= { handles: async () => false, execute: async () => { throw new Error("unexpected notification"); } };
+  return new ServiceInvocationExecutor(...args);
+}
+
+test("approved notification runs without an offline computer and never starts the tool agent", async () => {
+  let delegated = 0, allowed = true;
+  const executor = executorForTest({
+    getEnvironmentForBud: async () => { throw new Error("notification must not need machine environment"); },
+    startUserMessage: async () => { throw new Error("notification must not start tool-enabled chat"); },
+  } as never, owned(), () => true, false, undefined, async () => "ready", async () => {}, {
+    handles: async current => { if (!allowed) throw new Error("initiative_authority_lost"); return current.origin === "automation"; },
+    execute: async (current, signal, hooks) => {
+      assert.equal(current, invocation);
+      assert.equal(signal.aborted, false);
+      assert.equal(hooks.imessageEnabled, false);
+      assert.equal(hooks.googleEnabled, false);
+      assert.equal(hooks.budContentEdit, false);
+      await assert.rejects(hooks.beforeTool({ type: "tool_call", tool: "imessage_send", callId: "forbidden", args: {} }), /notification_tools_forbidden/);
+      await hooks.checkpoint();
+      delegated++;
+      return { status: "succeeded", reason: "initiative_sent" };
+    },
+  });
+  assert.equal(await executor.preflight(invocation), "ready");
+  assert.deepEqual(await executor.execute(invocation, new AbortController().signal, hooksForTest()), { status: "succeeded", reason: "initiative_sent" });
+  assert.equal(delegated, 1);
+  await assert.rejects(executor.preflight({ ...invocation, model: "machine-local:machine:fixture-local" }), /notification_requires_cloud_model/);
+  allowed = false;
+  await assert.rejects(executor.execute(invocation, new AbortController().signal, hooksForTest()), /initiative_authority_lost/);
+  assert.equal(delegated, 1);
+});

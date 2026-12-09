@@ -13,6 +13,7 @@ import type { InvocationExecutor, InvocationPreflight } from "./invocation-worke
 import type { AgentExecutionHooks } from "./execution-lifecycle.js";
 import { messagingConfigured } from "../messaging/config.js";
 import { messagingService } from "../messaging/service.js";
+import { initiativeExecutor, type InitiativeExecutor } from "../initiative/executor.js";
 
 /** The invocation's Bud, as its owner still holds it, with the machines it has been granted. */
 type OwnedBud = { machines: Array<Pick<GrantedMachine, "machineId" | "capabilities" | "isDefault">> };
@@ -35,6 +36,7 @@ export class ServiceInvocationExecutor implements InvocationExecutor {
     private readonly interruptWaits: (threadId: string) => Promise<unknown> = async () => {},
     private readonly automationPolicy = checkAutomationPolicy,
     private readonly checkMessageConnection = (invocation: Invocation) => messagingService.assertInvocationConnection(invocation),
+    private readonly notifications: Pick<InitiativeExecutor, "handles" | "execute"> = initiativeExecutor,
   ) {}
 
   async preflight(invocation: Invocation, checkPause = true): Promise<InvocationPreflight> {
@@ -43,6 +45,15 @@ export class ServiceInvocationExecutor implements InvocationExecutor {
     if (invocation.origin === "human") await this.checkMessageConnection(invocation);
     const policy = await this.automationPolicy(invocation, checkPause);
     if (policy !== "ready") return policy;
+    // Approved notification jobs have no tools or machine access. They still
+    // resolve their immutable cloud-model selection and current rule authority.
+    if (await this.notifications.handles(invocation)) {
+      if (parseBudLocalModelId(invocation.model) || (isDs4ProductModel(invocation.model) && !this.directDs4))
+        throw new InvocationError("notification_requires_cloud_model");
+      const selection = resolveEffectiveModelSelection({ requestedModel: invocation.model,
+        requestedReasoning: invocation.reasoningEffort, serviceDefaultModel: invocation.model, validateAvailability: false });
+      return this.hasProvider(selection.modelReasoning.providerName) ? "ready" : "waiting_for_model";
+    }
     const environment = await this.agent.getEnvironmentForBud(invocation.budId);
     const online = (machineId: MachineId) => environment.machines.some(machine => machine.machine_id === machineId && machine.status === "online");
     // A machine-local model is served by the machine named in its id, which
@@ -88,6 +99,10 @@ export class ServiceInvocationExecutor implements InvocationExecutor {
       if (await this.preflight(invocation, false) !== "ready") throw new InvocationError("selected_execution_unavailable");
     };
     await checkpoint();
+    if (await this.notifications.handles(invocation)) {
+      return this.notifications.execute(invocation, signal, { ...hooks, googleEnabled: false, imessageEnabled: false,
+        budContentEdit: false, checkpoint, beforeTool: async () => { throw new InvocationError("notification_tools_forbidden"); } });
+    }
     const selection = resolveEffectiveModelSelection({ requestedModel: invocation.model,
       requestedReasoning: invocation.reasoningEffort, serviceDefaultModel: invocation.model, validateAvailability: false });
     let interruption: Promise<unknown> | undefined;

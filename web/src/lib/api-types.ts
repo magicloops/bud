@@ -624,9 +624,16 @@ export type ApiPlaceTrigger = { place_ids: string[] }
 /** Empty place_ids means a visit anywhere. */
 export type ApiVisitFilter = { place_ids: string[]; min_duration_minutes: number }
 
+export type ApiInitiativeSources = {
+  google: Array<{ connection_id: string; service: 'gmail' | 'calendar'; calendar_ids?: string[] }>
+  conversation_history: boolean
+}
+export type ApiAutomationNotification = { channel: 'imessage'; connection_id: string; thread_id: string }
+
 export type ApiAutomationTrigger =
   | { event_type: 'contact.added'; sources: { source_ids: string[] } }
   | { event_type: 'schedule'; schedule: ApiAutomationSchedule }
+  | { event_type: 'initiative'; initiative: ApiInitiativeSources }
   | { event_type: 'workout.completed'; workout_filter: ApiWorkoutFilter; max_event_age_seconds: number }
   | { event_type: 'place.arrived' | 'place.departed'; place_trigger: ApiPlaceTrigger; max_event_age_seconds: number }
   | { event_type: 'visit.ended'; visit_filter: ApiVisitFilter; max_event_age_seconds: number }
@@ -643,6 +650,7 @@ export type ApiAutomationDefinition = ApiAutomationTrigger & {
   data_access: { scopes: Array<'contacts.read' | 'location.read' | 'health.read'>; history_days: number }
   latest_start_seconds: number
   max_invocations_per_day: number
+  notification?: ApiAutomationNotification
 }
 
 export type ApiAutomationModelResolution = { model: string; reasoning_effort: string; source: string; warning: string | null }

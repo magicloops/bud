@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, sql } from "drizzle-orm";
+import { and, eq, isNotNull, or, sql } from "drizzle-orm";
 import type { Database } from "../db/client.js";
 import { automationDeliveryTable as deliveries } from "../db/schema.js";
 import type { Invocation } from "../agent/invocation-repository.js";
@@ -15,7 +15,7 @@ type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 export async function automationStartEvidence(tx: Transaction, invocation: Invocation): Promise<string | null> {
   const [scheduled] = await tx.select({ id: deliveries.id }).from(deliveries).where(and(
     eq(deliveries.invocationId, invocation.id), eq(deliveries.createdByUserId, invocation.createdByUserId),
-    isNotNull(deliveries.scheduledFor))).limit(1);
+    or(isNotNull(deliveries.scheduledFor), isNotNull(deliveries.initiativeItemId)))).limit(1);
   if (scheduled) return null;
   const workout = await automationWorkoutContext(tx, invocation);
   const visit = workout ? null : await automationVisitContext(tx, invocation);

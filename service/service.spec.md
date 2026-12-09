@@ -21,6 +21,7 @@ The service is the central hub of the Bud system:
 - **SSE Streaming** - Real-time events to web clients
 - **Agent Service** - LLM-powered tool calling via configured providers, with split ownership for conversation loading, model invocation, terminal tool execution, transcript writing, and cancellation
 - **iMessage** - Optional Sendblue transport with verified phone linking, a persistent owned conversation, the `imessage_send` tool and durable reply delivery
+- **Initiative** - Approved Google updates and cross-chat opportunities assessed through existing automations, with tool-free judgment and verified iMessage delivery; [spec](src/initiative/initiative.spec.md)
 - **Database** - PostgreSQL with Drizzle ORM
 - **Personal data ingestion** - Owner-scoped mobile batches and durable processing jobs; projections/automations not yet enabled
 
@@ -106,6 +107,7 @@ Main source code:
 - `agent/` - LLM integration with extracted conversation/model/terminal-tool/web-view-tool/transcript ownership seams
 - `db/` - Database layer
 - `notifications/` - Push notification helpers, APNs provider, and async outbox worker
+- `initiative/` - Source cursors/evidence, contextual notification judgment and existing automation/messaging integration
 - `messaging/` - Verified phone connections, Sendblue webhooks and ordered delivery into existing owned conversations
 - `routes/` - HTTP endpoints, with split thread submodules under `routes/threads/`
 - `runtime/` - Session managers, with terminal-runtime ownership split into `runtime/terminal/` plus daemon operation/stream persistence helpers

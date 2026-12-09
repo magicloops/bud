@@ -532,3 +532,10 @@ MapKit loading lives in `lib/mapkit.ts`; search helpers in
 unavailable; `place-pin-search.test.tsx` mounts it on a fake MapKit to cover
 the seed search, filling the address from a pick, the `near` bias, and the
 rate-limited and unavailable messages.
+
+## Initiative approval summary
+
+`automation-proposal-summary.tsx` reuses the transport-free connected-apps
+initiative scope summary for reviewed Google/history permissions and verified
+phone delivery. Initiative and phone reminder consent describes notification-only
+cloud execution; ordinary automation review keeps its existing tool permissions.

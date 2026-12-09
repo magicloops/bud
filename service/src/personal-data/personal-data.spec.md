@@ -884,3 +884,30 @@ and marked pending bootstrap proposals stale. A machine-local model in a definit
 valid when its machine is granted to the definition's Bud. An app data request stores the
 site's `machine_id` and stays valid only while that machine is granted to the request's
 Bud (`AppKeys.siteMachine`), so removing a grant also stops the keys issued through it.
+## Initiative and approved phone reminders
+
+`automation-contracts.ts` adds the strict `initiative` definition: explicit Google
+account/service/calendar selection and optional visible owner-wide Bud history,
+an exact verified iMessage destination, empty personal-data scopes and an internal
+new-thread target. Schedule rules may also explicitly select that destination;
+ordinary schedules retain their existing behavior and tools. Notification rules
+require a cloud model and the destination's Bud. Activation creates source rows
+only after the existing human acknowledgment and immutable revision commit.
+
+`automations.ts` validates current destination, model and Google grants on draft
+and activation. Pause of any notification rule forces pending and active
+cancellation. `automation-admission.ts` uses the existing delivery queue, limits,
+owner lock and invocation lifecycle; initiative evidence is reauthorized through
+`../initiative/repository.ts`, and each rule reuses one owned unlisted execution
+thread. Location-only coalescing never combines phone and ordinary schedules.
+`automation-policy.ts` repeats notification/source authority checks at dispatch.
+`automation-contact-context.ts` excludes initiative deliveries from contact
+evidence loading; the notification executor loads their typed evidence directly.
+
+Human-only automation management accepts `{channel:"imessage"}` while drafting
+and resolves the owner's verified connection/Bud server-side. Saved definitions
+always contain exact destination IDs; reviews remain mandatory for activation or
+expanded sources. Agent authoring defaults initiative to 100 assessments/day
+(including skips), while explicit periodic requests use existing schedules.
+Existing all-scope owner-filtered management supports preferences from any chat.
+No new browser endpoint, trigger builder or grant mechanism is introduced.

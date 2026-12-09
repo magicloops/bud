@@ -21,6 +21,7 @@ import { placeOfVisit, placesForOwner, presenceStays } from "./places.js";
 import { earlierLine, earlierVisits, nearbyLine, nearbyMatch } from "./place-context.js";
 import { nearbyRadius } from "./geoapify.js";
 import { admissionText, duration, lateReport, localTime, phoneTimeZone, timeZoneLine, timelineAdmissionText } from "./automation-trigger-text.js";
+import { notificationFor, prepareInitiativeDelivery, validateNotificationModel, validateNotificationTarget } from "../initiative/repository.js";
 
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type Delivery = typeof deliveries.$inferSelect;
@@ -126,9 +127,19 @@ export class AutomationAdmission {
       let threadId: string;
       if (definition.target.mode === "existing_thread") threadId = definition.target.thread_id;
       else {
-        const thread = await insertThread(tx, { owner, budId: definition.bud_id, title: definition.name,
-          modelId: modelResolution.model, reasoningEffort: modelResolution.reasoning_effort });
-        threadId = thread.threadId;
+        const [rule] = definition.event_type === "initiative" ? await tx.select({ executionThreadId: rules.executionThreadId })
+          .from(rules).where(and(eq(rules.id, delivery.automationId), eq(rules.createdByUserId, owner))).limit(1) : [];
+        const [existing] = rule?.executionThreadId ? await tx.select({ threadId: threads.threadId }).from(threads).where(and(
+          eq(threads.threadId, rule.executionThreadId), eq(threads.createdByUserId, owner), eq(threads.budId, definition.bud_id),
+          eq(threads.listed, false), isNull(threads.deletedAt))).limit(1) : [];
+        if (existing) threadId = existing.threadId;
+        else {
+          const thread = await insertThread(tx, { owner, budId: definition.bud_id, title: definition.name,
+            modelId: modelResolution.model, reasoningEffort: modelResolution.reasoning_effort,
+            ...(definition.event_type === "initiative" ? { listed: false, cancelWithCreator: false } : {}) });
+          threadId = thread.threadId;
+          if (definition.event_type === "initiative") await tx.update(rules).set({ executionThreadId: threadId }).where(eq(rules.id, delivery.automationId));
+        }
       }
       const single = group.length === 1;
       const ruleNames = [...new Map(group.map(item => [item.delivery.automationId, item.definition.name])).values()];
@@ -174,6 +185,11 @@ export class AutomationAdmission {
       .where(and(eq(rules.id, delivery.automationId), eq(rules.createdByUserId, owner))).limit(1);
     if (!policy || policy.rule.state === "deleted") return finish("failed", "automation_unavailable");
     const definition = parseAutomationInput(automationDefinitionSchema, policy.revision.definition);
+    if (notificationFor(definition)) {
+      if (policy.rule.activeRevision !== delivery.revision) return finish("failed", "initiative_revision_changed");
+      try { await validateNotificationTarget(tx, owner, definition); }
+      catch { return finish("failed", "notification_destination_unavailable"); }
+    }
     const [grant] = await tx.select().from(grants).where(eq(grants.createdByUserId, owner));
     if (!grantCoversDefinition(grant, definition, policy.revision.grantVersion)) return finish("failed", "data_permission_changed");
     const [bud] = await tx.select({ id: buds.budId }).from(buds)
@@ -198,7 +214,10 @@ export class AutomationAdmission {
     if (usage.ownerCount >= AUTOMATION_LIMITS.invocations_per_owner_day || usage.ruleCount >= definition.max_invocations_per_day)
       return wait("daily_work_limit");
     let modelResolution: AutomationModelResolution;
-    try { modelResolution = (await automationModelResolver(tx, owner, [definition]))(definition); }
+    try {
+      modelResolution = (await automationModelResolver(tx, owner, [definition]))(definition);
+      if (notificationFor(definition)) validateNotificationModel(modelResolution.model);
+    }
     catch (error) {
       if (error instanceof DataRequestError) return finish("failed", error.code);
       throw error;
@@ -384,6 +403,10 @@ export class AutomationAdmission {
    * failure outcome code. */
   private async triggerInput(tx: Transaction, owner: string, delivery: Delivery, definition: AutomationDefinition,
     healthTypes: string[], grantHistoryDays: number): Promise<TriggerInput | string> {
+    if (definition.event_type === "initiative") {
+      try { return await prepareInitiativeDelivery(tx, owner, delivery); }
+      catch { return "initiative_authority_lost"; }
+    }
     const now = new Date();
     const late = (happenedAt: Date, reportedAt: Date) => { const line = lateReport(happenedAt, reportedAt); return line ? [line] : []; };
     if (definition.event_type === "place.arrived" || definition.event_type === "place.departed") {

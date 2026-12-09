@@ -15,6 +15,10 @@ import { insertThread } from "../routes/threads/creation-repository.js";
 import { MessagingError, messagingConfig, type MessagingConfig, phoneNumberPattern } from "./config.js";
 import { admitMessagingText, resolveMessagingBinding, resolveMessagingThread, type MessagingTransaction } from "./routing.js";
 import type { SendblueWebhook } from "./sendblue.js";
+import { authorizeNotificationInvocation, recordInitiativeDecision } from "../initiative/repository.js";
+import { initiativeContextVersion, loadInitiativeContext, notificationContextOptions } from "../initiative/context.js";
+import { dataOwnerStateTable as owners, automationDeliveryTable, initiativeItemTable,
+  initiativeSourceTable, googleConnectionTable } from "../db/schema.js";
 
 type Connection = typeof connections.$inferSelect;
 type Inbound = Extract<SendblueWebhook, { kind: "message" }>;
@@ -33,6 +37,18 @@ function serializeConnection(connection: Connection, budId: string, threadDelete
   return { connection_id: connection.id, status: connection.status, phone_number: connection.phoneNumber,
     thread_id: connection.threadId, thread_deleted: threadDeleted, bud_id: budId, verified_at: connection.verifiedAt?.toISOString() ?? null,
     expires_at: connection.expiresAt?.toISOString() ?? null };
+}
+
+/** Hold the selected grant stable between the final authorization read and
+ * enqueue/dispatch claim. Google grant mutations use this same row lock. */
+export async function lockInitiativeGoogleGrant(tx: MessagingTransaction, owner: string, invocationId: string) {
+  await tx.select({ id: googleConnectionTable.id }).from(automationDeliveryTable)
+    .innerJoin(initiativeItemTable, and(eq(initiativeItemTable.id, automationDeliveryTable.initiativeItemId),
+      eq(initiativeItemTable.createdByUserId, owner)))
+    .innerJoin(initiativeSourceTable, and(eq(initiativeSourceTable.id, initiativeItemTable.sourceId), eq(initiativeSourceTable.createdByUserId, owner)))
+    .innerJoin(googleConnectionTable, and(eq(googleConnectionTable.id, initiativeSourceTable.connectionId), eq(googleConnectionTable.createdByUserId, owner)))
+    .where(and(eq(automationDeliveryTable.invocationId, invocationId), eq(automationDeliveryTable.createdByUserId, owner)))
+    .for("share", { of: googleConnectionTable });
 }
 
 export class MessagingService {
@@ -220,6 +236,7 @@ export class MessagingService {
 
   async createOutgoing(tx: MessagingTransaction, connection: Connection, input: {
     text: string; sourceKey: string; kind: string; turnId?: string; invocationId?: string; messageId?: string;
+    initiative?: { automation_id: string; revision: number; execution_thread_id: string };
   }) {
     const [existing] = await tx.select().from(deliveries).where(eq(deliveries.sourceKey, input.sourceKey)).limit(1);
     if (existing) {
@@ -229,7 +246,8 @@ export class MessagingService {
     const messageId = input.messageId ?? (await tx.insert(messageTable).values({ clientId: generateMessageClientId(), threadId: connection.threadId,
       role: "assistant", displayRole: "Bud Agent", content: input.text, createdByUserId: connection.createdByUserId, tenantId: connection.tenantId,
       metadata: { channel: "imessage", messaging_connection_id: connection.id, delivery_kind: input.kind,
-        model_visible: input.kind === "tool", ...(input.turnId ? { turn_id: input.turnId } : {}) } }).returning())[0].messageId;
+        model_visible: input.kind === "tool" || input.kind === "initiative", ...(input.turnId ? { turn_id: input.turnId } : {}),
+        ...(input.initiative ? { initiative: true, origin: "automation", initiative_source: input.initiative } : {}) } }).returning())[0].messageId;
     if (!input.messageId) {
       await recordThreadMessageMetadata(connection.threadId, input.text, tx);
       const [message] = await tx.select({ createdAt: messageTable.createdAt }).from(messageTable).where(eq(messageTable.messageId, messageId));
@@ -240,6 +258,43 @@ export class MessagingService {
       text: input.text, status: "pending", fromNumber: connection.fromNumber, toNumber: connection.phoneNumber,
       createdByUserId: connection.createdByUserId, tenantId: connection.tenantId }).returning();
     return delivery;
+  }
+
+  /** Explicit approved automation output. It never impersonates a human invocation. */
+  async queueInitiative(input: { owner: string; invocationId: string; invocationFence: number; workerId: string;
+    connectionId: string; threadId: string; text: string; reason: string;
+    contextVersion: string }) {
+    if (!input.text.trim() || input.text.length > 1200) throw new MessagingError("imessage_invalid_text");
+    return this.database.transaction(async tx => {
+      await tx.select().from(owners).where(eq(owners.createdByUserId, input.owner)).for("update");
+      await lockInitiativeGoogleGrant(tx, input.owner, input.invocationId);
+      const connection = await this.ownedConnection(tx, input.owner, input.threadId);
+      if (connection.id !== input.connectionId) throw new MessagingError("imessage_disconnected");
+      const [invocation] = await tx.select().from(inv).where(and(eq(inv.id, input.invocationId),
+        eq(inv.createdByUserId, input.owner), eq(inv.origin, "automation"), eq(inv.status, "running"),
+        eq(inv.fence, input.invocationFence), eq(inv.workerId, input.workerId), isNull(inv.cancelRequestedAt)))
+        .for("share").limit(1);
+      if (!invocation) throw new MessagingError("imessage_invocation_unavailable");
+      const [lease] = await tx.select({ valid: sql<boolean>`${inv.leaseExpiresAt} > clock_timestamp()` }).from(inv)
+        .where(eq(inv.id, invocation.id)).limit(1);
+      if (!lease?.valid) throw new MessagingError("imessage_invocation_unavailable");
+      const execution = await authorizeNotificationInvocation(tx, input.owner, invocation.id, connection.id, connection.threadId);
+      if (execution.executionThreadId !== invocation.threadId) throw new MessagingError("imessage_invocation_unavailable");
+      const sourceKey = `initiative:${invocation.id}`;
+      const [existing] = await tx.select().from(deliveries).where(eq(deliveries.sourceKey, sourceKey)).limit(1);
+      if (existing) {
+        if (existing.connectionId !== connection.id || existing.threadId !== connection.threadId || existing.text !== input.text)
+          throw new MessagingError("imessage_idempotency_conflict");
+        return existing;
+      }
+      const context = await loadInitiativeContext(input.owner, notificationContextOptions(execution), tx);
+      if (initiativeContextVersion(context) !== input.contextVersion) throw new MessagingError("initiative_context_changed");
+      const delivery = await this.createOutgoing(tx, connection, { text: input.text, sourceKey, kind: "initiative",
+        invocationId: invocation.id, turnId: invocation.turnId,
+        initiative: { automation_id: execution.automationId, revision: execution.revision, execution_thread_id: invocation.threadId } });
+      await recordInitiativeDecision(tx, execution, { decision: "send", reason: input.reason, text: input.text });
+      return delivery;
+    });
   }
 
   /** Called in the final transcript transaction; web-only turns do not auto-text. */

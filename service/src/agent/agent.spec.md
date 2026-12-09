@@ -2028,3 +2028,22 @@ See [the phase 2 plan](/Users/adam/bud/plan/bud-agent-architecture/phase-2-machi
 - `terminal-tool-executor.ts`: `terminal_open` reports `no_machine` /
   `machine_not_granted` as normal tool errors.
 - Provider context (`ProviderInvocationContext`) carries `machineId`, not `budId`.
+## Notification-only initiative execution
+
+`invocation-executor.ts` identifies an approved phone notification from its actual
+automation delivery/revision before normal agent execution and delegates it to
+`../initiative/executor.ts`. These cloud-only evaluations may run with no online
+Machine; ordinary tool-bearing automations retain their Machine wait behavior.
+The narrow executor has no terminal, browser, Google mutation, approval or
+delegation tools. It cannot select a recipient or manufacture human origin.
+The existing invocation cancellation/lease lifecycle remains authoritative.
+
+`automation-tools.ts` exposes explicit initiative source selection and phone
+notification drafts through existing human-only management and review. A phone
+draft may request only `{channel:"imessage"}`; the service resolves verified IDs.
+User-requested recurring reminders use schedules, while initiative judgment
+considers new source evidence and visible cross-chat context without a fixed
+notification cooldown. Preference changes require review; requested off/pause
+cancels pending and active notification work. These capabilities do not expose
+`imessage_send` to arbitrary automation or delegated turns. Tests cover schema
+authority, strict null normalization and required source/destination choices.

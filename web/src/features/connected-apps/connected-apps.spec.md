@@ -75,4 +75,16 @@ lucide-react, the shared Button and credential-aware transport.
   sign-out, cached-page restoration, uncertain mutations, disconnect recovery,
   precise delivery statuses and recent failure/uncertainty visibility.
 
+- `initiative-fields.tsx` edits draft-only initiative scopes and iMessage delivery
+  using the existing owner-scoped Google/phone inventories. It offers each allowed
+  account's Gmail and primary Calendar, explicit cross-chat context, restrained
+  default instructions and an exact verified connection/thread destination.
+  Refresh, owner remount and cached-page restoration abort and hide stale reads.
+  Removed accounts remain removable; replacement phone/chat bindings are never
+  silently selected. No selection activates work.
+- `initiative-summary.tsx` is a transport-free immutable scope/delivery review
+  shared by saved automation and agent-proposal approval. `initiative-fields.test.tsx`
+  covers account separation, exact selection, stale destinations, owner changes,
+  cached restores and pure consent rendering.
+
 [Google services setup and operation](../../../../docs/google-services.md)
