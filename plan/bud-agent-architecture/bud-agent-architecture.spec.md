@@ -61,7 +61,7 @@ visibility; cancel rules and caps.
 
 ### `phase-3b-delegated-waits.md`
 
-Built, not yet tested by hand: `thread_wait` registers a delivery and ends the turn
+Built and committed; steps 2.5 and 2.6 pass by hand (2026-12-08): `thread_wait` registers a delivery and ends the turn
 instead of parking it; the results of all (or the first of) the threads it
 names arrive in the waiting thread as one quiet attributed message; user
 messages in the meantime are ordinary turns; `thread_stop` stops a started
@@ -76,7 +76,7 @@ tool, reload at compaction, the Bud page, and instruction-only skills.
 
 ### `phase-5-machine-mirror.md`
 
-Scoped, pending a detailed design: the one-way, read-only mirror of a Bud's
+Scoped; detailed design in progress (slice 5.0, 2026-12-08): the one-way, read-only mirror of a Bud's
 repository on its machines, sync and readiness, and skills with scripts.
 Slice 5.1, one path per Bud file that tools hand out and the web opens on the
 Bud page, can ship before the mirror.
@@ -110,5 +110,5 @@ report 0.
 ## TODOs
 
 <!-- SPEC:TODO -->
-- Write `design/bud-repository-mirror.md` (phase 5, slice 5.0).
+- Review `design/bud-repository-mirror.md` (phase 5, slice 5.0; drafted 2026-12-08) and settle its open questions.
 - Plan MCP and its credential layer once skills have shipped.

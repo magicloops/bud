@@ -1,7 +1,9 @@
 # Phase 5: The Bud's repository on its machines
 
 **Parent plan**: [implementation-spec.md](./implementation-spec.md)
-**Status**: Scoped. Direction is set; a detailed design is the first task.
+**Status**: Detailed design drafted 2026-12-08 for review:
+[design/bud-repository-mirror.md](../../design/bud-repository-mirror.md). Building waits for
+phases 0 to 4 to deploy.
 Slice 5.1 (one path per Bud file) needs only the path format from that design
 and can ship before the mirror.
 
@@ -53,7 +55,8 @@ Bud's current file, whether or not any machine holds a copy.
 
 ## Slice 5.0: detailed design (blocks the rest)
 
-Write `design/bud-repository-mirror.md` settling:
+Drafted 2026-12-08 in [`design/bud-repository-mirror.md`](../../design/bud-repository-mirror.md)
+(open questions at its end). It settles:
 
 1. Sync protocol: the frames that tell a machine to sync a Bud to a commit and
    report the result; the manifest format.

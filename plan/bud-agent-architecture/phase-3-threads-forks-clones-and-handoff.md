@@ -1,7 +1,7 @@
 # Phase 3: Threads, forks, clones and hand-off
 
 **Parent plan**: [implementation-spec.md](./implementation-spec.md)
-**Status**: Built and committed (`7bd6b06`); not deployed. See "Implementation notes" and "Open items" at the end.
+**Status**: Built and committed (`7bd6b06`); not deployed. Tested by hand in session 2 (2026-12-08); `thread_wait` was redesigned in [phase 3b](./phase-3b-delegated-waits.md). See "Implementation notes" and "Open items" at the end.
 
 ## Objective
 

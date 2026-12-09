@@ -1,6 +1,6 @@
 # Plan: Bud agent architecture (parent implementation spec)
 
-**Status**: Phases 0 to 4 and 1b are committed on `feature/bud-agent-architecture` and not deployed; the daemon changes are not released. Almost nothing is tested by hand yet ([manual-test-checklist.md](./manual-test-checklist.md), [manual-test-session.md](./manual-test-session.md)). Phase 5 has not started (2026-12-06).
+**Status** (2026-12-08): Phases 0 to 4, 1b and 3b are committed and pushed on `feature/bud-agent-architecture`; not deployed, and the daemon changes (1b, 2) are not released. Manual test sessions 1 (Bud content and skills) and 2 (terminals, hand-off, forks) are done to step 2.10; session 3 (a second machine) is deferred, and some items can only be checked at deploy ([manual-test-checklist.md](./manual-test-checklist.md), [manual-test-session.md](./manual-test-session.md)). Next: phase 5's detailed design (slice 5.0); building phase 5 is planned after phases 0 to 4 are merged and deployed, session 3 has run, and the daemon is released.
 **Date**: 2026-11-30
 
 ## Context
@@ -39,12 +39,12 @@ shipped (skills). MCP is deferred and has no phase file.
 |---|---|---|---|
 | 0 | [phase-0-groundwork.md](./phase-0-groundwork.md) | Stale docs and duplicate paths cleared; two facts verified | Implemented and committed |
 | 1 | [phase-1-many-terminals.md](./phase-1-many-terminals.md) | A thread can have several terminals | Implemented, committed and tested by hand |
-| 1b | [phase-1b-lost-terminals.md](./phase-1b-lost-terminals.md) | A terminal whose shell is gone is detected, shown as ended, and restarted in place on first use | Built and committed (`6500c92`); daemon not released; manual testing in [manual-test-checklist.md](./manual-test-checklist.md) |
-| 2 | [phase-2-machine-and-bud-split.md](./phase-2-machine-and-bud-split.md) | `machine` and `bud` are separate; grants; a Bud with no machine | Built and committed (`f43244c`; file viewer widening `94edfa0`); daemon not released; manual testing in [manual-test-checklist.md](./manual-test-checklist.md) |
-| 3 | [phase-3-threads-forks-clones-and-handoff.md](./phase-3-threads-forks-clones-and-handoff.md) | Fork a thread, clone a Bud, agent hand-off and messaging | Built and committed (`7bd6b06`); open items in the phase doc |
-| 3b | [phase-3b-delegated-waits.md](./phase-3b-delegated-waits.md) | `thread_wait` delivers results to the waiting thread instead of parking it; waits on several threads; `thread_stop` | Designed and built 2026-12-07 (from manual test step 2.6); not committed; manual retest pending |
-| 4 | [phase-4-bud-content-and-skills.md](./phase-4-bud-content-and-skills.md) | `BUD.md`, a git-backed Bud repository, the Bud page, instruction-only skills | Designed (`0f95b65`), built and committed (`66251cf`, slices 4a to 4e); manual testing not started |
-| 5 | [phase-5-machine-mirror.md](./phase-5-machine-mirror.md) | The Bud's repository mirrored one way to its machines | Direction set; needs a detailed design first |
+| 1b | [phase-1b-lost-terminals.md](./phase-1b-lost-terminals.md) | A terminal whose shell is gone is detected, shown as ended, and restarted in place on first use | Built and committed (`6500c92`); daemon not released; tested by hand with a killed holder and daemon/service restarts (2026-12-07); a machine restart and restarting from inside vim are open |
+| 2 | [phase-2-machine-and-bud-split.md](./phase-2-machine-and-bud-split.md) | `machine` and `bud` are separate; grants; a Bud with no machine | Built and committed (`f43244c`; file viewer widening `94edfa0`); daemon not released; grants, the file viewer and Buds are untested by hand (session 3, deferred), and the migration is checked on real data only at deploy |
+| 3 | [phase-3-threads-forks-clones-and-handoff.md](./phase-3-threads-forks-clones-and-handoff.md) | Fork a thread, clone a Bud, agent hand-off and messaging | Built and committed (`7bd6b06`); open items in the phase doc. Tested by hand 2026-12-07/08: forks, clones, started threads, messages from another Bud, Stop with children. Fork follow-ups (fork from a message, showing inherited history, remaining fork checks) are in `TODO.md` |
+| 3b | [phase-3b-delegated-waits.md](./phase-3b-delegated-waits.md) | `thread_wait` delivers results to the waiting thread instead of parking it; waits on several threads; `thread_stop` | Designed and built 2026-12-07 (from manual test step 2.6), committed (`e815569`); steps 2.5 and 2.6 pass (2026-12-08). Mobile must accept `agent`-origin invocation events before deploy (`TODO.md`) |
+| 4 | [phase-4-bud-content-and-skills.md](./phase-4-bud-content-and-skills.md) | `BUD.md`, a git-backed Bud repository, the Bud page, instruction-only skills | Designed (`0f95b65`), built and committed (`66251cf`, slices 4a to 4e); session 1 passes (2026-12-07). Open: the S3 store and production checks (deploy), injected-text refusal, the Skills and History tabs in detail, and the context meter's Bud row (`TODO.md`) |
+| 5 | [phase-5-machine-mirror.md](./phase-5-machine-mirror.md) | The Bud's repository mirrored one way to its machines | Direction set; detailed design (slice 5.0) in progress 2026-12-08. Building waits for phases 0 to 4 to deploy |
 
 Order is strict for 0 to 3. Phase 4 needs only the Bud entity from phase 2, so
 it can start while phase 3 is in progress. Phase 5 needs phase 4. Phase 1b

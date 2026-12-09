@@ -15,19 +15,19 @@ items further down; tick it here when those pass, with the date.
 
 | # | What has not been checked | Since | Where |
 |---|---|---|---|
-| 1 | Anything from phase 3 in a browser: fork, clone, started threads, attributed messages, list and unlist | Phase 3 | "Phase 3" |
-| 2 | A real model using the hand-off tools (`thread_start`, `thread_send`, `thread_wait`) sensibly | Phase 3 | "Hand-off (by an agent)" |
+| 1 | ~~Anything from phase 3 in a browser: fork, clone, started threads, attributed messages, list and unlist~~ Seen working 2026-12-07/08 (sessions 1 and 2); fork details remain under "Fork and clone" | Phase 3 | "Phase 3" |
+| 2 | ~~A real model using the hand-off tools (`thread_start`, `thread_send`, `thread_wait`) sensibly~~ Seen working 2026-12-08 (steps 2.5 to 2.9, after phase 3b and the wording fixes); handing work to another or a new Bud is still open | Phase 3 | "Hand-off (by an agent)" |
 | 3 | A fork's first request hitting the provider cache (only the identical prefix is tested) | Phase 3 | "Fork and clone" |
 | 4 | Two `thread_wait` calls registering at the same moment | Phase 3 | covered since phase 3b by `thread-handoff.test.ts` (two turns registering on each other at once both commit; concurrent completions deliver once; a registration racing a completion delivers once) |
-| 5 | A real thread compacting and continuing after the boundary fix, and an old compacted thread continuing | Compaction fix | "Compaction boundary fix" |
+| 5 | A real thread compacting and continuing after the boundary fix (seen 2026-12-07), and an old compacted thread continuing (open) | Compaction fix | "Compaction boundary fix" |
 | 6 | The S3 blob store against Amazon S3 itself (tested against a local stand-in) | 4a | "Storage (4a)" |
 | 7 | Production starts and serves with the bucket variables set, and with them unset | 4a | "Storage (4a)" |
-| 8 | `BUD.md` in a real prompt: a new thread follows it, a running thread changes only at compaction, a fork matches its source | 4b | "Prompt and reload (4b)" |
-| 9 | A real model using `bud_read` and `bud_apply_patch`: the patch format, what it chooses to record, refusing injected text and secrets | 4c | "The Bud edits itself (4c)" |
+| 8 | `BUD.md` in a real prompt: a new thread follows it, a running thread changes only at compaction (both seen 2026-12-07), a fork matches its source (open) | 4b | "Prompt and reload (4b)" |
+| 9 | A real model using `bud_read` and `bud_apply_patch`: the patch format, what it chooses to record, refusing secrets (all seen 2026-12-07); refusing injected text (open) | 4c | "The Bud edits itself (4c)" |
 | 10 | How the `bud_read` and `bud_apply_patch` rows look in a thread (they now have their own rendering, built without a browser) | 4c, 4d | "The Bud page (4d)" |
-| 16 | **Check before deploying.** A real model loading the `frontend` skill before UI work and the `browser` skill before browser work. That guidance is no longer in the base prompt, so a Bud that does not load the skill works without it | 4e | "Skills (4e)" |
-| 17 | A real model writing a valid skill of its own from the base prompt's description of the format | 4e | "Skills (4e)" |
-| 18 | The shortened base prompt (41 KB to 32 KB) on ordinary turns: nothing else was meant to change | 4e | "Skills (4e)" |
+| 16 | ~~**Check before deploying.** A real model loading the `frontend` skill before UI work and the `browser` skill before browser work. That guidance is no longer in the base prompt, so a Bud that does not load the skill works without it~~ Seen working 2026-12-07 | 4e | "Skills (4e)" |
+| 17 | ~~A real model writing a valid skill of its own from the base prompt's description of the format~~ Seen working 2026-12-07; loading it from a new thread's catalog is open | 4e | "Skills (4e)" |
+| 18 | ~~The shortened base prompt (41 KB to 32 KB) on ordinary turns: nothing else was meant to change~~ Seen working 2026-12-07 (an ordinary coding task behaved as before) | 4e | "Skills (4e)" |
 | 14 | The whole Bud page: nothing on it has been opened in a browser or run against the real service | 4d | "The Bud page (4d)" |
 | 15 | Bud page paths with no test at all: add a file to a skill, delete one file, a failed file read inside a skill, a failed history load and "Try again" | 4d | "The Bud page (4d)" |
 | 11 | The new base prompt section's effect on ordinary turns (it adds about 1.7 KB to every request) | 4c | none; watch for unprompted edits |
