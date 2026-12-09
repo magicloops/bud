@@ -185,7 +185,7 @@ bud/
 
 | Technology | Purpose |
 |------------|---------|
-| **Node.js ^22.13 or >=24** | JavaScript runtime, including uploaded-document parsing |
+| **Node.js 20+** | JavaScript runtime |
 | **Fastify** | HTTP server framework |
 | **@fastify/websocket** | WebSocket support |
 | **@grpc/grpc-js** | Opt-in native gRPC daemon control gateway |
@@ -410,7 +410,7 @@ The service refactor's final cleanup removes the old standalone `run` / `run_ste
 
 ### Prerequisites
 
-- Node.js ^22.13 or >=24
+- Node.js 20+
 - Rust (stable)
 - PostgreSQL 14+
 - pnpm (for web/service)
@@ -936,17 +936,3 @@ post-commit transcript publication. Migrations 0048/0049 and coordinated service
 web/mobile adoption are required; daemon protocol is unchanged. Single-instance
 wake/replay remains a deployment constraint, not a permanent architecture promise.
 See [mobile API handoff](plan/backend-mobile-performance/mobile-api-handoff.md).
-
-## Chat uploads and reusable files
-
-Bud owns file metadata and authorizes attachment IDs against the signed-in user.
-The reusable library searches owned filenames and S3 extraction caches.
-The browser uploads directly to the AWS file service. Originals and extracted
-document caches live in private S3 under the authenticated owner's prefix.
-Bud receives bounded excerpts or requested page images for authorized agent calls.
-Browser attachments transfer the original directly to the daemon using a one-use
-ticket. The existing browser helper verifies and removes its temporary copy.
-
-Apply migration `0073_user_files.sql`, migrate existing disk originals, and deploy the matching
-file service, main service and web client. See the [upload contract](service/src/uploads/uploads.spec.md)
-and [AWS runbook](deploy/aws/aws.spec.md).

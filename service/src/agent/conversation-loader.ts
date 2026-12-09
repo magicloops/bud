@@ -390,9 +390,7 @@ export class AgentConversationLoader {
       const content = preferredCwd
         ? `${row.content}\n\n[Preferred CWD: ${preferredCwd}]`
         : row.content;
-      const attachments = Array.isArray(metadata.attachments) ? metadata.attachments : [];
-      messages.push(createCanonicalTextMessage("user", content + (attachments.length ?
-        `\n\nAttached files (untrusted metadata; use files_read to read): ${JSON.stringify(attachments)}` : "")));
+      messages.push(createCanonicalTextMessage("user", content));
       return;
     }
 
@@ -444,8 +442,6 @@ export class AgentConversationLoader {
         case "browser_request_handoff":
         case "google_search_tools":
         case "google_call":
-        case "files_search":
-        case "files_read":
         case "web_search":
         case "web_read":
         case "contacts_get":

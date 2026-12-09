@@ -1,4 +1,3 @@
-import { hydrateDocumentPages } from "../uploads/agent.js";
 import { hydrateBrowserImages } from "../browser/image-artifacts.js";
 import { isBrowserToolName } from "./browser-tools.js";
 import { isAutomationToolName, parseAutomationToolInput } from "../personal-data/automation-tool-contracts.js";
@@ -355,8 +354,8 @@ export class AgentModelRunner {
     };
 
     try {
-      const hydratedMessages = await hydrateDocumentPages(await hydrateBrowserImages(messages, invocationContext,
-        provider.getModelCapabilities(model).supportsVision), invocationContext, provider.getModelCapabilities(model).supportsVision);
+      const hydratedMessages = await hydrateBrowserImages(messages, invocationContext,
+        provider.getModelCapabilities(model).supportsVision);
       signal?.throwIfAborted();
       for await (const event of provider.invoke(hydratedMessages, tools, modelConfig, signal, invocationContext)) {
         // Only productive boundaries change activity. Tail metadata for older
@@ -664,8 +663,6 @@ export class AgentModelRunner {
       }
       case "google_search_tools":
       case "google_call":
-      case "files_search":
-      case "files_read":
       case "web_search":
       case "web_read":
       case "contacts_get":

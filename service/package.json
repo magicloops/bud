@@ -6,12 +6,9 @@
   "type": "module",
   "main": "dist/server.js",
   "scripts": {
-    "dev:uploads": "tsx watch src/uploads/start.ts",
-    "start:uploads": "node dist/uploads/start.js",
-    "uploads:migrate-disk": "tsx src/uploads/migrate-disk.ts",
     "dev": "tsx watch --include src/agent/default-system-prompt.md src/server.ts",
     "build": "tsc --project tsconfig.json",
-    "postbuild": "node -e \"const fs=require('node:fs'); fs.mkdirSync('dist/agent',{recursive:true}); fs.copyFileSync('src/agent/default-system-prompt.md','dist/agent/default-system-prompt.md'); fs.mkdirSync('dist/personal-data',{recursive:true}); fs.copyFileSync('src/personal-data/app-key-backend.mjs','dist/personal-data/app-key-backend.mjs'); fs.mkdirSync('dist/uploads',{recursive:true}); fs.copyFileSync('src/uploads/document-worker.mjs','dist/uploads/document-worker.mjs')\"",
+    "postbuild": "node -e \"const fs=require('node:fs'); fs.mkdirSync('dist/agent',{recursive:true}); fs.copyFileSync('src/agent/default-system-prompt.md','dist/agent/default-system-prompt.md'); fs.mkdirSync('dist/personal-data',{recursive:true}); fs.copyFileSync('src/personal-data/app-key-backend.mjs','dist/personal-data/app-key-backend.mjs')\"",
     "start": "node dist/server.js",
     "lint": "eslint \"src/**/*.ts\"",
     "test": "node --import tsx --test $(find src -name '*.test.ts')",
@@ -40,35 +37,28 @@
     "oauth:provision:ios-production": "node --env-file=.env.production --import tsx src/scripts/provision-ios-production-oauth-client.ts"
   },
   "engines": {
-    "node": "^22.13.0 || >=24.0.0"
+    "node": ">=20.19.0 || >=22.12.0"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.91.0",
-    "@aws-sdk/client-s3": "3.1167.0",
-    "@aws-sdk/client-sts": "3.1167.0",
     "@better-auth/oauth-provider": "^1.5.5",
     "@fastify/websocket": "^10.0.1",
     "@grpc/grpc-js": "^1.14.3",
     "@grpc/proto-loader": "^0.7.15",
-    "@napi-rs/canvas": "1.0.11",
     "better-auth": "^1.5.5",
     "dotenv": "^16.4.5",
     "drizzle-orm": "^0.44.7",
     "fastify": "^4.28.1",
     "fastify-sse-v2": "^2.2.1",
     "google-auth-library": "10.9.1",
-    "fastify-uploads": "npm:fastify@5.12.8",
-    "mammoth": "1.13.0",
     "openai": "^6.39.0",
     "opening_hours": "3.15.0",
-    "pdfjs-dist": "6.4.299",
     "pg": "^8.13.1",
     "pino": "^9.5.0",
     "ulid": "^2.3.0",
     "uuid": "^13.0.0",
     "ws": "^8.18.0",
-    "zod": "^3.23.8",
-    "zod-uploads": "npm:zod@4.6.7"
+    "zod": "^3.23.8"
   },
   "devDependencies": {
     "@eslint/js": "^9.15.0",

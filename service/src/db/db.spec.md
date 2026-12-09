@@ -716,12 +716,3 @@ tool action (unique on invocation + call). It holds `source`, the agent's `purpo
 `reading_event_id`, `answered_from` (`ios`, `web`), `answered_at` and `seen_at` (when a client
 first showed the card; a seen request sends no push). An answered status requires `settled`
 and `answered_at`. A trigger publishes pending-request hints for the thread.
-
-## User file storage
-
-`userFileTable` owns immutable originals by required `created_by_user_id` (auth.user
-FK), nullable tenant, opaque ULID, filename/MIME/size/hash, upload/processing state,
-legacy extracted-text column and timestamps/deletion. New extraction caches live in S3. Ready rows require a valid
-non-null SHA-256; size is 1..25MiB. Owner/created/id index supports inventory.
-Message metadata stores attachment IDs and display metadata; no binary JSON or
-thread-owned file lifetime. Apply `0073_user_files.sql` before starting the updated service.
