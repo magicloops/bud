@@ -10,6 +10,7 @@ import { resolveAgentAutomationDraft } from "./automation-proposal-contracts.js"
 import type { AutomationDefinition } from "./automation-contracts.js";
 import type { AutomationProposalContext } from "./automation-proposals.js";
 import { DataRequestError } from "./contracts.js";
+import { currentNotificationDestination } from "../initiative/repository.js";
 
 type Mutation = "automations_create_draft" | "automations_update_draft" | "automations_pause";
 type Read = "automations_list" | "automations_get" | "automations_history";
@@ -78,6 +79,14 @@ export class AutomationManagement {
       const automations = new Automations(this.database);
       let result: Record<string, unknown>;
       if (name === "automations_create_draft") {
+        let draft = parseAutomationToolInput("automations_create_draft", args);
+        if ("notification" in draft && draft.notification && !draft.notification.connection_id) {
+          const destination = await currentNotificationDestination(tx, context.owner);
+          draft = parseAutomationToolInput("automations_create_draft", { ...draft, bud_id: draft.bud_id ?? destination.bud_id,
+            target: draft.target ?? (draft.event_type === "initiative" ? { mode: "new_thread" as const }
+              : { mode: "existing_thread" as const, thread_id: destination.thread_id }),
+            notification: { channel: "imessage", connection_id: destination.connection_id, thread_id: destination.thread_id } });
+        }
         const [grant] = await tx.select().from(grants).where(eq(grants.createdByUserId, context.owner));
         // A draft does not grant access. Absent consent still allows drafting;
         // the request-activation step requires the human's data permission.
@@ -87,7 +96,12 @@ export class AutomationManagement {
           latest_start_seconds: 86400, max_invocations_per_day: 10 };
         const historyDays = Math.min(grant?.historyDays ?? 30, 30);
         // Schedules default to no data access; the agent requests scopes explicitly.
-        const defaults = (eventType: AutomationDefinition["event_type"]): AutomationDefinition => eventType === "schedule"
+        const defaults = (eventType: AutomationDefinition["event_type"]): AutomationDefinition => eventType === "initiative"
+          ? { ...common, event_type: "initiative", target: { mode: "new_thread" }, max_invocations_per_day: 100,
+            initiative: { google: [], conversation_history: true },
+            notification: { channel: "imessage", connection_id: "", thread_id: row.invocation.threadId },
+            data_access: { scopes: [], history_days: historyDays } }
+          : eventType === "schedule"
           ? { ...common, event_type: "schedule", schedule: { local_time: "09:00", weekdays: [1, 2, 3, 4, 5, 6, 7], timezone: "UTC" },
             data_access: { scopes: [], history_days: historyDays } }
           : eventType === "workout.completed"
@@ -101,7 +115,7 @@ export class AutomationManagement {
             data_access: { scopes: ["location.read"], history_days: historyDays } }
           : { ...common, event_type: "contact.added", sources: { source_ids: [] },
             data_access: { scopes: ["contacts.read"], history_days: historyDays } };
-        const definition = resolveAgentAutomationDraft(args, defaults);
+        const definition = resolveAgentAutomationDraft(draft, defaults);
         definition.origin_thread_id = definition.bud_id === row.invocation.budId ? row.invocation.threadId : null;
         try {
           result = await automations.createInTransaction(tx, context.owner, definition);

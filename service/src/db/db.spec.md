@@ -1,5 +1,61 @@
 # db
 
+## Initiative sources and evidence
+
+Migration `0087_bud_initiative.sql` adds `initiative_source` and `initiative_item`,
+both owner-stamped with nullable tenant. Sources bind an immutable automation
+revision through a composite owner foreign key and keep selected account/service/
+calendar, cursor, grant epoch, generation and fenced poll lease. Items bind the
+source/owner and deduplicate resource versions within a generation; they retain
+bounded evidence, previous state, baseline status and decision/reconsideration.
+Google account identifiers are reauthorized at use rather than foreign keys that
+would prevent disconnect/removal. Worker transactions commit evidence and existing
+automation deliveries before advancing their cursor.
+
+`automation.execution_thread_id` points to a reusable unlisted evaluation chat;
+runtime always rechecks its owner and Bud. `automation_delivery.initiative_item_id`
+uses a composite item/owner foreign key, with `initiative_attempt` for durable
+reconsideration. The trigger check requires exactly one of domain event, schedule
+occurrence or initiative item, and the new unique key prevents duplicate attempts.
+No independent task queue or memory store is added. Apply 0087 before starting the
+updated service; pre-change rows satisfy the expanded trigger constraint.
+
+Drizzle push currently misses the changed existing trigger check. The generated
+migration explicitly drops/recreates it; independent migration verification is
+recorded in [persistence validation](../../../debug/bud-initiative-persistence.md).
+
+## Verified two-way messaging
+
+Migration `0086_two_way_imessage.sql` adds two tables. Both require an auth-user
+owner (cascading FK), carry a nullable tenant, and use stable thread/message UUIDs
+without introducing a device FK. Repository code must authorize the thread and
+stamp its owner before insertion; ordinary foreign keys do not establish ownership.
+
+`messagingConnectionTable` / `messaging_connection` records the provider, service
+number, verified recipient number, and persistent conversation thread. A partial
+unique index permits one pending or connected link per owner; another permits one
+connected owner per provider/service-number/recipient combination. Verification
+stores a unique challenge hash and expiry, never the challenge itself. Connection
+statuses are constrained to `pending`, `connected`, `disconnected`, and `expired`.
+
+`messagingDeliveryTable` / `messaging_delivery` records inbound receipts and
+outbound deliveries with canonical message/thread references, optional invocation
+and turn IDs, server-selected address snapshots, text, provider message handle,
+hashed callback token, attempts and safe error code. Global source-key uniqueness
+and nullable provider-handle uniqueness prevent replayed inbound messages or
+outbound tool/final events from producing duplicate deliveries. Status, connection
+history, and thread/turn indexes support delivery work and transcript correlation.
+Direction is checked as `inbound|outbound`; status is checked as
+`pending|sending|sent|delivered|read|failed|unknown|canceled|received`; attempts cannot
+be negative. An ambiguous provider send becomes `unknown` rather than an automatic
+retry. The canonical transcript remains in `message`; delivery rows describe its
+transport. See the [messaging spec](../messaging/messaging.spec.md) and
+[implementation plan](../../../plan/two-way-imessage.md).
+
+The migration follows the Bud/Machine architecture's `0085` snapshot. Existing
+thread UUIDs remain the routing identity; no machine grant, device claim, or
+additional Bud association is stored by messaging.
+
 ## Connected Google account
 
 `googleConnectionTable` / `google_connection` (0070) stores direct Google OAuth

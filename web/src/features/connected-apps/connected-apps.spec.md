@@ -1,6 +1,7 @@
 # Connected apps
 
-Owner-scoped Google Calendar, Gmail and Drive consent in Settings and chat.
+Owner-scoped Google Calendar, Gmail and Drive consent in Settings and chat,
+plus optional verified iMessage linking in Settings.
 One Bud viewer can connect multiple Google identities, independently of Bud
 sign-in. The service resolves the viewer, authorizes the target connection and
 originating thread, and retains OAuth credentials. Dependencies include React,
@@ -47,5 +48,43 @@ lucide-react, the shared Button and credential-aware transport.
   It covers exact consent requests, new/existing identity selection, wrong or
   removed targets, duplicate clicks, owner/thread/account changes, recovery,
   revocation, confirmed deletion, callback inventory checks and browser Back.
+- `imessage-settings.tsx` composes the optional Text Bud connection. The owner
+  chooses an owned agent Bud and a phone number with country code; a connected
+  computer is not required. An empty inventory asks the user to create a Bud.
+  A single POST issues
+  a temporary challenge to text to Bud. The browser holds that challenge only in
+  memory and offers a Messages compose link and copy action. A server-confirmed
+  connection links directly to the persistent ordinary thread. Deleting that chat
+  preserves the verified phone connection; `thread_deleted` hides its link and
+  explains that the next text starts a new chat. Reading Settings does not recreate
+  the chat. Pending checks
+  poll serially every three seconds until expiry or verification; focus also
+  refreshes. Connected cards show the latest outbound delivery status, distinguish
+  sending/sent from delivered/read, and retain warnings for any recent failed or
+  uncertain delivery. Uncertain sends advise checking Messages before requesting
+  a resend. Delivery refresh is manual or on focus, with no automatic retries or
+  indefinite polling. Cancel/disconnect remain available when provider setup is unavailable.
+  Owner-keyed remounts, aborts and generations fence stale responses; cached-page
+  restoration clears identity/challenge state. Uncertain mutations require a
+  fresh inventory before another action. The service resolves viewer, Bud and
+  thread ownership and stamps rows; browser code never chooses an owner or
+  handles provider credentials. This feature does not enable proactive alerts.
+- `imessage-settings.test.tsx` verifies exact linking input, duplicate-submit
+  prevention, pending polling/expiry, canonical thread navigation, deleted-chat
+  connection continuity and fresh-chat navigation without re-verification, owner changes,
+  sign-out, cached-page restoration, uncertain mutations, disconnect recovery,
+  precise delivery statuses and recent failure/uncertainty visibility.
+
+- `initiative-fields.tsx` edits draft-only initiative scopes and iMessage delivery
+  using the existing owner-scoped Google/phone inventories. It offers each allowed
+  account's Gmail and primary Calendar, explicit cross-chat context, restrained
+  default instructions and an exact verified connection/thread destination.
+  Refresh, owner remount and cached-page restoration abort and hide stale reads.
+  Removed accounts remain removable; replacement phone/chat bindings are never
+  silently selected. No selection activates work.
+- `initiative-summary.tsx` is a transport-free immutable scope/delivery review
+  shared by saved automation and agent-proposal approval. `initiative-fields.test.tsx`
+  covers account separation, exact selection, stale destinations, owner changes,
+  cached restores and pure consent rendering.
 
 [Google services setup and operation](../../../../docs/google-services.md)

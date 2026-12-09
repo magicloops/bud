@@ -43,6 +43,8 @@ test("owner-scoped inheritance and migration preserve original model evidence", 
     await database.insert(schema.budMachineTable).values([{ budId: "owned", machineId: "granted", isDefault: true, createdByUserId: "alice" }, { budId: "foreign", machineId: "foreign-machine", isDefault: true, createdByUserId: "bob" }]);
     await database.insert(schema.threadTable).values([{ threadId: id, budId: "owned", modelId: "gpt-6-astra", reasoningEffort: "medium", createdByUserId: "alice" }, { threadId: foreignId, budId: "foreign", modelId: "gpt-5.6-sol", createdByUserId: "bob" }]);
     const definition = automationDefinitionSchema.parse({ name: "Fixture", instruction: "Test", event_type: "contact.added", bud_id: "owned", sources: { source_ids: [] }, target: { mode: "existing_thread", thread_id: id }, model_mode: "inherit", model: "gpt-5.5", reasoning_effort: "none", data_access: { scopes: ["contacts.read"], history_days: 30 }, latest_start_seconds: 60, max_invocations_per_day: 5 });
+    assert.equal(definition.event_type, "contact.added");
+    if (definition.event_type !== "contact.added") throw new Error("Wrong fixture trigger");
     const resolve = await automationModelResolver(database, "alice", [definition]);
     assert.equal(resolve(definition).model, "gpt-6-astra");
     assert.equal(resolve(definition).source, "destination_thread");

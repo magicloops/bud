@@ -20,6 +20,8 @@ The service is the central hub of the Bud system:
 - **Transport Router** - Daemon-facing routing boundary with explicit WebSocket-baseline carrier policy and optional HTTP/2/QUIC preference modes
 - **SSE Streaming** - Real-time events to web clients
 - **Agent Service** - LLM-powered tool calling via configured providers, with split ownership for conversation loading, model invocation, terminal tool execution, transcript writing, and cancellation
+- **iMessage** - Optional Sendblue transport with verified phone linking, a persistent owned conversation, the `imessage_send` tool and durable reply delivery
+- **Initiative** - Approved Google updates and cross-chat opportunities assessed through existing automations, with tool-free judgment and verified iMessage delivery; [spec](src/initiative/initiative.spec.md)
 - **Database** - PostgreSQL with Drizzle ORM
 - **Personal data ingestion** - Owner-scoped mobile batches and durable processing jobs; projections/automations not yet enabled
 
@@ -74,6 +76,7 @@ Checked-in template for local service setup. Includes:
   `PROXY_EDGE_SECRET` when Cloudflare forwards `*.bud.show` to the service
 - `DAEMON_INSTALLER_BASE_URL` for service-generated Bud installer commands
 - optional APNs push-notification settings (`APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_KEY_FILE`, `APNS_PRIVATE_KEY`, `APNS_DEFAULT_TOPIC`, `APNS_ALLOWED_TOPICS`)
+- optional Sendblue credentials, sender line, webhook secret and public callback origin; see [iMessage setup](../docs/imessage.md)
 - optional LLM provider settings, including direct local-dev ds4 (`DS4_DIRECT_BASE_URL`, `DS4_DIRECT_MODEL`, `DS4_DIRECT_CONTEXT_TOKENS`, `DS4_DIRECT_MAX_OUTPUT_TOKENS`)
 - optional local-only model context drift diagnostics (`AGENT_CONTEXT_DRIFT_DEBUG`)
 
@@ -104,6 +107,8 @@ Main source code:
 - `agent/` - LLM integration with extracted conversation/model/terminal-tool/web-view-tool/transcript ownership seams
 - `db/` - Database layer
 - `notifications/` - Push notification helpers, APNs provider, and async outbox worker
+- `initiative/` - Source cursors/evidence, contextual notification judgment and existing automation/messaging integration
+- `messaging/` - Verified phone connections, Sendblue webhooks and ordered delivery into existing owned conversations
 - `routes/` - HTTP endpoints, with split thread submodules under `routes/threads/`
 - `runtime/` - Session managers, with terminal-runtime ownership split into `runtime/terminal/` plus daemon operation/stream persistence helpers
 - `terminal/` - Terminal types
@@ -175,6 +180,11 @@ startup.
 | `POST` | `/api/me/logout` | Sign out the current Better Auth browser session |
 | `POST` | `/api/me/oauth/revoke` | Revoke an OAuth access or refresh token through a Bud-owned route |
 | `GET` | `/api/models` | Available LLM models for authenticated product clients |
+| `GET` | `/api/imessage/connection` | Owned connection, Bud choices and recent delivery status |
+| `POST` | `/api/imessage/connect` | Start an expiring phone-link challenge for an owned Bud |
+| `DELETE` | `/api/imessage/connection` | Disconnect and cancel unsent messages |
+| `POST` | `/api/imessage/sendblue/webhook` | Secret-authenticated provider ingress |
+| `POST` | `/api/imessage/sendblue/status/:delivery_id/:token` | Single-delivery capability-authenticated provider status |
 | `GET` | `/api/buds` | List registered buds |
 | `GET` | `/api/machines` | List the viewer's machines |
 | `GET` | `/api/machines/:machine_id/sessions` | List a machine's open terminals |

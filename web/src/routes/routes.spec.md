@@ -193,6 +193,10 @@ Authenticated account settings route.
 - Composes owner-keyed `ConnectedAppsSettings` for Calendar, Gmail and Drive. The viewer can
   add Google accounts, grant or revoke individual services and remove saved accounts
   independently of sign-in. OAuth credentials stay on the service.
+- Composes owner-keyed `IMessageSettings` alongside connected Google services for
+  optional phone verification, cancel/disconnect and the persistent Text Bud
+  conversation link. Provider credentials stay on the service; its API authorizes
+  the selected Bud and owns connection/thread stamping.
 - Settings cards use one compact section heading, without a repeated title below it.
 - The page background matches the thread panel's secondary tint; account identity has no pill, and the borderless username input retains a screen-reader label and keyboard focus ring.
 - Starts explicit provider linking through Better Auth client actions
@@ -472,3 +476,16 @@ name the places.
 
 Authenticated `/data/location`, rendering `LocationScreen`. The Contacts, Health
 and Data sources pages link to it.
+
+## Initiative and phone reminders
+
+`settings.tsx` links to a new initiative draft and the existing Automations manager.
+`automations.tsx` edits the initiative trigger using connected-apps scope fields,
+requires the ordinary saved-revision activation review, and supports optional
+verified iMessage delivery for schedule reminders. Initiative execution does not
+ask the user to select an internal chat. The UI explains cloud-only message
+judgment, contextual pacing and owner-selected source/history access. Pausing
+notification rules requests cancellation of queued and active work; dispatch also
+checks the rule independently. Ordinary contact/location/health/schedule tool
+permissions retain their existing controls. `trigger=initiative` only pre-fills a
+new draft; it cannot save or activate it.

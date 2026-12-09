@@ -1,5 +1,17 @@
 # migrations
 
+### `0086_two_way_imessage.sql`
+
+Generated additive migration after main's `0085` snapshot for
+`messaging_connection` and `messaging_delivery`. Includes required owner FKs,
+thread/message/connection FKs, a hashed verification challenge, partial
+active-owner and verified-phone uniqueness, global delivery source/provider-handle
+uniqueness, lifecycle checks, and queue/history indexes. Existing rows and main's
+migration history are unchanged; the tables have no machine foreign key.
+Apply with `pnpm db:migrate` before the matching service/web release.
+See the [implementation plan](../../../plan/two-way-imessage.md) and
+[main integration validation](../../../debug/imessages-main-integration.md).
+
 ### `0072_multiple_google_accounts.sql`
 
 Changes the unique constraint on `google_connection` to cover both the Bud owner
@@ -505,7 +517,7 @@ Applied locally as exact SQL.
 
 Drizzle Kit metadata tracking migration state. Contains:
 - `_journal.json` - Migration history
-- Snapshot files, one per generated migration; the latest is `0085_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
+- Snapshot files, one per generated migration; the latest is `0086_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
 
 `meta/` is operationally important, not disposable. `drizzle-kit generate` uses the latest snapshot chain as its diff baseline; if `_journal.json` entries exist without matching `*_snapshot.json` files, future migration generation can drift into bogus rename prompts instead of clean SQL diffs.
 
@@ -888,3 +900,14 @@ distance. Candidates for a visit away from saved places. Existing names get null
 until they're named again.
 
 Applied locally as exact SQL.
+### `0087_bud_initiative.sql`
+
+Generated migration for the existing automation engine's notification-only
+initiative extension. Adds owner/tenant-stamped `initiative_source` and
+`initiative_item`, source lease/cursor/generation state, evidence version and
+decision receipts, composite owner foreign keys and due/snapshot indexes.
+Adds `automation.execution_thread_id` and the delivery's initiative item/attempt,
+plus attempt uniqueness and exactly-one trigger constraints. The changed
+`automation_delivery_trigger_check` is explicitly dropped/recreated; `db:push`
+alone did not update that existing check during local validation. No data backfill
+or external provider provisioning is required. Apply before the new service.

@@ -1,5 +1,42 @@
 # agent
 
+## iMessage transcript delivery
+
+`transcript-writer.ts` asks the messaging service to queue eligible final answers
+in the same database transaction as their canonical assistant row. Only verified
+human incoming-iMessage invocations auto-text; explicit `imessage_send` delivery for a
+turn suppresses a duplicate final send. Text delivery suppresses duplicate APNs
+completion but retains normal owner-scoped transcript/attention state. Transport
+reasoning/tool internals are not sent. Unlisted threads retain the normal no-notification
+policy. See [messaging spec](../messaging/messaging.spec.md).
+
+## Two-way iMessage tool
+
+`imessage_send` uses the [messaging module](../messaging/messaging.spec.md) to queue
+plain text for the verified person bound to this exact thread. It accepts no phone,
+owner, connection, or thread argument. The canonical catalog, model parser, stored
+conversation replay, and `ExecutedIMessageTool` contract preserve its call pairing.
+Debug dispatch logs omit message text. It is a service tool, available offline when
+configured and invoked by a durable human turn; automation, agent-origin delegation
+(including forks and `thread_wait` continuations), and legacy execution cannot grant
+themselves access. The verified channel belongs to the thread and Bud identity, not
+to a machine or a fork's inherited history. `ServiceInvocationExecutor` grants the internal
+`imessageEnabled` flag and rechecks channel-bound invocation authority at preflight
+and every checkpoint. Disconnecting a connection revokes queued and running text
+turns without affecting ordinary web turns.
+
+`IMessageAgentExecutor` validates a strict nonblank text-only payload (4000-character
+maximum), checkpoints before mutation, and passes the invocation fence and worker
+identity into the service's transactional owner/thread/link/lease checks. The normal
+action intent precedes this local enqueue. A new queue entry reports `pending`, never
+delivery or reading; an idempotent existing entry reports its actual delivery status.
+Ambiguous enqueue errors halt the turn and leave the durable
+intent unresolved instead of inviting a second send. The messaging service owns the
+canonical assistant text and suppresses duplicate automatic final-reply delivery for
+turns with an explicit send. Pending UI questions and permission requests stay in
+the existing authenticated Bud workflow; the channel worker sends a link rather
+than treating subsequent SMS/iMessage text as structured consent.
+
 ## Connected Google tools
 
 `google_search_tools` and `google_call` use the service-owned
@@ -150,6 +187,7 @@ Conversation-building ownership extracted from `AgentService`.
 - for a forked thread that has not compacted yet, read its source in place: the conversation is built from segments, one per thread in the fork chain, each bounded below by the checkpoint that thread had at the fork point and above by the fork boundary, followed by the fork note (`fork-context.ts`) and then the fork's own rows. Segments are emitted in order and never interleaved. The first own checkpoint ends the read-through. A soft-deleted source is still read. A recorded source checkpoint that no longer exists is an error, not a silent replay from the start. Source kind `fork_note` marks the note
 - filter transcript rows and provider-ledger rows after the checkpoint boundary so compacted history is not replayed twice
 - load persisted thread messages into canonical provider input order
+- exclude transcript rows with `metadata.model_visible = false` from every segment (including inherited fork history) before canonical reconstruction and diagnostics; verification, offline and waiting notices remain visible in Bud without becoming model answers, while explicit iMessage sends and normal assistant/tool history remain replayable
 - skip browser-visible `message.role = "reasoning"` and `"compaction"` rows so display artifacts (reasoning, compaction markers) are never replayed as model-visible messages
 - load same-provider provider-ledger assistant output blocks when a target provider is known
 - derive assistant text phase from provider-ledger payloads or product transcript metadata for OpenAI manual replay
@@ -164,6 +202,10 @@ Conversation-building ownership extracted from `AgentService`.
 ### `conversation-loader.test.ts`
 
 Direct tests for transcript normalization in the extracted conversation loader.
+
+The fork replay regression verifies that both inherited and local channel notices
+stay out of model context and provenance, while explicit iMessage tool calls and
+results retain their pairing.
 
 **Current Coverage**:
 - preferred-cwd metadata is appended to user messages
@@ -1986,3 +2028,22 @@ See [the phase 2 plan](/Users/adam/bud/plan/bud-agent-architecture/phase-2-machi
 - `terminal-tool-executor.ts`: `terminal_open` reports `no_machine` /
   `machine_not_granted` as normal tool errors.
 - Provider context (`ProviderInvocationContext`) carries `machineId`, not `budId`.
+## Notification-only initiative execution
+
+`invocation-executor.ts` identifies an approved phone notification from its actual
+automation delivery/revision before normal agent execution and delegates it to
+`../initiative/executor.ts`. These cloud-only evaluations may run with no online
+Machine; ordinary tool-bearing automations retain their Machine wait behavior.
+The narrow executor has no terminal, browser, Google mutation, approval or
+delegation tools. It cannot select a recipient or manufacture human origin.
+The existing invocation cancellation/lease lifecycle remains authoritative.
+
+`automation-tools.ts` exposes explicit initiative source selection and phone
+notification drafts through existing human-only management and review. A phone
+draft may request only `{channel:"imessage"}`; the service resolves verified IDs.
+User-requested recurring reminders use schedules, while initiative judgment
+considers new source evidence and visible cross-chat context without a fixed
+notification cooldown. Preference changes require review; requested off/pause
+cancels pending and active notification work. These capabilities do not expose
+`imessage_send` to arbitrary automation or delegated turns. Tests cover schema
+authority, strict null normalization and required source/destination choices.

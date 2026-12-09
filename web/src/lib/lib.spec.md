@@ -611,3 +611,11 @@ and `keepAddress`. Create bodies and answers carry a non-empty address; update
 bodies send it when it changed and always with a move (kept, or null), because
 the service clears an address omitted from a move of more than 50 m. Tested in
 `place-pin.test.ts`.
+
+## Initiative contracts
+
+`api-types.ts` includes explicit initiative Google-account selections, optional
+cross-chat history and the exact verified iMessage connection/thread destination.
+Notification delivery is required for initiative and optional on schedule rules;
+the backend validates the discriminated variants. `automation-schedule.ts`
+describes the initiative trigger without implying a fixed notification schedule.

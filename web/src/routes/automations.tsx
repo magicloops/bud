@@ -1,17 +1,20 @@
 import { SettingsNavigation } from '@/components/settings-layout'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAuthSession } from '@/contexts/auth-session-context'
 import { useRequireAuthenticatedUser } from '@/lib/route-auth'
 import { apiFetchJson, isApiError } from '@/lib/transport'
 import type { ModelInfo, ReasoningLevel } from '@/lib/models'
-import type { ApiAutomationProposal, ApiAutomationSchedule, ApiBootstrapProposal, ApiPlace, ApiPlaceTrigger, ApiThreadListPage, ApiVisitFilter, ApiWorkoutFilter } from '@/lib/api-types'
+import type { ApiAutomationNotification, ApiAutomationProposal, ApiAutomationSchedule, ApiBootstrapProposal, ApiInitiativeSources, ApiPlace, ApiPlaceTrigger, ApiThreadListPage, ApiVisitFilter, ApiWorkoutFilter } from '@/lib/api-types'
 import { usePlaces } from '@/lib/places'
 import { WEEKDAYS, WORKOUT_ACTIVITIES, activityLabel, defaultSchedule, describeTrigger } from '@/lib/automation-schedule'
 import { AutomationProposalReview } from '@/components/automation-proposal-review'
+import { DEFAULT_INITIATIVE_GUIDANCE, InitiativeFields } from '@/features/connected-apps/initiative-fields'
+import { InitiativeScopeSummary } from '@/features/connected-apps/initiative-summary'
 
 export const Route = createFileRoute('/automations')({
-  validateSearch: (search: Record<string, unknown>): { rule?: string; proposal?: string; bud_id?: string; thread_id?: string; state?: string } => ({
+  validateSearch: (search: Record<string, unknown>): { rule?: string; proposal?: string; bud_id?: string; thread_id?: string; state?: string; trigger?: 'initiative' } => ({
+    trigger: search.trigger === 'initiative' ? 'initiative' : undefined,
     bud_id: typeof search.bud_id === 'string' && search.bud_id.length <= 128 ? search.bud_id : undefined,
     thread_id: typeof search.thread_id === 'string' && search.thread_id.length <= 128 ? search.thread_id : undefined,
     state: typeof search.state === 'string' && ['enabled', 'paused', 'draft'].includes(search.state) ? search.state : undefined,
@@ -20,7 +23,7 @@ export const Route = createFileRoute('/automations')({
   }),
   component: AutomationsPage,
 })
-type TriggerType = 'contact.added' | 'schedule' | 'workout.completed' | 'place.arrived' | 'place.departed' | 'visit.ended'
+type TriggerType = 'contact.added' | 'schedule' | 'initiative' | 'workout.completed' | 'place.arrived' | 'place.departed' | 'visit.ended'
 const LOCATION_TRIGGERS: TriggerType[] = ['place.arrived', 'place.departed', 'visit.ended']
 // The server accepts only the active trigger's fields: sources (new contact), schedule
 // (schedule), workout_filter (workout), place_trigger (arrive/leave) or visit_filter (visit
@@ -31,6 +34,7 @@ type Definition = {
   bud_id: string; model_mode?: 'inherit' | 'explicit'; origin_thread_id?: string | null; model: string; reasoning_effort: ReasoningLevel
   target: { mode: 'new_thread' } | { mode: 'existing_thread'; thread_id: string }
   data_access: { scopes: string[]; history_days: number }; latest_start_seconds: number; max_invocations_per_day: number
+  initiative?: ApiInitiativeSources; notification?: ApiAutomationNotification
 }
 type ModelResolution = { model: string; reasoning_effort: string; warning: string | null; source: string }
 type Rule = { model_resolution?: ModelResolution | null; draft_model_resolution?: ModelResolution | null; automation_id: string; version: number; state: string; draft: Definition; active_revision: number | null; next_run_at?: string | null }
@@ -49,8 +53,15 @@ const dataSummary = (access: Definition['data_access']) => access.scopes.length
 function withTrigger(definition: Definition, type: TriggerType): Definition {
   const shared = { ...definition }
   delete shared.sources; delete shared.schedule; delete shared.workout_filter; delete shared.place_trigger; delete shared.visit_filter; delete shared.max_event_age_seconds
+  delete shared.initiative
+  if (type !== 'initiative' && type !== 'schedule') delete shared.notification
   const location = { ...definition.data_access, scopes: ['location.read'] }
-  return type === 'schedule'
+  return type === 'initiative'
+    ? { ...shared, event_type: 'initiative', initiative: definition.initiative ?? { google: [], conversation_history: true },
+      name: definition.name || 'Bud initiative', instruction: definition.instruction || DEFAULT_INITIATIVE_GUIDANCE,
+      max_invocations_per_day: definition.event_type === 'initiative' ? definition.max_invocations_per_day : 100,
+      target: { mode: 'new_thread' }, data_access: { scopes: [], history_days: 30 } }
+    : type === 'schedule'
     ? { ...shared, event_type: 'schedule', schedule: definition.schedule ?? defaultSchedule(), data_access: { ...definition.data_access, scopes: [] } }
     : type === 'place.arrived' || type === 'place.departed'
     ? { ...shared, event_type: type, place_trigger: definition.place_trigger ?? { place_ids: definition.visit_filter?.place_ids ?? [] },
@@ -133,7 +144,7 @@ function AutomationList() {
   }, [refresh, bud_id, thread_id, state])
   return <main className="settings-surface min-h-screen bg-background p-4 sm:p-6 text-foreground"><div className="mx-auto max-w-5xl space-y-6">
     <SettingsNavigation />
-    <header><h1 className="text-2xl font-bold">Automations</h1><p className="mt-2 text-muted-foreground">Prepare instructions for your Bud to run when your phone observes a new contact or on a schedule. Your drafts are shared across devices.</p></header>
+    <header><h1 className="text-2xl font-bold">Automations</h1><p className="mt-2 text-muted-foreground">Choose when Bud should help, what it can use, and whether to text you. Your drafts are shared across devices.</p></header>
     <div className="flex gap-2"><button className={button} onClick={() => setSelected('new')}>New automation</button><button className={button} onClick={() => setRefresh(value => value + 1)}>Refresh list</button></div>
     <div className="flex flex-wrap gap-3">
       <label>Bud<select className={field} value={bud_id ?? ''} onChange={e => void navigate({ to: '/automations', search: { ...search, bud_id: e.target.value || undefined, thread_id: undefined } })}><option value="">All Buds</option>{buds.map(bud => <option key={bud.bud_id} value={bud.bud_id}>{bud.name}</option>)}</select></label>
@@ -186,7 +197,10 @@ function AutomationReviews({ refresh }: { refresh: number }) {
 
 function AutomationEditor({ id, onSaved }: { id: string; onSaved: (rule: Rule) => void }) {
   const context = Route.useSearch()
-  const initialDraft = (): Definition => ({ ...empty(), bud_id: context.bud_id ?? '', origin_thread_id: context.thread_id ?? null, target: context.thread_id ? { mode: 'existing_thread', thread_id: context.thread_id } : { mode: 'new_thread' } })
+  const initialDraft = useCallback((): Definition => {
+    const value: Definition = { ...empty(), bud_id: context.bud_id ?? '', origin_thread_id: context.thread_id ?? null, target: context.thread_id ? { mode: 'existing_thread', thread_id: context.thread_id } : { mode: 'new_thread' } }
+    return context.trigger === 'initiative' ? withTrigger(value, 'initiative') : value
+  }, [context.bud_id, context.thread_id, context.trigger])
   const [draft, setDraft] = useState<Definition>(initialDraft)
   const [detail, setDetail] = useState<Detail | null>(null)
   const [buds, setBuds] = useState<Bud[]>([])
@@ -222,7 +236,7 @@ function AutomationEditor({ id, onSaved }: { id: string; onSaved: (rule: Rule) =
       .catch(() => { if (!controller.signal.aborted) setMessage('Could not load this draft. Reload to try again.') })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [id, reload])
+  }, [id, reload, initialDraft])
   useEffect(() => {
     const controller = new AbortController()
     setModels([])
@@ -245,7 +259,7 @@ function AutomationEditor({ id, onSaved }: { id: string; onSaved: (rule: Rule) =
         body: JSON.stringify(id === 'new' ? { definition: uncertainCreate.current, idempotency_key: createKey.current }
           : remove ? { expected_version: detail!.version }
           : activate ? { expected_version: detail!.version, expected_grant_version: grantVersion, acknowledge_standing_work: true }
-          : pause ? { expected_version: detail!.version, cancel_pending: cancelPending, cancel_active: cancelActive }
+          : pause ? { expected_version: detail!.version, cancel_pending: Boolean(detail!.active?.definition.notification) || cancelPending, cancel_active: Boolean(detail!.active?.definition.notification) || cancelActive }
             : { expected_version: detail!.version, definition: draft }),
       })
       if (!alive.current) return
@@ -262,7 +276,7 @@ function AutomationEditor({ id, onSaved }: { id: string; onSaved: (rule: Rule) =
   return <section className="space-y-4" aria-label="Automation editor">
     {message && <p role="status">{message}</p>}
     {detail?.draft_model_resolution?.warning && <p className="text-amber-700" role="note">{detail.draft_model_resolution.warning}</p>}
-    <p className="text-sm text-muted-foreground">Retired cloud models use the current default. Offline local models wait for their Bud.</p>
+    <p className="text-sm text-muted-foreground">{draft.notification || draft.event_type === 'initiative' ? 'iMessage notifications use a cloud model and can run while your Bud is offline.' : 'Retired cloud models use the current default. Offline local models wait for their Bud.'}</p>
     <button className={button} disabled={saving || Boolean(uncertainCreate.current)} onClick={() => setReload(value => value + 1)}>Reload saved version</button>
     {uncertainCreate.current && !saving && <button className={button} onClick={() => void mutate(false)}>Retry original save</button>}
     <form onSubmit={event => { event.preventDefault(); void mutate(false) }}><fieldset disabled={loading || saving || Boolean(uncertainCreate.current)} className="space-y-4">
@@ -272,6 +286,7 @@ function AutomationEditor({ id, onSaved }: { id: string; onSaved: (rule: Rule) =
       <label className="block">Trigger<select className={field} value={draft.event_type} onChange={event => setDraft(current => withTrigger(current, event.target.value as TriggerType))}>
         <option value="contact.added">When a new contact is observed</option>
         {(triggers.includes('schedule') || draft.event_type === 'schedule') && <option value="schedule">On a schedule</option>}
+        {(triggers.includes('initiative') || draft.event_type === 'initiative') && <option value="initiative">When Bud finds a useful opportunity</option>}
         {(triggers.includes('workout.completed') || draft.event_type === 'workout.completed') && <option value="workout.completed">When a workout is recorded</option>}
         {LOCATION_TRIGGERS.filter(type => triggers.includes(type) || draft.event_type === type).map(type => <option key={type} value={type}>
           {type === 'place.arrived' ? 'When I arrive at a place' : type === 'place.departed' ? 'When I leave a place' : 'When a visit ends'}</option>)}
@@ -280,11 +295,13 @@ function AutomationEditor({ id, onSaved }: { id: string; onSaved: (rule: Rule) =
       {draft.event_type === 'workout.completed' && draft.workout_filter ? <WorkoutFields filter={draft.workout_filter} maxAge={draft.max_event_age_seconds ?? 21600}
         onChange={(workout_filter, max_event_age_seconds) => patch({ workout_filter, max_event_age_seconds })} />
       : draft.event_type === 'schedule' && draft.schedule ? <ScheduleFields schedule={draft.schedule} onChange={schedule => patch({ schedule })} />
-        : LOCATION_TRIGGERS.includes(draft.event_type) ? null : <p className="text-sm text-muted-foreground">Only newly observed contacts trigger live work. First imports and relinking do not trigger every contact.</p>}
+        : LOCATION_TRIGGERS.includes(draft.event_type) || draft.event_type === 'initiative' ? null : <p className="text-sm text-muted-foreground">Only newly observed contacts trigger live work. First imports and relinking do not trigger every contact.</p>}
+      {(draft.event_type === 'initiative' || draft.event_type === 'schedule') && <InitiativeFields initiative={draft.initiative} notification={draft.notification}
+        onChange={value => patch({ ...value, ...(value.notification ? { data_access: { ...draft.data_access, scopes: [] } } : {}) })} />}
       <label className="block">Bud<select className={field} required value={draft.bud_id} onChange={event => patch({ bud_id: event.target.value, origin_thread_id: null, model_mode: 'inherit', model: '', reasoning_effort: 'none', target: { mode: 'new_thread' } })}><option value="">Choose a Bud</option>{buds.map(bud => <option key={bud.bud_id} value={bud.bud_id}>{bud.name}</option>)}</select></label>
       <label className="block">Model<select className={field} value={draft.model_mode === 'explicit' ? draft.model : ''} onChange={event => patch({ model_mode: event.target.value ? 'explicit' : 'inherit', model: event.target.value, reasoning_effort: models.find(model => model.id === event.target.value)?.reasoning.default_level ?? 'none' })}><option value="">{draft.target.mode === 'existing_thread' || draft.origin_thread_id ? 'Use conversation model' : 'Use default model'}</option>{draft.model && !selectedModel && <option value={draft.model}>{draft.model} (currently unavailable)</option>}{models.map(model => <option key={model.id} value={model.id}>{model.display_name}</option>)}</select></label>
       {draft.model_mode === 'explicit' && <label className="block">Reasoning<select className={field} value={draft.reasoning_effort} onChange={event => patch({ reasoning_effort: event.target.value as ReasoningLevel })}>{!selectedModel?.reasoning.levels.some(level => level.value === draft.reasoning_effort) && <option value={draft.reasoning_effort}>{draft.reasoning_effort}</option>}{selectedModel?.reasoning.levels.map(level => <option key={level.value} value={level.value}>{level.label}</option>)}</select></label>}
-      <label className="block">Conversation<select className={field} value={draft.target.mode} onChange={event => patch({ target: event.target.value === 'new_thread' ? { mode: 'new_thread' } : { mode: 'existing_thread', thread_id: '' } })}><option value="new_thread">New conversation for each invocation</option><option value="existing_thread">Use an existing conversation</option></select></label>
+      {draft.event_type !== 'initiative' && <label className="block">Conversation<select className={field} value={draft.target.mode} onChange={event => patch({ target: event.target.value === 'new_thread' ? { mode: 'new_thread' } : { mode: 'existing_thread', thread_id: '' } })}><option value="new_thread">New conversation for each invocation</option><option value="existing_thread">Use an existing conversation</option></select></label>}
       {draft.target.mode === 'existing_thread' && <label className="block">Existing conversation<select className={field} required value={draft.target.thread_id} onChange={event => patch({ target: { mode: 'existing_thread', thread_id: event.target.value } })}><option value="">Choose a conversation</option>{threads.map(thread => <option key={thread.thread_id} value={thread.thread_id}>{thread.title || 'Untitled conversation'}</option>)}</select></label>}
       {draft.target.mode === 'existing_thread' && options.controls}
       <details className="space-y-3 rounded border p-3"><summary className="cursor-pointer">Advanced settings</summary>
@@ -293,12 +310,14 @@ function AutomationEditor({ id, onSaved }: { id: string; onSaved: (rule: Rule) =
         ? <p>Location: visits, addresses and saved places (required).</p>
         : draft.event_type === 'workout.completed'
         ? <><p>Health: the workouts you allow agents to read (required).</p><label className="flex gap-2"><input type="checkbox" checked={draft.data_access.scopes.includes('location.read')} onChange={event => patch({ data_access: { ...draft.data_access, scopes: event.target.checked ? ['health.read', 'location.read'] : ['health.read'] } })} />Include location samples recorded during the workout</label></>
+        : draft.event_type === 'initiative' ? <p>Only the Google accounts and Bud conversation history selected above.</p>
+        : draft.notification ? <p>Uses the saved reminder instructions. Sending a reminder does not grant computer tools or additional data access.</p>
         : draft.event_type === 'schedule'
         ? <>{(['contacts.read', 'location.read', 'health.read'] as const).map(scope => <label key={scope} className="flex gap-2"><input type="checkbox" checked={draft.data_access.scopes.includes(scope)} onChange={event => patch({ data_access: { ...draft.data_access, scopes: event.target.checked ? [...draft.data_access.scopes, scope] : draft.data_access.scopes.filter(value => value !== scope) } })} />{scope === 'contacts.read' ? 'Contacts' : scope === 'health.read' ? 'Health (workouts and sleep you allow agents to read)' : 'Location at collected precision'}</label>)}<p className="text-sm">Leave all unchecked if the instructions need no personal data.</p></>
-        : <><p>Contact names, organizations, phone numbers and emails.</p><label className="flex gap-2"><input type="checkbox" checked={draft.data_access.scopes.includes('location.read')} onChange={event => patch({ data_access: { ...draft.data_access, scopes: event.target.checked ? ['contacts.read', 'location.read'] : ['contacts.read'] } })} />Include location at collected precision</label></>}<label className="block">History (days)<input className={field} type="number" required min={1} max={3650} value={draft.data_access.history_days} onChange={event => patch({ data_access: { ...draft.data_access, history_days: Number(event.target.value) } })} /></label></fieldset>
+        : <><p>Contact names, organizations, phone numbers and emails.</p><label className="flex gap-2"><input type="checkbox" checked={draft.data_access.scopes.includes('location.read')} onChange={event => patch({ data_access: { ...draft.data_access, scopes: event.target.checked ? ['contacts.read', 'location.read'] : ['contacts.read'] } })} />Include location at collected precision</label></>}<label className="block">History (days)<input className={field} type="number" required min={1} max={draft.event_type === 'initiative' ? 30 : 3650} value={draft.data_access.history_days} onChange={event => patch({ data_access: { ...draft.data_access, history_days: Number(event.target.value) } })} /></label></fieldset>
       <label className="block">Expire unstarted work after (seconds)<input className={field} type="number" required min={60} max={86400} value={draft.latest_start_seconds} onChange={event => patch({ latest_start_seconds: Number(event.target.value) })} /></label>
-      <label className="block">Maximum invocations per 24 hours<input className={field} type="number" required min={1} max={100} value={draft.max_invocations_per_day} onChange={event => patch({ max_invocations_per_day: Number(event.target.value) })} /></label>
-      <p className="text-sm text-muted-foreground">Waits for the selected Bud and model; no automatic cloud fallback. Saving a draft does not authorize execution.</p>
+      <label className="block">{draft.event_type === 'initiative' ? 'Maximum opportunity checks per 24 hours' : 'Maximum invocations per 24 hours'}<input className={field} type="number" required min={1} max={100} value={draft.max_invocations_per_day} onChange={event => patch({ max_invocations_per_day: Number(event.target.value) })} /></label>
+      <p className="text-sm text-muted-foreground">{draft.notification || draft.event_type === 'initiative' ? 'Messages use the selected cloud model. Saving a draft does not enable messages.' : 'Waits for the selected Bud and model; no automatic cloud fallback. Saving a draft does not authorize execution.'}</p>
       </details>
       <button className={button} type="submit">{saving ? 'Saving…' : 'Save draft'}</button>
     </fieldset></form>
@@ -306,23 +325,28 @@ function AutomationEditor({ id, onSaved }: { id: string; onSaved: (rule: Rule) =
       <h3 className="font-semibold">Activate saved draft</h3>
       <p className="whitespace-pre-wrap">{detail.draft.instruction}</p>
       <p>Bud: {buds.find(bud => bud.bud_id === detail.draft.bud_id)?.name ?? detail.draft.bud_id} · Model: {detail.draft.model_mode === 'explicit' ? detail.draft.model : 'Inherited'} · Currently {detail.draft_model_resolution?.model ?? 'unavailable'}</p>
-      <p>{detail.draft.target.mode === 'new_thread' ? 'New conversation per invocation' : `Existing conversation: ${threads.find(thread => thread.thread_id === (detail.draft.target as { thread_id: string }).thread_id)?.title ?? (detail.draft.target as { thread_id: string }).thread_id}`}</p>
+      <p>{detail.draft.event_type === 'initiative' ? 'Messages appear in your Text Bud conversation' : detail.draft.target.mode === 'new_thread' ? 'New conversation per invocation' : `Existing conversation: ${threads.find(thread => thread.thread_id === (detail.draft.target as { thread_id: string }).thread_id)?.title ?? (detail.draft.target as { thread_id: string }).thread_id}`}</p>
       <p>Trigger: {describeTrigger(detail.draft, placeNames)}</p>
       {detail.draft.sources && <p>{detail.draft.sources.source_ids.length ? `Selected contact sources: ${detail.draft.sources.source_ids.length} (shown above)` : 'All contact sources'}</p>}
-      <p>Data: {dataSummary(detail.draft.data_access)}</p>
+      <p>Data: {detail.draft.event_type === 'initiative' ? 'Selected Google sources and optional Bud chat history below' : dataSummary(detail.draft.data_access)}</p>
+      <InitiativeScopeSummary initiative={detail.draft.initiative} notification={detail.draft.notification} />
       <p>Maximum {detail.draft.max_invocations_per_day} invocations per 24 hours · Expire unstarted work after {detail.draft.latest_start_seconds} seconds</p>
-      <p className="text-sm">{detail.draft.event_type === 'schedule' ? 'Scheduled times after activation only. Missed runs are not caught up; only the latest one runs if it is still within the expiry.'
+      <p className="text-sm">{detail.draft.event_type === 'initiative' ? 'New updates and useful follow-ups after activation. Existing data establishes context without sending a backlog. Bud may stay quiet or defer until a helpful moment.'
+        : detail.draft.event_type === 'schedule' ? 'Scheduled times after activation only. Missed runs are not caught up; only the latest one runs if it is still within the expiry.'
         : detail.draft.event_type === 'workout.completed' ? 'Workouts recorded after activation only, usually within an hour or two. The initial health import never triggers it.'
         : detail.draft.event_type === 'visit.ended' ? 'Visits that end after activation. iOS reports visits a few minutes after they end, and the phone may upload later still.'
         : LOCATION_TRIGGERS.includes(detail.draft.event_type) ? "Arrivals and departures after activation. With Allow all the time, Bud watches your 20 nearest places and usually reacts within a minute or two; departures wait 3 minutes in case you come straight back. Otherwise it relies on iOS visit reports, a few minutes late. Being at a place when it's saved doesn't trigger it."
         : 'New contact observations after activation only. Initial imports and existing contacts are not processed by this action.'}</p>
-      <label className="flex items-start gap-2"><input type="checkbox" checked={acknowledged} disabled={saving} onChange={event => setAcknowledged(event.target.checked)} />Allow this Bud and selected model to run these saved instructions automatically with normal terminal access.</label>
+      <label className="flex items-start gap-2"><input type="checkbox" checked={acknowledged} disabled={saving} onChange={event => setAcknowledged(event.target.checked)} />{detail.draft.event_type === 'initiative'
+        ? 'Allow Bud to check these sources and text useful updates to my verified conversation. This only enables notification decisions.'
+        : detail.draft.notification ? 'Allow Bud to generate reminders from these saved instructions and text my verified conversation.'
+        : 'Allow this Bud and selected model to run these saved instructions automatically with normal terminal access.'}</label>
       {JSON.stringify(draft) !== JSON.stringify(detail.draft) && <p>Save or reload your draft edits before activating.</p>}
       {!activationEnabled && <p>Activation is not available yet.</p>}
       <button className={button} disabled={saving || !activationEnabled || !acknowledged || JSON.stringify(draft) !== JSON.stringify(detail.draft)} onClick={() => void mutate(false, true)}>Activate automation</button>
     </section>}
     {detail?.active && <details className="rounded border p-3"><summary>Active revision {detail.active.revision}</summary><p className="whitespace-pre-wrap py-2">{detail.active.definition.instruction}</p><p>{detail.active.definition.model_mode === 'explicit' ? detail.active.definition.model : 'Inherited model'} · {detail.active.definition.target.mode.replaceAll('_', ' ')}</p><p>Draft edits do not change this revision.</p></details>}
-    {detail && <section className="space-y-2 rounded border p-3"><h3 className="font-semibold">Pause automation</h3><label className="flex gap-2"><input type="checkbox" disabled={saving} checked={cancelPending} onChange={event => setCancelPending(event.target.checked)} />Also cancel queued work</label><label className="flex gap-2"><input type="checkbox" disabled={saving} checked={cancelActive} onChange={event => setCancelActive(event.target.checked)} />Request cancellation of active runs</label><p className="text-sm">Commands may already have run or still be running. Cancellation does not undo their effects.</p><button className={button} disabled={saving || loading} onClick={() => void mutate(true)}>Pause</button></section>}
+    {detail && <section className="space-y-2 rounded border p-3"><h3 className="font-semibold">Pause automation</h3><label className="flex gap-2"><input type="checkbox" disabled={saving} checked={Boolean(detail.active?.definition.notification) || cancelPending} onChange={event => setCancelPending(event.target.checked)} />Also cancel queued work</label><label className="flex gap-2"><input type="checkbox" disabled={saving} checked={Boolean(detail.active?.definition.notification) || cancelActive} onChange={event => setCancelActive(event.target.checked)} />Request cancellation of active runs</label><p className="text-sm">{detail.active?.definition.notification ? 'Pausing stops queued messages. A message already handed to the provider may still arrive.' : 'Commands may already have run or still be running. Cancellation does not undo their effects.'}</p><button className={button} disabled={saving || loading} onClick={() => void mutate(true)}>Pause</button></section>}
     {detail && detail.draft.event_type === 'contact.added' && (detail.active?.definition.event_type ?? 'contact.added') === 'contact.added' && <BootstrapControls detail={detail} sources={sources} grantVersion={grantVersion} enabled={activationEnabled} busy={saving || loading} refreshRule={() => setReload(value => value + 1)} />}
     {id !== 'new' && <DeliveryHistory id={id} refresh={reload} />}
     {detail && <button className={`${button} text-destructive`} disabled={saving || loading} onClick={() => void mutate(false, false, true)}>Delete automation</button>}

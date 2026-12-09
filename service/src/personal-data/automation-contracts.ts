@@ -12,7 +12,7 @@ export const AUTOMATION_LIMITS = {
 } as const;
 
 /** Trigger types a definition may use. Each type has its own filter fields. */
-export const AUTOMATION_EVENT_TYPES = ["contact.added", "schedule", "workout.completed", "place.arrived", "place.departed", "visit.ended"] as const;
+export const AUTOMATION_EVENT_TYPES = ["contact.added", "schedule", "workout.completed", "place.arrived", "place.departed", "visit.ended", "initiative"] as const;
 export type AutomationEventType = typeof AUTOMATION_EVENT_TYPES[number];
 
 const identifier = z.string().min(1).max(128);
@@ -26,6 +26,19 @@ const target = z.discriminatedUnion("mode", [
 const scopes = z.array(z.enum(["contacts.read", "location.read", "health.read"])).max(3)
   .refine(values => new Set(values).size === values.length, "Duplicate scopes");
 const historyDays = z.number().int().min(1).max(3650);
+
+/** A reviewed destination is immutable for a revision; the provider phone never comes from a model. */
+export const automationNotificationSchema = z.object({ channel: z.literal("imessage"),
+  connection_id: identifier, thread_id: z.string().uuid() }).strict();
+export const initiativeSelectionSchema = z.object({
+  google: z.array(z.discriminatedUnion("service", [
+    z.object({ service: z.literal("gmail"), connection_id: identifier }).strict(),
+    z.object({ service: z.literal("calendar"), connection_id: identifier,
+      calendar_ids: z.array(z.string().min(1).max(1024)).min(1).max(20)
+        .refine(ids => new Set(ids).size === ids.length, "Duplicate calendars") }).strict(),
+  ])).max(32).refine(rows => new Set(rows.map(row => `${row.connection_id}:${row.service}`)).size === rows.length, "Duplicate Google sources"),
+  conversation_history: z.boolean(),
+}).strict().refine(value => value.google.length > 0 || value.conversation_history, "Choose at least one source");
 
 /** Local wall-clock time on ISO weekdays (1 = Monday … 7 = Sunday) in an IANA zone. */
 export const automationScheduleSchema = z.object({
@@ -64,6 +77,16 @@ export const scheduleDefinitionSchema = z.object({
   ...common,
   schedule: automationScheduleSchema,
   data_access: z.object({ scopes, history_days: historyDays }).strict(),
+  notification: automationNotificationSchema.optional(),
+}).strict();
+
+/** A service-only decision over selected evidence. This is not general unattended tool authority. */
+export const initiativeDefinitionSchema = z.object({
+  event_type: z.literal("initiative"), ...common,
+  target: z.object({ mode: z.literal("new_thread") }).strict(),
+  data_access: z.object({ scopes: scopes.refine(values => values.length === 0, "Initiative cannot request personal-data tools"), history_days: historyDays }).strict(),
+  initiative: initiativeSelectionSchema,
+  notification: automationNotificationSchema,
 }).strict();
 
 /** Activity names match the health workout `activity_type` values; empty means any. */
@@ -114,12 +137,13 @@ export const visitEndedDefinitionSchema = z.object({
 // source/Bud/thread identifiers through the stored owner and current grants.
 export const automationDefinitionSchema = z.discriminatedUnion("event_type", [
   contactAddedDefinitionSchema, scheduleDefinitionSchema, workoutCompletedDefinitionSchema,
-  placeArrivedDefinitionSchema, placeDepartedDefinitionSchema, visitEndedDefinitionSchema,
+  placeArrivedDefinitionSchema, placeDepartedDefinitionSchema, visitEndedDefinitionSchema, initiativeDefinitionSchema,
 ]);
 
 export type AutomationDefinition = z.infer<typeof automationDefinitionSchema>;
 export type ContactAddedDefinition = z.infer<typeof contactAddedDefinitionSchema>;
 export type ScheduleDefinition = z.infer<typeof scheduleDefinitionSchema>;
+export type InitiativeDefinition = z.infer<typeof initiativeDefinitionSchema>;
 export type WorkoutCompletedDefinition = z.infer<typeof workoutCompletedDefinitionSchema>;
 
 /** Rules without data scopes need no grant. Otherwise the grant must cover the

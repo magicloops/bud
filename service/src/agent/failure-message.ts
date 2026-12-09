@@ -75,6 +75,9 @@ function extractRetryable(error: unknown, code: string): boolean {
 }
 
 function messageForCode(code: string): string {
+  if (code === "IMESSAGE_ENQUEUE_UNKNOWN") {
+    return "The iMessage may already be queued, but Bud could not confirm the result. Check its delivery in Bud before trying again; this run needs review.";
+  }
   if (code === "GOOGLE_OUTCOME_UNKNOWN") {
     return "The connected app may have applied this action, but Bud could not confirm the result. Check the app before trying again; this run has been paused for review.";
   }

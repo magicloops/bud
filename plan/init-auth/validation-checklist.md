@@ -1,5 +1,33 @@
 # Auth Validation Checklist
 
+## Initiative and approved phone reminders
+
+- [x] Isolated PostgreSQL activation checks require explicit acknowledgment,
+  current Google account/service grants and an exact owned verified phone binding;
+  sources stay absent while a rule is only a draft.
+- [x] Source fixtures cover independent account/service/calendar state, lease
+  exclusion, cursor/evidence atomic rollback, replay deduplication, silent grant
+  resets, superseded evidence and revocation before commit.
+- [x] Admission fixtures preserve owner-stamped internal unlisted chats, isolate
+  ordinary schedules from phone reminders, reject personal-data tool scopes for
+  notifications and force pending/active cancellation on pause.
+- [x] Context/executor PostgreSQL fixtures exclude foreign, hidden, deleted,
+  delegated and automated chats; source conversation visibility is rechecked
+  before evaluation and queued delivery. Google revocation after enqueue cancels
+  the text; stale lease, policy, destination and context cannot send.
+- [ ] Real cookie/mobile bearer cross-account create/read/review/pause, account
+  switching during selection and copied foreign Google/phone IDs return no data.
+- [ ] Real selected Google accounts, Calendar ACL loss/restoration, model judgment
+  and designated phone delivery after restart; synthetic tests do not establish
+  live provider behavior or the quality of notification decisions.
+
+Existing automation routes resolve the authenticated viewer before owner-filtered
+SQL and retain human activation/decision stamps. New source/item rows inherit the
+rule owner and tenant; composite foreign keys preserve lineage. The recipient
+comes from the reviewed verified binding, never source text or model output.
+Pause/revision/source loss fences queued work; already-started external sends
+cannot be recalled. No new anonymous API or global browser inventory is added.
+
 ## Direct Google Calendar
 
 - [x] Isolated PostgreSQL + injected-viewer HTTP fixtures: owner-filtered inventory,
@@ -936,3 +964,75 @@ machine only through its Bud's grant.
 - [ ] With two Bud users signed in, try another viewer's connection ID for inventory-dependent discovery, targeted consent, service revocation and account removal. Expect owner-filtered inventory and 404 for the foreign ID.
 - [ ] Connect two Google identities under one Bud user. Cancel one consent flow while completing the other and verify that each address retains its own service permissions.
 - [ ] With both identities connected to the same service, verify the requested account in chat, then revoke it and repeat a read on the other account.
+
+## Two-way iMessage
+
+- [x] Injected-viewer HTTP fixtures reject anonymous inventory/connect/disconnect,
+  hostile or missing cookie Origin, foreign Buds and supplied owner fields before
+  mutation. Inventory returns no challenge hash, credential or callback secret.
+- [x] Isolated PostgreSQL fixtures verify owner-filtered inventory, hashed expiring
+  challenges, exact phone/line binding, replay rejection, active-pair uniqueness,
+  atomic inbound deduplication and matching thread/message/invocation row stamps.
+- [x] Provider fixtures reject missing/wrong webhook secrets, wrong receiving
+  lines, outbound echoes, unsupported groups and malformed payloads. Status
+  callbacks bind an unguessable capability to one exact outgoing delivery.
+- [x] Dispatch and tool fixtures recheck owner/thread/connection, invocation lease,
+  cancellation and unlink; foreign recipients cannot be selected by model input.
+- [x] Real database workers preserve FIFO across competing workers, cancel unsent
+  messages on unlink or ownership loss and never automatically repeat uncertain
+  sends. Late callbacks reconcile status without regressing delivered/read.
+- [x] Mounted Settings fixtures clear old account state, expire pending challenges,
+  stop verification polling and distinguish queued/sent from delivered/read.
+- [x] Isolated PostgreSQL recovery fixtures reject foreign thread/Bud ownership
+  and removed Buds, preserve verification and owner/tenant stamps when a new text
+  replaces a deleted chat, and keep old invocations/outbox bound to their old thread.
+- [x] Isolated PostgreSQL replay fixtures verify that retries of an already handled
+  message do not recreate a deleted chat; concurrent fresh retries create one chat
+  and one admission, and receipt failure rolls back the new chat and rebinding.
+- [x] Mounted Settings recovery fixture keeps the verified phone card after chat
+  deletion, hides the deleted-chat link and shows the fresh link only after an
+  inventory refresh. Reading Settings neither re-verifies nor recreates a chat.
+- [ ] Live Sendblue account and designated phone: complete linking, exchange texts,
+  continue after a service restart, verify the same transcript in Bud, and unlink.
+- [ ] Two real signed-in accounts: copied Bud/thread IDs return 404; account switch,
+  expired sessions and ownership loss cannot read or continue another connection.
+- [ ] Two real signed-in accounts after Text Bud deletion: the owner remains
+  connected and their next text creates a fresh owned chat; the other user cannot
+  read its inventory/history, recover it through copied IDs or receive stale output.
+
+Connections and deliveries carry owner/tenant; canonical messages and invocations
+inherit the resolved owned thread. Browser routes resolve Better Auth before SQL.
+Provider ingress resolves the owner only through a verified connection; incoming
+text cannot authorize structured approvals or supply an owner/thread destination.
+Deleted-chat recovery rechecks the original thread and Bud owner under transaction
+locks before creating a fresh owner/tenant-stamped thread. The connection identity
+and phone verification persist; deleted history and old invocation authority do not
+move to the new thread. Inventory remains owner-filtered and does not recreate chats.
+See [setup and migration contract](../../docs/imessage.md). Local fixtures use fake
+model/provider transports and do not establish real phone delivery.
+
+## Google importance preview
+
+- [x] Injected-viewer Fastify tests: anonymous preview returns 401, missing or
+  hostile cookie Origin returns 403, and another owner's connection returns 404
+  before Google or model calls. Successful replies use no-store/no-referrer.
+- [x] Preview bodies reject supplied owner, email, content, previous event,
+  model, recipient and notify fields, plus invalid item IDs and oversized bodies.
+  The server reads the requested item through the selected account with GET only.
+- [x] PostgreSQL fixtures verify owner-filtered authorization and read-only grant
+  intersection, including narrowed provider scopes, locally revoked access,
+  another owned Google account and a different Bud owner's connection.
+- [x] Revocation after reading prevents classification; revoke, disconnect or
+  a replacement grant during classification withholds the old decision. Failed
+  or cancelled assessments release the per-owner preview admission slot.
+- [x] Missing Calendar update baselines defer without classifying; only trusted
+  internal callers can supply prior event state. Deferred results never notify.
+- [ ] Repeat preview with actual cookie/mobile bearer sessions for two Bud users,
+  including sign-out during an in-flight assessment. These fixtures inject the
+  viewer and simulate Google/model responses; they do not prove live consent or
+  semantic model accuracy.
+
+The preview reads an existing Google connection owned by the authenticated
+viewer. It creates no rows, transcript messages, notification outbox items or
+monitoring subscription. Grant epoch and effective service access are checked
+before Google dispatch, before classification and before returning evidence.

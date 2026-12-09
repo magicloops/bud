@@ -92,3 +92,18 @@ test("location rules need location access, saved place IDs and a maximum event a
   for (const patch of [{ visit_filter: { place_ids: [], min_duration_minutes: 2000 } }, { visit_filter: undefined }, { place_trigger: { place_ids: ["home"] } }])
     assert.throws(() => parseAutomationInput(automationDefinitionSchema, { ...ended, ...patch }), { code: "invalid_automation" });
 });
+
+test("initiative selects explicit read sources and an exact phone destination with no ordinary tool scopes", () => {
+  const { sources: _sources, ...base } = definition;
+  const value = { ...base, event_type: "initiative", data_access: { scopes: [], history_days: 7 },
+    notification: { channel: "imessage", connection_id: "verified", thread_id: "11111111-1111-4111-8111-111111111111" },
+    initiative: { google: [{ service: "gmail", connection_id: "account-one" },
+      { service: "calendar", connection_id: "account-two", calendar_ids: ["primary"] }], conversation_history: false } };
+  assert.equal(parseAutomationInput(automationDefinitionSchema, value).event_type, "initiative");
+  for (const patch of [{ notification: { channel: "imessage" } }, { initiative: { google: [], conversation_history: false } },
+    { initiative: { google: [{ service: "drive", connection_id: "account-one" }], conversation_history: false } },
+    { initiative: { google: [{ service: "calendar", connection_id: "account-two", calendar_ids: ["primary", "primary"] }], conversation_history: false } },
+    { data_access: { scopes: ["contacts.read"], history_days: 7 } },
+    { target: { mode: "existing_thread", thread_id: value.notification.thread_id } }])
+    assert.throws(() => parseAutomationInput(automationDefinitionSchema, { ...value, ...patch }));
+});

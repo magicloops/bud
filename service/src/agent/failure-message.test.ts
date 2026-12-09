@@ -37,3 +37,12 @@ test("formatAgentRuntimeFailure falls back to bounded generic copy", () => {
   assert.match(failure.message, /AGENT_FAILED/);
   assert.doesNotMatch(failure.message, /secret/);
 });
+
+test("uncertain iMessage enqueue asks for review rather than a blind retry", () => {
+  const failure = formatAgentRuntimeFailure({ code: "imessage_enqueue_unknown", message: "private database error" });
+  assert.equal(failure.code, "IMESSAGE_ENQUEUE_UNKNOWN");
+  assert.equal(failure.retryable, false);
+  assert.match(failure.message, /may already be queued/);
+  assert.match(failure.message, /Check its delivery in Bud before trying again/);
+  assert.doesNotMatch(failure.message, /private/);
+});

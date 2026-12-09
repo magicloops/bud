@@ -158,7 +158,7 @@ checks owned targets and exact model selection without publishing a revision.
 - `contacts.ts`: processing-only Contacts payload/manifest validation and canonical event-set digest verification. Selects approved fields explicitly; allows up to 1,000 phone/email entries per array within the raw ingestion byte cap, including large real-device contact lists.
 - `contacts.test.ts`: baseline-action suppression, approved-field validation, complete/unique manifest membership and empty scan fixtures.
 - `contact-processor.ts`: transactional raw-job staging and owner-serialized generation publication; complete scans update contacts/revisions and emit only incremental first-observation domain events. Rebuild mode suppresses events. Raw work failures retry after 30 seconds and become failed after ten attempts; database transactions recover interrupted processing.
-- `contact-processor.test.ts`: opt-in PostgreSQL reverse-arrival, missing-member/predecessor, concurrent publication, replay and rebuild tests.
+- `contact-processor.test.ts`: opt-in PostgreSQL reverse-arrival, missing-member/predecessor, concurrent publication, replay and rebuild tests. Relative scan times preserve ordering and explicit cutoff checks while keeping admission/bootstrap evidence inside its 90-day grant; see the [fixture-date debug note](../../../debug/contact-scan-relative-fixture-dates.md).
 - `contact-repair.test.ts`: PostgreSQL complete-replacement repair across missing generations, incomplete/reversed upload, concurrent publication, retained contact IDs/history, absent-contact visibility, late/stale old events, empty replacement and non-repeated domain actions. Uses indexed table copies in a disposable isolated schema so a running service cannot consume fixture work; FK migration coverage remains separate.
 - `contracts.ts`: bounded v1-compatible envelope validation, canonical JSON hashing, batch/error types and byte/count limits. Optional top-level `collection_epoch` matches `X-Collection-Epoch`; absent values map to `legacy`.
 - `parser.ts`: bounded plain/gzip NDJSON decoding before persistence, fatal UTF-8 handling and per-line redacted rejections. Entire request is parsed before DB writes; corrupt gzip cannot ACK a subset.
@@ -884,3 +884,30 @@ and marked pending bootstrap proposals stale. A machine-local model in a definit
 valid when its machine is granted to the definition's Bud. An app data request stores the
 site's `machine_id` and stays valid only while that machine is granted to the request's
 Bud (`AppKeys.siteMachine`), so removing a grant also stops the keys issued through it.
+## Initiative and approved phone reminders
+
+`automation-contracts.ts` adds the strict `initiative` definition: explicit Google
+account/service/calendar selection and optional visible owner-wide Bud history,
+an exact verified iMessage destination, empty personal-data scopes and an internal
+new-thread target. Schedule rules may also explicitly select that destination;
+ordinary schedules retain their existing behavior and tools. Notification rules
+require a cloud model and the destination's Bud. Activation creates source rows
+only after the existing human acknowledgment and immutable revision commit.
+
+`automations.ts` validates current destination, model and Google grants on draft
+and activation. Pause of any notification rule forces pending and active
+cancellation. `automation-admission.ts` uses the existing delivery queue, limits,
+owner lock and invocation lifecycle; initiative evidence is reauthorized through
+`../initiative/repository.ts`, and each rule reuses one owned unlisted execution
+thread. Location-only coalescing never combines phone and ordinary schedules.
+`automation-policy.ts` repeats notification/source authority checks at dispatch.
+`automation-contact-context.ts` excludes initiative deliveries from contact
+evidence loading; the notification executor loads their typed evidence directly.
+
+Human-only automation management accepts `{channel:"imessage"}` while drafting
+and resolves the owner's verified connection/Bud server-side. Saved definitions
+always contain exact destination IDs; reviews remain mandatory for activation or
+expanded sources. Agent authoring defaults initiative to 100 assessments/day
+(including skips), while explicit periodic requests use existing schedules.
+Existing all-scope owner-filtered management supports preferences from any chat.
+No new browser endpoint, trigger builder or grant mechanism is introduced.

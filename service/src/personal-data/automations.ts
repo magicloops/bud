@@ -17,6 +17,8 @@ import { nextWindowAfter } from "./automation-schedule.js";
 import { automationModelResolver } from "./automation-model.js";
 import { DataRequestError } from "./contracts.js";
 import type { BudId } from "../db/schema.js";
+import { initializeInitiativeSources, notificationFor, validateNotificationModel, validateNotificationTarget } from "../initiative/repository.js";
+import { googleConnections } from "../google/connections.js";
 
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type Rule = typeof rules.$inferSelect;
@@ -153,7 +155,15 @@ export class Automations {
       if (!origin) throw new DataRequestError(404, "automation_target_not_found", "Source conversation not found");
     }
     const resolve = await automationModelResolver(tx, owner, [definition]);
-    resolve(definition);
+    const resolution = resolve(definition);
+    if (notificationFor(definition)) {
+      await validateNotificationTarget(tx, owner, definition);
+      validateNotificationModel(resolution.model);
+    }
+    if (definition.event_type === "initiative") {
+      for (const selected of definition.initiative.google)
+        await googleConnections.readAuthorization(owner, selected.connection_id, selected.service);
+    }
     if (definition.model_mode !== "explicit" || allowRetired) return;
     try {
       resolveEffectiveModelSelection({ requestedModel: definition.model, requestedReasoning: definition.reasoning_effort,
@@ -226,6 +236,7 @@ export class Automations {
     await tx.insert(revisions).values({ automationId: id, revision, definition,
       publicationBoundary: boundary.publicationSequence, grantVersion: grant?.version ?? 0,
       activatedByUserId: owner, createdByUserId: owner });
+    if (definition.event_type === "initiative") await initializeInitiativeSources(tx, owner, id, revision, definition, prior.tenantId);
     const [row] = await tx.update(rules).set({ state: "enabled", activeRevision: revision, version: revision,
       updatedByUserId: owner, updatedAt: sql`clock_timestamp()` }).where(eq(rules.id, id)).returning();
     return serializeAutomation(row);
@@ -264,6 +275,11 @@ export class Automations {
       await this.lockOwner(tx, owner);
       const prior = await this.load(tx, owner, id);
       if (prior.version !== value.expected_version) throw conflict();
+      const [active] = prior.activeRevision ? await tx.select({ definition: revisions.definition }).from(revisions).where(and(
+        eq(revisions.automationId, id), eq(revisions.revision, prior.activeRevision), eq(revisions.createdByUserId, owner))).limit(1) : [];
+      const definition = parseAutomationInput(automationDefinitionSchema, active?.definition ?? prior.draft);
+      // Turning off notifications stops both queued and in-flight judgments. Already sent texts cannot be recalled.
+      if (notificationFor(definition)) { value.cancel_pending = true; value.cancel_active = true; }
       const [row] = await tx.update(rules).set({ state: "paused", version: prior.version + 1,
         updatedByUserId: owner, updatedAt: sql`clock_timestamp()` }).where(eq(rules.id, id)).returning();
       if (value.cancel_pending) {

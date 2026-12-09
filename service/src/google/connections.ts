@@ -133,6 +133,20 @@ export class GoogleConnections {
     return this.snapshot(row, false);
   }
 
+  /** Read-only assessment checkpoints; no credentials leave this boundary. */
+  async readAuthorization(owner: string, id: string, service: GoogleService, expectedEpoch?: number): Promise<{
+    connection_id: string; email: string | null; grant_epoch: number;
+  }> {
+    const { row, data } = await this.read(owner, id);
+    if (row.oauthClientId !== this.config.clientId || !data.tokens ||
+      (row.status === "connecting" ? data.previousStatus : row.status) !== "connected") {
+      throw new GoogleError("google_reconnect_required");
+    }
+    if (effectiveAccess(row.grantedScopes, data)[service] === "none") throw new GoogleError(`google_${service}_permissions_required`);
+    if (expectedEpoch !== undefined && row.grantEpoch !== expectedEpoch) throw new GoogleError("google_connection_changed", true);
+    return { connection_id: row.id, email: row.accountEmail, grant_epoch: row.grantEpoch };
+  }
+
   /**
    * Every write: read the current row under its lock, change it, save. `change` is local work
    * only, never a request to Google, so the lock is held for milliseconds. Work that needs
