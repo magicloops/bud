@@ -148,3 +148,10 @@ browser state feeds reconcile actual gateway availability. The WS tracker uses
 the same seam. This supplements committed database presence notifications; it
 contains Bud IDs only and does not replace ownership checks or cross-process SQL
 notifications. No transport wire fields change.
+
+## Machine and Bud split (agent architecture phase 2a)
+
+The daemon routers are addressed by machine: `DaemonTransportRouter.isMachineOnline`,
+`sendFrameToMachine`, `getActiveMachineIds`, `getActiveDataPlaneSessionForMachine`. Limits
+that were "per Bud" are per machine (`dataPlaneMaxConcurrent*PerMachine`,
+`proxyWebSocketMaxConnectionsPerMachine`; the environment variable names did not change).

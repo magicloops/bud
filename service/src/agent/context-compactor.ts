@@ -33,6 +33,7 @@ import {
   type AgentContextCheckpointReason,
   type AgentContextCheckpointTrigger,
 } from "./context-checkpoint-repository.js";
+import type { MachineId } from "../db/schema.js";
 
 const COMPACTION_PROMPT = `
 You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task.
@@ -51,7 +52,8 @@ const MAX_COMPACTION_RETRIES = 4;
 
 export type CompactContextInput = {
   threadId: string;
-  budId: string;
+  /** Default machine of the thread's Bud, for machine-local providers. */
+  machineId: MachineId | null;
   turnId: string;
   phase: AgentContextCheckpointPhase;
   trigger: AgentContextCheckpointTrigger;
@@ -188,7 +190,7 @@ export class AgentContextCompactor {
     // channel and hard-require this context; cloud providers ignore it.
     const invocationContext: ProviderInvocationContext = {
       threadId: input.threadId,
-      budId: input.budId,
+      machineId: input.machineId,
       ownerUserId,
     };
 

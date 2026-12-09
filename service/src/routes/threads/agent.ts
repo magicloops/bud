@@ -13,6 +13,8 @@ import {
 import { z } from "zod";
 import { serializeInvocation } from "../../agent/invocation-view.js";
 import { InvocationError } from "../../agent/invocation-repository.js";
+import { listPendingThreadWaits, unfinishedAwaitedThreads } from "../../agent/thread-waits.js";
+import { db } from "../../db/client.js";
 
 const QuestionRequestParamsSchema = ThreadParamsSchema.extend({
   requestId: z.string().min(1).max(128),
@@ -215,13 +217,49 @@ export async function registerThreadAgentRoutes(
       const invocations = await agentService.durableInvocations.listForThread(access.viewer.userId, thread.threadId);
       const target = z.object({ invocation_id: z.string().min(1).max(128).optional() }).parse(request.body ?? {}).invocation_id;
       const current = target ? await agentService.durableInvocations.findForThread(access.viewer.userId,thread.threadId,target) : invocations.find(row => row.reservesThread) ?? invocations.find(row =>
-        ["pending", "retry_wait", "waiting_for_bud", "waiting_for_model", "waiting_for_user"].includes(row.status));
+        ["pending", "retry_wait", "waiting_for_machine", "waiting_for_model", "waiting_for_user"].includes(row.status));
       if (target && !current) return reply.code(404).send({error:"invocation_not_found"});
       if (current) await agentService.durableInvocations.requestCancel(access.viewer.userId, current.id);
       if (target && current?.turnId !== agentRuntime.getSnapshot(thread.threadId).turn_id) return reply.send({ok:true});
     }
     await agentService.cancelThread(thread.threadId);
+    // Stop reaches the threads this one's agent started, unless they opted out.
+    if (agentService.durableInvocations) {
+      for (const started of await agentService.durableInvocations.cancelStartedThreads(access.viewer.userId, thread.threadId)) {
+        // Nobody is watching a started thread's terminal: its running commands stop too.
+        await agentService.cancelThread(started, { interruptCommands: true });
+      }
+    }
     reply.send({ ok: true });
+  });
+
+  // The thread's pending `thread_wait`s, with each awaited thread's live state.
+  server.get("/api/threads/:threadId/waits", async (request, reply) => {
+    const params = ThreadParamsSchema.parse(request.params);
+    const access = await requireAuthorizedThreadAccess(request, reply, params.threadId);
+    if (!access) return;
+    reply.send({ waits: await listPendingThreadWaits(db, access.viewer.userId, access.thread.threadId) });
+  });
+
+  // Stop awaited threads outright, as their own Stop would: one named target,
+  // or every unfinished target. Only threads this thread is waiting on can be
+  // stopped here. The stopped threads are told nothing; a wait on them then
+  // reports them as stopped once its condition is met.
+  server.post("/api/threads/:threadId/waits/stop", async (request, reply) => {
+    const params = ThreadParamsSchema.parse(request.params);
+    const access = await requireAuthorizedThreadAccess(request, reply, params.threadId);
+    if (!access) return;
+    const repository = agentService.durableInvocations;
+    if (!repository) return reply.code(503).send({ error: "durable_admission_required" });
+    const body = z.object({ thread_id: z.string().uuid().optional() }).strict().parse(request.body ?? {});
+    const owner = access.viewer.userId;
+    const targets = await unfinishedAwaitedThreads(db, owner, access.thread.threadId, body.thread_id);
+    if (body.thread_id && targets.length === 0) return reply.code(404).send({ error: "awaited_thread_not_found" });
+    for (const target of targets) {
+      const stopped = await repository.stopThread(owner, target);
+      for (const touched of stopped.threadIds) await agentService.cancelThread(touched, { interruptCommands: true });
+    }
+    reply.send({ waits: await listPendingThreadWaits(db, owner, access.thread.threadId) });
   });
 
   server.post(

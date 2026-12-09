@@ -14,10 +14,12 @@ import type {
   ModelConfig,
   ModelCapabilities,
 } from "./types.js";
+import type { MachineId } from "../db/schema.js";
 
 export type ProviderInvocationContext = {
   threadId: string;
-  budId: string;
+  /** The default machine of the thread's Bud; null when the Bud has none. */
+  machineId: MachineId | null;
   ownerUserId: string | null;
 };
 

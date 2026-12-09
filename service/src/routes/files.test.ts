@@ -91,7 +91,7 @@ const SESSION = {
 
 const FILE_SESSION_ROW = {
   fileSessionId: "fs_test",
-  budId: "bud-1",
+  machineId: "machine-1",
   threadId: null,
   operationId: null,
   activeStreamId: null,
@@ -124,10 +124,10 @@ test("file routes register the Phase 4 session and edge contract", async () => {
       .sort(),
     [
       "DELETE /api/file-sessions/:fileSessionId",
-      "GET /api/buds/:budId/file-sessions",
+      "GET /api/machines/:machineId/file-sessions",
       "GET /api/file-sessions/:fileSessionId",
       "GET|HEAD /api/files/:fileSessionId",
-      "POST /api/buds/:budId/file-sessions",
+      "POST /api/machines/:machineId/file-sessions",
     ].sort(),
   );
 });
@@ -141,13 +141,13 @@ test("file routes reject unauthenticated create and edge requests", async (t) =>
   const server = createServer();
   await registerFileRoutes(server);
 
-  const createHandler = server.handlers.get("POST /api/buds/:budId/file-sessions");
+  const createHandler = server.handlers.get("POST /api/machines/:machineId/file-sessions");
   const edgeHandler = server.handlers.get("GET|HEAD /api/files/:fileSessionId");
   assert.ok(createHandler);
   assert.ok(edgeHandler);
 
   assert.deepEqual(
-    await invokeRoute(createHandler, { params: { budId: "bud-1" }, body: {} }),
+    await invokeRoute(createHandler, { params: { machineId: "machine-1" }, body: {} }),
     { statusCode: 401, payload: { error: "unauthorized" } },
   );
   assert.deepEqual(
@@ -165,7 +165,7 @@ test("file routes return 404 for signed-in non-owners before daemon work", async
     mock.restoreAll();
   });
   mock.method(auth.api, "getSession", async () => SESSION as never);
-  mock.method(db.query.budTable, "findFirst", async () => null);
+  mock.method(db.query.machineTable, "findFirst", async () => null);
   mock.method(db, "select", () => ({
     from() {
       return {
@@ -183,14 +183,14 @@ test("file routes return 404 for signed-in non-owners before daemon work", async
   const server = createServer();
   await registerFileRoutes(server);
 
-  const createHandler = server.handlers.get("POST /api/buds/:budId/file-sessions");
+  const createHandler = server.handlers.get("POST /api/machines/:machineId/file-sessions");
   const edgeHandler = server.handlers.get("GET|HEAD /api/files/:fileSessionId");
   assert.ok(createHandler);
   assert.ok(edgeHandler);
 
   assert.deepEqual(
-    await invokeRoute(createHandler, { params: { budId: "bud-1" }, body: {} }),
-    { statusCode: 404, payload: { error: "bud_not_found" } },
+    await invokeRoute(createHandler, { params: { machineId: "machine-1" }, body: {} }),
+    { statusCode: 404, payload: { error: "machine_not_found" } },
   );
   assert.deepEqual(
     await invokeRoute(edgeHandler, {
@@ -230,5 +230,5 @@ test("file routes serialize an owned session through owner-filtered lookup", asy
 
   assert.equal(response.statusCode, 200);
   assert.equal((response.payload as { file_session_id: string }).file_session_id, "fs_test");
-  assert.equal((response.payload as { bud_id: string }).bud_id, "bud-1");
+  assert.equal((response.payload as { machine_id: string }).machine_id, "machine-1");
 });

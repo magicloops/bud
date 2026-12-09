@@ -19,18 +19,20 @@ test('cell receipts preserve one dispatch across retries, lost acknowledgements 
   assert.ok(['localhost','127.0.0.1'].includes(new URL(config.databaseUrl).hostname));
   const name = `browser_repl_${randomUUID().replaceAll('-','')}`;
   const pool = new Pool({connectionString:config.databaseUrl,max:4,options:`-c search_path=${name}`});
-  const budId = randomUUID(), thread = randomUUID();
-  t.after(async () => { sessions.delete(budId); await pool.query(`drop schema ${name} cascade`); await pool.end(); });
+  const machineId = randomUUID(), budId = `bud_${randomUUID()}`, thread = randomUUID();
+  t.after(async () => { sessions.delete(machineId); await pool.query(`drop schema ${name} cascade`); await pool.end(); });
   await pool.query(`create schema ${name}`);
   for (const {tablename} of (await pool.query("select tablename from pg_tables where schemaname='public'")).rows) {
     if (/^[a-z_]+$/.test(tablename)) await pool.query(`create table ${name}.${tablename} (like public.${tablename} including all)`);
   }
   const database = drizzle(pool,{schema}), invocations = new InvocationRepository(database);
-  await database.insert(schema.budTable).values({budId,name:'Fixture',os:'test',arch:'test',createdByUserId:'alice'});
+  await database.insert(schema.machineTable).values({machineId,name:'Fixture',os:'test',arch:'test',createdByUserId:'alice'});
+  await database.insert(schema.budTable).values({budId,name:'Fixture',createdByUserId:'alice'});
+  await database.insert(schema.budMachineTable).values({budId,machineId,isDefault:true,createdByUserId:'alice'});
   await database.insert(schema.threadTable).values({threadId:thread,budId,createdByUserId:'alice'});
   await invocations.admit({owner:'alice',threadId:thread,origin:'human',idempotencyKey:thread,text:'Fixture',model:'fixture',reasoningEffort:'none'});
   const lease = await invocations.claim('worker','alice'); assert.ok(lease); await invocations.start(lease);
-  const base = {budId,threadId:thread,ownerUserId:'alice',turnId:lease.turnId,
+  const base = {budId,machineId,threadId:thread,ownerUserId:'alice',turnId:lease.turnId,
     invocation:{id:lease.id,fence:lease.fence,workerId:lease.workerId!},signal:new AbortController().signal};
   const context = async (kind='browser_exec') => {
     const callId=randomUUID(); await invocations.recordAction(lease,callId,kind); return {...base,callId};
@@ -44,14 +46,14 @@ test('cell receipts preserve one dispatch across retries, lost acknowledgements 
   const sent: BrowserCommand[] = [];
   let reply: BrowserBackendResult | null = success;
   let onSend: (()=>void) | undefined;
-  const tracker = {budId,sessionId:'device',browserCapability:{version:1,available:true,boot_id:'boot',managed:true,
+  const tracker = {machineId,sessionId:'device',browserCapability:{version:1,available:true,boot_id:'boot',managed:true,
     profile_mode:'persistent',semantic_observations:true,handoff:true,repl:true},socket:{readyState:1,OPEN:1,send(bytes:Buffer) {
       const frame=decodeBudFrame(bytes) as any;
       if(frame.request.command.action==='cancel') return;
       sent.push(frame.request); onSend?.();
       if(reply) queueMicrotask(()=>receiveBrowserResult(tracker,{browser_version:1,result:{...frame.request,...reply}}));
     }}} as unknown as SessionTracker;
-  sessions.set(budId,tracker);
+  sessions.set(machineId,tracker);
   const control={async ensure(){return {runtime_replaced:false};}} as unknown as BrowserControl;
   const broker=()=>new BrowserBroker(new BrowserRepository(pool),control);
   const first=await context();
@@ -61,10 +63,10 @@ test('cell receipts preserve one dispatch across retries, lost acknowledgements 
   assert.deepEqual((await receipt(first.callId)).request.command,{action:'exec'},'receipt must not duplicate source');
   assert.equal((await broker().executeCell(first,'var n=0; console.log(++n)')).data?.text,'1\n');
   assert.equal(sent.length,1,'new broker/repository must return receipt without redispatch');
-  sessions.delete(budId);
+  sessions.delete(machineId);
   assert.equal((await broker().executeCell(first,'var n=0; console.log(++n)')).data?.text,'1\n','offline retry still returns completed receipt');
   assert.equal((await broker().executeCell(await context(),'n++')).error,'browser_unavailable');
-  sessions.set(budId,tracker);
+  sessions.set(machineId,tracker);
   assert.equal((await broker().executeCell(first,'n++')).error,'browser_cell_conflict');
   for(const invalid of [{ownerUserId:'bob'},{threadId:randomUUID()},{invocation:{...base.invocation,fence:99}},{invocation:{...base.invocation,workerId:'other'}}])
     assert.equal((await broker().executeCell({...first,...invalid},'var n=0; console.log(++n)')).ok,false);
@@ -93,9 +95,9 @@ test('cell receipts preserve one dispatch across retries, lost acknowledgements 
 
   // Lost transport acknowledgement sends no fallback. A new carrier still sees
   // the old receipt; cancellation also remains unknown once a frame was sent.
-  const disconnected=await context(); onSend=()=>sessions.delete(budId);
+  const disconnected=await context(); onSend=()=>sessions.delete(machineId);
   assert.equal((await broker().executeCell(disconnected,'n++')).data?.execution_state,'unknown'); onSend=undefined;
-  sessions.set(budId,tracker); const count=sent.length;
+  sessions.set(machineId,tracker); const count=sent.length;
   assert.equal((await broker().executeCell(disconnected,'n++')).data?.execution_state,'unknown'); assert.equal(sent.length,count);
   const aborted=await context(), cancel=new AbortController(); onSend=()=>queueMicrotask(()=>cancel.abort());
   assert.equal((await broker().executeCell({...aborted,signal:cancel.signal},'n++')).data?.execution_state,'unknown'); onSend=undefined;
@@ -123,7 +125,7 @@ test('cell receipts preserve one dispatch across retries, lost acknowledgements 
   // Store the authoritative outcome after takeover has fenced the action, but
   // never disclose its text through the old authorization.
   const privateCell=await context(); const request=await repository.prepare(privateCell,'boot',{action:'exec',code:'n++'});
-  await pool.query("update browser_resource set control_state='human_private',private_content=true,control_session_id=$2 where bud_id=$1",[budId,open.session_id]);
+  await pool.query("update browser_resource set control_state='human_private',private_content=true,control_session_id=$2 where machine_id=$1",[machineId,open.session_id]);
   await pool.query('update agent_invocation_action set fence=fence+1 where call_id=$1',[privateCell.callId]);
   await repository.complete(request,success);
   assert.equal((await receipt(privateCell.callId)).result.data.execution_state,'completed');

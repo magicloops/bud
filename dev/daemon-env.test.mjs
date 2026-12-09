@@ -16,7 +16,7 @@ test('setup removes legacy shared paths and preserves deliberate tracing in bash
     assert.equal(result.status, 0, result.stderr);
     const env = JSON.parse(result.stdout);
     assert.ok(env.BUD_BASE_DIR.endsWith('/.bud-dev'));
-    assert.equal(env.BUD_SERVER_URL, 'wss://localhost:3443/ws');
+    assert.equal(env.BUD_SERVER_URL, 'wss://localhost:3000/ws');
     assert.equal(env.BUD_BROWSER_TRACE, '1');
     for (const key of ['BUD_IDENTITY_FILE', 'BUD_TERMINAL_BASE_DIR', 'BUD_ENROLLMENT_TOKEN', 'BUD_GRPC_CONTROL_URL']) assert.equal(env[key], undefined);
   }
@@ -39,4 +39,12 @@ test('shell output safely quotes custom paths and selects HTTP explicitly', () =
   assert.equal(result.stdout, settings.values.BUD_BASE_DIR);
   assert.equal(settings.values.BUD_SERVER_URL, 'ws://localhost:3000/ws');
   assert.throws(() => developmentEnvironment({ BUD_DEV_SERVER_URL: 'wss://app.bud.dev/ws' }), /development/);
+});
+
+test('each launcher profile has its own daemon address', () => {
+  const home = '/tmp/example-home';
+  assert.equal(developmentEnvironment({}, 'http', home).values.BUD_SERVER_URL, 'ws://localhost:3000/ws');
+  assert.equal(developmentEnvironment({}, 'https', home).values.BUD_SERVER_URL, 'wss://localhost:3000/ws');
+  assert.equal(developmentEnvironment({}, 'ngrok', home).values.BUD_SERVER_URL, 'wss://localhost:3443/ws');
+  assert.throws(() => developmentEnvironment({}, 'other', home), /http, https or ngrok/);
 });

@@ -1,6 +1,7 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { budTable, threadTable } from "../db/schema.js";
+import { budTable, threadTable, type MachineId } from "../db/schema.js";
+import { listGrantedMachines, type GrantedMachine } from "../machines/grants.js";
 import { checkAutomationPolicy } from "../personal-data/automation-policy.js";
 import { config } from "../config.js";
 import { providerRegistry, resolveEffectiveModelSelection } from "../llm/index.js";
@@ -11,15 +12,16 @@ import { InvocationError, type Invocation } from "./invocation-repository.js";
 import type { InvocationExecutor, InvocationPreflight } from "./invocation-worker.js";
 import type { AgentExecutionHooks } from "./execution-lifecycle.js";
 
-type OwnedBud = Pick<typeof budTable.$inferSelect, "capabilities">;
+/** The invocation's Bud, as its owner still holds it, with the machines it has been granted. */
+type OwnedBud = { machines: Array<Pick<GrantedMachine, "machineId" | "capabilities" | "isDefault">> };
 async function loadOwnedBud(invocation: Invocation): Promise<OwnedBud | null> {
-  const [bud] = await db.select({ capabilities: budTable.capabilities }).from(budTable)
+  const [bud] = await db.select({ budId: budTable.budId }).from(budTable)
     .innerJoin(threadTable, eq(threadTable.budId, budTable.budId)).where(and(
       eq(threadTable.threadId, invocation.threadId), eq(budTable.budId, invocation.budId),
       eq(threadTable.createdByUserId, invocation.createdByUserId), eq(budTable.createdByUserId, invocation.createdByUserId),
       isNull(threadTable.deletedAt),
     )).limit(1);
-  return bud ?? null;
+  return bud ? { machines: await listGrantedMachines(bud.budId) } : null;
 }
 
 export class ServiceInvocationExecutor implements InvocationExecutor {
@@ -38,17 +40,33 @@ export class ServiceInvocationExecutor implements InvocationExecutor {
     const policy = await this.automationPolicy(invocation, checkPause);
     if (policy !== "ready") return policy;
     const environment = await this.agent.getEnvironmentForBud(invocation.budId);
-    if (invocation.origin === "automation" && environment.mode !== "normal") return "waiting_for_bud";
+    const online = (machineId: MachineId) => environment.machines.some(machine => machine.machine_id === machineId && machine.status === "online");
+    // A machine-local model is served by the machine named in its id, which
+    // need not be the Bud's default. Checked first: it does not depend on the
+    // default machine being online.
     const local = parseBudLocalModelId(invocation.model);
     if (local) {
-      if (local.budId !== invocation.budId) throw new InvocationError("model_bud_mismatch");
-      if (environment.mode !== "normal" || !listBudLocalGenericModels(bud.capabilities).some(model => model.id === local.servedModelId)) {
+      const machine = bud.machines.find(candidate => candidate.machineId === local.machineId);
+      // A person chose this model for this turn, so a machine the Bud cannot
+      // reach is an error. An automation waits: the grant may come back.
+      if (!machine && invocation.origin !== "automation") throw new InvocationError("model_machine_not_granted");
+      if (!machine || !online(machine.machineId) ||
+        !listBudLocalGenericModels(machine.capabilities).some(model => model.id === local.servedModelId)) {
         return "waiting_for_model";
       }
-      registerBudLocalModelsFromCapabilities(invocation.budId, bud.capabilities);
+      registerBudLocalModelsFromCapabilities(machine.machineId, machine.capabilities);
     }
+    // An automation on a Bud with no machine runs: there is nothing to wait
+    // for, and the turn gets the same "no machine" environment as a chat. On a
+    // Bud that has machines it waits while none of them is online.
+    // Known gap: an automation that only needs service-side data could run
+    // with its machines offline, but whether a turn uses the terminal is
+    // decided while it responds, so preflight cannot tell. It waits.
+    if (invocation.origin === "automation" && environment.machines.length > 0 &&
+      !environment.machines.some(machine => machine.status === "online")) return "waiting_for_machine";
+    const fallback = bud.machines.find(machine => machine.isDefault) ?? null;
     if (isDs4ProductModel(invocation.model) && !this.directDs4 &&
-      (environment.mode !== "normal" || !hasHealthyBudLocalDs4Capability(bud.capabilities))) return "waiting_for_model";
+      (environment.mode !== "normal" || !fallback || !hasHealthyBudLocalDs4Capability(fallback.capabilities))) return "waiting_for_model";
     // An explicit persisted selection never takes the thread/default fallback
     // path, including when a provider is temporarily unconfigured.
     const selection = resolveEffectiveModelSelection({ requestedModel: invocation.model,

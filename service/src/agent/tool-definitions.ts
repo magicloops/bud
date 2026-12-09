@@ -1,5 +1,4 @@
 import { GOOGLE_AGENT_TOOLS } from "../google/agent-tools.js";
-import { FILE_TOOLS } from "../uploads/agent.js";
 import { BROWSER_REPL_TOOLS, BROWSER_TOOL_NAMES } from "./browser-tools.js";
 import { WEB_CANONICAL_TOOLS } from "./web-retrieval-tools.js";
 import { retrievalAvailable } from "../web-retrieval/config.js";
@@ -11,11 +10,12 @@ import { ASK_USER_QUESTIONS_TOOL } from "./user-question-contracts.js";
 import { PERSONAL_DATA_CANONICAL_TOOLS } from "./personal-data-tools.js";
 import { APP_PERMISSION_TOOL } from "./app-permission-tool.js";
 import { SOURCE_REQUEST_CANONICAL_TOOL } from "./source-request-tool.js";
+import { THREAD_CANONICAL_TOOLS } from "./thread-tools.js";
+import { BUD_APPLY_PATCH_CANONICAL_TOOL, BUD_READ_CANONICAL_TOOL, SKILL_LOAD_CANONICAL_TOOL } from "./bud-tools.js";
 
 // Canonical tool definitions using standard JSON Schema.
 export const AGENT_CANONICAL_TOOLS: CanonicalTool[] = [
   ...PERSONAL_DATA_CANONICAL_TOOLS,
-  ...FILE_TOOLS,
   {
     name: "terminal_send",
     description:
@@ -37,6 +37,11 @@ export const AGENT_CANONICAL_TOOLS: CanonicalTool[] = [
           type: "string",
           description:
             'One semantic key gesture. Use backend-neutral names such as "ctrl+c", "enter", "escape", "up", or "q".',
+        },
+        terminal: {
+          type: "string",
+          description:
+            'Handle of the terminal to use, such as "t2". Omit it to use the thread\'s default terminal, which is what you want unless you opened another with terminal_open.',
         },
       },
       required: [],
@@ -61,6 +66,11 @@ export const AGENT_CANONICAL_TOOLS: CanonicalTool[] = [
           description:
             "Optional number of scrollback lines to include. Negative values mean recent history.",
         },
+        terminal: {
+          type: "string",
+          description:
+            'Handle of the terminal to use, such as "t2". Omit it to use the thread\'s default terminal, which is what you want unless you opened another with terminal_open.',
+        },
       },
       required: [],
       additionalProperties: false,
@@ -76,6 +86,65 @@ export const AGENT_CANONICAL_TOOLS: CanonicalTool[] = [
       "The service owns the wait budget; if nothing has happened when it expires, the result says so and you can call it again.",
     parameters: {
       type: "object",
+      properties: {
+        terminal: {
+          type: "string",
+          description:
+            'Handle of the terminal to use, such as "t2". Omit it to use the thread\'s default terminal, which is what you want unless you opened another with terminal_open.',
+        },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "terminal_open",
+    description:
+      "Open another terminal in this thread and get its handle (t2, t3, …). Each terminal is a separate shell with its own working directory, running program and screen. " +
+      "Open one when something must keep running while you work elsewhere (a dev server, a watcher, a long build, a REPL) or when you need a second directory at the same time. " +
+      "For ordinary sequential commands keep using the default terminal: you do not need to open anything first. Pass the returned handle as `terminal` to terminal_send, terminal_observe and terminal_wait.",
+    parameters: {
+      type: "object",
+      properties: {
+        cwd: {
+          type: "string",
+          description: "Absolute directory to start the shell in. Defaults to the machine's default directory.",
+        },
+        label: {
+          type: "string",
+          description: 'Short name shown to the user on the terminal tab, such as "dev server".',
+        },
+        machine: {
+          type: "string",
+          description: "Name of the machine to open the terminal on, when this Bud can use more than one. Omit it to use the Bud's default machine. terminal_list shows the machines.",
+        },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "terminal_close",
+    description:
+      "Close a terminal by handle. Its shell and anything still running in it are terminated, and the handle is never reused. Close terminals you opened once their work is done.",
+    parameters: {
+      type: "object",
+      properties: {
+        terminal: {
+          type: "string",
+          description: 'Handle of the terminal to close, such as "t2".',
+        },
+      },
+      required: ["terminal"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "terminal_list",
+    description:
+      "List this thread's open terminals: handle, label, which one is the default, state and working directory.",
+    parameters: {
+      type: "object",
       properties: {},
       required: [],
       additionalProperties: false,
@@ -84,7 +153,7 @@ export const AGENT_CANONICAL_TOOLS: CanonicalTool[] = [
   {
     name: "web_view_open",
     description:
-      "Open or reuse a browser web view for an HTTP server running on the Bud host loopback interface, then attach it to the current thread.",
+      "Open or reuse a browser web view for an HTTP server running on the machine's loopback interface, then attach it to the current thread.",
     parameters: {
       type: "object",
       properties: {
@@ -246,11 +315,18 @@ export const AGENT_CANONICAL_TOOLS: CanonicalTool[] = [
   },
 ];
 
-const BUD_SPECIFIC_TOOL_NAMES: ReadonlySet<string> = new Set([
-  ...BROWSER_TOOL_NAMES,
+// Tools that need a machine, by what they need of it.
+const TERMINAL_TOOL_NAMES: ReadonlySet<string> = new Set([
   "terminal_send",
   "terminal_observe",
   "terminal_wait",
+  "terminal_open",
+  "terminal_close",
+  "terminal_list",
+]);
+// These run on the Bud's default machine.
+const DEFAULT_MACHINE_TOOL_NAMES: ReadonlySet<string> = new Set([
+  ...BROWSER_TOOL_NAMES,
   "web_view_open",
   "web_view_close",
   "web_view_list",
@@ -258,7 +334,7 @@ const BUD_SPECIFIC_TOOL_NAMES: ReadonlySet<string> = new Set([
 
 export function resolveAgentToolsForEnvironment(
   environment: AgentEnvironmentSnapshot,
-  options: { google?: boolean; browser?: boolean; browserHandoff?: boolean; webRetrieval?: boolean; appPermissions?: boolean; sourceRequests?: boolean; automations?: boolean; existingContactReviews?: boolean } = {},
+  options: { google?: boolean; browser?: boolean; browserHandoff?: boolean; webRetrieval?: boolean; appPermissions?: boolean; sourceRequests?: boolean; automations?: boolean; existingContactReviews?: boolean; threads?: boolean; budContent?: boolean; budContentEdit?: boolean } = {},
 ): CanonicalTool[] {
   const tools = [...AGENT_CANONICAL_TOOLS,
     ...(options.google ? GOOGLE_AGENT_TOOLS : []),
@@ -267,13 +343,19 @@ export function resolveAgentToolsForEnvironment(
     ...(options.appPermissions ? [APP_PERMISSION_TOOL] : []),
     ...(options.sourceRequests ? [SOURCE_REQUEST_CANONICAL_TOOL] : []),
     ...(options.automations ? AUTOMATION_CANONICAL_TOOLS : []),
-    ...(options.automations && options.existingContactReviews ? [EXISTING_CONTACTS_REVIEW_TOOL] : [])];
-  if (environment.mode === "normal") {
-    return tools;
-  }
-
+    ...(options.automations && options.existingContactReviews ? [EXISTING_CONTACTS_REVIEW_TOOL] : []),
+    // Last, so adding them leaves the position of every other tool unchanged.
+    ...(options.threads ? THREAD_CANONICAL_TOOLS : []),
+    // After those, for the same reason. The Bud's own files need no machine.
+    ...(options.budContent ? [BUD_READ_CANONICAL_TOOL] : []),
+    ...(options.budContent && options.budContentEdit ? [BUD_APPLY_PATCH_CANONICAL_TOOL] : []),
+    ...(options.budContent ? [SKILL_LOAD_CANONICAL_TOOL] : [])];
+  // Terminal tools are offered while any granted machine is online; tools tied
+  // to the default machine follow it.
   return tools.filter((tool) => {
-    return !BUD_SPECIFIC_TOOL_NAMES.has(tool.name);
+    if (TERMINAL_TOOL_NAMES.has(tool.name)) return environment.tools.terminal === "available";
+    if (DEFAULT_MACHINE_TOOL_NAMES.has(tool.name)) return environment.tools.web_view === "available";
+    return true;
   });
 }
 

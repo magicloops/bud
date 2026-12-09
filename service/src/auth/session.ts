@@ -1,17 +1,21 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { and, eq, isNull } from "drizzle-orm";
-import { fromNodeHeaders } from "better-auth/node";
+import { webHeadersFromRequest } from "../http-listener.js";
 import { db } from "../db/client.js";
 import {
   authAccountTable,
   authUserTable,
+  asBudId,
+  asMachineId,
   budTable,
+  machineTable,
   terminalSessionTable,
   threadTable,
   userProfileTable,
 } from "../db/schema.js";
 import { auth } from "./auth.js";
 import { verifyOAuthAccessToken } from "./auth.js";
+import { createBud, FIRST_BUD_NAME } from "../buds/repository.js";
 
 export type AuthSession = NonNullable<Awaited<ReturnType<typeof auth.api.getSession>>>;
 
@@ -23,6 +27,7 @@ export type Viewer = {
 };
 
 export type AuthorizedBud = typeof budTable.$inferSelect;
+export type AuthorizedMachine = typeof machineTable.$inferSelect;
 export type AuthorizedThread = typeof threadTable.$inferSelect;
 type AuthUserLike = {
   id: string;
@@ -180,7 +185,7 @@ async function generateUsername(user: AuthUserLike): Promise<string> {
 
 export async function getAuthSession(request: FastifyRequest): Promise<AuthSession | null> {
   const session = await auth.api.getSession({
-    headers: fromNodeHeaders(request.headers),
+    headers: webHeadersFromRequest(request.headers),
   });
 
   return session ?? null;
@@ -272,13 +277,20 @@ export async function ensureUserProfile(
   for (let attempt = 0; attempt < 10; attempt += 1) {
     const username = await generateUsername(user);
 
-    await db
+    const inserted = await db
       .insert(userProfileTable)
       .values({
         userId: user.id,
         username,
       })
-      .onConflictDoNothing();
+      .onConflictDoNothing()
+      .returning({ userId: userProfileTable.userId });
+    // A new account starts with one Bud and no machine, so there is something
+    // to talk to before any machine is added. Only the request that created
+    // the profile does this, so concurrent first requests make one Bud.
+    if (inserted.length > 0) {
+      await db.transaction((tx) => createBud(tx, { owner: user.id, name: FIRST_BUD_NAME }));
+    }
 
     const created = await db.query.userProfileTable.findFirst({
       where: eq(userProfileTable.userId, user.id),
@@ -333,7 +345,19 @@ export async function getAuthorizedBud(
 ): Promise<AuthorizedBud | null> {
   return (
     (await db.query.budTable.findFirst({
-      where: and(eq(budTable.budId, budId), eq(budTable.createdByUserId, viewer.userId)),
+      where: and(eq(budTable.budId, asBudId(budId)), eq(budTable.createdByUserId, viewer.userId), isNull(budTable.deletedAt)),
+    })) ?? null
+  );
+}
+
+/** A machine the viewer owns. A Bud's grant is a separate check (`machines/grants.ts`). */
+export async function getAuthorizedMachine(
+  viewer: Viewer,
+  machineId: string,
+): Promise<AuthorizedMachine | null> {
+  return (
+    (await db.query.machineTable.findFirst({
+      where: and(eq(machineTable.machineId, asMachineId(machineId)), eq(machineTable.createdByUserId, viewer.userId)),
     })) ?? null
   );
 }

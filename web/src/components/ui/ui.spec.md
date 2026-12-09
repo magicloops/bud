@@ -136,6 +136,23 @@ Syntax-highlighted code block with copy button. Chat markdown code blocks now re
 <CodeBlock code="const x = 1" language="javascript" />
 ```
 
+### `dialog.tsx` / `dialog-styles.ts`
+
+`Dialog({ title, onClose, children, className? })`: a small modal
+(`role="dialog"`, labelled by its title) above the Bud settings modal
+(`z-[60]`). The backdrop and Escape close it; Escape is handled in the capture
+phase and stopped, so a modal underneath stays open.
+
+`ConfirmDialog({ title, children, confirmLabel, busyLabel, typeToConfirm?, onConfirm, onCancel, describeError? })`:
+the confirm for destructive actions. `children` states what is and is not
+deleted. With `typeToConfirm` the confirm button stays disabled until that
+exact text is typed. `onConfirm` is async: a rejection keeps the dialog open
+and shows the error.
+
+`dialog-styles.ts` holds the class names the dialogs and the Bud settings modal
+share (`ACTION_BUTTON`, `PRIMARY_BUTTON`, `DESTRUCTIVE_BUTTON`, `FIELD_LABEL`,
+`FIELD_INPUT`), in their own file so `dialog.tsx` exports only components.
+
 ### `mutation-status.tsx`
 
 Shared inline status/banner component for user-initiated mutations.

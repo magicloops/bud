@@ -104,8 +104,12 @@ function blockLabel(message: ApiModelContextMessage): string {
   switch (message.source.kind) {
     case 'system_prompt':
       return 'System prompt'
+    case 'bud_content':
+      return 'Bud instructions'
     case 'runtime_instruction':
       return 'Runtime instruction'
+    case 'fork_note':
+      return 'Fork note'
     case 'checkpoint_summary':
       return 'Compaction summary'
     case 'checkpoint_history':
@@ -125,7 +129,10 @@ function sourceBadge(message: ApiModelContextMessage): string | null {
   switch (source.kind) {
     case 'system_prompt':
       return `${source.scope} · ${source.version.replace(/^sha256:/, 'v')}`
+    case 'bud_content':
+      return source.commit ? `BUD.md and skills · ${source.commit.slice(0, 7)}` : 'built-in skills'
     case 'runtime_instruction':
+    case 'fork_note':
       return 'not stored'
     case 'checkpoint_summary':
     case 'checkpoint_history':
@@ -184,7 +191,9 @@ function buildPart(block: ApiModelContextBlock, message: ApiModelContextMessage)
 function textColor(message: ApiModelContextMessage): string {
   switch (message.source.kind) {
     case 'system_prompt':
+    case 'bud_content':
     case 'runtime_instruction':
+    case 'fork_note':
       return CONTEXT_CATEGORY_COLORS.system_prompt
     case 'checkpoint_summary':
       return CONTEXT_CATEGORY_COLORS.compaction_summary

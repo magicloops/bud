@@ -205,7 +205,7 @@ impl LocalLlmManager {
             if let Err(err) = send_open_rejected(
                 &sender,
                 &frame,
-                "BUD_BUSY",
+                "MACHINE_BUSY",
                 "local ds4 already has an active stream",
                 true,
             ) {

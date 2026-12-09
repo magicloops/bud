@@ -15,9 +15,13 @@ and calendar changes. Exercises the production normalizer and classifier with
 the configured provider; no Google requests, stored user content, or notification
 delivery. From `service/`, run `pnpm exec tsx scripts/evaluate-google-importance.ts`.
 `GOOGLE_IMPORTANCE_MODEL` optionally selects a registered model. Results contain
-scenario names, predicted decisions and failures; a deferred or incorrect decision
-fails the run. `--check-inputs` validates fixture normalization without a model
-call and explicitly does not measure classification quality.
+scenario names, expected statuses/decisions, predicted decisions and failures.
+Explicit attention assertions distinguish required action without a deadline
+from time-sensitive notices needing no reply; passive/resolved and injected
+instructions stay quiet. Unexpected deferrals or incorrect decisions fail the
+run; the unread-attachment fixture must defer. `--check-inputs` checks each
+fixture's exact preparation status without a model call and explicitly does not
+measure classification quality.
 
 ### `query-messages.ts`
 

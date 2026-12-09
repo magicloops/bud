@@ -4,6 +4,7 @@ import {
   clearDynamicCatalogEntries,
   type ModelCatalogEntry,
 } from "./model-catalog.js";
+import type { MachineId } from "../db/schema.js";
 
 export const BUD_LOCAL_DS4_PRODUCT_MODEL_ID = "ds4-deepseek-v4-flash";
 export const BUD_LOCAL_DS4_PROVIDER_MODEL = "deepseek-v4-flash";
@@ -107,19 +108,20 @@ function positiveIntegerOrNull(value: unknown): number | null {
 // Generic bud-local models (design/generic-local-llm-support.md)
 // ═══════════════════════════════════════════════════════════════════════════
 
-export const BUD_LOCAL_MODEL_ID_PREFIX = "bud-local:";
+// The id names the machine that serves the model: `machine-local:<machine_id>:<served id>`.
+export const BUD_LOCAL_MODEL_ID_PREFIX = "machine-local:";
 export const BUD_LOCAL_GENERIC_REQUEST_MODE = "openai_chat_completions";
 const BUD_LOCAL_DEFAULT_CONTEXT_WINDOW_TOKENS = 8_192;
 const BUD_LOCAL_DEFAULT_MAX_OUTPUT_TOKENS = 32_768;
 const BUD_LOCAL_MAX_CONTEXT_WINDOW_TOKENS = 1_048_576;
 
-export type BudLocalModelId = { budId: string; servedModelId: string };
+export type BudLocalModelId = { machineId: MachineId; servedModelId: string };
 
-export function formatBudLocalModelId(budId: string, servedModelId: string): string {
-  return `${BUD_LOCAL_MODEL_ID_PREFIX}${budId}:${servedModelId}`;
+export function formatBudLocalModelId(machineId: MachineId, servedModelId: string): string {
+  return `${BUD_LOCAL_MODEL_ID_PREFIX}${machineId}:${servedModelId}`;
 }
 
-/** `bud-local:<bud_id>:<served id>` — served ids may contain colons. */
+/** `machine-local:<machine_id>:<served id>` — served ids may contain colons. */
 export function parseBudLocalModelId(modelId: string): BudLocalModelId | null {
   if (!modelId.startsWith(BUD_LOCAL_MODEL_ID_PREFIX)) {
     return null;
@@ -129,7 +131,7 @@ export function parseBudLocalModelId(modelId: string): BudLocalModelId | null {
   if (split <= 0 || split === rest.length - 1) {
     return null;
   }
-  return { budId: rest.slice(0, split), servedModelId: rest.slice(split + 1) };
+  return { machineId: rest.slice(0, split) as MachineId, servedModelId: rest.slice(split + 1) };
 }
 
 export type BudLocalAdvertisedModel = {
@@ -203,7 +205,7 @@ export function listBudLocalGenericModels(
 
 /** Synthesized (experimental) catalog entry for a generic bud-local model. */
 export function synthesizeBudLocalCatalogEntry(
-  budId: string,
+  machineId: MachineId,
   model: BudLocalAdvertisedModel,
 ): ModelCatalogEntry {
   const contextWindowTokens = Math.min(
@@ -215,7 +217,7 @@ export function synthesizeBudLocalCatalogEntry(
     Math.max(1_024, Math.floor(contextWindowTokens / 2)),
   );
   return {
-    id: formatBudLocalModelId(budId, model.id),
+    id: formatBudLocalModelId(machineId, model.id),
     provider: "bud_local",
     providerModel: model.id,
     displayName: model.displayName,
@@ -242,17 +244,17 @@ export function synthesizeBudLocalCatalogEntry(
  * referencing them keep resolving (invocation fails cleanly while offline).
  */
 export function registerBudLocalModelsFromCapabilities(
-  budId: string,
+  machineId: MachineId,
   capabilities: unknown,
 ): void {
   const models = listBudLocalGenericModels(capabilities);
   if (models.length === 0) {
-    clearDynamicCatalogEntries(budId);
+    clearDynamicCatalogEntries(machineId);
     return;
   }
   registerDynamicCatalogEntries(
-    budId,
-    models.map((model) => synthesizeBudLocalCatalogEntry(budId, model)),
+    machineId,
+    models.map((model) => synthesizeBudLocalCatalogEntry(machineId, model)),
   );
 }
 

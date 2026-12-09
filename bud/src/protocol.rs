@@ -26,7 +26,7 @@ pub struct HelloAckFrame {
     #[serde(flatten)]
     pub envelope: Envelope,
     pub session_id: String,
-    pub bud_id: String,
+    pub machine_id: String,
     pub heartbeat_sec: Option<u64>,
     pub device_secret: Option<String>,
 }
@@ -79,6 +79,10 @@ pub struct TerminalEnsureFrame {
     /// Highest end-offset the service has durably stored; the daemon backfills
     /// ring-buffered output from exactly this offset (proto 0.3, §6.7.2).
     pub resume_from_offset: Option<u64>,
+    /// `"start"`: spawn a holder if none is alive (a terminal's first start,
+    /// or an explicit restart). Anything else, or absent: attach only, and
+    /// report `lost` when there is no holder.
+    pub mode: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Clone)]

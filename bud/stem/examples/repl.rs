@@ -39,6 +39,8 @@ async fn main() {
         },
         ring_cap: 1024 * 1024,
         post_exit_ttl_secs: 2,
+        min_offset: 0,
+        notice: None,
     };
     std::thread::spawn(move || {
         let _ = run_holder(cfg, false);

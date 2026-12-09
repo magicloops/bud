@@ -1,12 +1,11 @@
 import { serializeMessageView } from "../../agent/message-view.js";
-import { attachmentIds } from '../../uploads/contracts.js';
 import { Buffer } from "node:buffer";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { config } from "../../config.js";
 import { db } from "../../db/client.js";
-import { budTable, messageTable, threadTable } from "../../db/schema.js";
+import { messageTable, threadTable } from "../../db/schema.js";
 import { getAuthorizedThread, requireViewer } from "../../auth/session.js";
 import {
   getCatalogEntry,
@@ -21,6 +20,8 @@ import {
   parseBudLocalModelId,
   listBudLocalGenericModels,
 } from "../../llm/local-llm-capabilities.js";
+import { asBudId, type BudId } from "../../db/schema.js";
+import { listGrantedMachines } from "../../machines/grants.js";
 
 type AuthorizedThreadAccess = {
   viewer: NonNullable<Awaited<ReturnType<typeof requireViewer>>>;
@@ -44,8 +45,18 @@ type SerializedThread = {
   effective_reasoning_effort: ReasoningLevel;
   model_selection_source: "thread" | "service_default";
   model_warning: string | null;
+  /** The thread this one was forked from; null for a thread that is not a fork. */
+  forked_from_thread_id: string | null;
+  /** The thread whose agent started this one; null when a person did. */
+  created_by_thread_id: string | null;
+  /** False keeps the thread out of lists, the feed, unseen counts and push. */
+  listed: boolean;
 };
 
+
+export const ForkThreadSchema = z.object({
+  creation_key: z.string().min(1).max(128).optional(),
+}).strict();
 
 export const BrowserViewportSchema = z.object({
   width: z.number().int().min(240).max(2560),
@@ -54,16 +65,15 @@ export const BrowserViewportSchema = z.object({
 
 export const CreateMessageSchema = z.object({
   browser_viewport: BrowserViewportSchema.optional(),
-  text: z.string().default(''),
-  file_ids: z.custom<string[]>(value => attachmentIds.safeParse(value).success).optional(),
+  text: z.string().min(1),
   client_id: z.string().uuid().optional(),
   cwd: z.string().optional(),
   model: z.string().min(1).nullable().optional(),
   reasoning_effort: z.string().min(1).nullable().optional(),
-}).refine(body => body.text.trim().length > 0 || Boolean(body.file_ids?.length), { message: 'Message or attachments required' });
+});
 
 export const CreateThreadSchema = z.object({
-  bud_id: z.string().min(1),
+  bud_id: z.string().min(1).transform(asBudId),
   title: z.string().optional(),
   model: z.string().min(1).nullable().optional(),
   reasoning_effort: z.string().min(1).nullable().optional(),
@@ -87,7 +97,7 @@ export const ThreadParamsSchema = z.object({
 });
 
 export const ThreadListQuerySchema = z.object({
-  bud_id: z.string().min(1).optional(),
+  bud_id: z.string().min(1).transform(asBudId).optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
   cursor: z.string().min(1).max(2048).optional(),
 }).strict();
@@ -143,6 +153,9 @@ export function serializeThread(row: typeof threadTable.$inferSelect): Serialize
     pinned: row.pinned,
     archived: row.archived,
     ...modelSelection,
+    forked_from_thread_id: row.forkedFromThreadId ?? null,
+    created_by_thread_id: row.createdByThreadId ?? null,
+    listed: row.listed ?? true,
   };
 }
 
@@ -210,39 +223,45 @@ export function sendModelSelectionError(reply: FastifyReply, error: unknown): bo
 
 export async function sendLocalModelAvailabilityError(
   reply: FastifyReply,
-  args: { budId: string; model: string },
+  args: { budId: BudId; model: string },
 ): Promise<boolean> {
-  // Generic bud-local ids carry their owning bud: reject cross-bud use
-  // outright (security-relevant — a thread on Bud A must not select Bud B's
-  // model), then require the bud to be online and actually serving the id.
-  const budLocal = parseBudLocalModelId(args.model);
-  if (budLocal) {
-    if (budLocal.budId !== args.budId) {
+  // Only local models depend on a machine; a cloud model needs no lookup.
+  const needsMachine = parseBudLocalModelId(args.model) !== null ||
+    (isDs4ProductModel(args.model) && !config.ds4DirectBaseUrl);
+  if (!needsMachine) {
+    return false;
+  }
+  const machines = await listGrantedMachines(args.budId);
+  // A machine-local id names the machine that serves it. Reject a machine this
+  // Bud has not been granted outright (security-relevant: a thread must not
+  // select a model on a machine its Bud cannot use), then require that
+  // machine to be online and actually serving the id.
+  const local = parseBudLocalModelId(args.model);
+  if (local) {
+    const machine = machines.find((candidate) => candidate.machineId === local.machineId);
+    if (!machine) {
       reply.code(424).send({
         error: "local_model_unavailable",
-        message: "This local model belongs to a different Bud",
+        message: "This local model is served by a machine this Bud cannot use",
         model: args.model,
         bud_id: args.budId,
       });
       return true;
     }
-    const bud = await db.query.budTable.findFirst({
-      where: eq(budTable.budId, args.budId),
-      columns: { status: true, capabilities: true },
-    });
     const served =
-      bud?.status === "online" &&
-      listBudLocalGenericModels(bud.capabilities).some(
-        (model) => model.id === budLocal.servedModelId,
+      machine.status === "online" &&
+      listBudLocalGenericModels(machine.capabilities).some(
+        (model) => model.id === local.servedModelId,
       );
     if (served) {
       return false;
     }
     reply.code(424).send({
       error: "local_model_unavailable",
-      message: "This Bud is not currently serving the selected local model",
+      message: "The machine is not currently serving the selected local model",
       model: args.model,
       bud_id: args.budId,
+      machine_id: machine.machineId,
     });
     return true;
   }
@@ -254,21 +273,15 @@ export async function sendLocalModelAvailabilityError(
     return false;
   }
 
-  const bud = await db.query.budTable.findFirst({
-    where: eq(budTable.budId, args.budId),
-    columns: {
-      status: true,
-      capabilities: true,
-    },
-  });
-
-  if (bud?.status === "online" && hasHealthyBudLocalDs4Capability(bud.capabilities)) {
+  // Machine-local ds4 runs on the Bud's default machine.
+  const fallback = machines.find((machine) => machine.isDefault);
+  if (fallback?.status === "online" && hasHealthyBudLocalDs4Capability(fallback.capabilities)) {
     return false;
   }
 
   reply.code(424).send({
     error: "local_model_unavailable",
-    message: "Bud-local ds4 is not available for this Bud",
+    message: "Machine-local ds4 is not available for this Bud",
     model: args.model,
     bud_id: args.budId,
   });

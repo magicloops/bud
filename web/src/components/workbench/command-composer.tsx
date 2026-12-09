@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type {
-  CSSProperties,
   FormEvent,
   KeyboardEvent,
   PointerEvent as ReactPointerEvent,
@@ -12,12 +11,12 @@ import { ChevronDown } from 'lucide-react'
 import { useComposerColumnAlignment } from '@/components/workbench/chat-pane-resize'
 import { hasCoarsePointer } from '@/lib/use-viewport'
 import { getReasoningOptionsForModel, type ModelInfo, type ReasoningLevel } from '@/lib/models'
+import { ModelOptions } from '@/components/model-options'
 import type { ApiAgentEnvironment, ApiContextBudget } from '@/lib/api-types'
 import type { WorkbenchStatus } from '@/components/workbench/workspace-top-bar'
 import { ContextSendButton } from './context-send-button'
 import { buildDescribe, shortBuildVersion } from '@/lib/build-info'
 import { useComposerHistory, type ComposerHistoryProps } from './use-composer-history'
-import { AttachmentComposer, type FileDraft } from '@/features/uploads/attachments'
 
 const NULL_PANE_REF: RefObject<HTMLDivElement | null> = { current: null }
 
@@ -85,7 +84,6 @@ function FitSelect({
 }
 
 type CommandComposerProps = ComposerHistoryProps & {
-  files?: FileDraft
   messageText: string
   onMessageChange: (value: string) => void
   status: WorkbenchStatus
@@ -115,7 +113,6 @@ type CommandComposerProps = ComposerHistoryProps & {
 }
 
 export function CommandComposer({
-  files,
   messageText,
   onMessageChange,
   status,
@@ -149,7 +146,7 @@ export function CommandComposer({
     models.length === 0
       ? 'Loading...'
       : selectedModelInfo
-        ? `${selectedModelInfo.display_name}${selectedModelInfo.source?.kind === 'bud_local' ? ' · Local Bud' : ''}${selectedModelInfo.experimental ? ' · experimental' : ''}`
+        ? `${selectedModelInfo.display_name}${selectedModelInfo.source?.kind === 'bud_local' ? ' · Local machine' : ''}${selectedModelInfo.experimental ? ' · experimental' : ''}`
         : selectedModel
   const selectedReasoningLabel =
     reasoningOptions.find((option) => option.value === reasoningEffort)?.label ?? reasoningEffort
@@ -158,7 +155,12 @@ export function CommandComposer({
     Boolean(onCancelAgentTurn) &&
     (canCancelInvocation || status === 'dispatching' || status === 'streaming' || status === 'waiting_for_terminal')
   const inputDisabled = status === 'dispatching' || Boolean(disabledReason)
-  const showBudOfflineNotice = environment?.mode === 'bud_offline'
+  // No machine is treated like an offline one, with wording that says which it is.
+  const machineNotice = environment?.mode === 'machine_offline'
+    ? "This Bud's machine is offline."
+    : environment?.mode === 'no_machine'
+      ? 'This Bud has no machine yet.'
+      : null
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const history = useComposerHistory({
     messageHistory, hasOlderMessages, isLoadingOlderMessages, olderMessagesError,
@@ -241,7 +243,6 @@ export function CommandComposer({
   }
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
-    if (files?.blocked) { event.preventDefault(); return }
     history.reset()
     setManualHeight(null)
     onSubmit(event)
@@ -285,16 +286,9 @@ export function CommandComposer({
     <form
       ref={formRef}
       onSubmit={handleSubmit}
-      onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault() }}
-      onDrop={event => {
-        if (event.dataTransfer.files.length) { event.preventDefault(); if (!inputDisabled) files?.add(Array.from(event.dataTransfer.files)) }
-      }}
       className="relative border-t-2 border-black bg-background"
       // The pinned controls (md+) are absolutely positioned and ignore this.
-      style={alignment ? {
-        paddingLeft: alignment.paddingLeft,
-        '--composer-controls-right': `${alignment.controlsRight}px`,
-      } as CSSProperties : undefined}
+      style={alignment ? { paddingLeft: alignment.paddingLeft } : undefined}
     >
       {/* Drag strip over the top border: resize the input by hand;
           double-click (or the next send) returns it to auto-grow. */}
@@ -312,12 +306,11 @@ export function CommandComposer({
       />
       {error && <div className="whitespace-pre-line px-4 pt-3 text-xs text-destructive">{error}</div>}
       {disabledReason && <div className="px-4 pt-3 text-xs text-muted-foreground">{disabledReason}</div>}
-      {showBudOfflineNotice && (
+      {machineNotice && (
         <div className="px-4 pt-3 font-mono text-xs text-muted-foreground">
-          Bud is offline. The agent can still respond, but terminal and web-view tools are unavailable.
+          {machineNotice} The agent can still respond, but terminal and web-view tools are unavailable.
         </div>
       )}
-      {files && <AttachmentComposer draft={files} disabled={inputDisabled} />}
       <textarea
         ref={textareaRef}
         name="message"
@@ -373,23 +366,7 @@ export function CommandComposer({
           {models.length === 0 ? (
             <option value="">Loading...</option>
           ) : (
-            Object.entries(
-              models.reduce<Record<string, ModelInfo[]>>((acc, model) => {
-                if (!acc[model.provider]) acc[model.provider] = []
-                acc[model.provider].push(model)
-                return acc
-              }, {})
-            ).map(([provider, providerModels]) => (
-              <optgroup key={provider} label={provider.toUpperCase()}>
-                {providerModels.map((model) => (
-                  <option key={model.id} value={model.id}>
-                    {model.display_name}
-                    {model.source?.kind === 'bud_local' ? ' · Local Bud' : ''}
-                    {model.experimental ? ' · experimental' : ''}
-                  </option>
-                ))}
-              </optgroup>
-            ))
+            <ModelOptions models={models} />
           )}
         </FitSelect>
         {/* Reasoning effort selector */}
@@ -416,7 +393,7 @@ export function CommandComposer({
             contextBudget={contextBudget}
             modelLabel={models.find((model) => model.id === contextBudget?.model)?.display_name ?? null}
             onViewModelContext={onViewModelContext}
-            disabled={stopMode ? false : inputDisabled || Boolean(files?.blocked)}
+            disabled={stopMode ? false : inputDisabled}
             dispatching={status === 'dispatching'}
             stopMode={stopMode}
             onStop={onCancelAgentTurn}

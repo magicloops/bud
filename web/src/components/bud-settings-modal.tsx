@@ -2,11 +2,20 @@ import { useState, useEffect, useCallback, type ReactNode } from 'react'
 import { X, Terminal, ExternalLink, Check, Copy } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { MutationStatus } from '@/components/ui/mutation-status'
-import { apiFetch, apiFetchJson, readResponseErrorMessage } from '@/lib/transport'
-import { BUD_ACCENT_PRESETS, DEFAULT_AVATAR_COLORS, accentColorForHue, getOklchHue } from '@/lib/theme-colors'
+import { ACTION_BUTTON, FIELD_LABEL } from '@/components/ui/dialog-styles'
+import { AccentPicker } from '@/components/accent-picker'
+import { BudDefaultModel } from '@/components/bud-default-model'
+import { BudClone } from '@/components/bud-clone'
+import { BudDelete } from '@/components/bud-delete'
+import { BudMachinesTab } from '@/components/bud-machines-tab'
+import { useBudStatus } from '@/contexts/bud-status-context'
+import { apiFetch, readResponseErrorMessage } from '@/lib/transport'
+import { describeApiError, updateBud } from '@/lib/buds-api'
+import { DEFAULT_AVATAR_COLORS } from '@/lib/theme-colors'
 import type { ApiBud } from '@/lib/api-types'
+import { defaultMachine, machineStatus } from '@/lib/bud-machine'
 
-export type BudSettingsTab = 'general' | 'sessions' | 'device'
+export type BudSettingsTab = 'general' | 'machines' | 'sessions' | 'device'
 
 type BudSettingsModalProps = {
   bud: ApiBud
@@ -14,25 +23,28 @@ type BudSettingsModalProps = {
   /** Tab shown when the modal opens (Layers → 'sessions', gear → 'general'). */
   initialTab: BudSettingsTab
   onClose: () => void
-  onNavigateToThread?: (threadId: string) => void
+  /** `budId` is the thread's Bud: a machine's sessions can belong to several Buds. */
+  onNavigateToThread?: (budId: string, threadId: string) => void
   /** Fired with the server's updated row after a successful save. */
   onBudUpdated?: (bud: ApiBud) => void
+  /** Fired with the new Bud after a clone; the caller refreshes the Buds list and goes to it. */
+  onBudCloned?: (bud: ApiBud) => void
+  /** Fired after the Bud is deleted; the caller leaves its route. */
+  onBudDeleted?: (budId: string) => void
+  /** Starts the add-machine flow with this Bud preselected. */
+  onAddMachine?: () => void
+  /** Opens the Bud's instructions and skills page; the caller closes the modal. */
+  onOpenContent?: () => void
 }
 
 type StatusState = { tone: 'success' | 'error'; message: string } | null
 
 const TABS: Array<{ id: BudSettingsTab; label: string }> = [
   { id: 'general', label: 'General' },
+  { id: 'machines', label: 'Machines' },
   { id: 'sessions', label: 'Sessions' },
   { id: 'device', label: 'Device' },
 ]
-
-// Hue slider track: oklch stops every 30° at the picker's fixed L/C, so the
-// track shows exactly the colors the thumb can land on.
-const HUE_TRACK = `linear-gradient(to right, ${Array.from({ length: 13 }, (_, i) => accentColorForHue(i * 30)).join(', ')})`
-
-const ACTION_BUTTON =
-  'rounded-md border-2 border-black px-3 py-1.5 font-mono text-[11px] font-bold uppercase shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] transition-transform hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:translate-y-0'
 
 function relativeTime(iso: string | null | undefined): string {
   if (!iso) return 'Never'
@@ -52,8 +64,13 @@ export function BudSettingsModal({
   onClose,
   onNavigateToThread,
   onBudUpdated,
+  onBudCloned,
+  onBudDeleted,
+  onAddMachine,
+  onOpenContent,
 }: BudSettingsModalProps) {
   const [tab, setTab] = useState<BudSettingsTab>(initialTab)
+  const { machineStatuses } = useBudStatus()
 
   // Land on the requested tab each time the modal opens.
   useEffect(() => {
@@ -76,8 +93,9 @@ export function BudSettingsModal({
 
   if (!isOpen) return null
 
-  const budLabel = bud.display_name ?? bud.name
-  const budOnline = bud.status === 'online'
+  // Device facts (status, platform, sessions) are the default machine's.
+  const machine = defaultMachine(bud)
+  const budOnline = machine ? machineStatus(machine, machineStatuses) === 'online' : false
 
   return (
     <>
@@ -100,9 +118,9 @@ export function BudSettingsModal({
                 Bud settings
               </h2>
               <p className="flex items-center gap-2 text-xs text-muted-foreground">
-                {budLabel}
+                {bud.name}
                 <span className={cn('h-2 w-2 rounded-full', budOnline ? 'bg-green-500' : 'bg-orange-500')} />
-                <span>{budOnline ? 'Online' : 'Offline'}</span>
+                <span>{!machine ? 'No machine' : budOnline ? 'Online' : 'Offline'}</span>
               </p>
             </div>
             <button
@@ -143,12 +161,21 @@ export function BudSettingsModal({
           {/* Content */}
           <div className="flex-1 overflow-y-auto p-4">
             {tab === 'general' && (
-              <GeneralTab key={bud.bud_id} bud={bud} onBudUpdated={onBudUpdated} />
+              <GeneralTab key={bud.bud_id} bud={bud} onBudUpdated={onBudUpdated} onBudCloned={onBudCloned} onBudDeleted={onBudDeleted} onOpenContent={onOpenContent} />
             )}
-            {tab === 'sessions' && (
-              <SessionsTab budId={bud.bud_id} onNavigateToThread={onNavigateToThread} onClose={onClose} />
+            {tab === 'machines' && (
+              <BudMachinesTab key={bud.bud_id} bud={bud} onBudUpdated={onBudUpdated} onAddMachine={onAddMachine} />
             )}
-            {tab === 'device' && <DeviceTab bud={bud} />}
+            {tab === 'sessions' && machine && (
+              <SessionsTab
+                key={machine.machine_id}
+                machineId={machine.machine_id}
+                onNavigateToThread={onNavigateToThread}
+                onClose={onClose}
+              />
+            )}
+            {tab === 'sessions' && !machine && <NoMachine onAddMachine={onAddMachine} />}
+            {tab === 'device' && <DeviceTab bud={bud} status={budOnline ? 'online' : 'offline'} onAddMachine={onAddMachine} />}
           </div>
 
           {/* Footer */}
@@ -156,6 +183,8 @@ export function BudSettingsModal({
             <p className="text-xs text-muted-foreground">
               {tab === 'general'
                 ? 'Name and color only change how this Bud appears to you.'
+                : tab === 'machines'
+                  ? 'Terminals open on the default machine unless the Bud names another.'
                 : tab === 'sessions'
                   ? 'Sessions are marked idle after 30 minutes and kept until you close them.'
                   : 'Reported by the daemon on its last connection.'}
@@ -167,16 +196,35 @@ export function BudSettingsModal({
   )
 }
 
+function NoMachine({ onAddMachine }: { onAddMachine?: () => void }) {
+  return (
+    <div className="space-y-3 py-2">
+      <p className="text-sm text-muted-foreground">
+        This Bud has no machine yet. Add one to open terminals, files and web views.
+      </p>
+      {onAddMachine && (
+        <button type="button" onClick={onAddMachine} className={ACTION_BUTTON}>Add a machine</button>
+      )}
+    </div>
+  )
+}
+
 // ---------------------------------------------------------------------------
-// General: display name + accent color
+// General: name + accent color
 // ---------------------------------------------------------------------------
 
-function GeneralTab({ bud, onBudUpdated }: { bud: ApiBud; onBudUpdated?: (bud: ApiBud) => void }) {
-  const currentDisplayName = bud.display_name ?? ''
+function GeneralTab({ bud, onBudUpdated, onBudCloned, onBudDeleted, onOpenContent }: {
+  bud: ApiBud
+  onBudUpdated?: (bud: ApiBud) => void
+  onBudCloned?: (bud: ApiBud) => void
+  onBudDeleted?: (budId: string) => void
+  onOpenContent?: () => void
+}) {
+  const currentName = bud.name
   // The route resolves fallback accents before handing the row over.
   const currentAccent = bud.accent_color ?? DEFAULT_AVATAR_COLORS[0]!
 
-  const [displayName, setDisplayName] = useState(currentDisplayName)
+  const [name, setName] = useState(currentName)
   const [accent, setAccent] = useState(currentAccent)
   const [saving, setSaving] = useState(false)
   const [status, setStatus] = useState<StatusState>(null)
@@ -184,35 +232,30 @@ function GeneralTab({ bud, onBudUpdated }: { bud: ApiBud; onBudUpdated?: (bud: A
   // Re-sync the form when the server row changes (e.g. after our own save
   // round-trips through the loader).
   useEffect(() => {
-    setDisplayName(currentDisplayName)
+    setName(currentName)
     setAccent(currentAccent)
-  }, [currentDisplayName, currentAccent])
+  }, [currentName, currentAccent])
 
-  const isPreset = BUD_ACCENT_PRESETS.includes(accent)
-  const hue = getOklchHue(accent) ?? 0
-
-  const trimmedName = displayName.trim()
-  const nameDirty = trimmedName !== currentDisplayName
+  const trimmedName = name.trim()
+  const nameDirty = trimmedName !== currentName
   const accentDirty = accent !== currentAccent
   const dirty = nameDirty || accentDirty
+  // A Bud always has a name: the service rejects an empty one.
+  const canSave = dirty && trimmedName.length > 0
 
   const handleSave = async () => {
-    if (!dirty || saving) return
+    if (!canSave || saving) return
     setSaving(true)
     setStatus(null)
     try {
-      const body: { display_name?: string | null; accent_color?: string } = {}
-      if (nameDirty) body.display_name = trimmedName ? trimmedName : null
+      const body: { name?: string; accent_color?: string } = {}
+      if (nameDirty) body.name = trimmedName
       if (accentDirty) body.accent_color = accent
-      const updated = await apiFetchJson<ApiBud>(`/api/buds/${bud.bud_id}`, {
-        method: 'PATCH',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-      })
+      const updated = await updateBud(bud.bud_id, body)
       onBudUpdated?.(updated)
       setStatus({ tone: 'success', message: 'Saved.' })
     } catch (err) {
-      setStatus({ tone: 'error', message: err instanceof Error ? err.message : 'Failed to save' })
+      setStatus({ tone: 'error', message: describeApiError(err, 'Could not save.') })
     } finally {
       setSaving(false)
     }
@@ -223,28 +266,15 @@ function GeneralTab({ bud, onBudUpdated }: { bud: ApiBud; onBudUpdated?: (bud: A
       {status ? <MutationStatus tone={status.tone} message={status.message} onDismiss={() => setStatus(null)} /> : null}
 
       <div>
-        <div className="flex items-baseline justify-between">
-          <label htmlFor="bud-display-name" className="font-mono text-[11px] font-bold uppercase tracking-wide">
-            Display name
-          </label>
-          {(currentDisplayName || trimmedName) && (
-            <button
-              type="button"
-              onClick={() => setDisplayName('')}
-              className="font-mono text-[11px] uppercase text-muted-foreground hover:text-foreground"
-              title={`Use the daemon's name (${bud.name})`}
-            >
-              Reset
-            </button>
-          )}
-        </div>
+        <label htmlFor="bud-name" className="font-mono text-[11px] font-bold uppercase tracking-wide">
+          Name
+        </label>
         <input
-          id="bud-display-name"
+          id="bud-name"
           type="text"
-          value={displayName}
+          value={name}
           maxLength={120}
-          placeholder={bud.name}
-          onChange={(e) => setDisplayName(e.target.value)}
+          onChange={(e) => setName(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault()
@@ -253,84 +283,50 @@ function GeneralTab({ bud, onBudUpdated }: { bud: ApiBud; onBudUpdated?: (bud: A
           }}
           className="mt-1.5 w-full rounded-lg border-2 border-black bg-card px-3 py-2 text-sm shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] focus:outline-none focus:ring-2 focus:ring-[var(--bud-accent-muted)]"
         />
-        <p className="mt-1 text-xs text-muted-foreground">
-          Daemon name: <span className="font-mono">{bud.name}</span>
-          {!trimmedName && ' (shown when no display name is set)'}
-        </p>
       </div>
 
-      <div>
-        <p className="font-mono text-[11px] font-bold uppercase tracking-wide">Accent</p>
-        <div className="mt-2 flex flex-wrap items-center gap-3" role="radiogroup" aria-label="Accent color">
-          {BUD_ACCENT_PRESETS.map((color) => {
-            const selected = color === accent
-            return (
-              <button
-                key={color}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                aria-label={color}
-                onClick={() => setAccent(color)}
-                className={cn(
-                  'flex h-9 w-9 items-center justify-center rounded-lg border-2 border-black transition-transform hover:-translate-y-0.5',
-                  selected ? 'ring-2 ring-black ring-offset-2 ring-offset-background' : '',
-                )}
-                style={{ backgroundColor: color, boxShadow: '2px 2px 0px 0px rgba(0,0,0,1)' }}
-              >
-                {selected && <Check className="h-4 w-4 text-black" />}
-              </button>
-            )
-          })}
-          {/* Custom: the current color when it isn't a preset */}
-          <span
-            aria-hidden
-            className={cn(
-              'flex h-9 w-9 items-center justify-center rounded-lg border-2 border-black',
-              isPreset ? 'border-dashed opacity-40' : 'ring-2 ring-black ring-offset-2 ring-offset-background',
-            )}
-            style={{ backgroundColor: accent, boxShadow: '2px 2px 0px 0px rgba(0,0,0,1)' }}
-            title="Custom"
-          >
-            {!isPreset && <Check className="h-4 w-4 text-black" />}
-          </span>
-        </div>
-        <label className="mt-3 block">
-          <span className="font-mono text-[10px] uppercase tracking-wide text-muted-foreground">Custom hue</span>
-          <input
-            type="range"
-            min={0}
-            max={359}
-            step={1}
-            value={hue}
-            onChange={(e) => setAccent(accentColorForHue(Number(e.target.value)))}
-            aria-label="Custom accent hue"
-            className="mt-1 block h-4 w-full cursor-pointer appearance-none rounded-full border-2 border-black shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] focus:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-2 focus-visible:ring-offset-background [&::-moz-range-thumb]:h-5 [&::-moz-range-thumb]:w-5 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-black [&::-moz-range-thumb]:bg-white [&::-webkit-slider-thumb]:h-5 [&::-webkit-slider-thumb]:w-5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-black [&::-webkit-slider-thumb]:bg-white"
-            style={{ background: HUE_TRACK }}
-          />
-        </label>
-      </div>
+      <AccentPicker value={accent} onChange={setAccent} />
 
       <div className="flex justify-end">
         <button
           type="button"
           onClick={() => void handleSave()}
-          disabled={!dirty || saving}
+          disabled={!canSave || saving}
           className={cn(ACTION_BUTTON, 'bg-[var(--bud-accent-muted)] text-black dark:text-white')}
         >
           {saving ? 'Saving…' : 'Save changes'}
         </button>
       </div>
+
+      <div className="border-t border-black/20 pt-4">
+        <BudDefaultModel bud={bud} onBudUpdated={onBudUpdated} />
+      </div>
+
+      {onOpenContent && (
+        <div className="border-t border-black/20 pt-4">
+          <p className={FIELD_LABEL}>Instructions and skills</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            What this Bud is told at the start of every conversation, the skills it can load, and the history of changes to both.
+          </p>
+          <div className="mt-3 flex justify-end">
+            <button type="button" onClick={onOpenContent} className={ACTION_BUTTON}>Open instructions and skills</button>
+          </div>
+        </div>
+      )}
+
+      {onBudCloned && <BudClone bud={bud} onBudCloned={onBudCloned} />}
+      {onBudDeleted && <BudDelete bud={bud} onBudDeleted={onBudDeleted} />}
     </div>
   )
 }
 
 // ---------------------------------------------------------------------------
-// Device: read-only facts
+// Device: read-only facts of the Bud's default machine
 // ---------------------------------------------------------------------------
 
-function DeviceTab({ bud }: { bud: ApiBud }) {
+function DeviceTab({ bud, status, onAddMachine }: { bud: ApiBud; status: string; onAddMachine?: () => void }) {
   const [copied, setCopied] = useState(false)
+  const machine = defaultMachine(bud)
 
   const copyId = async () => {
     try {
@@ -343,7 +339,6 @@ function DeviceTab({ bud }: { bud: ApiBud }) {
   }
 
   const rows: Array<{ label: string; value: ReactNode }> = [
-    { label: 'Daemon name', value: <span className="font-mono">{bud.name}</span> },
     {
       label: 'Bud ID',
       value: (
@@ -360,32 +355,47 @@ function DeviceTab({ bud }: { bud: ApiBud }) {
         </span>
       ),
     },
-    { label: 'Platform', value: <span className="font-mono">{[bud.os, bud.arch].filter(Boolean).join(' / ') || '—'}</span> },
-    { label: 'Daemon version', value: <span className="font-mono">{bud.version ?? '—'}</span> },
-    { label: 'Status', value: bud.status },
-    { label: 'Last seen', value: relativeTime(bud.last_seen_at) },
+    ...(machine
+      ? [
+          { label: 'Machine', value: <span className="font-mono">{machine.name}</span> },
+          { label: 'Machine ID', value: <span className="select-all font-mono text-xs">{machine.machine_id}</span> },
+          { label: 'Platform', value: <span className="font-mono">{[machine.os, machine.arch].filter(Boolean).join(' / ') || '—'}</span> },
+          { label: 'Daemon version', value: <span className="font-mono">{machine.version ?? '—'}</span> },
+          { label: 'Status', value: status },
+          { label: 'Last seen', value: relativeTime(machine.last_seen_at) },
+        ]
+      : []),
   ]
 
   return (
-    <dl className="divide-y divide-black/10">
-      {rows.map((row) => (
-        <div key={row.label} className="flex items-center justify-between gap-4 py-2">
-          <dt className="font-mono text-[11px] font-bold uppercase tracking-wide text-muted-foreground">{row.label}</dt>
-          <dd className="min-w-0 text-right text-sm">{row.value}</dd>
-        </div>
-      ))}
-    </dl>
+    <>
+      <dl className="divide-y divide-black/10">
+        {rows.map((row) => (
+          <div key={row.label} className="flex items-center justify-between gap-4 py-2">
+            <dt className="font-mono text-[11px] font-bold uppercase tracking-wide text-muted-foreground">{row.label}</dt>
+            <dd className="min-w-0 text-right text-sm">{row.value}</dd>
+          </div>
+        ))}
+      </dl>
+      {!machine && <NoMachine onAddMachine={onAddMachine} />}
+    </>
   )
 }
 
 // ---------------------------------------------------------------------------
-// Sessions: the former Terminal Sessions modal body, unchanged in behavior
+// Sessions: the open terminals on the Bud's default machine
 // ---------------------------------------------------------------------------
 
 type SessionInfo = {
   session_id: string
+  /** `t1`, `t2`, …: tells a thread's terminals apart (a thread can hold several). */
+  handle: string | null
+  label: string | null
+  is_default: boolean
   state: string
   thread_id: string | null
+  /** The thread's Bud, for linking to the conversation. */
+  bud_id: string | null
   thread_title: string | null
   thread_deleted: boolean
   created_at: string | null
@@ -425,16 +435,16 @@ function truncateSessionId(sessionId: string): string {
 }
 
 function SessionsTab({
-  budId,
+  machineId,
   onNavigateToThread,
   onClose,
 }: {
-  budId: string
-  onNavigateToThread?: (threadId: string) => void
+  machineId: string
+  onNavigateToThread?: (budId: string, threadId: string) => void
   onClose: () => void
 }) {
   const [sessions, setSessions] = useState<SessionInfo[]>([])
-  const [budOnline, setBudOnline] = useState(false)
+  const [machineOnline, setMachineOnline] = useState(false)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [status, setStatus] = useState<StatusState>(null)
@@ -442,23 +452,22 @@ function SessionsTab({
   const [confirmDelete, setConfirmDelete] = useState<SessionInfo | null>(null)
 
   const fetchSessions = useCallback(async () => {
-    if (!budId) return
     try {
       setLoading(true)
       setLoadError(null)
-      const resp = await apiFetch(`/api/buds/${budId}/sessions`)
+      const resp = await apiFetch(`/api/machines/${machineId}/sessions`)
       if (!resp.ok) {
         throw new Error(await readResponseErrorMessage(resp, 'Failed to fetch sessions'))
       }
-      const data = (await resp.json()) as { sessions: SessionInfo[]; bud_online: boolean }
+      const data = (await resp.json()) as { sessions: SessionInfo[]; machine_online: boolean }
       setSessions(data.sessions)
-      setBudOnline(data.bud_online)
+      setMachineOnline(data.machine_online)
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Unknown error')
     } finally {
       setLoading(false)
     }
-  }, [budId])
+  }, [machineId])
 
   useEffect(() => {
     setStatus(null)
@@ -470,7 +479,7 @@ function SessionsTab({
     setDeletingSessionId(session.session_id)
     setStatus(null)
     try {
-      const resp = await apiFetch(`/api/buds/${budId}/sessions/${session.session_id}`, {
+      const resp = await apiFetch(`/api/machines/${machineId}/sessions/${session.session_id}`, {
         method: 'DELETE',
       })
       if (!resp.ok) {
@@ -486,9 +495,13 @@ function SessionsTab({
     }
   }
 
-  const handleThreadClick = (threadId: string | null) => {
-    if (!threadId) return
-    onNavigateToThread?.(threadId)
+  // Several sessions can belong to one thread; each row names its terminal.
+  const sessionsInThread = (session: SessionInfo) =>
+    session.thread_id ? sessions.filter((entry) => entry.thread_id === session.thread_id).length : 1
+
+  const handleThreadClick = (session: SessionInfo) => {
+    if (!session.thread_id || !session.bud_id) return
+    onNavigateToThread?.(session.bud_id, session.thread_id)
     onClose()
   }
 
@@ -547,6 +560,18 @@ function SessionsTab({
                 <div className="flex items-center gap-2">
                   <span className={cn('h-2 w-2 rounded-full', getSessionStateColor(session.state))} />
                   <span className="font-mono text-[10px] font-bold uppercase">{session.state}</span>
+                  {session.handle && (
+                    <span
+                      className="rounded border border-black/40 px-1 font-mono text-[10px] font-bold"
+                      title={`Terminal ${session.handle} of its thread`}
+                    >
+                      {session.handle}
+                    </span>
+                  )}
+                  {session.label && <span className="line-clamp-1 text-xs">{session.label}</span>}
+                  {session.is_default && sessionsInThread(session) > 1 && (
+                    <span className="font-mono text-[10px] uppercase text-muted-foreground">default</span>
+                  )}
                   <span className="font-mono text-xs text-muted-foreground">
                     {truncateSessionId(session.session_id)}
                   </span>
@@ -557,7 +582,7 @@ function SessionsTab({
                   {session.thread_id && !session.thread_deleted ? (
                     <button
                       type="button"
-                      onClick={() => handleThreadClick(session.thread_id)}
+                      onClick={() => handleThreadClick(session)}
                       className="flex items-center gap-1 text-sm font-semibold text-accent hover:underline"
                     >
                       <ExternalLink className="h-3 w-3" />
@@ -582,12 +607,12 @@ function SessionsTab({
                   <button
                     type="button"
                     onClick={() => setConfirmDelete(session)}
-                    disabled={!budOnline || deletingSessionId === session.session_id}
+                    disabled={!machineOnline || deletingSessionId === session.session_id}
                     className={cn(
                       'rounded-md border-2 border-black bg-destructive px-2 py-1 font-mono text-[10px] font-bold uppercase text-destructive-foreground shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] transition-transform hover:-translate-y-0.5',
                       'disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:translate-y-0',
                     )}
-                    title={!budOnline ? 'Cannot close while Bud offline' : 'Close session'}
+                    title={!machineOnline ? 'Cannot close while the machine is offline' : 'Close session'}
                   >
                     {deletingSessionId === session.session_id ? '...' : 'Close'}
                   </button>
@@ -608,11 +633,19 @@ function SessionsTab({
               onClick={(e) => e.stopPropagation()}
             >
               <h3 className="font-mono text-sm font-bold uppercase">Close Session?</h3>
-              <p className="mt-2 text-sm text-muted-foreground">This will close the terminal session on the Bud.</p>
+              <p className="mt-2 text-sm text-muted-foreground">
+                This will close {confirmDelete.handle ? (
+                  <>terminal <span className="font-mono text-foreground">{confirmDelete.handle}</span></>
+                ) : 'the terminal session'} on the machine and stop anything running in it.
+              </p>
               <ul className="mt-2 space-y-1 text-sm text-muted-foreground">
                 <li>• Thread "{confirmDelete.thread_title ?? 'Untitled'}" remains intact</li>
                 <li>• Session output preserved in history</li>
-                <li>• New session created when you return</li>
+                <li>
+                  • {sessionsInThread(confirmDelete) > 1
+                    ? "The thread's other terminals stay open"
+                    : 'New session created when you return'}
+                </li>
               </ul>
               <div className="mt-4 flex justify-end gap-2">
                 <button type="button" onClick={() => setConfirmDelete(null)} className={ACTION_BUTTON}>

@@ -2,7 +2,7 @@
  * Generic bud-local provider speaking the OpenAI Chat Completions API
  * (design/generic-local-llm-support.md §3.3).
  *
- * Serves dynamically synthesized product models (`bud-local:<bud_id>:<served
+ * Serves dynamically synthesized product models (`machine-local:<machine_id>:<served
  * model id>`) over the Bud local-LLM data plane. Reasoning normalization
  * follows the settled industry conventions: structured `reasoning_content`
  * (DeepSeek API convention, emitted by vllm/SGLang) and `reasoning`
@@ -36,6 +36,8 @@ import {
 } from "../local-llm-data-plane.js";
 import { parseBudLocalModelId } from "../local-llm-capabilities.js";
 import { readSseData } from "./ds4.js";
+import { threadMayUseMachine } from "../../machines/grants.js";
+import type { MachineId } from "../../db/schema.js";
 
 export const BUD_LOCAL_PROVIDER_ID = "bud_local";
 
@@ -79,6 +81,11 @@ export class BudLocalChatCompletionsProvider implements LLMProvider {
   // dynamic registry, so this static list stays empty.
   readonly supportedModels: readonly string[] = [];
 
+  constructor(
+    /** "This thread's Bud holds a grant to this machine." Injected so tests need no database. */
+    private readonly mayUseMachine: (threadId: string, machineId: MachineId) => Promise<boolean> = threadMayUseMachine,
+  ) {}
+
   supportsModel(model: string): boolean {
     return parseBudLocalModelId(model) !== null;
   }
@@ -106,23 +113,24 @@ export class BudLocalChatCompletionsProvider implements LLMProvider {
     signal?: AbortSignal,
     context?: ProviderInvocationContext,
   ): AsyncIterable<CanonicalStreamEvent> {
-    if (!context?.budId) {
-      throw new Error("Bud-local provider requires Bud invocation context");
+    if (!context) {
+      throw new Error("Machine-local provider requires a thread invocation context");
     }
     const parsed = parseBudLocalModelId(modelConfig.model);
     if (!parsed) {
-      throw new Error(`Not a bud-local model id: ${modelConfig.model}`);
+      throw new Error(`Not a machine-local model id: ${modelConfig.model}`);
     }
-    if (parsed.budId !== context.budId) {
-      // Security-relevant: a thread on Bud A must not invoke Bud B's model.
+    // Security-relevant: the model id names the machine that serves it, and a
+    // thread may only reach machines granted to its Bud.
+    if (!(await this.mayUseMachine(context.threadId, parsed.machineId))) {
       throw new Error(
-        `Model ${modelConfig.model} belongs to a different Bud than this thread`,
+        `Model ${modelConfig.model} is served by a machine this thread's Bud has not been granted`,
       );
     }
 
     const request = this.buildRequest(messages, tools, modelConfig);
     const response = await openBudLocalLlmHttp({
-      budId: context.budId,
+      machineId: parsed.machineId,
       threadId: context.threadId,
       ownerUserId: context.ownerUserId,
       localLlmServerId: LOCAL_LLM_GENERIC_SERVER_ID,

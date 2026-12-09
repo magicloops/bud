@@ -6,6 +6,185 @@
 > local mode) were resolved or obsoleted by the stem migration, the grid
 > renderer, and the managed-daemon-lifecycle work. History is in git.
 
+## Started threads that need the owner — UX
+
+A thread an agent started (`thread_start`) is unlisted. When it needs its owner (a question, an
+approval, a review), it shows "Waiting for you" under the thread that started it and nowhere
+else: the parent gets no unseen marker, the rail shows nothing, and no push is sent. Design the
+treatment before building more: how the parent thread, the rail and push show it, and how the
+owner answers without hunting for the thread. Context:
+`plan/bud-agent-architecture/phase-3-threads-forks-clones-and-handoff.md` ("Open items") and
+`service/src/notifications/notifications.spec.md` ("Unlisted threads").
+
+## bud-mobile — accept `agent`-origin invocation events
+
+The web client dropped `agent.invocation_changed` events with `origin: "agent"` (thread_wait
+deliveries, `thread_send` inputs), so a delivery turn stayed "running" and the composer kept
+showing Stop after it finished (fixed in `web/src/features/threads/invocation-state.ts`,
+2026-12-08). Check bud-mobile's invocation-event parsing for the same `human | automation` check.
+
+## Fork from a chosen message
+
+A thread can only be forked at its current end, from its rail row (the top-bar fork button was
+removed on 2026-12-08). A person should be able to fork from any message in the conversation: a
+fork action on each message, making a fork that inherits the conversation up to and including
+that message. Phase 3 left "fork at an earlier point" unbuilt.
+
+- Service: `POST /api/threads/:threadId/fork` takes the message to fork at; `captureForkPoint`
+  (`service/src/agent/fork-context.ts`) takes that point instead of the source's end. The model
+  message and the provider call at or before it, and the source's latest completed checkpoint
+  at or before it (a point before the checkpoint's boundary needs the uncompacted history, or is
+  refused). Forking at a message inside an unfinished turn, or at a tool call without its result,
+  should be refused or moved to the turn's end. The fork's terminal starting point (machine,
+  cwd) is the source's current one.
+- Web: a fork action on each message row, beside the existing message actions; the rail row
+  keeps "fork at the end".
+- With [Show a fork's inherited history](#show-a-forks-inherited-history-on-its-page), the fork
+  page would show the inherited messages up to that point.
+
+## Show a fork's inherited history on its page
+
+A fork's page shows only its own messages under a "Forked from <title>" marker; the history it
+inherited (which the model does see, through the loader's fork segments) is only reachable by
+following the link. Found in manual test step 2.10 (2026-12-08); as designed in phase 3 slice 3a,
+which asked only for the marker. A fork looks empty until you type in it.
+
+Proposal: show the source's messages up to the fork point, read-only and dimmed, above the marker,
+loaded as you scroll up, through the same fork chain the loader reads (`fork-context.ts`,
+`conversation-loader.ts`), for a fork of a fork too, with the same owner checks. Web plus the
+messages route; no schema change. Add the read path to `plan/init-auth/validation-checklist.md`.
+
+## `terminal_wait` calls a running command "idle"
+
+While a quiet command runs at a shell prompt with OSC 133 integration (`sleep 60 && echo done`),
+each `terminal_wait` that times out says "Waited 10s; nothing happened — the program looks
+idle", though the command is known to be running (no command-finished mark yet). It should say
+the command is still running. The model kept waiting correctly, but the wording invites it to
+give up or poke the terminal. Found in manual test step 2.6 (thread `bb344d43`, 2026-12-08).
+
+A command that finishes between two waits loses its exit code. In thread `9e7a86e1` (2026-12-08)
+a wait timed out with the command at `running_ms: 59990` ("nothing happened — the program looks
+idle"); the command ended 10 ms later with exit 0, and the next wait returned at once as
+"output stopped changing — look at it" (`outcome: "stalled"`, `open_command: null`), with the
+output `done` but no exit code. The thread reported exit 0, which was right, but it had to infer
+it. When the last command finished since the previous observation, the wait should report
+"command finished (exit N)" from `terminal_command`.
+
+Design: [design/terminal-wait-command-facts.md](./design/terminal-wait-command-facts.md)
+(service-side: a `command_running` outcome, and a durable `terminal_command.reported_at` so a
+finish the model was not told about is reported by the next wait). Pick up after the agent
+architecture refactor.
+
+## Stopped turns lose what they said
+
+When the user presses Stop, the reply streamed so far is shown, then gone after a refresh: the
+cancel path saves no assistant message, no reasoning and no `llm_call` row, so the next turn
+does not know what the user saw and the call's cost is unrecorded. Nothing stops a reply that
+repeats itself either (the output cap is 128,000 tokens). Found in manual test step 1.15, where
+a stopped reply had streamed one repeated line for 2.5 minutes. Plan:
+[plan/stopped-turn-record.md](./plan/stopped-turn-record.md).
+
+- [ ] Save the partial reply and reasoning on Stop, marked stopped, with a "Stopped" label
+      (web, then bud-mobile)
+- [ ] Record the stopped call in `llm_call` (`status: "canceled"`, known or estimated usage)
+- [ ] Replay a stopped reply to the model as capped text with a "stopped" note
+- [ ] Stop a reply that keeps repeating itself, recorded the same way
+
+## Context meter — revise for Bud content and skills
+
+The context meter has no "Bud instructions" row, though the meter code defines one
+(`web/src/components/workbench/context-budget-meter-state.ts`). Cause, found 2026-12-07 in manual
+test step 1.15: `getThreadContextBudgetSnapshot` (`service/src/agent/context-budget-snapshot.ts`)
+builds its own `AgentConversationLoader` with a checkpoint repository that has only
+`getLatestCompletedCheckpoint`. The loader asks for Bud content through an optional
+`getBudContent?.()`, so the meter's conversation silently has no BUD.md or skill catalog: the
+idle meter undercounts and never shows the row. The agent's own path and the model view use the
+full repository, so compaction and the model view are right. Revise the meter while fixing it:
+
+- [ ] Give the snapshot's loader Bud content (or pass the real repository), with a test that a
+      Bud with content gets a `bud_content` breakdown entry from the idle snapshot
+- [ ] Decide the rows: one "Bud instructions and skills" row, or BUD.md and the skill catalog
+      apart (the service would need two breakdown kinds); loaded skills (`skill_load` results)
+      count as tool output today
+- [ ] Check the 0.5% fold into "Other" does not hide a small but present Bud row
+
+## Model view — nothing from before compaction
+
+The model view (`GET /api/threads/:thread_id/model-context`) shows only what the next request
+will contain (R5 in [design/full-transcript-mode.md](./design/full-transcript-mode.md)). After
+a compaction there is no way to see what the model had before it, such as the system prompt or
+the `BUD.md` commit it ran on, while the chat view still shows the whole history. Found
+2026-12-07 in manual test step 1.15. Two ways to close the gap:
+
+- **Cheap:** show the transcript rows above the compaction banner, greyed out as "no longer
+  sent to the model". Easy, but these are transcript rows, not what the model saw: no earlier
+  system prompt, Bud instructions commit, checkpoint summary or replayed provider items.
+- **Accurate (preferred):** rebuild each earlier context window as a collapsed section that
+  loads only when opened ("Before compaction 1 · 16:19 · 89.5k tokens"). The loader takes an
+  "as of checkpoint" option: the previous checkpoint (or none), rows up to its
+  `compacted_through_message_id` / `compacted_through_llm_call_id`, and that window's Bud
+  commit (the thread's `bud_commit`, then each checkpoint's). The route gains
+  `?before=<checkpoint_id>`. To be exact it needs more plumbing: the system prompt version and
+  the tool set are not pinned per window today, so record them on each checkpoint (or on
+  `llm_call`); until then a rebuilt window must say "system prompt and tools as of now".
+
+## Drizzle schema check
+
+`pnpm db:push` cannot show whether a database matches `schema.ts`, because drizzle-kit 0.31.6
+proposes changes even when they match (checked 2026-12-03 on a database built by `db:migrate`;
+README step 5):
+
+- **PostgreSQL 17:** 152 statements that drop and re-add 76 composite unique and foreign-key
+  constraints, each identical to the one in the database (compared with `pg_get_constraintdef`).
+  Every one has two or more columns and a name under 63 bytes, so this is not the cause fixed
+  in [plan/fix-drizzle-push-mismatch](./plan/fix-drizzle-push-mismatch/implementation-spec.md)
+  (May 2026: overlong foreign-key names and a one-column primary key). 70 of the 76 include
+  `created_by_user_id`: the composite ownership keys and foreign keys, such as
+  `agent_invocation_owner_key (id, created_by_user_id)`.
+- **PostgreSQL 18 and later:** also a drop for every `NOT NULL`, which 18 stores as named
+  constraints (about 800 statements on 19). Accepting would remove them.
+
+Production is on 17 (`render.yaml`) and deploys use `db:migrate`, so neither problem touches
+production today. They do mean a schema change can't be checked locally with `db:push`, and local
+development has to stay on 17 until the second is fixed.
+
+- [ ] Try drizzle-kit 0.31.11 (latest stable) and 1.0 (beta.22) against 17 and 18 and see which
+      of the two problems each fixes.
+- [ ] If neither fixes them, find what makes the 76 constraints look different to drizzle (they
+      are declared in `schema.ts` and created by the migrations) and change
+      the declarations or migrations so a matching database reports no changes.
+- [ ] Then add a check that a freshly migrated database matches `schema.ts` (the May plan's
+      phase 3 guardrail covers only name length), and update AGENTS.md §6.1, `bud.spec.md` and
+      `service/README.md`, which still tell local development to use `db:push`.
+- [ ] Before production moves past PostgreSQL 17, confirm the drizzle-kit in use reads 18's
+      `NOT NULL` constraints.
+
+## Toolchain versions — bring up to date
+
+Pinned versions lag the current releases (checked 2026-12-03). Upgrade each locally and in
+production together, so the two stay the same:
+
+| Tool | Pinned | Where pinned | Latest |
+|---|---|---|---|
+| pnpm | 10.34.9 | `packageManager` in root, `service/`, `web/` `package.json` | 12.26.0 |
+| PostgreSQL | 17 | `render.yaml` (`postgresMajorVersion`); README prerequisites | 19 |
+| Node | 22.12.0 | `render.yaml` (`NODE_VERSION`); CI uses `22` | 26.14.0 (LTS) |
+| drizzle-kit / drizzle-orm | 0.31.6 / 0.44.7 | `service/package.json` | 0.31.11 / 0.45.4; 1.0 in beta |
+
+- [ ] **pnpm 12:** it fails an install when a dependency's build script isn't approved (today
+      esbuild and protobufjs), where 10 only warns. Decide which builds to allow and record that
+      in config, regenerate the lockfiles, then move the `packageManager` pin. Confirm Render's
+      build uses the pinned version.
+- [ ] **PostgreSQL 19:** blocked by "Drizzle schema check" above (`db:push` drops `NOT NULL` on 18
+      and later). Then upgrade the Render database, which is a major-version upgrade of a managed
+      instance: plan the downtime and a backup, and test the migration chain on 19 first.
+- [ ] **Node 26:** update `NODE_VERSION` in `render.yaml`, the CI `node-version`, and `engines`;
+      run the service and web test suites on it.
+- [ ] **drizzle:** done with the "Drizzle schema check" work; check the 1.0 migration notes before
+      leaving 0.x.
+- [ ] Rust uses unpinned `stable` (no `rust-toolchain.toml`; CI installs `stable`). Decide whether
+      to pin it so local and release builds use the same compiler.
+
 ## Device diagnostics — before public launch
 
 Shared device diagnostics (`device_diagnostic_entry`, bud-mobile `design/diagnostics-upload.md`)

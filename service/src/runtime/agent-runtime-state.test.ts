@@ -486,8 +486,14 @@ function buildContextBudgetSnapshotFixture(source: "active_agent_decision" | "du
 function buildEnvironmentFixture(online: boolean) {
   return buildAgentEnvironmentSnapshot({
     budId: "bud-1",
-    online,
-    lastSeenAt: new Date("2026-05-24T10:00:00.000Z"),
+    machines: [{
+      machineId: "machine-1",
+      name: "Fixture",
+      os: "linux",
+      online,
+      isDefault: true,
+      lastSeenAt: new Date("2026-05-24T10:00:00.000Z"),
+    }],
   });
 }
 

@@ -1,5 +1,5 @@
 import { selectHydratedImageReferences, IMAGE_TOKEN_ESTIMATE } from "../browser/image-references.js";
-import { selectedDocumentPages } from "../uploads/page-references.js";
+import { isBudContentText } from "../bud-content/prompt-text.js";
 import { config } from "../config.js";
 import {
   getCatalogEntry,
@@ -164,6 +164,7 @@ export const COMPACTION_TERMINAL_CONTEXT_PREFIX = "Current terminal context at c
 /** Where the estimated input tokens go — the popover's "what is using the space" categories. */
 export type ContextBreakdownKind =
   | "system_prompt"
+  | "bud_content"
   | "runtime_instructions"
   | "compaction_summary"
   | "user_messages"
@@ -176,6 +177,7 @@ export type ContextBreakdownKind =
 
 export const CONTEXT_BREAKDOWN_KINDS: readonly ContextBreakdownKind[] = [
   "system_prompt",
+  "bud_content",
   "runtime_instructions",
   "compaction_summary",
   "user_messages",
@@ -192,6 +194,7 @@ export type ContextBreakdownTokens = Record<ContextBreakdownKind, number>;
 export function emptyContextBreakdown(): ContextBreakdownTokens {
   return {
     system_prompt: 0,
+    bud_content: 0,
     runtime_instructions: 0,
     compaction_summary: 0,
     user_messages: 0,
@@ -218,12 +221,13 @@ export function estimateCanonicalMessagesBreakdown(messages: CanonicalMessage[])
   // trigger see what the provider will actually receive.
   const hydrated = selectHydratedImageReferences(messages);
   breakdown.images += [...hydrated.values()].reduce((n, ids) => n + ids.length, 0) * IMAGE_TOKEN_ESTIMATE;
-  breakdown.images += selectedDocumentPages(messages).size * IMAGE_TOKEN_ESTIMATE;
   let systemPromptSeen = false;
   for (const message of messages) {
     let messageKind: ContextBreakdownKind;
     if (message.role === "system") {
-      messageKind = systemPromptSeen ? "runtime_instructions" : "system_prompt";
+      // The Bud's own instructions are recognised by their service-written heading.
+      messageKind = !systemPromptSeen ? "system_prompt"
+        : isBudContentText(firstText(message)) ? "bud_content" : "runtime_instructions";
       systemPromptSeen = true;
     } else if (message.role === "user") {
       messageKind = isCompactionReplacementMessage(message) ? "compaction_summary" : "user_messages";
@@ -243,6 +247,12 @@ export function estimateCanonicalMessagesBreakdown(messages: CanonicalMessage[])
     }
   }
   return breakdown;
+}
+
+function firstText(message: CanonicalMessage): string {
+  if (typeof message.content === "string") return message.content;
+  const [block] = message.content;
+  return block?.type === "text" ? block.text : "";
 }
 
 export function estimateCanonicalMessagesTokens(messages: CanonicalMessage[]): number {

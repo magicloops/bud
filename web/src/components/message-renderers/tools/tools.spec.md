@@ -33,6 +33,9 @@ export const toolContentRenderers: Record<string, ToolContentRenderer> = {
   'terminal.send': TerminalSendContent,
   'terminal.observe': TerminalObserveContent,
   'terminal.wait': TerminalWaitContent,
+  'terminal.open': TerminalManageContent,
+  'terminal.close': TerminalManageContent,
+  'terminal.list': TerminalManageContent,
   'ask_user_questions': AskUserQuestionsContent,
 }
 ```
@@ -66,6 +69,53 @@ ls -la
 Enter requested
 Key: ctrl+c
 ```
+
+Each of these cards starts with a `TerminalHandleTag`: the terminal the call
+ran in (`terminal_handle`), or the handle a pending call asked for.
+
+### `terminal-tag.tsx`
+
+`TerminalHandleTag`: a small `t2` chip for terminal send/observe/wait/run
+payloads. Renders nothing unless `TerminalTagContext` is true (the thread has
+shown more than one terminal) and the payload names a handle, so
+single-terminal transcripts are unchanged. Also used by the compact work-group
+rows. Not shown on open/close/list rows, whose summary already names the terminal.
+
+### `terminal-manage.tsx`
+
+`TerminalManageContent` for `terminal.open`, `terminal.close` and
+`terminal.list` (`kind: "terminals"`): the service's `summary` (in the
+destructive color when `ok` is false, falling back to `error`), then the
+`terminals` list after the call — handle, label, "default", "new" for the one
+just opened, state and cwd. A call still in flight shows what it asked for
+("Opening a terminal (dev server) in /srv/app", "Closing t2").
+
+`terminal-tools.test.tsx` covers the tag (shown only with several terminals,
+result handle over requested handle) and the three management renderings.
+
+### `bud-content.tsx`
+
+`BudContentToolContent`, registered for `bud_read`, `bud_apply_patch` and `skill_load` (which shows "Loaded the <name> skill", "(built in)" when it is, and the skill's description),
+(payload `kind: "bud_content"`). A settled patch shows "Changed its own
+instructions: <the Bud's one-line reason>", the changed paths, and "View this
+change", a plain anchor to `/<bud_id>/content?commit=<id>` that navigates in
+the app through `ThreadLinksContext.openBudContent` on a plain click. The Bud
+id comes from `ThreadLinksContext.budId`; with none there is no link. A
+refused patch shows the service's reason; a read says what was read. The patch
+text itself stays behind the generic "Show payload".
+
+### `thread-tool-link.tsx`
+
+`ThreadToolLink({ payload })`: "Open thread" for a settled `thread_start`,
+`thread_send`, `thread_stop` or single-thread `thread_wait` result; for a wait
+on several threads, one link per thread labelled with its title (or
+"Thread N") (`threadToolTargets` in `features/threads/started-threads.ts`);
+nothing for any other payload. It is not a registered renderer: the two
+generic tool renderings (`ChatTimeline` rows and `AgentWorkGroup` item
+details) place it under whatever they already show, so these tools keep the
+generic rendering. The link is a `ThreadLink`; a target without a `bud_id`
+uses a Bud the page knows or asks the page to find the thread. Rendered in
+`components/workbench/started-threads.test.tsx`.
 
 ### `ask-user-questions.tsx`
 

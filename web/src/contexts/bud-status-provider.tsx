@@ -1,18 +1,23 @@
-import { useCallback, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { BudStatusContext, type BudStatus } from '@/contexts/bud-status-context'
+import { budStatusesFromMachines, type BudMachines } from '@/lib/bud-machine'
 
 export function BudStatusProvider({ children }: { children: ReactNode }) {
-  const [statuses, setStatuses] = useState<Record<string, BudStatus>>({})
+  // Presence is a machine fact; consumers read it per Bud, through the Bud's default machine.
+  const [machineStatuses, setMachineStatuses] = useState<Record<string, BudStatus>>({})
+  const [buds, setBuds] = useState<readonly BudMachines[]>([])
 
-  const updateStatus = useCallback((budId: string, status: BudStatus) => {
-    setStatuses((prev) => {
-      if (prev[budId] === status) return prev
-      return { ...prev, [budId]: status }
+  const updateMachineStatus = useCallback((machineId: string, status: BudStatus) => {
+    setMachineStatuses((prev) => {
+      if (prev[machineId] === status) return prev
+      return { ...prev, [machineId]: status }
     })
   }, [])
 
+  const statuses = useMemo(() => budStatusesFromMachines(buds, machineStatuses), [buds, machineStatuses])
+
   return (
-    <BudStatusContext.Provider value={{ statuses, updateStatus }}>
+    <BudStatusContext.Provider value={{ statuses, machineStatuses, updateMachineStatus, setBuds }}>
       {children}
     </BudStatusContext.Provider>
   )

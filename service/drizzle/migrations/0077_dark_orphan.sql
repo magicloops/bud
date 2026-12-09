@@ -1,0 +1,2 @@
+ALTER TABLE "device_install_claim" ADD COLUMN "grant_bud_id" text;--> statement-breakpoint
+ALTER TABLE "device_install_claim" ADD CONSTRAINT "device_install_claim_grant_bud_id_bud_bud_id_fk" FOREIGN KEY ("grant_bud_id") REFERENCES "public"."bud"("bud_id") ON DELETE set null ON UPDATE no action;

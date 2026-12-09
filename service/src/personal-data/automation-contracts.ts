@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { DataRequestError } from "./contracts.js";
 import { isTimeZone } from "./automation-schedule.js";
+import { asBudId } from "../db/schema.js";
 
 export const AUTOMATION_LIMITS = {
   rules_per_owner: 100,
@@ -37,7 +38,7 @@ export const automationScheduleSchema = z.object({
 const common = {
   name: z.string().trim().min(1).max(120),
   instruction: z.string().trim().min(1).max(20_000),
-  bud_id: identifier,
+  bud_id: identifier.transform(asBudId),
   model_mode: z.enum(["inherit", "explicit"]).optional(),
   origin_thread_id: z.string().uuid().nullable().optional(),
   model: z.string().max(256).default(""),

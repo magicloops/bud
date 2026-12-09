@@ -4,6 +4,7 @@ import { automationModelResolver, type AutomationModelResolution } from "./autom
 import { and, asc, desc, eq, inArray, isNull, lt, ne, sql } from "drizzle-orm";
 import { db, type Database } from "../db/client.js";
 import { InvocationRepository } from "../agent/invocation-repository.js";
+import { insertThread } from "../routes/threads/creation-repository.js";
 import { automationTable as rules, automationRevisionTable as revisions, automationDeliveryTable as deliveries,
   dataOwnerStateTable as owners, agentDataGrantTable as grants, dataDomainEventTable as events,
   contactRevisionTable as evidence, contactTable as contacts, contactSourceTable as sources,
@@ -52,7 +53,7 @@ const groupKey = (definition: AutomationDefinition, automationId: string) =>
 const GROUP_LIMIT = 20;
 /** A run in these states hasn't read its input yet (its start takes the owner lock first). */
 const UNSTARTED_INVOCATION_STATES = ["pending", "retry_wait", "leased"] as const;
-const ACTIVE_INVOCATION_STATES = ["pending", "retry_wait", "leased", "waiting_for_bud", "waiting_for_model", "running",
+const ACTIVE_INVOCATION_STATES = ["pending", "retry_wait", "leased", "waiting_for_machine", "waiting_for_model", "running",
   "waiting_for_user"] as const;
 const joinNames = (names: string[]) => names.length <= 1 ? names.join("")
   : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
@@ -125,8 +126,8 @@ export class AutomationAdmission {
       let threadId: string;
       if (definition.target.mode === "existing_thread") threadId = definition.target.thread_id;
       else {
-        const [thread] = await tx.insert(threads).values({ budId: definition.bud_id, title: definition.name,
-          modelId: modelResolution.model, reasoningEffort: modelResolution.reasoning_effort, createdByUserId: owner }).returning();
+        const thread = await insertThread(tx, { owner, budId: definition.bud_id, title: definition.name,
+          modelId: modelResolution.model, reasoningEffort: modelResolution.reasoning_effort });
         threadId = thread.threadId;
       }
       const single = group.length === 1;
@@ -176,7 +177,7 @@ export class AutomationAdmission {
     const [grant] = await tx.select().from(grants).where(eq(grants.createdByUserId, owner));
     if (!grantCoversDefinition(grant, definition, policy.revision.grantVersion)) return finish("failed", "data_permission_changed");
     const [bud] = await tx.select({ id: buds.budId }).from(buds)
-      .where(and(eq(buds.budId, definition.bud_id), eq(buds.createdByUserId, owner))).limit(1);
+      .where(and(eq(buds.budId, definition.bud_id), eq(buds.createdByUserId, owner), isNull(buds.deletedAt))).limit(1);
     if (!bud) return finish("failed", "automation_target_unavailable");
     if (definition.target.mode === "existing_thread") {
       const [thread] = await tx.select({ id: threads.threadId }).from(threads).where(and(

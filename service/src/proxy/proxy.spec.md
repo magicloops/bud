@@ -151,4 +151,11 @@ cleanup helpers used by disabled/expired sites and Bud-level transport loss.
 
 ## Stable origin links
 
-Site reuse selects the oldest enabled row by exact owner, Bud, target host and port, independent of default path. Existing aliases remain unchanged. `resolveAuthorizedProxiedSiteHost` filters exact endpoint hostname and acting owner in SQL; no thread attachment is required. Default path remains an opening preference. Viewer-grant paths preserve query/fragment and reject network-path references, backslashes and control characters to keep redirects on the site origin. Regression tests cover owner predicates, stable reuse and safe deep links. See [plan](../../../plan/proxy-origin-links.md).
+Site reuse selects the oldest enabled row by exact owner, Bud, target host and port, independent of default path, whose endpoint host is under the current `PROXY_BASE_DOMAIN`; a row made under another base domain is left alone and a new site is created, because this service would not serve its host. Existing aliases remain unchanged. `resolveAuthorizedProxiedSiteHost` filters exact endpoint hostname and acting owner in SQL; no thread attachment is required. Default path remains an opening preference. Viewer-grant paths preserve query/fragment and reject network-path references, backslashes and control characters to keep redirects on the site origin. Regression tests cover owner predicates, stable reuse and safe deep links. See [plan](../../../plan/proxy-origin-links.md).
+
+## Machine and Bud split (agent architecture phase 2a)
+
+Proxy sessions, proxied sites and their viewer grants and sessions are keyed by machine
+(`machine_id`; routes under `/api/machines/:machine_id/…`). A proxy session created with a
+`thread_id`, and a thread web view attachment, also require that the thread's Bud holds a
+grant to the site's machine. `thread_web_view.machine_id` is the site's machine.

@@ -35,8 +35,13 @@ import {
   type TerminalCommandRecord,
 } from "./terminal/terminal-command-store.js";
 import { TerminalRuntimeState, type TerminalRuntimeContext } from "./terminal/runtime-state.js";
-import { TerminalSessionStore } from "./terminal/session-store.js";
-import type { SessionState, TerminalSession } from "./terminal/session-types.js";
+import { TerminalSessionStore, type OpenTerminalInput } from "./terminal/session-store.js";
+import { commandOutputText } from "./terminal/command-output-text.js";
+export { MAX_OPEN_TERMINALS_PER_THREAD, TerminalOpenError } from "./terminal/session-store.js";
+export type { OpenTerminalInput } from "./terminal/session-store.js";
+import { TERMINAL_LOST, type SessionState, type TerminalLostReason, type TerminalSession } from "./terminal/session-types.js";
+import type { MachineId } from "../db/schema.js";
+import { confirmPendingClose, listPendingCloses, notePendingCloseAttempt } from "./terminal/pending-close.js";
 
 type TerminalStatusPayload = {
   state: string;
@@ -48,6 +53,12 @@ type TerminalStatusPayload = {
     ring_next_offset?: number;
     mode?: string;
     integration?: string;
+    /** On `closed`: the daemon verified the holder process exited. */
+    close_confirmed?: boolean;
+    /** On `close_failed`: why the close could not be confirmed. */
+    error?: string;
+    /** On `lost`: `machine_restarted` or `holder_gone`. */
+    reason?: string;
   };
 };
 
@@ -70,13 +81,17 @@ export type TerminalPathContext = {
   source: "terminal_runtime_cache";
   reported_by: "prompt_ready_osc7";
   terminal_session_id: string;
+  /** Handle of the terminal within its thread (`t1`). Absent on older stamps. */
+  terminal?: string;
+  /** Machine the terminal ran on. Absent on stamps written before many-terminals. */
+  machine_id?: string;
   host_cwd: string;
   captured_at: string;
 };
 
 export type TerminalCommandOutput = {
   command: TerminalCommandRecord;
-  /** Lossy UTF-8 decode of the command's output byte range. */
+  /** The command's output byte range as plain text (lossy UTF-8, then `commandOutputText`). */
   output: string;
   /** Number of bytes represented by `output` (before UTF-8 decoding). */
   outputBytes: number;
@@ -84,7 +99,8 @@ export type TerminalCommandOutput = {
   truncated: boolean;
 };
 
-export type { SessionState, TerminalSession } from "./terminal/session-types.js";
+export { TERMINAL_LOST } from "./terminal/session-types.js";
+export type { SessionState, TerminalLostReason, TerminalSession } from "./terminal/session-types.js";
 export type { TerminalRuntimeContext } from "./terminal/runtime-state.js";
 export type { TerminalCommandRecord } from "./terminal/terminal-command-store.js";
 export type {
@@ -145,7 +161,7 @@ export class TerminalSessionManager {
       logger,
       getSession: (sessionId) => this.sessionStore.getSession(sessionId),
       getLastOffset: (sessionId) => this.outputStore.getLastOffset(sessionId),
-      sendFrameToBud: (budId, payload) => this.daemonTransport.sendFrameToBud(budId, payload),
+      sendFrameToMachine: (machineId, payload) => this.daemonTransport.sendFrameToMachine(machineId, payload),
       summarizeObservedOutput,
     });
     this.idleMonitor = new TerminalIdleMonitor({
@@ -155,8 +171,8 @@ export class TerminalSessionManager {
     });
   }
 
-  isBudOnline(budId: string): boolean {
-    return this.daemonTransport.isBudOnline(budId);
+  isMachineOnline(machineId: MachineId): boolean {
+    return this.daemonTransport.isMachineOnline(machineId);
   }
 
   /**
@@ -170,33 +186,41 @@ export class TerminalSessionManager {
     if (!session) {
       return false;
     }
-    const capabilities = await this.sessionStore.getBudCapabilities(session.budId);
+    const capabilities = await this.sessionStore.getMachineCapabilities(session.machineId);
     return capabilities?.terminal_send_auto === true;
   }
 
-  getBudTransportStatus(budId: string): DaemonTransportStatus {
-    return this.daemonTransport.getTransportStatus(budId);
+  getMachineTransportStatus(machineId: MachineId): DaemonTransportStatus {
+    return this.daemonTransport.getTransportStatus(machineId);
   }
 
-  async ensureSessionRecordForThread(
-    threadId: string,
-    budId: string,
-    createdByUserId?: string | null,
-  ): Promise<{ session: TerminalSession; created: boolean }> {
-    return this.sessionStore.ensureSessionRecordForThread(threadId, budId, createdByUserId);
+  /** Open a terminal for a thread. See `TerminalSessionStore.openTerminal`. */
+  async openTerminal(input: OpenTerminalInput): Promise<{ session: TerminalSession; created: boolean }> {
+    return this.sessionStore.openTerminal(input);
   }
 
-  async createSessionForThread(
-    threadId: string,
-    budId: string,
-    createdByUserId?: string | null,
-  ): Promise<string> {
-    const { session } = await this.ensureSessionRecordForThread(threadId, budId, createdByUserId);
-    return session.sessionId;
+  /** The terminal a tool call uses when it names none. */
+  async getDefaultSessionForThread(threadId: string): Promise<TerminalSession | null> {
+    return this.sessionStore.getDefaultSessionForThread(threadId);
   }
 
-  async getSessionForThread(threadId: string): Promise<TerminalSession | null> {
-    return this.sessionStore.getSessionForThread(threadId);
+  async getSessionByHandle(threadId: string, handle: string): Promise<TerminalSession | null> {
+    return this.sessionStore.getSessionByHandle(threadId, handle);
+  }
+
+  /** Every live terminal of the thread, oldest first. */
+  async listSessionsForThread(threadId: string): Promise<TerminalSession[]> {
+    return this.sessionStore.listSessionsForThread(threadId);
+  }
+
+  /**
+   * A session addressed by id from a thread-scoped route. Returns it only if
+   * it belongs to that thread, so an authorized thread can never be used to
+   * reach another thread's terminal.
+   */
+  async getThreadSession(threadId: string, sessionId: string): Promise<TerminalSession | null> {
+    const session = await this.sessionStore.getSession(sessionId);
+    return session && session.threadId === threadId ? session : null;
   }
 
   async getSession(sessionId: string): Promise<TerminalSession | null> {
@@ -212,8 +236,9 @@ export class TerminalSessionManager {
     return buildTerminalPathContext(session);
   }
 
+  /** Path context of the thread's default terminal (where a user message is assumed to be about). */
   async getPathContextForThread(threadId: string): Promise<TerminalPathContext | null> {
-    const session = await this.sessionStore.getSessionForThread(threadId);
+    const session = await this.sessionStore.getDefaultSessionForThread(threadId);
     if (!session?.cwd) {
       return null;
     }
@@ -228,24 +253,143 @@ export class TerminalSessionManager {
     return this.sessionStore.ensureSession(sessionId, { resumeFromOffset });
   }
 
+  /**
+   * Start a new shell for a lost terminal, in place: same session, handle and
+   * stored output. The daemon's new holder writes a line saying the shell was
+   * restarted before the shell starts, so every reader sees where the old one
+   * ended. Refused unless the terminal is lost.
+   */
+  async restartTerminal(sessionId: string): Promise<
+    | { ok: true; session: TerminalSession }
+    | { ok: false; error: "session_not_found" | "not_lost" | "machine_offline" }
+  > {
+    const session = await this.sessionStore.getSession(sessionId);
+    if (!session || session.closedAt) {
+      return { ok: false, error: "session_not_found" };
+    }
+    if (session.state !== "lost") {
+      return { ok: false, error: "not_lost" };
+    }
+    if (!this.daemonTransport.isMachineOnline(session.machineId)) {
+      return { ok: false, error: "machine_offline" };
+    }
+    const restarting = await this.sessionStore.beginRestart(sessionId);
+    if (!restarting) {
+      // Another restart won the row.
+      return { ok: false, error: "not_lost" };
+    }
+    const ensured = await this.ensureSession(sessionId);
+    if (!ensured.ok) {
+      // The frame never left: the terminal is still lost, for the same reason.
+      await this.sessionStore.markLost(sessionId, session.lostReason ?? "holder_gone");
+      return { ok: false, error: "machine_offline" };
+    }
+    this.logger.info(
+      { sessionId, machineId: session.machineId, lostReason: session.lostReason, component: "terminal_session_manager" },
+      "Restarting lost terminal"
+    );
+    this.events.emit(sessionId, { event: "terminal.status", data: { state: "creating", info: {} } });
+    return { ok: true, session: (await this.sessionStore.getSession(sessionId)) ?? restarting };
+  }
+
+  /**
+   * A machine has connected and listed the sessions whose holder is alive.
+   * Every other terminal of that machine that has had a shell is asked for
+   * with an attach-only `terminal_ensure`: the daemon answers `lost` with the
+   * reason, and `handleTerminalStatus` records it. Nothing is started.
+   *
+   * Call only for a daemon that advertises `terminal_session_report`. An
+   * older daemon sends an empty list whatever it holds, and would start a
+   * shell for an ensure without a holder.
+   */
+  async reconcileReportedSessions(machineId: MachineId, liveSessionIds: readonly string[]): Promise<number> {
+    const live = new Set(liveSessionIds);
+    const expected = await this.sessionStore.listStartedSessionIdsForMachine(machineId);
+    const missing = expected.filter((sessionId) => !live.has(sessionId));
+    for (const sessionId of missing) {
+      this.daemonTransport.sendFrameToMachine(machineId, {
+        proto: TERMINAL_PROTO_VERSION,
+        type: "terminal_ensure",
+        id: `msg_${ulid()}`,
+        ts: Date.now(),
+        ext: {},
+        session_id: sessionId,
+        mode: "attach",
+      });
+    }
+    if (missing.length > 0) {
+      this.logger.info(
+        { machineId, reported: live.size, expected: expected.length, missing: missing.length, component: "terminal_session_manager" },
+        "Machine did not report holders for started terminals; asking for each"
+      );
+    }
+    return missing.length;
+  }
+
+  private async markSessionLost(sessionId: string, reason: TerminalLostReason): Promise<boolean> {
+    const changed = await this.sessionStore.markLost(sessionId, reason);
+    if (!changed) {
+      return false;
+    }
+    // What the cache says about the old shell (mode, integration) is void.
+    this.runtimeState.clearSessionCache(sessionId);
+    this.requestDispatcher.rejectPendingRequestsForSession(sessionId, TERMINAL_LOST);
+    this.events.emit(sessionId, {
+      event: "terminal.status",
+      data: { state: "lost", info: { reason } }
+    });
+    this.logger.info({ sessionId, reason, component: "terminal_session_manager" }, "Terminal lost: its holder is gone");
+    return true;
+  }
+
   async closeSession(sessionId: string, reason = "requested"): Promise<void> {
     const session = await this.sessionStore.getSession(sessionId);
     if (!session) {
       return;
     }
 
-    const payload = {
+    // Withdraw access and record the close first, in one transaction. Whether
+    // the frame below is delivered no longer decides anything: an undelivered
+    // close is resent when the machine reconnects.
+    await this.markSessionClosedLocally(sessionId, reason);
+    await this.sendTerminalClose(session.machineId, sessionId, reason);
+  }
+
+  private async sendTerminalClose(machineId: MachineId, sessionId: string, reason: string | null): Promise<boolean> {
+    const sent = this.daemonTransport.sendFrameToMachine(machineId, {
       proto: TERMINAL_PROTO_VERSION,
       type: "terminal_close",
       id: `msg_${ulid()}`,
       ts: Date.now(),
       ext: {},
       session_id: sessionId,
-      reason
-    };
-    this.daemonTransport.sendFrameToBud(session.budId, payload);
+      reason: reason ?? "requested"
+    });
+    if (sent) {
+      // Bookkeeping only: the pending close itself is what guarantees a resend.
+      await notePendingCloseAttempt(machineId, sessionId).catch((err) => {
+        this.logger.warn({ machineId, sessionId, err, component: "terminal_session_manager" }, "Could not record a terminal close attempt");
+      });
+    }
+    return sent;
+  }
 
-    await this.markSessionClosedLocally(sessionId, reason);
+  /**
+   * Ask a machine that has just connected to close every terminal the service
+   * closed while it could not be reached, or closed without confirmation.
+   */
+  async resendPendingCloses(machineId: MachineId): Promise<number> {
+    const closes = await listPendingCloses(machineId);
+    for (const close of closes) {
+      await this.sendTerminalClose(machineId, close.sessionId, close.reason);
+    }
+    if (closes.length > 0) {
+      this.logger.info(
+        { machineId, count: closes.length, component: "terminal_session_manager" },
+        "Resent pending terminal closes"
+      );
+    }
+    return closes.length;
   }
 
   async sendInput(
@@ -256,6 +400,9 @@ export class TerminalSessionManager {
     const session = await this.sessionStore.getSession(sessionId);
     if (!session) {
       return { ok: false, error: "session_not_found" };
+    }
+    if (session.state === "lost") {
+      return { ok: false, error: TERMINAL_LOST };
     }
 
     const source = options.source ?? "agent";
@@ -271,10 +418,10 @@ export class TerminalSessionManager {
       ...(options.inputSeq !== undefined ? { input_seq: options.inputSeq } : {})
     };
 
-    const sent = this.daemonTransport.sendFrameToBud(session.budId, payload);
+    const sent = this.daemonTransport.sendFrameToMachine(session.machineId, payload);
     if (!sent) {
       this.logger.warn({ sessionId }, "Failed to send terminal_input (bud offline)");
-      return { ok: false, error: "bud_offline" };
+      return { ok: false, error: "machine_offline" };
     }
 
     await this.recordInput(sessionId, data, options);
@@ -292,6 +439,9 @@ export class TerminalSessionManager {
     if (!session) {
       return { ok: false, error: "session_not_found" };
     }
+    if (session.state === "lost") {
+      return { ok: false, error: TERMINAL_LOST };
+    }
 
     const payload = {
       proto: TERMINAL_PROTO_VERSION,
@@ -304,10 +454,10 @@ export class TerminalSessionManager {
       rows
     };
 
-    const sent = this.daemonTransport.sendFrameToBud(session.budId, payload);
+    const sent = this.daemonTransport.sendFrameToMachine(session.machineId, payload);
     if (!sent) {
       this.logger.warn({ sessionId }, "Failed to send terminal_resize (bud offline)");
-      return { ok: false, error: "bud_offline" };
+      return { ok: false, error: "machine_offline" };
     }
 
     await db
@@ -335,17 +485,48 @@ export class TerminalSessionManager {
     return run;
   }
 
-  async handleTerminalStatus(budId: string, sessionId: string, payload: TerminalStatusPayload): Promise<void> {
-    return this.enqueueSessionIngest(sessionId, () => this.handleTerminalStatusInner(budId, sessionId, payload));
+  async handleTerminalStatus(machineId: MachineId, sessionId: string, payload: TerminalStatusPayload): Promise<void> {
+    return this.enqueueSessionIngest(sessionId, () => this.handleTerminalStatusInner(machineId, sessionId, payload));
   }
 
-  private async handleTerminalStatusInner(budId: string, sessionId: string, payload: TerminalStatusPayload): Promise<void> {
-    const session = await this.resolveOwnedSession(budId, sessionId, "terminal_status");
+  private async handleTerminalStatusInner(machineId: MachineId, sessionId: string, payload: TerminalStatusPayload): Promise<void> {
+    // Answers to `terminal_close`, handled before the session lookup: the
+    // terminal row may be long gone (its thread or Bud deleted) while the
+    // close was still owed. A pending close is keyed by this connection's
+    // machine, so a machine can only settle its own.
+    if (payload.state === "close_failed") {
+      await notePendingCloseAttempt(machineId, sessionId, payload.info?.error ?? "close_failed");
+      this.logger.warn({ machineId, sessionId, error: payload.info?.error, component: "terminal_session_manager" },
+        "Machine could not confirm a terminal close; it stays pending");
+      return;
+    }
+    if (payload.state === "closed" && payload.info?.close_confirmed === true) {
+      // Only this proves the holder is gone. A bare `closed` from a daemon
+      // without confirmed closes clears nothing.
+      await confirmPendingClose(machineId, sessionId);
+    }
+
+    const session = await this.resolveOwnedSession(machineId, sessionId, "terminal_status");
     if (!session) {
       return;
     }
 
+    if (payload.state === "lost") {
+      // The holder is gone: the daemon found none for a frame addressed to
+      // this session, or saw it die. The terminal stays open for a restart.
+      if (session.closedAt) {
+        return;
+      }
+      await this.markSessionLost(sessionId, payload.info?.reason === "machine_restarted" ? "machine_restarted" : "holder_gone");
+      return;
+    }
+
     await this.sessionStore.updateStatus(sessionId, payload);
+    if (payload.state === "closed" && payload.info?.close_confirmed !== true && session.state !== "closed") {
+      // The daemon announced a close it did not confirm (the shell exited, or
+      // it predates confirmed closes). Ask for the confirmed one.
+      await this.sendTerminalClose(machineId, sessionId, "daemon_closed");
+    }
     this.runtimeState.applyStatusInfo(sessionId, payload.info);
     this.debug("terminal_status processed", { sessionId, state: payload.state });
     this.events.emit(sessionId, {
@@ -363,12 +544,12 @@ export class TerminalSessionManager {
     }
   }
 
-  async handleTerminalGrid(budId: string, sessionId: string, payload: TerminalGridPayload): Promise<void> {
-    return this.enqueueSessionIngest(sessionId, () => this.handleTerminalGridInner(budId, sessionId, payload));
+  async handleTerminalGrid(machineId: MachineId, sessionId: string, payload: TerminalGridPayload): Promise<void> {
+    return this.enqueueSessionIngest(sessionId, () => this.handleTerminalGridInner(machineId, sessionId, payload));
   }
 
-  private async handleTerminalGridInner(budId: string, sessionId: string, payload: TerminalGridPayload): Promise<void> {
-    const session = await this.resolveOwnedSession(budId, sessionId, "terminal_grid");
+  private async handleTerminalGridInner(machineId: MachineId, sessionId: string, payload: TerminalGridPayload): Promise<void> {
+    const session = await this.resolveOwnedSession(machineId, sessionId, "terminal_grid");
     if (!session) {
       return;
     }
@@ -414,7 +595,7 @@ export class TerminalSessionManager {
 
   private async sendGridWatch(sessionId: string, enabled: boolean): Promise<boolean> {
     const session = await this.sessionStore.getSession(sessionId);
-    if (!session) {
+    if (!session || session.state === "lost") {
       return false;
     }
     const payload = {
@@ -426,7 +607,7 @@ export class TerminalSessionManager {
       session_id: sessionId,
       enabled
     };
-    const sent = this.daemonTransport.sendFrameToBud(session.budId, payload);
+    const sent = this.daemonTransport.sendFrameToMachine(session.machineId, payload);
     if (!sent && enabled) {
       // Bud offline: the eventual reconnect's `ready` status re-arms.
       this.debug("terminal_grid_watch not delivered (bud offline)", { sessionId });
@@ -434,12 +615,12 @@ export class TerminalSessionManager {
     return sent;
   }
 
-  async handleTerminalOutput(budId: string, sessionId: string, payload: TerminalOutputPayload): Promise<void> {
-    return this.enqueueSessionIngest(sessionId, () => this.handleTerminalOutputInner(budId, sessionId, payload));
+  async handleTerminalOutput(machineId: MachineId, sessionId: string, payload: TerminalOutputPayload): Promise<void> {
+    return this.enqueueSessionIngest(sessionId, () => this.handleTerminalOutputInner(machineId, sessionId, payload));
   }
 
-  private async handleTerminalOutputInner(budId: string, sessionId: string, payload: TerminalOutputPayload): Promise<void> {
-    const session = await this.resolveOwnedSession(budId, sessionId, "terminal_output");
+  private async handleTerminalOutputInner(machineId: MachineId, sessionId: string, payload: TerminalOutputPayload): Promise<void> {
+    const session = await this.resolveOwnedSession(machineId, sessionId, "terminal_output");
     if (!session) {
       return;
     }
@@ -455,12 +636,12 @@ export class TerminalSessionManager {
     });
   }
 
-  async handleTerminalEvent(budId: string, sessionId: string, payload: TerminalEventPayload): Promise<void> {
-    return this.enqueueSessionIngest(sessionId, () => this.handleTerminalEventInner(budId, sessionId, payload));
+  async handleTerminalEvent(machineId: MachineId, sessionId: string, payload: TerminalEventPayload): Promise<void> {
+    return this.enqueueSessionIngest(sessionId, () => this.handleTerminalEventInner(machineId, sessionId, payload));
   }
 
-  private async handleTerminalEventInner(budId: string, sessionId: string, payload: TerminalEventPayload): Promise<void> {
-    const session = await this.resolveOwnedSession(budId, sessionId, "terminal_event");
+  private async handleTerminalEventInner(machineId: MachineId, sessionId: string, payload: TerminalEventPayload): Promise<void> {
+    const session = await this.resolveOwnedSession(machineId, sessionId, "terminal_event");
     if (!session) {
       return;
     }
@@ -518,6 +699,8 @@ export class TerminalSessionManager {
       case "child_exited":
         // Session lifecycle: the root process exited, so the session is over.
         await this.markSessionClosedLocally(sessionId, "child_exited");
+        // The shell is gone but its holder lingers; have the daemon remove it.
+        await this.sendTerminalClose(machineId, sessionId, "child_exited");
         break;
       default:
         // Unknown terminal_event values are ignored (additive evolution) but
@@ -539,31 +722,44 @@ export class TerminalSessionManager {
     });
   }
 
-  async handleObserveResult(budId: string, sessionId: string, payload: ObserveResponsePayload): Promise<void> {
-    return this.enqueueSessionIngest(sessionId, () => this.handleObserveResultInner(budId, sessionId, payload));
+  async handleObserveResult(machineId: MachineId, sessionId: string, payload: ObserveResponsePayload): Promise<void> {
+    return this.enqueueSessionIngest(sessionId, () => this.handleObserveResultInner(machineId, sessionId, payload));
   }
 
-  private async handleObserveResultInner(budId: string, sessionId: string, payload: ObserveResponsePayload): Promise<void> {
-    const session = await this.resolveOwnedSession(budId, sessionId, "terminal_observe_result");
+  private async handleObserveResultInner(machineId: MachineId, sessionId: string, payload: ObserveResponsePayload): Promise<void> {
+    const session = await this.resolveOwnedSession(machineId, sessionId, "terminal_observe_result");
     if (!session) {
       return;
     }
     if (payload.mode || payload.integration) {
       this.runtimeState.applyModeChange(sessionId, payload.mode, payload.integration);
     }
-    await this.requestDispatcher.handleObserveResult(sessionId, payload);
+    await this.requestDispatcher.handleObserveResult(sessionId, await this.lostIfNoHolder(session, payload));
   }
 
-  async handleSendResult(budId: string, sessionId: string, payload: SendResultPayload): Promise<void> {
-    return this.enqueueSessionIngest(sessionId, () => this.handleSendResultInner(budId, sessionId, payload));
+  async handleSendResult(machineId: MachineId, sessionId: string, payload: SendResultPayload): Promise<void> {
+    return this.enqueueSessionIngest(sessionId, () => this.handleSendResultInner(machineId, sessionId, payload));
   }
 
-  private async handleSendResultInner(budId: string, sessionId: string, payload: SendResultPayload): Promise<void> {
-    const session = await this.resolveOwnedSession(budId, sessionId, "terminal_send_result");
+  private async handleSendResultInner(machineId: MachineId, sessionId: string, payload: SendResultPayload): Promise<void> {
+    const session = await this.resolveOwnedSession(machineId, sessionId, "terminal_send_result");
     if (!session) {
       return;
     }
-    await this.requestDispatcher.handleSendResult(sessionId, payload);
+    await this.requestDispatcher.handleSendResult(sessionId, await this.lostIfNoHolder(session, payload));
+  }
+
+  /**
+   * The daemon answered a request with `session_not_found`: it has no holder
+   * for this terminal. Record that, and fail the request as `terminal_lost`.
+   * (A daemon that reports `lost` itself has usually done so just before.)
+   */
+  private async lostIfNoHolder<T extends { error: string | null }>(session: TerminalSession, payload: T): Promise<T> {
+    if (payload.error !== "session_not_found" || session.closedAt) {
+      return payload;
+    }
+    await this.markSessionLost(session.sessionId, "holder_gone");
+    return { ...payload, error: TERMINAL_LOST };
   }
 
   getSessionContext(sessionId: string): TerminalRuntimeContext {
@@ -619,7 +815,9 @@ export class TerminalSessionManager {
 
     return {
       command,
-      output: read.data.toString("utf-8"),
+      // Plain text for the agent: escape sequences, CR overwrites and the
+      // closing OSC 133 marker resolved. outputBytes stays the raw byte count.
+      output: commandOutputText(read.data.toString("utf-8")),
       outputBytes: read.data.length,
       truncated: truncatedByCap || read.truncated
     };
@@ -656,17 +854,38 @@ export class TerminalSessionManager {
     return this.requestDispatcher.sendInteraction(sessionId, interaction, options);
   }
 
-  async interruptThreadTerminal(threadId: string): Promise<{
+  /**
+   * Send ctrl+c to each of a thread's terminals that has a command still
+   * running (its latest `terminal_command` has no finish), so stopping a thread
+   * from elsewhere does not leave work running in a terminal nobody watches.
+   * Closed and lost terminals and those on an offline machine are skipped.
+   * Returns how many were interrupted; failures are logged, not thrown.
+   */
+  async interruptRunningCommands(threadId: string): Promise<number> {
+    let interrupted = 0;
+    for (const session of await this.sessionStore.listSessionsForThread(threadId)) {
+      if (session.closedAt || session.state === "lost" || !this.isMachineOnline(session.machineId)) continue;
+      const latest = await this.commandStore.getLatestCommandForSession(session.sessionId).catch(() => null);
+      if (!latest || latest.commandFinishedAt !== null) continue;
+      const result = await this.interruptSession(session.sessionId);
+      if (result.ok) interrupted += 1;
+    }
+    return interrupted;
+  }
+
+  /** Send ctrl+c to one terminal and reject the requests pending on it. */
+  async interruptSession(sessionId: string): Promise<{
     ok: boolean;
     sessionId?: string;
     dispatched?: boolean;
     rejectedPendingRequests?: number;
     error?: string;
   }> {
-    const session = await this.sessionStore.getSessionForThread(threadId);
-    if (!session) {
+    const session = await this.sessionStore.getSession(sessionId);
+    if (!session || session.closedAt) {
       return { ok: false, error: "no_terminal_session" };
     }
+    const threadId = session.threadId;
 
     let rejectedPendingRequests = 0;
 
@@ -822,35 +1041,35 @@ export class TerminalSessionManager {
     this.idleMonitor.stop();
   }
 
-  async clearCachesForBud(budId: string): Promise<void> {
-    const sessionIds = await this.sessionStore.listSessionIdsForBud(budId);
+  async clearCachesForMachine(machineId: MachineId): Promise<void> {
+    const sessionIds = await this.sessionStore.listSessionIdsForMachine(machineId);
     this.runtimeState.clearSessionCaches(sessionIds);
     this.outputStore.clearSessionCaches(sessionIds);
 
     this.logger.info(
-      { budId, sessionCount: sessionIds.length, component: "terminal_session_manager" },
+      { machineId, sessionCount: sessionIds.length, component: "terminal_session_manager" },
       "Cleared terminal caches for bud"
     );
   }
 
-  async suspendSessionsForBud(budId: string): Promise<void> {
-    await this.sessionStore.suspendSessionsForBud(budId);
+  async suspendSessionsForMachine(machineId: MachineId): Promise<void> {
+    await this.sessionStore.suspendSessionsForMachine(machineId);
   }
 
-  async clearEventBuffersForBud(budId: string): Promise<void> {
-    const sessionIds = await this.sessionStore.listSessionIdsForBud(budId, { activeOnly: true });
+  async clearEventBuffersForMachine(machineId: MachineId): Promise<void> {
+    const sessionIds = await this.sessionStore.listSessionIdsForMachine(machineId, { activeOnly: true });
     for (const sessionId of sessionIds) {
       this.events.clearBuffer(sessionId);
     }
 
     this.logger.info(
-      { budId, sessionCount: sessionIds.length, component: "terminal_session_manager" },
-      "Cleared event buffers for bud sessions"
+      { machineId, sessionCount: sessionIds.length, component: "terminal_session_manager" },
+      "Cleared event buffers for machine sessions"
     );
   }
 
-  async emitBudOfflineForSessions(budId: string): Promise<void> {
-    const sessionIds = await this.sessionStore.listSessionIdsForBud(budId, { activeOnly: true });
+  async emitMachineOfflineForSessions(machineId: MachineId): Promise<void> {
+    const sessionIds = await this.sessionStore.listSessionIdsForMachine(machineId, { activeOnly: true });
     for (const sessionId of sessionIds) {
       // Presence transitions are live signals, never history: a replayed
       // stale offline/online pair makes clients treat an old transition as
@@ -859,49 +1078,64 @@ export class TerminalSessionManager {
       this.events.emit(
         sessionId,
         {
-          event: "terminal.bud_offline",
-          data: { bud_id: budId, reason: "disconnected" }
+          event: "terminal.machine_offline",
+          data: { machine_id: machineId, reason: "disconnected" }
         },
         { buffer: false }
       );
     }
 
     this.logger.info(
-      { budId, sessionCount: sessionIds.length, component: "terminal_session_manager" },
-      "Emitted bud_offline events for sessions"
+      { machineId, sessionCount: sessionIds.length, component: "terminal_session_manager" },
+      "Emitted machine_offline events for sessions"
     );
   }
 
-  async emitBudOnlineForSessions(budId: string): Promise<void> {
-    const sessionIds = await this.sessionStore.listSessionIdsForBud(budId, { activeOnly: true });
+  async emitMachineOnlineForSessions(machineId: MachineId): Promise<void> {
+    const sessionIds = await this.sessionStore.listSessionIdsForMachine(machineId, { activeOnly: true });
     for (const sessionId of sessionIds) {
-      // Live-only, like bud_offline above (never replay stale presence).
+      // Live-only, like machine_offline above (never replay stale presence).
       this.events.emit(
         sessionId,
         {
-          event: "terminal.bud_online",
-          data: { bud_id: budId }
+          event: "terminal.machine_online",
+          data: { machine_id: machineId }
         },
         { buffer: false }
       );
     }
 
     this.logger.info(
-      { budId, sessionCount: sessionIds.length, component: "terminal_session_manager" },
-      "Emitted bud_online events for sessions"
+      { machineId, sessionCount: sessionIds.length, component: "terminal_session_manager" },
+      "Emitted machine_online events for sessions"
+    );
+    // Terminals closed while the machine was away still have holders running there.
+    await this.resendPendingCloses(machineId);
+  }
+
+  /**
+   * Reject what is pending on the thread's terminals. Only a terminal with a
+   * pending request is touched; the others are left alone.
+   */
+  async rejectPendingRequestsForThread(threadId: string, errorMessage: string): Promise<number> {
+    const sessions = await this.sessionStore.listSessionsForThread(threadId);
+    return this.requestDispatcher.rejectPendingRequestsForSessions(
+      sessions.map((session) => session.sessionId),
+      errorMessage,
     );
   }
 
-  async rejectPendingRequestsForThread(threadId: string, errorMessage: string): Promise<number> {
-    const session = await this.sessionStore.getSessionForThread(threadId);
-    if (!session) {
-      return 0;
+  /** Close every live terminal of a thread (thread deletion). */
+  async closeSessionsForThread(threadId: string, reason: string): Promise<number> {
+    const sessions = await this.sessionStore.listSessionsForThread(threadId);
+    for (const session of sessions) {
+      await this.closeSession(session.sessionId, reason);
     }
-    return this.requestDispatcher.rejectPendingRequestsForSession(session.sessionId, errorMessage);
+    return sessions.length;
   }
 
-  async rejectPendingRequestsForBud(budId: string, errorMessage: string): Promise<number> {
-    const sessionIds = await this.sessionStore.listSessionIdsForBud(budId, { activeOnly: true });
+  async rejectPendingRequestsForMachine(machineId: MachineId, errorMessage: string): Promise<number> {
+    const sessionIds = await this.sessionStore.listSessionIdsForMachine(machineId, { activeOnly: true });
     return this.requestDispatcher.rejectPendingRequestsForSessions(sessionIds, errorMessage);
   }
 
@@ -912,24 +1146,24 @@ export class TerminalSessionManager {
    * logged and the frame is dropped.
    */
   private async resolveOwnedSession(
-    budId: string,
+    machineId: MachineId,
     sessionId: string,
     frameType: string,
   ): Promise<TerminalSession | null> {
     const session = await this.sessionStore.getSession(sessionId);
     if (!session) {
       this.logger.warn(
-        { sessionId, budId, frameType, component: "terminal_session_manager" },
+        { sessionId, machineId, frameType, component: "terminal_session_manager" },
         "Dropping terminal frame for unknown session"
       );
       return null;
     }
-    if (session.budId !== budId) {
+    if (session.machineId !== machineId) {
       this.logger.warn(
         {
           sessionId,
-          frameBudId: budId,
-          sessionBudId: session.budId,
+          frameMachineId: machineId,
+          sessionMachineId: session.machineId,
           frameType,
           component: "terminal_session_manager"
         },
@@ -940,8 +1174,24 @@ export class TerminalSessionManager {
     return session;
   }
 
+  /**
+   * Finish closing terminals whose rows another transaction has already closed
+   * (and recorded pending closes for): drop runtime state, fail what was
+   * waiting on them, tell viewers, and ask each machine to kill the holder.
+   */
+  async afterSessionsClosed(sessions: ReadonlyArray<{ sessionId: string; machineId: MachineId }>, reason: string): Promise<void> {
+    for (const session of sessions) {
+      this.releaseClosedSession(session.sessionId, reason);
+      await this.sendTerminalClose(session.machineId, session.sessionId, reason);
+    }
+  }
+
   private async markSessionClosedLocally(sessionId: string, reason: string): Promise<void> {
-    await this.sessionStore.markClosed(sessionId);
+    await this.sessionStore.markClosed(sessionId, { reason });
+    this.releaseClosedSession(sessionId, reason);
+  }
+
+  private releaseClosedSession(sessionId: string, reason: string): void {
     this.runtimeState.clearSessionCache(sessionId);
     this.outputStore.clearSessionCache(sessionId);
     this.requestDispatcher.rejectPendingRequestsForSession(sessionId, "session_closed");
@@ -997,6 +1247,10 @@ function buildTerminalPathContext(session: TerminalSession): TerminalPathContext
     source: "terminal_runtime_cache",
     reported_by: "prompt_ready_osc7",
     terminal_session_id: session.sessionId,
+    ...(session.handle ? { terminal: session.handle } : {}),
+    // The machine that ran the terminal. A file link opens against this, not
+    // against whatever the thread's default terminal is later.
+    machine_id: session.machineId,
     host_cwd: session.cwd ?? "",
     captured_at: (session.lastActivityAt ?? session.startedAt ?? session.createdAt).toISOString(),
   };

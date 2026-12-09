@@ -81,6 +81,8 @@ function spawnBud(options: {
     cwd: repoRoot,
     env: {
       ...process.env,
+      // Its own state directory, apart from the workspace: the file viewer refuses the state directory.
+      BUD_BASE_DIR: path.join(path.dirname(options.identityFile), "base"),
       BUD_DEBUG: "true",
       BUD_DEFAULT_CWD: options.workspaceDir,
       BUD_DEVICE_NAME: options.deviceName,
@@ -126,6 +128,7 @@ async function stopBud(child: ChildProcessWithoutNullStreams | null): Promise<vo
 const serverPort = await reservePort();
 const smokeId = ulid();
 const token = `smoke-ws-file-${smokeId}`;
+const smokeUserId = `smoke-ws-file-user-${ulid()}`;
 const deviceName = `bud-ws-file-smoke-${smokeId}`;
 
 process.env.GRPC_CONTROL_ENABLED = "false";
@@ -133,6 +136,8 @@ process.env.GRPC_DATA_ENABLED = "false";
 delete process.env.BUD_GRPC_CONTROL_URL;
 delete process.env.BUD_GRPC_DATA_URL;
 process.env.DEV_BUD_TOKEN_BYPASS = token;
+// The dev bypass enrolls the machine on behalf of this user; it must be set before config loads.
+process.env.DEV_BUD_TOKEN_BYPASS_OWNER = smokeUserId;
 process.env.LOG_LEVEL = process.env.LOG_LEVEL ?? "warn";
 
 const [
@@ -168,7 +173,9 @@ const {
   authUserTable,
   budOperationTable,
   budStreamTable,
+  budMachineTable,
   budTable,
+  machineTable,
   fileSessionTable,
   transportSessionTable,
 } = schema;
@@ -199,10 +206,11 @@ const viewer: Viewer = {
   authType: "bearer",
   email: "smoke-ws-file@example.local",
   sessionId: null,
-  userId: `smoke-ws-file-user-${ulid()}`,
+  userId: smokeUserId,
 };
 
 let bud: ChildProcessWithoutNullStreams | null = null;
+let machineId: string | null = null;
 let budId: string | null = null;
 let fileSessionId: string | null = null;
 
@@ -236,7 +244,7 @@ app.route({
       });
     }
 
-    const transportStatus = resolveFileTransportStatus(session.budId);
+    const transportStatus = resolveFileTransportStatus(session.machineId);
     if (!transportStatus.available) {
       return reply.status(424).send({
         error: "file_transport_unavailable",
@@ -277,24 +285,29 @@ try {
     workspaceDir,
   });
 
-  const budRow = await waitFor(
+  const machineRow = await waitFor(
     async () => {
       const rows = await db
         .select()
-        .from(budTable)
-        .where(eq(budTable.name, deviceName))
-        .orderBy(desc(budTable.createdAt))
+        .from(machineTable)
+        .where(eq(machineTable.name, deviceName))
+        .orderBy(desc(machineTable.createdAt))
         .limit(1);
       return rows[0] ?? null;
     },
     { label: "Bud enrollment" },
   );
-  budId = budRow.budId;
+  machineId = machineRow.machineId;
 
-  await db
-    .update(budTable)
-    .set({ createdByUserId: viewer.userId })
-    .where(eq(budTable.budId, budId));
+  // The bypass enrolled the machine for the smoke user and made a Bud with a default grant on it.
+  assert(machineRow.createdByUserId === viewer.userId, "dev-enrolled machine is not owned by the smoke user");
+  const [grant] = await db
+    .select({ budId: budMachineTable.budId, isDefault: budMachineTable.isDefault })
+    .from(budMachineTable)
+    .where(and(eq(budMachineTable.machineId, machineId), eq(budMachineTable.createdByUserId, viewer.userId)))
+    .limit(1);
+  assert(grant?.isDefault, "dev enrollment did not create a Bud with a default grant on the machine");
+  budId = grant.budId;
 
   await waitFor(
     async () => {
@@ -303,7 +316,7 @@ try {
         .from(transportSessionTable)
         .where(
           and(
-            eq(transportSessionTable.budId, budId!),
+            eq(transportSessionTable.machineId, machineId!),
             eq(transportSessionTable.transportKind, "websocket"),
             eq(transportSessionTable.status, "active"),
           ),
@@ -314,14 +327,14 @@ try {
     { label: "active WebSocket transport" },
   );
 
-  await assertNoActiveTransport(budId, "h2_grpc");
-  await assertNoActiveTransport(budId, "h2_data");
+  await assertNoActiveTransport(machineId, "h2_grpc");
+  await assertNoActiveTransport(machineId, "h2_data");
 
   const dataTracker = await waitFor(
     () => {
       for (const tracker of dataPlaneSessions.values()) {
         if (
-          tracker.budId === budId &&
+          tracker.machineId === machineId &&
           tracker.transportKind === "websocket" &&
           tracker.streams.has(FILE_STREAM_TYPE)
         ) {
@@ -349,7 +362,7 @@ try {
       root_key: "workspace",
       ttl_seconds: 900,
     },
-    budId,
+    machineId,
     viewer,
   });
   fileSessionId = fileSession.session.fileSessionId;
@@ -404,6 +417,39 @@ try {
     "Range response content-range did not match",
   );
 
+  // Outside the workspace: readable under the `fs` root, except the daemon's own state.
+  const outsidePath = path.join(tmpDir, "outside", "notes.txt");
+  const outsideBody = `outside the workspace ${smokeId}\n`;
+  await mkdir(path.dirname(outsidePath), { recursive: true });
+  await writeFile(outsidePath, outsideBody, "utf-8");
+  const openUnderFsRoot = async (absolutePath: string) => {
+    const created = await createFileSession({
+      body: {
+        display_metadata: { smoke: true, transport: "websocket" },
+        max_bytes: 1024 * 1024,
+        permissions: ["stat", "read", "range"],
+        relative_path: absolutePath.replace(/^\/+/, ""),
+        root_key: "fs",
+        ttl_seconds: 900,
+      },
+      machineId: machineId!,
+      viewer,
+    });
+    return app.inject({ method: "GET", url: `/api/files/${created.session.fileSessionId}` });
+  };
+  const outsideResponse = await openUnderFsRoot(outsidePath);
+  assert(
+    outsideResponse.statusCode === 200,
+    `Expected a file outside the workspace to read with 200, got ${outsideResponse.statusCode}: ${outsideResponse.body}`,
+  );
+  assert.equal(outsideResponse.body, outsideBody, "Outside-workspace file body did not match");
+  const identityResponse = await openUnderFsRoot(identityFile);
+  assert(
+    identityResponse.statusCode === 403,
+    `Expected the daemon identity file to be refused with 403, got ${identityResponse.statusCode}: ${identityResponse.body}`,
+  );
+  assert(!identityResponse.body.includes("secret"), "Refusal leaked identity file content");
+
   const sessionWithIdentity = await waitFor(
     async () => {
       const [session] = await db
@@ -438,7 +484,7 @@ try {
         .from(budOperationTable)
         .where(
           and(
-            eq(budOperationTable.budId, budId!),
+            eq(budOperationTable.machineId, machineId!),
             eq(budOperationTable.operationType, FILE_STREAM_TYPE),
           ),
         )
@@ -453,7 +499,7 @@ try {
       const streams = await db
         .select()
         .from(budStreamTable)
-        .where(eq(budStreamTable.budId, budId!));
+        .where(eq(budStreamTable.machineId, machineId!));
       const closed = streams.filter((stream) => stream.streamType === FILE_STREAM_TYPE && stream.state === "closed");
       if (closed.length < 3) {
         return null;
@@ -482,7 +528,7 @@ try {
         .from(auditEventTable)
         .where(
           and(
-            eq(auditEventTable.budId, budId!),
+            eq(auditEventTable.machineId, machineId!),
             eq(auditEventTable.eventType, "file.stream_open"),
           ),
         )
@@ -506,7 +552,7 @@ try {
       {
         active_transport: "websocket",
         body_bytes: Buffer.byteLength(readResponse.body),
-        bud_id: budId,
+        bud_id: machineId,
         content_identity: sessionWithIdentity.contentIdentity,
         data_bytes_delta: dataTracker.bytesReceived - bytesBefore,
         data_frames_delta: dataTracker.framesReceived - framesBefore,
@@ -533,11 +579,14 @@ try {
   await stopBud(bud);
   await app.close().catch(() => undefined);
 
+  if (machineId) {
+    await db.delete(auditEventTable).where(eq(auditEventTable.machineId, machineId));
+    await db.delete(fileSessionTable).where(eq(fileSessionTable.machineId, machineId));
+    await db.delete(budStreamTable).where(eq(budStreamTable.machineId, machineId));
+    await db.delete(budOperationTable).where(eq(budOperationTable.machineId, machineId));
+    await db.delete(machineTable).where(eq(machineTable.machineId, machineId));
+  }
   if (budId) {
-    await db.delete(auditEventTable).where(eq(auditEventTable.budId, budId));
-    await db.delete(fileSessionTable).where(eq(fileSessionTable.budId, budId));
-    await db.delete(budStreamTable).where(eq(budStreamTable.budId, budId));
-    await db.delete(budOperationTable).where(eq(budOperationTable.budId, budId));
     await db.delete(budTable).where(eq(budTable.budId, budId));
   }
   await db.delete(authUserTable).where(eq(authUserTable.id, viewer.userId));
@@ -547,13 +596,13 @@ try {
   await authPool.end();
 }
 
-async function assertNoActiveTransport(budId: string, transportKind: string): Promise<void> {
+async function assertNoActiveTransport(machineId: string, transportKind: string): Promise<void> {
   const rows = await db
     .select({ transportSessionId: transportSessionTable.transportSessionId })
     .from(transportSessionTable)
     .where(
       and(
-        eq(transportSessionTable.budId, budId),
+        eq(transportSessionTable.machineId, machineId),
         eq(transportSessionTable.transportKind, transportKind),
         eq(transportSessionTable.status, "active"),
       ),

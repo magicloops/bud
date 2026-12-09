@@ -1,0 +1,1 @@
+ALTER TABLE "bud" ADD COLUMN "content_commit" text;

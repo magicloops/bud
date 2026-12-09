@@ -38,7 +38,7 @@ test("proxy method validation normalizes safe method sets", () => {
 
 function makeDataPlaneTracker(streams: string[]): DataPlaneSessionTracker {
   return {
-    budId: "bud-1",
+    machineId: "machine-1",
     deviceSessionId: "ds_1",
     controlTransportSessionId: "ts_ws",
     transportSessionId: "ts_ws",
@@ -65,7 +65,7 @@ function makeDataPlaneTracker(streams: string[]): DataPlaneSessionTracker {
 test("proxy transport status requires an active carrier with localhost proxy support", () => {
   dataPlaneSessions.clear();
 
-  const missingStatus = resolveProxyTransportStatus("bud-1");
+  const missingStatus = resolveProxyTransportStatus("machine-1");
   assert.equal(missingStatus.available, false);
   assert.equal(missingStatus.code, "DATA_PLANE_UNAVAILABLE");
   assert.equal(missingStatus.transportKind, null);
@@ -74,7 +74,7 @@ test("proxy transport status requires an active carrier with localhost proxy sup
   const dataTracker = makeDataPlaneTracker(["file_read"]);
   registerActiveDataPlaneSessionTracker(dataTracker);
 
-  const unsupportedStatus = resolveProxyTransportStatus("bud-1");
+  const unsupportedStatus = resolveProxyTransportStatus("machine-1");
   assert.equal(unsupportedStatus.available, false);
   assert.equal(unsupportedStatus.code, "STREAM_FAMILY_UNSUPPORTED");
   assert.equal(unsupportedStatus.deviceSessionId, "ds_1");
@@ -83,7 +83,7 @@ test("proxy transport status requires an active carrier with localhost proxy sup
 
   dataTracker.streams.add("localhost_http_proxy");
 
-  const readyStatus = resolveProxyTransportStatus("bud-1");
+  const readyStatus = resolveProxyTransportStatus("machine-1");
   assert.equal(readyStatus.available, true);
   assert.equal(readyStatus.code, null);
   assert.equal(readyStatus.deviceSessionId, "ds_1");

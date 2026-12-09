@@ -65,9 +65,9 @@ export const browserImages = new ImageArtifacts();
 // Hydrate immediately before the provider call, after diagnostic recording.
 // Durable transcript/ledger retains only immutable artifact references.
 export async function hydrateBrowserImages(messages: CanonicalMessage[], context: ProviderInvocationContext | undefined, vision: boolean,
-  store = browserImages, authorize = async (owner: string, thread: string, bud: string) => {
+  store = browserImages, authorize = async (owner: string, thread: string) => {
     const result = await pool.query(`select t.thread_id from thread t join bud b on b.bud_id=t.bud_id
-      where t.thread_id=$1 and t.bud_id=$2 and t.created_by_user_id=$3 and b.created_by_user_id=$3 and t.deleted_at is null`, [thread, bud, owner]);
+      where t.thread_id=$1 and t.created_by_user_id=$2 and b.created_by_user_id=$2 and t.deleted_at is null`, [thread, owner]);
     return Boolean(result.rowCount);
   }): Promise<CanonicalMessage[]> {
   // Limit provider payloads to the newest requested screenshots; the same
@@ -83,7 +83,7 @@ export async function hydrateBrowserImages(messages: CanonicalMessage[], context
       for (const id of imageArtifactIds(block)) {
       let image: ImageArtifact | null = null;
       if (context?.ownerUserId && vision && selected.get(block)?.includes(id)) {
-        owned ??= await authorize(context.ownerUserId, context.threadId, context.budId);
+        owned ??= await authorize(context.ownerUserId, context.threadId);
         if (owned) image = await store.get(id, context.ownerUserId, context.threadId, block.tool_use_id);
       }
       content.push({ type:'text', text: image

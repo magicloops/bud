@@ -21,7 +21,7 @@ for (const scenario of ["final", "intermediate", "max_tokens", "error", "empty",
     const logger = { info() {}, warn() {}, error() {} };
     const service = new AgentService({} as never, runtime, logger as never, false, false);
     const runner = new AgentModelRunner(runtime, logger as never, false, false);
-    const environment = buildAgentEnvironmentSnapshot({ budId: "bud-1", online: false });
+    const environment = buildAgentEnvironmentSnapshot({ budId: "bud-1", machines: [{ machineId: "machine", name: "Fixture", os: "test", online: false, isDefault: true }] });
     const controller = new AbortController();
     const text = scenario === "empty" ? " " : "Answer text.";
     const response: CanonicalResponse = {

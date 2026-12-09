@@ -10,6 +10,7 @@ import {
 import {
   EMPTY_FILE_VIEWER_STATE,
   createPendingFileEntry,
+  sessionFileViewerEntry,
   fileViewerKey,
   statusForFileResponseCode,
   type FileViewerState,
@@ -267,6 +268,29 @@ test('openFileViewerCandidateFlow retries once when a session reports content ch
   assert.equal(activeEntry?.content, 'export const fresh = true\n')
 })
 
+test('a file on a machine the Bud cannot use shows the service message as unavailable', async () => {
+  const { stateAccess, getState } = createStateHarness()
+  const errors: string[] = []
+  await openFileViewerCandidateFlow({
+    threadId: 'thread-1',
+    candidate: createCandidate(),
+    stateAccess,
+    transport: createTransport({
+      open: async () => {
+        throw Object.assign(new Error('FILE_MACHINE_UNAVAILABLE'), {
+          status: 424,
+          body: { error: 'FILE_MACHINE_UNAVAILABLE', message: 'The machine this file is on is not available to this Bud' },
+        })
+      },
+    }),
+    onError: (message) => errors.push(message),
+  })
+  const entry = getActiveEntry(getState())
+  assert.equal(entry?.status, 'offline')
+  assert.equal(entry?.error_message, 'The machine this file is on is not available to this Bud')
+  assert.deepEqual(errors, [])
+})
+
 test('fileSessionRequestPath strips server-minted origins but keeps path + query', () => {
   // The service builds file_url from ITS configured APP_BASE_URL; the
   // browser must route the request through its own API transport instead
@@ -413,6 +437,22 @@ test('loadFileViewerSessionContent detects binary content and maps response stat
   assert.equal(statusForFileResponseCode(503), 'offline')
 })
 
+test('a file outside the workspace shows its absolute path', () => {
+  const candidate: OpenFileCandidate = {
+    path_kind: 'absolute_posix',
+    raw_path: '/etc/hosts',
+    requested_path: '/etc/hosts',
+    display_path: '/etc/hosts',
+    source: { kind: 'markdown_preview' },
+  }
+  const response = createOpenResponse({ rawPath: '/etc/hosts', relativePath: 'etc/hosts' })
+  const pending = createPendingFileEntry(candidate)
+
+  assert.equal(sessionFileViewerEntry(pending, response, '/etc/hosts').display_path, 'etc/hosts')
+  response.file_session.root.key = 'fs'
+  assert.equal(sessionFileViewerEntry(pending, response, '/etc/hosts').display_path, '/etc/hosts')
+})
+
 function createStateHarness() {
   let state = EMPTY_FILE_VIEWER_STATE
   const setState = (updater: (current: FileViewerState) => FileViewerState) => {
@@ -463,7 +503,7 @@ function createOpenResponse(
   return {
     file_session: {
       file_session_id: 'fs_test',
-      bud_id: 'bud-1',
+      machine_id: 'm-1',
       thread_id: 'thread-1',
       root: { key: 'workspace' },
       path: {

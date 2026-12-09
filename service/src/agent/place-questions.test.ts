@@ -37,7 +37,10 @@ test("answering a place question saves the user's pin: a new place, or the asked
 
   const threadId = randomUUID(), places = new Places(db);
   await db.insert(schema.authUserTable).values({ id: owner, name: "Fixture", email: `${owner}@example.invalid`, emailVerified: false });
-  await db.insert(schema.budTable).values({ budId: "bud", name: "Fixture", os: "test", arch: "test", createdByUserId: owner });
+  const machine = "machine-" + randomUUID();
+  await db.insert(schema.machineTable).values({ machineId: machine, name: "Fixture", os: "test", arch: "test", createdByUserId: owner });
+  await db.insert(schema.budTable).values({ budId: "bud", name: "Fixture", originMachineId: machine, createdByUserId: owner });
+  await db.insert(schema.budMachineTable).values({ budId: "bud", machineId: machine, isDefault: true, createdByUserId: owner });
   await db.insert(schema.threadTable).values({ threadId, budId: "bud", createdByUserId: owner });
   const office = await places.create(owner, { name: "Office", latitude: 37.749033, longitude: -122.417815, radius_m: 50 }, "agent");
   await db.insert(schema.placePresenceTable).values({ placeId: office.id, createdByUserId: owner, state: "inside", since: new Date() });

@@ -184,7 +184,7 @@ fn identity_origin_mismatch_is_rejected_without_deleting_credentials() {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().join("dev");
     std::fs::create_dir(&base).unwrap();
-    let identity = serde_json::json!({"bud_id":"test", "device_secret":"secret", "server_url":"wss://app.bud.dev/ws", "name":"prod", "default_cwd":"/tmp"}).to_string();
+    let identity = serde_json::json!({"machine_id":"test", "device_secret":"secret", "server_url":"wss://app.bud.dev/ws", "name":"prod", "default_cwd":"/tmp"}).to_string();
     std::fs::write(base.join("identity.json"), &identity).unwrap();
     let output = cli(dir.path(), &base)
         .args(["--server", "ws://localhost:3000/ws", "claim"])

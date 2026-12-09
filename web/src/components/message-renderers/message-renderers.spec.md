@@ -77,7 +77,7 @@ Role-based renderers (user, assistant, reasoning). Uses Streamdown-backed Markdo
 
 ### `tools/` → [tools/tools.spec.md](./tools/tools.spec.md)
 
-Tool-specific renderers for the revised terminal contract and structured agent prompts. Shows send/observe calls with concise summaries, surfaces evidence-based `terminal.send` state, and renders completed `ask_user_questions` Q/A summaries.
+Tool-specific renderers for the revised terminal contract and structured agent prompts. Shows send/observe calls with concise summaries, surfaces evidence-based `terminal.send` state, tags terminal results with their terminal handle when a thread has several, renders `terminal.open` / `close` / `list` results, and renders completed `ask_user_questions` Q/A summaries.
 
 ## Extension Pattern
 

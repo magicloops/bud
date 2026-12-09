@@ -1,6 +1,9 @@
 # Design: Local HTTPS Dev Bootstrap
 
-Status: Implemented; local runtime validation pending
+Status: Implemented; local runtime validation pending. Superseded in part
+(2026-12-04, [plan](../plan/dev-https-http2.md)): this Caddy profile now runs
+as `pnpm dev:ngrok*` (`dev/local-ngrok.mjs`), and `pnpm dev:https` has the
+service serve HTTP/2 over TLS itself, with no Caddy or DNS setup.
 
 Audience: Backend, web, mobile, and local-dev tooling
 

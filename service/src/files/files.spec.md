@@ -12,7 +12,7 @@ This folder owns browser-created file sessions, daemon absolute-path preflight, 
 
 File session helpers and route-facing contracts.
 
-- validates the initial file root as `workspace` only
+- validates the file root as `workspace` or `fs` (`isFileRootKey`, `normalizeFileRootKey`); `fs` is the whole filesystem with paths relative to `/`, and the daemon refuses its own state directory under either root
 - validates paths as POSIX-style root-relative paths with no absolute, drive-prefix, backslash, NUL, or parent-directory traversal segments
 - parses product-viewer path strings from assistant output, including optional `:line`, `:line:column`, and `#Lline` metadata, classifying either relative paths or absolute POSIX paths for daemon preflight
 - normalizes file permissions, defaulting to `stat`, `read`, and `range`
@@ -79,6 +79,7 @@ Focused unit coverage for file-edge request/frame assembly.
 
 **Coverage**:
 - includes `terminal_session_id` in durable operation metadata and daemon `file_open` frames when terminal context is available
+- a thread can hold several terminals in different directories, so the terminal context is chosen by provenance: the terminal recorded on the message the link came from (`path_context.terminal_session_id`) while it is still open, otherwise the thread's default terminal. The recorded `host_cwd` hint is sent either way, so a link still resolves after its terminal has closed. New `path_context` stamps also carry the terminal handle (`terminal`) and the device (`bud_id`); older stamps without them resolve against the thread's Bud, which is unambiguous until a Bud can have several machines (the "legacy provenance" rule that the machine/Bud split extends)
 - includes `resolution_hint` in durable operation metadata and daemon `file_open` frames when server-side path context exists on the file session
 - omits terminal context when unavailable and omits expected content identity for non-range preview reads
 
@@ -98,3 +99,12 @@ Focused unit coverage for file-edge request/frame assembly.
 ---
 
 *Referenced by: [../src.spec.md](../src.spec.md)*
+
+## Machine and Bud split (agent architecture phase 2a)
+
+File sessions are keyed by machine (`file_session.machine_id`, routes under
+`/api/machines/:machine_id/file-sessions`). A session created with a `thread_id` also
+requires that the thread's Bud holds a grant to the machine
+(`getAuthorizedThreadForFileSession`). The thread file-open route picks the machine from
+where the link's message was produced and never falls back to another machine; see
+`../routes/threads/threads.spec.md`.

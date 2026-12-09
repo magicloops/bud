@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use nix::sys::signal::kill;
+use nix::sys::signal::{kill, Signal};
 use nix::unistd::Pid;
 
 use crate::client::HolderClient;
@@ -22,6 +22,10 @@ use crate::pty::SpawnSpec;
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1000);
 /// How long `ensure` waits for a freshly spawned holder's socket.
 const SPAWN_WAIT: Duration = Duration::from_secs(5);
+/// How long `terminate` works on one holder before reporting that it is still running.
+const TERMINATE_WAIT: Duration = Duration::from_secs(6);
+/// After this long without the holder exiting on request, `terminate` signals it.
+const TERMINATE_ESCALATE_AFTER: Duration = Duration::from_secs(2);
 /// Default post-exit TTL passed to spawned holders (design open q.3: 24h).
 const DEFAULT_TTL_SECS: &str = "86400";
 
@@ -41,6 +45,43 @@ pub struct SessionMeta {
     pub started_at_unix: u64,
     pub holder_version: String,
     pub ipc_proto_version: u16,
+}
+
+/// Extra arguments for a holder that `ensure_with` has to spawn. Ignored when
+/// a live holder is reused.
+#[derive(Debug, Clone, Default)]
+pub struct StartOptions {
+    /// See [`crate::holder::HolderConfig::min_offset`].
+    pub min_offset: u64,
+    /// See [`crate::holder::HolderConfig::notice`].
+    pub notice: Option<String>,
+}
+
+/// What `Registry::ensure_with` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ensured {
+    pub dir: PathBuf,
+    /// A holder was spawned. False when a live one was reused.
+    pub spawned: bool,
+}
+
+/// Why a session that once had a holder has none now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LostReason {
+    /// The machine has booted since the holder started.
+    MachineRestarted,
+    /// The holder is gone for another reason (killed, crashed), or nothing
+    /// on disk says when it ran.
+    HolderGone,
+}
+
+/// What `Registry::terminate` found. Both mean no holder is running for the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Terminated {
+    /// There was no holder to kill: no session directory, or one whose holder had already exited.
+    NoHolder,
+    /// A running holder was killed and seen to exit.
+    Killed,
 }
 
 pub struct Registry {
@@ -84,9 +125,33 @@ impl Registry {
         spec: &SpawnSpec,
         ring_cap: u64,
     ) -> Result<PathBuf> {
+        self.ensure_with(
+            session_id,
+            launcher,
+            spec,
+            ring_cap,
+            &StartOptions::default(),
+        )
+        .await
+        .map(|ensured| ensured.dir)
+    }
+
+    /// `ensure`, with arguments for a spawned holder and a report of whether
+    /// one was spawned.
+    pub async fn ensure_with(
+        &self,
+        session_id: &str,
+        launcher: &HolderLauncher,
+        spec: &SpawnSpec,
+        ring_cap: u64,
+        options: &StartOptions,
+    ) -> Result<Ensured> {
         let dir = self.session_dir(session_id)?;
         if self.session_alive(session_id).await {
-            return Ok(dir);
+            return Ok(Ensured {
+                dir,
+                spawned: false,
+            });
         }
 
         fs::create_dir_all(&dir)?;
@@ -103,9 +168,13 @@ impl Registry {
             .args(["--rows", &spec.rows.to_string()])
             .args(["--ring-cap", &ring_cap.to_string()])
             .args(["--ttl", DEFAULT_TTL_SECS])
+            .args(["--min-offset", &options.min_offset.to_string()])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
+        if let Some(notice) = options.notice.as_deref() {
+            cmd.args(["--notice", notice]);
+        }
         for a in &spec.args {
             cmd.args(["--arg", a]);
         }
@@ -122,7 +191,7 @@ impl Registry {
             if let Ok(Ok(_)) =
                 tokio::time::timeout(PROBE_TIMEOUT, HolderClient::connect(&dir)).await
             {
-                return Ok(dir);
+                return Ok(Ensured { dir, spawned: true });
             }
             if Instant::now() >= deadline {
                 return Err(StemError::Other(format!(
@@ -132,6 +201,93 @@ impl Registry {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+    }
+
+    /// Kill the holder for `session_id` and verify that it has exited.
+    ///
+    /// The holder is found on disk, not in any caller's memory, so this works
+    /// after the daemon that spawned it has restarted. `Ok` is proof that no
+    /// holder is running for the session; an error means one may still be, and
+    /// the caller should try again later.
+    ///
+    /// A holder is asked to exit over its socket (it kills its child and
+    /// exits). One that does not, or that no longer answers but is still a
+    /// running process, is signalled. A pid is only ever signalled once it is
+    /// known to be this session's holder: either its socket just answered, or
+    /// its command line names this session's directory. A recycled pid from
+    /// stale metadata is never touched.
+    pub async fn terminate(&self, session_id: &str) -> Result<Terminated> {
+        let dir = self.session_dir(session_id)?;
+        if !dir.exists() {
+            return Ok(Terminated::NoHolder);
+        }
+        let started = Instant::now();
+        let mut found = false;
+        loop {
+            let escalate = started.elapsed() >= TERMINATE_ESCALATE_AFTER;
+            if self.session_alive(session_id).await {
+                found = true;
+                if let Ok(Ok((mut client, _))) =
+                    tokio::time::timeout(PROBE_TIMEOUT, HolderClient::connect(&dir)).await
+                {
+                    let _ = tokio::time::timeout(PROBE_TIMEOUT, client.kill()).await;
+                }
+                if escalate {
+                    // The socket answered, so meta.json describes this holder.
+                    self.signal_holder(session_id);
+                }
+            } else if self.holder_process(session_id, &dir).is_some() {
+                // Not answering, but still a process: a hung holder.
+                found = true;
+                self.signal_holder(session_id);
+            } else {
+                let _ = fs::remove_dir_all(&dir);
+                return Ok(if found {
+                    Terminated::Killed
+                } else {
+                    Terminated::NoHolder
+                });
+            }
+            if started.elapsed() >= TERMINATE_WAIT {
+                return Err(StemError::Other(format!(
+                    "holder for {session_id} is still running after {TERMINATE_WAIT:?}"
+                )));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// SIGKILL the holder and its child, by the pids in meta.json. Callers
+    /// must already know that meta.json describes a running holder.
+    fn signal_holder(&self, session_id: &str) {
+        let Ok(meta) = self.meta(session_id) else {
+            return;
+        };
+        // An in-process holder (tests) shares our pid; never signal ourselves.
+        if meta.holder_pid > 1 && meta.holder_pid != std::process::id() as i32 {
+            let _ = kill(Pid::from_raw(meta.holder_pid), Signal::SIGKILL);
+        }
+        if meta.child_pid > 1 {
+            let _ = kill(Pid::from_raw(meta.child_pid), Signal::SIGKILL);
+        }
+    }
+
+    /// The holder's pid, if meta.json names a live process whose command line
+    /// is a holder for this session directory. Pid liveness alone is not
+    /// enough: after a reboot the pid may belong to something else.
+    fn holder_process(&self, session_id: &str, dir: &Path) -> Option<i32> {
+        let meta = self.meta(session_id).ok()?;
+        if meta.holder_pid <= 1 || kill(Pid::from_raw(meta.holder_pid), None).is_err() {
+            return None;
+        }
+        let output = std::process::Command::new("ps")
+            .args(["-o", "command=", "-p", &meta.holder_pid.to_string()])
+            .output()
+            .ok()?;
+        let command = String::from_utf8_lossy(&output.stdout);
+        command
+            .contains(dir.to_string_lossy().as_ref())
+            .then_some(meta.holder_pid)
     }
 
     /// Read meta.json (holder may still be dead — pair with `session_alive`).
@@ -157,6 +313,32 @@ impl Registry {
         }
         ids.sort();
         Ok(ids)
+    }
+
+    /// Sessions whose holder answers right now.
+    pub async fn live_sessions(&self) -> Result<Vec<String>> {
+        let mut live = Vec::new();
+        for id in self.list()? {
+            if self.session_alive(&id).await {
+                live.push(id);
+            }
+        }
+        Ok(live)
+    }
+
+    /// A holder ran for this session at some point (its metadata is on disk).
+    pub fn has_run(&self, session_id: &str) -> bool {
+        self.meta(session_id).is_ok()
+    }
+
+    /// Why a session has no holder. Only meaningful once `session_alive` has
+    /// said there is none.
+    pub fn lost_reason(&self, session_id: &str) -> LostReason {
+        let started = self.meta(session_id).map(|meta| meta.started_at_unix).ok();
+        match (started, crate::introspect::boot_time_unix()) {
+            (Some(started), Some(booted)) if started < booted => LostReason::MachineRestarted,
+            _ => LostReason::HolderGone,
+        }
     }
 
     /// Remove session dirs whose holder pid is dead (stale reboot litter etc.).

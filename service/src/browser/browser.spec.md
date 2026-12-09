@@ -343,8 +343,8 @@ reuse across epochs and delayed authorization after takeover.
 
 ## Shared-browser lifecycle API (Phase 3k)
 
-`GET /api/buds/:bud_id/browser` resolves live cookie auth and owned Bud before
-reading the active resource. `POST /api/buds/:bud_id/browser/lifecycle` additionally
+`GET /api/machines/:machine_id/browser` resolves live cookie auth and owned Bud before
+reading the active resource. `POST /api/machines/:machine_id/browser/lifecycle` additionally
 requires allowed Origin, observed revision, `operation:stop|reset` and explicit
 `confirmed:true` for reset. Foreign Bud IDs return 404. Resource rows inherit Bud
 owner/tenant; the lifecycle actor is stamped from the authenticated viewer.
@@ -549,7 +549,7 @@ and [validation](../../../debug/browser-repl-phase5.md).
   foreign-owner and mismatched mobile-session scopes before listener attachment.
 
 `routes.ts` mounts `/api/threads/:thread_id/browser-state`,
-`/api/browser/sessions/:session_id/state`, `/api/buds/:bud_id/browser/state`.
+`/api/browser/sessions/:session_id/state`, `/api/machines/:machine_id/browser/state`.
 Authenticated viewer and Origin checks precede upgrade; mobile is restricted to
 its granted session. Ownership is resolved with existing repositories/helpers and
 rechecked before change delivery and periodically for idle expiry. Resource lists
@@ -776,11 +776,31 @@ enable logs; independently rebuilt daemon/web versions add the other legs. No
 DB, route or wire change. See
 [investigation](../../../debug/production-browser-media-delivery-stall.md).
 
-## Original-file attachment
+## Machine and Bud split (agent architecture phase 2a)
 
-`broker.ts` includes selected immutable file IDs in the durable cell identity,
-then injects one-use transfer closures only into dispatch code. Grants recheck
-current carrier/evidence and thread/Bud/invocation ownership before byte delivery;
-completion disposes them. No credential enters model args or persisted receipts.
-`image-references.ts` also includes selected document page identities when fencing
-context-usage anchors; browser artifact hydration remains separate.
+See [the phase 2 plan](/Users/adam/bud/plan/bud-agent-architecture/phase-2-machine-and-bud-split.md), "Implementation notes (slice 2a)".
+
+- A browser resource belongs to a **machine** (`browser_resource.machine_id`). A workspace
+  (`browser_session`) records both the thread's Bud (`bud_id`) and the machine whose browser
+  holds it (`machine_id`). Hand-offs and viewer visits keep `bud_id` and reach the machine
+  through their session.
+- The agent context carries `budId` and `machineId` (the Bud's default machine). With no
+  machine, `prepare` fails `browser_unavailable` and the tools are not offered.
+- Every thread-derived lookup requires a `bud_machine` grant for (session Bud, session
+  machine), in SQL: dispatch (`BrowserRepository.prepare`), `evidenceAllowed`, the viewer
+  inventory (`owned` in `control-repository.ts`) and mobile visit `resolve`. The cleanup
+  sweep closes a workspace whose grant is gone. A workspace on a machine that is no longer
+  the Bud's default is closed on the next dispatch, the same path as a retired resource.
+- State hints are `{ machine_id, thread_id? }`. A thread-level hint is matched by thread; a
+  machine-level one (presence, the shared resource) by machine. The trigger function
+  `browser_state_changed` resolves the machine for rows that do not carry one. The state
+  stream scopes are thread, session and machine; a thread on a Bud with no machine still
+  gets a stream, scoped to the thread alone.
+- Machine routes are `/api/machines/:machine_id/browser`, `…/browser/lifecycle` and
+  `…/browser/state`, authorized with `getAuthorizedMachine`.
+- The browser colour is the Bud's accent (`resolveBrowserColor(client, owner, budId)`).
+
+`pre-split-fixture.test-helper.ts` builds the pre-split browser tables with their
+deployed constraint names, applies the browser migrations and then `0072`, so the
+PostgreSQL browser tests run against the schema the migration actually produces.
+It covers 0072's browser statements only.

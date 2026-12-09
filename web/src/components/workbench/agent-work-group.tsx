@@ -4,6 +4,8 @@ import { Cpu, ChevronRight, Globe, Wrench } from 'lucide-react'
 import { MarkdownContent } from '@/components/message-renderers/roles/markdown-content'
 import { cn } from '@/lib/utils'
 import { getRoleContentRenderer, getToolContentRenderer } from '@/components/message-renderers'
+import { TerminalHandleTag } from '@/components/message-renderers/tools/terminal-tag'
+import { ThreadToolLink } from '@/components/message-renderers/tools/thread-tool-link'
 import { formatWorkDuration } from '@/lib/agent-work-duration'
 import { getMessageTiming, getToolName } from '@/lib/agent-message-metadata'
 import type { ApiMessage } from '@/lib/api-types'
@@ -65,6 +67,7 @@ const CompactWorkItem = memo(function CompactWorkItem({ message, live, expanded,
       <ChevronRight aria-hidden className={cn('h-3 w-3 shrink-0', expanded && 'rotate-90')} />
       {isBrowserMessage(message) && <Globe aria-hidden className="h-3 w-3 shrink-0" />}
       <span className="min-w-0 flex-1 truncate">{itemSummary(message) || itemKindLabel(message)}</span>
+      {message.role === 'tool' && <TerminalHandleTag payload={message.tool_payload} />}
       <ItemStatusChip message={message} live={live} isCurrent={active} />
     </button>
     {expanded && <div id={`${id}:body`} className="mt-2 max-h-96 overflow-auto pb-2 pl-5" data-work-detail>
@@ -146,6 +149,7 @@ const WorkItemDetail = ({ message, isStreaming = false }: { message: ApiMessage;
           {ToolContentRenderer && <ToolContentRenderer payload={payload} />}
         </> : ToolContentRenderer && payload ? <ToolContentRenderer payload={payload} /> :
           <pre className="overflow-x-auto rounded-md bg-background/70 p-2 text-[11px] text-muted-foreground"><code>{message.content}</code></pre>}
+        <ThreadToolLink payload={payload} />
         {payload && <>
           <button type="button" aria-expanded={showPayload} aria-controls={`payload:${message.client_id}`}
             onClick={() => setShowPayload(value => !value)} className="text-xs text-muted-foreground hover:text-foreground">
@@ -204,7 +208,9 @@ const computeItemSummary = (message: ApiMessage): string => {
     const key = payload && typeof payload.key === 'string' ? payload.key : null
     const name = getToolName(message) ?? message.display_role ?? 'Tool'
     if (payload && isBrowserMessage(message)) return browserSummary(payload) ?? 'Browser operation'
-    const detail = command ?? raw ?? (key ? `Press ${key}` : text)
+    // terminal.open / close / list, the thread tools and the Bud's own-file tools: the service's own one-line outcome.
+    const outcome = payload && (payload.kind === 'terminals' || payload.kind === 'thread' || payload.kind === 'bud_content') && typeof payload.summary === 'string' ? payload.summary : null
+    const detail = command ?? raw ?? (key ? `Press ${key}` : text) ?? outcome
     return detail && detail !== name ? `${name} · ${detail}` : name
   }
   const firstLine = message.content.split('\n').find((line) => line.trim().length > 0) ?? ''

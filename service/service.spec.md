@@ -29,7 +29,7 @@ The service is the central hub of the Bud system:
 
 Package manifest:
 - **Name**: `@bud/service`
-- **Engine**: Node.js ^22.13.0 or >=24.0.0
+- **Engine**: Node.js 20.19+ or 22.12+
 - **Type**: ES Modules
 
 **Key Dependencies**:
@@ -94,12 +94,6 @@ process starts, which lets bearer verification fetch the public HTTPS JWKS URL.
 Local copy derived from `.env.example`.
 
 ## Subfolders
-
-### `uploads-runtime/` → [uploads-runtime.spec.md](./uploads-runtime/uploads-runtime.spec.md)
-
-Minimal frozen dependencies for the standalone AWS upload image. The upload
-gateway uses Fastify 5 via `fastify-uploads`, and upload contracts use patched
-Zod 4 via `zod-uploads`; the main API keeps its existing framework and plugins.
 
 ### `src/` → [src/src.spec.md](./src/src.spec.md)
 
@@ -182,14 +176,15 @@ startup.
 | `POST` | `/api/me/oauth/revoke` | Revoke an OAuth access or refresh token through a Bud-owned route |
 | `GET` | `/api/models` | Available LLM models for authenticated product clients |
 | `GET` | `/api/buds` | List registered buds |
-| `GET` | `/api/buds/:id/sessions` | List bud's terminal sessions |
-| `POST` | `/api/buds/:id/proxy-sessions` | Create a short-lived owned localhost proxy session |
-| `GET` | `/api/buds/:id/proxy-sessions` | List owned localhost proxy sessions for a Bud |
+| `GET` | `/api/machines` | List the viewer's machines |
+| `GET` | `/api/machines/:machine_id/sessions` | List a machine's open terminals |
+| `POST` | `/api/machines/:machine_id/proxy-sessions` | Create a short-lived owned localhost proxy session |
+| `GET` | `/api/machines/:machine_id/proxy-sessions` | List owned localhost proxy sessions for a machine |
 | `GET` | `/api/proxy-sessions/:id` | Read one owned proxy session |
 | `DELETE` | `/api/proxy-sessions/:id` | Revoke one owned proxy session |
 | `GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS` | `/api/proxy/:id/*` | Authorize a proxy edge request; stream GET/HEAD through the daemon over the selected data-plane carrier; fail closed for unsupported methods or missing transport |
-| `POST` | `/api/buds/:id/proxied-sites` | Create or reuse an owned durable proxied site for a Bud loopback web server |
-| `GET` | `/api/buds/:id/proxied-sites` | List owned proxied sites for a Bud |
+| `POST` | `/api/machines/:machine_id/proxied-sites` | Create or reuse an owned durable proxied site for a machine's loopback web server |
+| `GET` | `/api/machines/:machine_id/proxied-sites` | List owned proxied sites for a machine |
 | `GET` | `/api/proxied-sites/:id` | Read one owned proxied site |
 | `PATCH` | `/api/proxied-sites/:id` | Rename, update path, enable, or disable one owned proxied site |
 | `DELETE` | `/api/proxied-sites/:id` | Disable one owned proxied site |
@@ -198,8 +193,8 @@ startup.
 | `DELETE` | `/api/threads/:id/web-view` | Detach the current thread web view |
 | `POST` | `/api/proxied-sites/:id/viewer-grants` | Mint a one-time private proxy-domain viewer bootstrap URL |
 | `GET/HEAD` | `/*` on configured proxy endpoint hosts | Bootstrap viewer cookies and stream authorized proxied-site traffic through the daemon |
-| `POST` | `/api/buds/:id/file-sessions` | Create a short-lived owned file session for a workspace-relative path |
-| `GET` | `/api/buds/:id/file-sessions` | List owned file sessions for a Bud |
+| `POST` | `/api/machines/:machine_id/file-sessions` | Create a short-lived owned file session for a workspace-relative path |
+| `GET` | `/api/machines/:machine_id/file-sessions` | List owned file sessions for a machine |
 | `GET` | `/api/file-sessions/:id` | Read one owned file session |
 | `DELETE` | `/api/file-sessions/:id` | Revoke one owned file session |
 | `GET/HEAD` | `/api/files/:id` | Authorize a file edge request; stream stat/read/range work through the daemon over the selected data-plane carrier |
@@ -238,7 +233,7 @@ startup.
 | Path | Events |
 |------|--------|
 | `/api/threads/:id/agent/stream` | `agent.message_start`, `agent.message_delta`, `agent.message_done`, `agent.tool_call`, `agent.tool_result`, `agent.message`, `thread.title`, `agent.resync_required`, `final`, `heartbeat` |
-| `/api/threads/:id/terminal/stream` | `terminal.output`, `terminal.ready`, `terminal.status`, `terminal.bud_offline`, `terminal.bud_online`, `heartbeat` |
+| `/api/threads/:id/terminal/stream` | `terminal.output`, `terminal.ready`, `terminal.status`, `terminal.machine_offline`, `terminal.machine_online`, `heartbeat` |
 
 The thread agent contract now splits into:
 - `GET /api/threads/:id/agent/state` for authoritative best-effort in-flight state
@@ -352,13 +347,3 @@ Migrations 0048/0049 precede the matching service/web/mobile release. Current
 single-instance production was confirmed; this does not provide distributed replay
 or cross-instance wake guarantees. Native adoption and production measurements
 remain external validation. See [handoff](../plan/backend-mobile-performance/mobile-api-handoff.md).
-
-## Uploaded files
-
-Bud issues owner-scoped transfer tickets. The separate upload service receives
-originals directly from the browser, stores them in private S3 using tagged STS
-sessions, and parses documents. The AWS SDK clients for S3 and STS live in that
-process. PDF.js, canvas and mammoth run in its document worker. Dockerfile.uploads
-builds the service image; its dedicated ignore file excludes local environment and
-data files. See the [upload contract](src/uploads/uploads.spec.md) and
-[AWS deployment instructions](../deploy/aws/aws.spec.md).

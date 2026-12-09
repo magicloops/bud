@@ -190,7 +190,7 @@ const SESSION = {
 
 const PROXIED_SITE_ROW = {
   proxiedSiteId: "site_test",
-  budId: "bud-1",
+  machineId: "machine-1",
   operationId: null,
   activeStreamId: null,
   displayName: "Vite app",
@@ -225,7 +225,7 @@ const EDGE_PROXIED_SITE_ROW = {
 const VIEWER_SESSION_ROW = {
   viewerSessionId: "pvs_test",
   proxiedSiteId: PROXIED_SITE_ROW.proxiedSiteId,
-  budId: PROXIED_SITE_ROW.budId,
+  machineId: PROXIED_SITE_ROW.machineId,
   userId: PROXIED_SITE_ROW.createdByUserId,
   authSessionId: null,
   tokenHash: "ignored-by-db-mock",
@@ -242,7 +242,7 @@ const VIEWER_SESSION_ROW = {
 const VIEWER_GRANT_ROW = {
   viewerGrantId: "pvg_test",
   proxiedSiteId: PROXIED_SITE_ROW.proxiedSiteId,
-  budId: PROXIED_SITE_ROW.budId,
+  machineId: PROXIED_SITE_ROW.machineId,
   userId: PROXIED_SITE_ROW.createdByUserId,
   authSessionId: "session-1",
   grantHash: "ignored-by-db-mock",
@@ -268,13 +268,13 @@ test("proxied site routes register product and gateway contracts", async () => {
       "DELETE /api/proxied-sites/:proxiedSiteId",
       "DELETE /api/threads/:threadId/web-view",
       "GET /*",
-      "GET /api/buds/:budId/proxied-sites",
+      "GET /api/machines/:machineId/proxied-sites",
       "GET /api/proxied-sites/:proxiedSiteId",
       "GET /api/proxied-sites/resolve",
       "GET /api/threads/:threadId/web-view",
       "HEAD /*",
       "PATCH /api/proxied-sites/:proxiedSiteId",
-      "POST /api/buds/:budId/proxied-sites",
+      "POST /api/machines/:machineId/proxied-sites",
       "POST /api/proxied-sites/:proxiedSiteId/viewer-grants",
       "POST /api/threads/:threadId/web-view/attach",
       "POST|PUT|PATCH|DELETE|OPTIONS /*",
@@ -299,11 +299,11 @@ test("proxied site routes reject unauthenticated product requests", async (t) =>
   const server = createServer();
   await registerProxiedSiteRoutes(server);
 
-  const createHandler = server.handlers.get("POST /api/buds/:budId/proxied-sites");
+  const createHandler = server.handlers.get("POST /api/machines/:machineId/proxied-sites");
   assert.ok(createHandler);
 
   assert.deepEqual(
-    await invokeRoute(createHandler, { params: { budId: "bud-1" }, body: {} }),
+    await invokeRoute(createHandler, { params: { machineId: "machine-1" }, body: {} }),
     { statusCode: 401, payload: { error: "unauthorized" } },
   );
 });
@@ -313,7 +313,7 @@ test("proxied site routes return 404 for signed-in non-owner sites", async (t) =
     mock.restoreAll();
   });
   mock.method(auth.api, "getSession", async () => SESSION as never);
-  mock.method(db.query.budTable, "findFirst", async () => null);
+  mock.method(db.query.machineTable, "findFirst", async () => null);
   mock.method(db, "select", () => ({
     from() {
       return {
@@ -330,14 +330,14 @@ test("proxied site routes return 404 for signed-in non-owner sites", async (t) =
   const server = createServer();
   await registerProxiedSiteRoutes(server);
 
-  const createHandler = server.handlers.get("POST /api/buds/:budId/proxied-sites");
+  const createHandler = server.handlers.get("POST /api/machines/:machineId/proxied-sites");
   const readHandler = server.handlers.get("GET /api/proxied-sites/:proxiedSiteId");
   assert.ok(createHandler);
   assert.ok(readHandler);
 
   assert.deepEqual(
-    await invokeRoute(createHandler, { params: { budId: "bud-1" }, body: {} }),
-    { statusCode: 404, payload: { error: "bud_not_found" } },
+    await invokeRoute(createHandler, { params: { machineId: "machine-1" }, body: {} }),
+    { statusCode: 404, payload: { error: "machine_not_found" } },
   );
   assert.deepEqual(
     await invokeRoute(readHandler, { params: { proxiedSiteId: "site_test" } }),
@@ -849,9 +849,9 @@ test("proxied site WebSocket gateway dispatches authorized endpoint-host upgrade
   mockDbUpdate();
   mockDaemonStateStore();
   registerWebSocketDataPlaneForTest();
-  const sentFrames: Array<{ budId: string; payload: Record<string, unknown> }> = [];
-  mock.method(websocketDaemonTransportRouter, "sendFrameToBud", (budId: string, payload: Record<string, unknown>) => {
-    sentFrames.push({ budId, payload });
+  const sentFrames: Array<{ machineId: string; payload: Record<string, unknown> }> = [];
+  mock.method(websocketDaemonTransportRouter, "sendFrameToMachine", (machineId: string, payload: Record<string, unknown>) => {
+    sentFrames.push({ machineId, payload });
     return true;
   });
 
@@ -971,9 +971,9 @@ test("proxied site WebSocket gateway closes active sessions when the data-plane 
   mockDbUpdate(updates);
   mockDaemonStateStore();
   const tracker = registerWebSocketDataPlaneForTest();
-  const sentFrames: Array<{ budId: string; payload: Record<string, unknown> }> = [];
-  mock.method(websocketDaemonTransportRouter, "sendFrameToBud", (budId: string, payload: Record<string, unknown>) => {
-    sentFrames.push({ budId, payload });
+  const sentFrames: Array<{ machineId: string; payload: Record<string, unknown> }> = [];
+  mock.method(websocketDaemonTransportRouter, "sendFrameToMachine", (machineId: string, payload: Record<string, unknown>) => {
+    sentFrames.push({ machineId, payload });
     return true;
   });
 
@@ -1046,9 +1046,9 @@ test("proxied site WebSocket gateway forwards browser close to the daemon", asyn
   mockDbUpdate();
   mockDaemonStateStore();
   registerWebSocketDataPlaneForTest();
-  const sentFrames: Array<{ budId: string; payload: Record<string, unknown> }> = [];
-  mock.method(websocketDaemonTransportRouter, "sendFrameToBud", (budId: string, payload: Record<string, unknown>) => {
-    sentFrames.push({ budId, payload });
+  const sentFrames: Array<{ machineId: string; payload: Record<string, unknown> }> = [];
+  mock.method(websocketDaemonTransportRouter, "sendFrameToMachine", (machineId: string, payload: Record<string, unknown>) => {
+    sentFrames.push({ machineId, payload });
     return true;
   });
 
@@ -1116,9 +1116,9 @@ test("proxied site WebSocket gateway rejects oversized browser messages with typ
   mockDbUpdate();
   mockDaemonStateStore();
   registerWebSocketDataPlaneForTest();
-  const sentFrames: Array<{ budId: string; payload: Record<string, unknown> }> = [];
-  mock.method(websocketDaemonTransportRouter, "sendFrameToBud", (budId: string, payload: Record<string, unknown>) => {
-    sentFrames.push({ budId, payload });
+  const sentFrames: Array<{ machineId: string; payload: Record<string, unknown> }> = [];
+  mock.method(websocketDaemonTransportRouter, "sendFrameToMachine", (machineId: string, payload: Record<string, unknown>) => {
+    sentFrames.push({ machineId, payload });
     return true;
   });
 
@@ -1193,9 +1193,9 @@ test("proxied site WebSocket gateway times out local opens with typed service cl
   mockDbUpdate(updates);
   mockDaemonStateStore();
   registerWebSocketDataPlaneForTest();
-  const sentFrames: Array<{ budId: string; payload: Record<string, unknown> }> = [];
-  mock.method(websocketDaemonTransportRouter, "sendFrameToBud", (budId: string, payload: Record<string, unknown>) => {
-    sentFrames.push({ budId, payload });
+  const sentFrames: Array<{ machineId: string; payload: Record<string, unknown> }> = [];
+  mock.method(websocketDaemonTransportRouter, "sendFrameToMachine", (machineId: string, payload: Record<string, unknown>) => {
+    sentFrames.push({ machineId, payload });
     return true;
   });
 
@@ -1239,7 +1239,7 @@ test("proxied site WebSocket gateway enforces per-site connection limits before 
 
   seedActiveProxyWebSocketSessions({
     count: config.proxyWebSocketMaxConnectionsPerSite,
-    budId: PROXIED_SITE_ROW.budId,
+    machineId: PROXIED_SITE_ROW.machineId,
     proxiedSiteId: PROXIED_SITE_ROW.proxiedSiteId,
   });
   mockGatewayLookups([[PROXIED_SITE_ROW], [VIEWER_SESSION_ROW]]);
@@ -1268,7 +1268,7 @@ test("proxied site WebSocket gateway enforces per-site connection limits before 
   assert.deepEqual(socket.closed, [{ code: 1013, reason: "proxied site WebSocket limit exceeded" }]);
 });
 
-test("proxied site WebSocket gateway enforces per-Bud connection limits before daemon allocation", async (t) => {
+test("proxied site WebSocket gateway enforces per-machine connection limits before daemon allocation", async (t) => {
   t.after(() => {
     clearProxyWebSocketRuntimeSessionsForTests();
     dataPlaneSessions.clear();
@@ -1278,8 +1278,8 @@ test("proxied site WebSocket gateway enforces per-Bud connection limits before d
   dataPlaneSessions.clear();
 
   seedActiveProxyWebSocketSessions({
-    count: config.proxyWebSocketMaxConnectionsPerBud,
-    budId: PROXIED_SITE_ROW.budId,
+    count: config.proxyWebSocketMaxConnectionsPerMachine,
+    machineId: PROXIED_SITE_ROW.machineId,
     proxiedSiteIdPrefix: "site_existing_",
   });
   mockGatewayLookups([[PROXIED_SITE_ROW], [VIEWER_SESSION_ROW]]);
@@ -1305,7 +1305,7 @@ test("proxied site WebSocket gateway enforces per-Bud connection limits before d
     url: "/@vite/client",
   });
 
-  assert.deepEqual(socket.closed, [{ code: 1013, reason: "Bud WebSocket proxy limit exceeded" }]);
+  assert.deepEqual(socket.closed, [{ code: 1013, reason: "Machine WebSocket proxy limit exceeded" }]);
 });
 
 function useHostedProxyEdgeConfig(t: { after(fn: () => void): void }): void {
@@ -1418,7 +1418,7 @@ function mockDaemonStateStore(args: {
 
 function registerWebSocketDataPlaneForTest(): DataPlaneSessionTracker {
   const tracker: DataPlaneSessionTracker = {
-    budId: PROXIED_SITE_ROW.budId,
+    machineId: PROXIED_SITE_ROW.machineId,
     deviceSessionId: "ds_test",
     controlTransportSessionId: "ts_control_data",
     transportSessionId: "ts_control_data",
@@ -1442,7 +1442,7 @@ function registerWebSocketDataPlaneForTest(): DataPlaneSessionTracker {
 
 function seedActiveProxyWebSocketSessions(args: {
   count: number;
-  budId: string;
+  machineId: string;
   proxiedSiteId?: string;
   proxiedSiteIdPrefix?: string;
 }): void {
@@ -1452,7 +1452,7 @@ function seedActiveProxyWebSocketSessions(args: {
     registerProxyWebSocketRuntimeSession(new ProxyWebSocketRuntimeSession(
       wsSessionId,
       `op_${wsSessionId}`,
-      args.budId,
+      args.machineId,
       proxiedSiteId,
       new TestWebSocket() as never,
       () => true,

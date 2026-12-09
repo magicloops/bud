@@ -1,6 +1,7 @@
 import { subscribeTurnTimings, subscribeInvocationChanges } from "./agent/invocation-timing.js";
 import { invocationEvents } from "./agent/invocation-events.js";
 import { registerAccessLog } from "./access-log.js";
+import { fillHostFromAuthority, httpsListenerOptions } from "./http-listener.js";
 import { registerGoogleRoutes } from "./google/routes.js";
 import { googleConfigured } from "./google/config.js";
 import { readGoogleEncryptionKey } from "./google/credentials.js";
@@ -10,11 +11,13 @@ import { BrowserMedia } from "./browser/media.js";
 import { registerBrowserRoutes } from "./browser/routes.js";
 import { BrowserToolExecutor } from "./agent/browser-tool-executor.js";
 import { RetrievalRepository } from "./web-retrieval/repository.js";
-import Fastify, { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import Fastify, { FastifyInstance, FastifyReply, FastifyRequest, FastifyServerOptions } from "fastify";
 import websocketPlugin from "@fastify/websocket";
 import fastifySseV2 from "fastify-sse-v2";
 import { authPool, registerAuthRoutes } from "./auth/auth.js";
 import { registerBudRoutes } from "./routes/buds.js";
+import { registerBudContentRoutes } from "./routes/bud-content.js";
+import { registerMachineRoutes } from "./routes/machines.js";
 import { db, pool } from "./db/client.js";
 import { config } from "./config.js";
 import { registerWsGateway } from "./ws/gateway.js";
@@ -34,7 +37,6 @@ import { registerDeviceInstallClaimRoutes } from "./routes/device-install-claims
 import { registerMeRoutes } from "./routes/me.js";
 import { registerProxyRoutes } from "./routes/proxy.js";
 import { registerFileRoutes } from "./routes/files.js";
-import { registerUploadRoutes } from "./uploads/routes.js";
 import { registerProxiedSiteRoutes } from "./routes/proxied-sites.js";
 import { isProxyGatewayRequest, type ProxyGatewayRequestHeaders } from "./proxy/proxied-site.js";
 import { AgentRuntimeStateManager } from "./runtime/agent-runtime-state.js";
@@ -88,9 +90,17 @@ function selectProxyWebSocketSubprotocol(
   return false;
 }
 
+/** Plain HTTP, or HTTPS with HTTP/2 when a local development certificate is configured. */
+function createFastify(options: FastifyServerOptions): FastifyInstance {
+  if (!config.https) return Fastify(options);
+  // The HTTP/2 instance type differs only in its raw request and response
+  // classes, which Node keeps compatible with the HTTP/1.1 ones the routes use.
+  return Fastify({ ...options, ...httpsListenerOptions(config.https) }) as unknown as FastifyInstance;
+}
+
 export async function buildServer(): Promise<FastifyInstance> {
   const invocationSettings = readInvocationSettings();
-  const server = Fastify({
+  const server = createFastify({
     disableRequestLogging: true,
     bodyLimit: config.proxySessionMaxRequestBodyBytes,
     logger: {
@@ -108,6 +118,11 @@ export async function buildServer(): Promise<FastifyInstance> {
           : undefined
     }
   });
+  if (config.https) {
+    server.addHook("onRequest", async request => {
+      fillHostFromAuthority(request.headers);
+    });
+  }
   registerAccessLog(server);
 
   // OAuth token and revoke requests arrive as form-encoded bodies.
@@ -312,9 +327,10 @@ export async function buildServer(): Promise<FastifyInstance> {
     bootstrapProposalsEnabled: invocationSettings.bootstrapProposalsEnabled,
   }));
   await registerBudRoutes(server, terminalSessionManager);
+  await registerBudContentRoutes(server);
+  await registerMachineRoutes(server, terminalSessionManager);
   await registerProxyRoutes(server);
   await registerFileRoutes(server);
-  await registerUploadRoutes(server);
   await registerProxiedSiteRoutes(server);
   await registerThreadRoutes(
     server,
@@ -414,7 +430,7 @@ async function start() {
 
   try {
     await server.listen({ port: config.port, host: config.host });
-    server.log.info({ port: config.port }, "service listening");
+    server.log.info({ port: config.port, tls: Boolean(config.https) }, "service listening");
   } catch (err) {
     server.log.error({ err }, "Failed to start service");
     await server.close();

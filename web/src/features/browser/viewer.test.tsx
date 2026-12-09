@@ -34,7 +34,7 @@ for (const mobile of [false, true]) test(`takeover keeps one private socket with
   let ensures = 0;
   let acquireReply!: (reply: Response) => void;
   const operations: string[] = [];
-  const snapshot = () => ({ session_id: 'browser', thread_id: 'thread', bud_id: 'bud', generation: 'gen',
+  const snapshot = () => ({ session_id: 'browser', thread_id: 'thread', bud_id: 'bud', machine_id: 'machine', generation: 'gen',
     state: 'ready', runtime_status: 'available', revision: privateControl ? 2 : operations.includes('release') ? 3 : 1,
     control_state: privateControl ? 'human_private' : 'agent', can_view: !privateControl,
     owns_control: privateControl, override_id: privateControl ? 'override' : null });
@@ -127,7 +127,7 @@ test('private fit fences input; input failure survives a late renewal and releas
   }
   Object.assign(globalThis, { __testBrowserCanvas: FakeCanvas })
   globalThis.ResizeObserver = class { observe() {} disconnect() {} } as unknown as typeof ResizeObserver
-  const metadata = { session_id: 'browser', thread_id: 'thread', bud_id: 'bud', generation: 'gen', state: 'ready', control_state: 'agent', revision: 1, can_view: true, can_resize_viewport: true, handoff: { reason: 'Sign in and return control.' } }
+  const metadata = { session_id: 'browser', thread_id: 'thread', bud_id: 'bud', machine_id: 'machine', generation: 'gen', state: 'ready', control_state: 'agent', revision: 1, can_view: true, can_resize_viewport: true, handoff: { reason: 'Sign in and return control.' } }
   const operations: string[] = []
   const sizes: unknown[] = []
   let resizeReply!: (reply: Response) => void
@@ -266,7 +266,7 @@ test(`passive media preserves agent epochs and fences handoffs`, async () => {
     close() { this.closed = true; this.status('unavailable') }
   }
   Object.assign(globalThis, { __testBrowserCanvas: FakeCanvas })
-  let metadata = { session_id: 'browser', thread_id: 'thread', bud_id: 'bud', generation: 'gen', state: 'ready', control_state: 'agent', control_epoch: 2, revision: 1, can_view: true, runtime_status: 'available' }
+  let metadata = { session_id: 'browser', thread_id: 'thread', bud_id: 'bud', machine_id: 'machine', generation: 'gen', state: 'ready', control_state: 'agent', control_epoch: 2, revision: 1, can_view: true, runtime_status: 'available' }
   let absent = false
   let statusFailed = false
   const requests: string[] = []
@@ -367,7 +367,7 @@ test('passive pane fits without acquisition; failed fitting preserves media and 
       writes.push(String(url));
       return fail ? Response.json({ error: 'browser_viewport_unconfirmed' }, { status: 409 }) : Response.json({ viewport_applied: true, viewport_id: 'size' });
     }
-    return Response.json({ session_id: 'browser', thread_id: 'thread', bud_id: 'bud', generation: 'gen', state: 'ready', control_state: 'agent', control_epoch: 1, revision: 1, can_view: true, can_resize_viewport: true, can_resize_agent_viewport: true });
+    return Response.json({ session_id: 'browser', thread_id: 'thread', bud_id: 'bud', machine_id: 'machine', generation: 'gen', state: 'ready', control_state: 'agent', control_epoch: 1, revision: 1, can_view: true, can_resize_viewport: true, can_resize_agent_viewport: true });
   };
   const { BrowserViewer } = await import('./viewer');
   let view!: ReactTestRenderer;
@@ -415,7 +415,7 @@ test('chat return action uses the owning viewer and clears after return or dismi
   let finishReturn!: (value: Response) => void
   let action: import('./viewer').BrowserReturnAction | null = null
   const publish = (next: typeof action) => { action = next }
-  const metadata = { session_id: 'browser', thread_id: 'thread', bud_id: 'bud', generation: 'gen', state: 'ready', control_state: 'agent', revision: 1, can_view: true }
+  const metadata = { session_id: 'browser', thread_id: 'thread', bud_id: 'bud', machine_id: 'machine', generation: 'gen', state: 'ready', control_state: 'agent', revision: 1, can_view: true }
   globalThis.fetch = async (url, init) => {
     if (String(url).endsWith('/control')) {
       const body = JSON.parse(String(init?.body))
@@ -482,7 +482,7 @@ test('service restart reconnects passive media and invalidates private ownership
   let ownsControl = false
   let privateState = false
   const writes: string[] = []
-  const snapshot = () => ({ session_id: 'browser', thread_id: 'thread', bud_id: 'bud', generation: 'gen', state: 'ready', control_state: privateState ? 'human_private' : 'agent', override_id: privateState ? 'override' : null, revision: privateState ? 2 : 1, can_view: !privateState, owns_control: ownsControl, runtime_status: 'available' })
+  const snapshot = () => ({ session_id: 'browser', thread_id: 'thread', bud_id: 'bud', machine_id: 'machine', generation: 'gen', state: 'ready', control_state: privateState ? 'human_private' : 'agent', override_id: privateState ? 'override' : null, revision: privateState ? 2 : 1, can_view: !privateState, owns_control: ownsControl, runtime_status: 'available' })
   globalThis.fetch = async (_url, init) => {
     if (String(_url).endsWith('/ensure')) return Response.json({});
     if (init?.method === 'POST') {
@@ -552,7 +552,7 @@ test('previously authorized viewer releases on media loss and never restores pri
   let privateState = false
   let lostReply = true
   const writes: { operation: string; viewer_id: string; recovery_ticket?: string }[] = []
-  const snapshot = () => ({ session_id: 'browser', thread_id: 'thread', bud_id: 'bud', generation: 'gen', state: 'ready', control_state: privateState ? 'human_private' : 'agent', override_id: privateState ? 'override' : null, revision: privateState ? 2 : 1, can_view: !privateState, owns_control: ownsControl, runtime_status: 'available' })
+  const snapshot = () => ({ session_id: 'browser', thread_id: 'thread', bud_id: 'bud', machine_id: 'machine', generation: 'gen', state: 'ready', control_state: privateState ? 'human_private' : 'agent', override_id: privateState ? 'override' : null, revision: privateState ? 2 : 1, can_view: !privateState, owns_control: ownsControl, runtime_status: 'available' })
   globalThis.fetch = async (url, init) => {
     if (String(url).endsWith('/ensure')) return Response.json({});
     if (init?.method === 'POST') {
@@ -610,7 +610,7 @@ test('previously authorized viewer releases on media loss and never restores pri
 test('active viewer automatically restores after restart without acquiring or returning control', async () => {
   const originalFetch=globalThis.fetch;
   Object.assign(globalThis,{__testBrowserCanvas:class {close(){}}});
-  let metadata={session_id:'browser',thread_id:'thread',bud_id:'bud',generation:'old',state:'ready',control_state:'paused',revision:1,can_view:false,runtime_status:'daemon_restarted'};
+  let metadata={session_id:'browser',thread_id:'thread',bud_id:'bud',machine_id:'machine',generation:'old',state:'ready',control_state:'paused',revision:1,can_view:false,runtime_status:'daemon_restarted'};
   const writes:string[]=[];
   globalThis.fetch=async(url,init)=>{
     if(init?.method==='POST') {
@@ -642,7 +642,7 @@ test('native window controls retain private media and a failed hide preserves Re
   const writes: string[] = [];
   let privateControl = false;
   let failHide = false;
-  const snapshot = () => ({session_id:'browser',thread_id:'thread',bud_id:'bud',generation:'gen',state:'ready',control_state:privateControl?'human_private':'agent',override_id:privateControl?'override':null,revision:privateControl?3:1,can_view:!privateControl,can_show_window:true,owns_control:privateControl});
+  const snapshot = () => ({session_id:'browser',thread_id:'thread',bud_id:'bud',machine_id:'machine',generation:'gen',state:'ready',control_state:privateControl?'human_private':'agent',override_id:privateControl?'override':null,revision:privateControl?3:1,can_view:!privateControl,can_show_window:true,owns_control:privateControl});
   globalThis.fetch = async (_url,init) => {
     if (String(_url).endsWith('/ensure')) return Response.json({});
     if (init?.method === 'POST') {
@@ -708,7 +708,7 @@ test('aborted private fit cannot leave input silently blocked after re-taking co
   Object.assign(globalThis, { __testBrowserCanvas: FakeCanvas })
   globalThis.ResizeObserver = class { observe() {} disconnect() {} } as unknown as typeof ResizeObserver
   let resizable = true
-  const metadata = () => ({ session_id: 'browser', thread_id: 'thread', bud_id: 'bud', generation: 'gen', state: 'ready', control_state: 'agent', revision: 1, can_view: true, can_resize_viewport: resizable })
+  const metadata = () => ({ session_id: 'browser', thread_id: 'thread', bud_id: 'bud', machine_id: 'machine', generation: 'gen', state: 'ready', control_state: 'agent', revision: 1, can_view: true, can_resize_viewport: resizable })
   const operations: string[] = []
   const sizes: unknown[] = []
   const inputs: Record<string, unknown>[] = []
@@ -794,7 +794,7 @@ test('reconnect remains passive after the browser becomes available', async () =
   let privateState = false
   let ownsControl = false
   const writes: { operation: string; recovery_ticket?: string }[] = []
-  const snapshot = () => ({ session_id: 'browser', thread_id: 'thread', bud_id: 'bud', generation: 'gen', state: 'ready', control_state: privateState ? 'human_private' : 'agent', revision, override_id: privateState ? 'override' : null, can_view: !privateState, owns_control: ownsControl, runtime_status: runtime })
+  const snapshot = () => ({ session_id: 'browser', thread_id: 'thread', bud_id: 'bud', machine_id: 'machine', generation: 'gen', state: 'ready', control_state: privateState ? 'human_private' : 'agent', revision, override_id: privateState ? 'override' : null, can_view: !privateState, owns_control: ownsControl, runtime_status: runtime })
   globalThis.fetch = async (_url, init) => {
     if (String(_url).endsWith('/ensure')) return Response.json({});
     if (init?.method === 'POST') {

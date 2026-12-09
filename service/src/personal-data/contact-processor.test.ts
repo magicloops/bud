@@ -136,7 +136,10 @@ test("Postgres contact scans publish complete generations once, suppress baselin
   assert.equal(ownerState.publicationSequence, 1, "baseline/replay/rebuild never advance live publication");
   const rule = randomUUID();
   const budId = "automation-bud-" + randomUUID();
-  await db.insert(s.budTable).values({ budId, name: "Fixture", os: "test", arch: "test", createdByUserId: owner });
+  // The device, the agent Bud, and the grant that makes the device the Bud's default machine.
+  await db.insert(s.machineTable).values({ machineId: "machine", name: "Fixture", os: "test", arch: "test", createdByUserId: owner, tenantId: "fixture-tenant" });
+  await db.insert(s.budTable).values({ budId, name: "Fixture", createdByUserId: owner, tenantId: "fixture-tenant" });
+  await db.insert(s.budMachineTable).values({ budId, machineId: "machine", isDefault: true, createdByUserId: owner, tenantId: "fixture-tenant" });
   await db.insert(s.automationTable).values({ id: rule, draft: {}, createdByUserId: owner, updatedByUserId: owner });
   const ruleDefinition = { event_type: "contact.added", name: "Contacts", instruction: "First instruction",
     sources: { source_ids: [] }, bud_id: budId, model_mode: "explicit", model: "gpt-5.6-luna", reasoning_effort: "low",
@@ -460,6 +463,23 @@ test("Postgres contact scans publish complete generations once, suppress baselin
       assert.equal(response.json().error, "automation_activation_unavailable");
     }
   } finally { await disabledApp.close(); }
+  // A failure after the thread insert (the input message) rolls the new thread back with the rest.
+  const failing = Object.create(db) as typeof db;
+  failing.transaction = ((work: (tx: unknown) => Promise<unknown>) => db.transaction(async tx => work(new Proxy(tx, {
+    get(target, key) {
+      if (key === "insert") return (table: unknown) => {
+        if (table === s.messageTable) throw new Error("injected admission failure");
+        return target.insert(table as typeof s.threadTable);
+      };
+      const value = Reflect.get(target, key);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  })))) as typeof db.transaction;
+  const threadCount = async () => (await db.select().from(s.threadTable).where(eq(s.threadTable.createdByUserId, owner))).length;
+  const threadsBefore = await threadCount();
+  const failingBootstrap = new BootstrapAdmission(failing);
+  await assert.rejects(async () => { while (await failingBootstrap.admitNext(owner)) { /* until a group starts */ } }, /injected admission failure/);
+  assert.equal(await threadCount(), threadsBefore, "no thread survives a rolled-back bootstrap admission");
   const bootstrapAdmission = new BootstrapAdmission(db);
   assert.equal(await bootstrapAdmission.admitNext(owner + "-other"), false);
   for (let attempt = 0; attempt < 20; attempt++) {
@@ -476,6 +496,8 @@ test("Postgres contact scans publish complete generations once, suppress baselin
   assert.equal(bootstrapInvocation.reasoningEffort, "medium");
   await db.update(s.threadTable).set({ modelId: "gpt-5.6-terra", reasoningEffort: "high" }).where(eq(s.threadTable.threadId, lease.threadId));
   assert.equal(bootstrapInvocation.origin, "automation");
+  const [bootstrapThread] = await db.select().from(s.threadTable).where(eq(s.threadTable.threadId, bootstrapInvocation.threadId));
+  assert.deepEqual([bootstrapThread.createdByUserId, bootstrapThread.tenantId], [owner, "fixture-tenant"]);
   const [bootstrapInput] = await db.select().from(s.messageTable).where(eq(s.messageTable.messageId, bootstrapInvocation.inputMessageId));
   assert.equal(bootstrapInput.metadata?.bootstrap_id, combined[0].bootstrap_id);
   assert.match(bootstrapInput.content, /Explicit processing of existing contacts/);

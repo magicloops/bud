@@ -4,6 +4,7 @@ import { automationModelResolver, type AutomationModelResolution } from "./autom
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { db, type Database } from "../db/client.js";
 import { InvocationRepository } from "../agent/invocation-repository.js";
+import { insertThread } from "../routes/threads/creation-repository.js";
 import { automationBootstrapGroupTable as groups, automationBootstrapTable as requests,
   automationBootstrapMemberTable as members, automationTable as rules, automationRevisionTable as revisions,
   dataOwnerStateTable as owners, agentDataGrantTable as grants, contactRevisionTable as evidence,
@@ -53,7 +54,7 @@ export class BootstrapAdmission {
       const [grant] = await tx.select().from(grants).where(eq(grants.createdByUserId, owner));
       if (!grant || grant.version !== policy.revision.grantVersion || definition.data_access.history_days > grant.historyDays ||
         !definition.data_access.scopes.every(scope => grant.scopes.includes(scope))) return finish("failed", "data_permission_changed");
-      const [bud] = await tx.select({ id: buds.budId }).from(buds).where(and(eq(buds.budId, definition.bud_id), eq(buds.createdByUserId, owner))).limit(1);
+      const [bud] = await tx.select({ id: buds.budId }).from(buds).where(and(eq(buds.budId, definition.bud_id), eq(buds.createdByUserId, owner), isNull(buds.deletedAt))).limit(1);
       if (!bud) return finish("failed", "automation_target_unavailable");
       if (definition.target.mode === "existing_thread") {
         const [thread] = await tx.select({ id: threads.threadId }).from(threads).where(and(eq(threads.threadId, definition.target.thread_id),
@@ -84,8 +85,8 @@ export class BootstrapAdmission {
       let threadId: string;
       if (definition.target.mode === "existing_thread") threadId = definition.target.thread_id;
       else {
-        const [thread] = await tx.insert(threads).values({ budId: definition.bud_id, title: definition.name,
-          modelId: modelResolution.model, reasoningEffort: modelResolution.reasoning_effort, createdByUserId: owner }).returning();
+        const thread = await insertThread(tx, { owner, budId: definition.bud_id, title: definition.name,
+          modelId: modelResolution.model, reasoningEffort: modelResolution.reasoning_effort });
         threadId = thread.threadId;
       }
       const admitted = await new InvocationRepository(this.database).admitInTransaction(tx, { owner, threadId, origin: "automation",

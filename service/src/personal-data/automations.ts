@@ -16,6 +16,7 @@ import { automationDefinitionSchema, automationDraftSchema, automationActivation
 import { nextWindowAfter } from "./automation-schedule.js";
 import { automationModelResolver } from "./automation-model.js";
 import { DataRequestError } from "./contracts.js";
+import type { BudId } from "../db/schema.js";
 
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type Rule = typeof rules.$inferSelect;
@@ -36,12 +37,12 @@ function nextRunAt(row: Rule, active: unknown) {
 export class Automations {
   constructor(private readonly database: Database = db) {}
 
-  async list(owner: string, filter: { bud_id?: string; thread_id?: string; state?: string } = {}) {
+  async list(owner: string, filter: { bud_id?: BudId; thread_id?: string; state?: string } = {}) {
     if (filter.thread_id && !filter.bud_id) throw new DataRequestError(400, "invalid_automation_query", "Bud is required with conversation");
     if (filter.state && !["enabled", "paused", "draft"].includes(filter.state)) throw new DataRequestError(400, "invalid_automation_query", "Invalid state");
     if (filter.bud_id) {
       const [bud] = await this.database.select({ id: buds.budId }).from(buds)
-        .where(and(eq(buds.createdByUserId, owner), eq(buds.budId, filter.bud_id))).limit(1);
+        .where(and(eq(buds.createdByUserId, owner), eq(buds.budId, filter.bud_id), isNull(buds.deletedAt))).limit(1);
       if (!bud) throw new DataRequestError(404, "automation_target_not_found", "Bud not found");
     }
     if (filter.thread_id) {
@@ -131,7 +132,7 @@ export class Automations {
   }
 
   async validateTargetsInTransaction(tx: Transaction, owner: string, definition: AutomationDefinition, allowRetired = false) {
-    const [bud] = await tx.select().from(buds).where(and(eq(buds.budId, definition.bud_id), eq(buds.createdByUserId, owner))).limit(1);
+    const [bud] = await tx.select().from(buds).where(and(eq(buds.budId, definition.bud_id), eq(buds.createdByUserId, owner), isNull(buds.deletedAt))).limit(1);
     if (!bud) throw new DataRequestError(404, "automation_target_not_found", "Bud not found");
     if (definition.target.mode === "existing_thread") {
       const [thread] = await tx.select({ id: threads.threadId }).from(threads).where(and(

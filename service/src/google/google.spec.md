@@ -105,6 +105,9 @@ a watcher, changing Google data or delivering notifications.
 - `importance-input.ts`: validates and normalizes Gmail MIME, provider dates and
   Calendar before/after evidence; skips excluded mail and non-material/past/declined
   event changes, and defers incomplete/truncated content or missing baselines.
+  Attachment completeness ignores conventional signature blocks (including HTML
+  paragraph/line breaks); pointer-only text cannot stand in for unread files.
+  The original bodies remain intact in model evidence.
 - `importance.ts`: reads one item from the selected owned account and evaluates
   it. `connections.readAuthorization` pins the grant epoch and rechecks current
   service access before model use and after completion. The preview API rejects

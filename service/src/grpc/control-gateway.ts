@@ -11,8 +11,8 @@ import { ulid } from "ulid";
 import { z } from "zod";
 import { PROTO_VERSION, config } from "../config.js";
 import { db } from "../db/client.js";
-import { budTable, deviceAuthFlowTable } from "../db/schema.js";
-import { resolveConnectedBudName } from "../bud-name.js";
+import { asMachineId, machineTable, deviceAuthFlowTable } from "../db/schema.js";
+import { resolveConnectedMachineName } from "../machine-name.js";
 import { handleFileOpenResult } from "../files/file-runtime.js";
 import { handleFileResolveResult as handleFileResolveRuntimeResult } from "../files/file-resolve.js";
 import { handleLocalLlmOpenResult } from "../llm/local-llm-data-plane.js";
@@ -35,7 +35,7 @@ import {
 } from "../transport/grpc-daemon-router.js";
 import { clearGatewayDrain, startGatewayDrain } from "../transport/gateway-drain.js";
 import { websocketDaemonTransportRouter } from "../transport/websocket-daemon-router.js";
-import {
+import { machineIdentity,
   EnvelopeSchema,
   ErrorFrameSchema,
   HelloProofSchema,
@@ -49,7 +49,9 @@ import {
   TerminalSendResultSchema,
   TerminalStatusSchema,
 } from "../ws/protocol.js";
-import type { ConnectionState, HelloFrame, HelloWithBudId } from "../ws/protocol.js";
+import type { ConnectionState, HelloFrame, HelloWithMachineId } from "../ws/protocol.js";
+import type { MachineId } from "../db/schema.js";
+import { createBud } from "../buds/repository.js";
 
 export type GrpcControlGatewayHandle = {
   close(): Promise<void>;
@@ -173,7 +175,7 @@ export async function finalizeGrpcSessionTracker(args: {
     markDraining: args.markDraining,
     logger,
   });
-  await handleOfflineTransitionIfNoOtherTransport(tracker.budId, terminalSessionManager, logger);
+  await handleOfflineTransitionIfNoOtherTransport(tracker.machineId, terminalSessionManager, logger);
 }
 
 class GrpcControlConnection {
@@ -317,11 +319,11 @@ class GrpcControlConnection {
       await this.handleEnrollmentHello(frame);
       return;
     }
-    if (frame.bud_id) {
-      await this.issueChallenge(frame as HelloWithBudId);
+    if (frame.machine_id) {
+      await this.issueChallenge(frame as HelloWithMachineId);
       return;
     }
-    await this.sendError("AUTH_FAILED", "hello requires token or bud_id");
+    await this.sendError("AUTH_FAILED", "hello requires token or machine_id");
     this.endStream();
   }
 
@@ -334,22 +336,27 @@ class GrpcControlConnection {
     const bypassToken =
       config.devTokenBypass && frame.token === config.devTokenBypass ? config.devTokenBypass : null;
 
-    if (!bypassToken) {
-      await this.sendError("AUTH_FAILED", "Enrollment tokens are disabled; use device claim");
+    // Every machine has an owner. The dev bypass enrolls on behalf of the
+    // configured user; without one there is nobody to own the machine.
+    const owner = config.devTokenBypassOwner;
+    if (!bypassToken || !owner) {
+      await this.sendError("AUTH_FAILED", bypassToken
+        ? "DEV_BUD_TOKEN_BYPASS_OWNER must name the user who owns dev-enrolled machines"
+        : "Enrollment tokens are disabled; use device claim");
       this.endStream();
       return;
     }
 
-    const budId = `b_${ulid()}`;
+    const machineId = asMachineId(`m_${ulid()}`);
     const deviceSecret = randomBytes(32).toString("base64url");
     const sessionId = `s_${ulid()}`;
     const now = new Date();
 
     await db.transaction(async (tx) => {
       await tx
-        .insert(budTable)
+        .insert(machineTable)
         .values({
-          budId,
+          machineId,
           installationId: frame.installation_id,
           name: frame.name,
           os: frame.os,
@@ -358,10 +365,11 @@ class GrpcControlConnection {
           status: "online",
           lastSeenAt: now,
           deviceSecret,
+          createdByUserId: owner,
           capabilities: frame.capabilities,
         })
         .onConflictDoUpdate({
-          target: budTable.budId,
+          target: machineTable.machineId,
           set: {
             installationId: frame.installation_id,
             name: frame.name,
@@ -373,30 +381,31 @@ class GrpcControlConnection {
             capabilities: frame.capabilities,
           },
         });
-
+      await createBud(tx, { owner, name: frame.name, machineId });
     });
 
     if (bypassToken) {
-      this.logger.warn({ budId, component: "grpc_control_gateway" }, "Dev token bypass used for enrollment");
+      this.logger.warn({ machineId, component: "grpc_control_gateway" }, "Dev token bypass used for enrollment");
     }
 
-    this.state = { kind: "connected", budId, sessionId, hello: frame };
-    await this.registerSession(budId, sessionId, frame);
+    this.state = { kind: "connected", machineId, sessionId, hello: frame };
+    await this.registerSession(machineId, sessionId, frame);
     await this.sendFrame("hello_ack", {
       session_id: sessionId,
-      bud_id: budId,
+      // Both names until every daemon reads `machine_id`.
+        ...machineIdentity(machineId),
       device_secret: deviceSecret,
       heartbeat_sec: config.heartbeatSec,
     });
-    await this.terminalSessionManager.emitBudOnlineForSessions(budId);
+    await this.terminalSessionManager.emitMachineOnlineForSessions(machineId);
   }
 
-  private async issueChallenge(frame: HelloWithBudId): Promise<void> {
-    const bud = await db.query.budTable.findFirst({
-      where: eq(budTable.budId, frame.bud_id),
+  private async issueChallenge(frame: HelloWithMachineId): Promise<void> {
+    const bud = await db.query.machineTable.findFirst({
+      where: eq(machineTable.machineId, asMachineId(frame.machine_id)),
     });
     if (!bud || !bud.deviceSecret) {
-      await this.sendError("AUTH_FAILED", "Unknown bud_id");
+      await this.sendError("AUTH_FAILED", "Unknown machine_id");
       this.endStream();
       return;
     }
@@ -409,11 +418,11 @@ class GrpcControlConnection {
     const nonce = randomBytes(32).toString("base64url");
     this.state = {
       kind: "awaiting_proof",
-      budId: bud.budId,
+      machineId: bud.machineId,
       deviceSecret: bud.deviceSecret,
       nonce,
       hello: frame,
-      ownerUserId: bud.createdByUserId ?? null,
+      ownerUserId: bud.createdByUserId,
       currentName: bud.name ?? null,
     };
     await this.sendFrame("hello_challenge", { nonce });
@@ -431,7 +440,7 @@ class GrpcControlConnection {
       this.endStream();
       return;
     }
-    const { budId, deviceSecret, nonce, hello, ownerUserId, currentName } = this.state;
+    const { machineId, deviceSecret, nonce, hello, ownerUserId, currentName } = this.state;
     const computed = createHmac("sha256", deviceSecret).update(nonce).digest("base64url");
     if (computed !== result.data.hmac) {
       await this.sendError("AUTH_FAILED", "Invalid proof");
@@ -441,11 +450,11 @@ class GrpcControlConnection {
 
     // Stabilized display name — hello.name is the requested name (see
     // bud-name.ts); a deduped "host-2" must survive reconnects.
-    const resolvedName = await resolveConnectedBudName(budId, hello.name, ownerUserId, currentName);
+    const resolvedName = await resolveConnectedMachineName(machineId, hello.name, ownerUserId, currentName);
 
     const sessionId = `s_${ulid()}`;
     await db
-      .update(budTable)
+      .update(machineTable)
       .set({
         installationId: hello.installation_id ?? undefined,
         status: "online",
@@ -456,7 +465,7 @@ class GrpcControlConnection {
         version: hello.version,
         capabilities: hello.capabilities,
       })
-      .where(eq(budTable.budId, budId));
+      .where(eq(machineTable.machineId, machineId));
 
     if (hello.installation_id) {
       await db
@@ -469,20 +478,21 @@ class GrpcControlConnection {
         .where(
           and(
             eq(deviceAuthFlowTable.installationId, hello.installation_id),
-            eq(deviceAuthFlowTable.budId, budId),
+            eq(deviceAuthFlowTable.machineId, machineId),
             eq(deviceAuthFlowTable.status, "approved"),
           ),
         );
     }
 
-    this.state = { kind: "connected", budId, sessionId, hello };
-    await this.registerSession(budId, sessionId, hello);
+    this.state = { kind: "connected", machineId, sessionId, hello };
+    await this.registerSession(machineId, sessionId, hello);
     await this.sendFrame("hello_ack", {
       session_id: sessionId,
-      bud_id: budId,
+      // Both names until every daemon reads `machine_id`.
+        ...machineIdentity(machineId),
       heartbeat_sec: config.heartbeatSec,
     });
-    await this.terminalSessionManager.emitBudOnlineForSessions(budId);
+    await this.terminalSessionManager.emitMachineOnlineForSessions(machineId);
   }
 
   private async handleHeartbeat(ts: number): Promise<void> {
@@ -492,7 +502,7 @@ class GrpcControlConnection {
     const tracker = this.getCurrentTracker();
     if (!tracker) {
       this.logger.info(
-        { budId: this.state.budId, sessionId: this.state.sessionId, component: "grpc_control_gateway" },
+        { machineId: this.state.machineId, sessionId: this.state.sessionId, component: "grpc_control_gateway" },
         "Ignoring heartbeat for superseded gRPC Bud session",
       );
       return;
@@ -503,7 +513,7 @@ class GrpcControlConnection {
     const now = Date.now();
     if (now - this.lastPresenceWrite > 5_000) {
       this.lastPresenceWrite = now;
-      await db.update(budTable).set({ lastSeenAt: new Date() }).where(eq(budTable.budId, this.state.budId));
+      await db.update(machineTable).set({ lastSeenAt: new Date() }).where(eq(machineTable.machineId, this.state.machineId));
       await this.daemonStateStore.recordHeartbeat({
         deviceSessionId: tracker.deviceSessionId,
         transportSessionId: tracker.transportSessionId,
@@ -523,21 +533,21 @@ class GrpcControlConnection {
       );
       return;
     }
-    if (result.data.bud_id !== this.state.budId) {
+    if (result.data.machine_id !== this.state.machineId) {
       this.logger.warn(
         {
-          expectedBudId: this.state.budId,
-          reportedBudId: result.data.bud_id,
+          expectedMachineId: this.state.machineId,
+          reportedMachineId: result.data.machine_id,
           component: "grpc_control_gateway",
         },
-        "Ignoring reconnect_report with mismatched bud_id",
+        "Ignoring reconnect_report with mismatched machine_id",
       );
       return;
     }
 
     const tracker = this.getCurrentTracker();
     const decision = await this.daemonStateStore.reconcileReconnectReport({
-      budId: this.state.budId,
+      machineId: this.state.machineId,
       deviceSessionId: result.data.device_session_id ?? tracker?.deviceSessionId ?? this.state.sessionId,
       transportSessionId: tracker?.transportSessionId ?? null,
       operations: result.data.operations,
@@ -545,6 +555,12 @@ class GrpcControlConnection {
       terminalSessions: result.data.terminal_sessions,
       localPolicyVersion: result.data.local_policy_version ?? null,
     });
+
+    // The sessions whose holder is alive. Only a daemon that says its list is
+    // complete is believed: an older one sends an empty list whatever it holds.
+    if (config.terminalEnabled && this.state.hello.capabilities.terminal_session_report === true) {
+      await this.terminalSessionManager.reconcileReportedSessions(this.state.machineId, result.data.terminal_sessions);
+    }
 
     await this.sendFrame("reconciliation_decision", {
       operations: decision.operations,
@@ -651,7 +667,7 @@ class GrpcControlConnection {
       );
       return;
     }
-    await this.terminalSessionManager.handleTerminalStatus(this.state.budId, result.data.session_id, {
+    await this.terminalSessionManager.handleTerminalStatus(this.state.machineId, result.data.session_id, {
       state: result.data.state,
       info: result.data.info,
     });
@@ -669,7 +685,7 @@ class GrpcControlConnection {
       );
       return;
     }
-    await this.terminalSessionManager.handleTerminalOutput(this.state.budId, result.data.session_id, {
+    await this.terminalSessionManager.handleTerminalOutput(this.state.machineId, result.data.session_id, {
       data: result.data.data,
       byte_offset: result.data.byte_offset,
     });
@@ -687,7 +703,7 @@ class GrpcControlConnection {
       );
       return;
     }
-    await this.terminalSessionManager.handleTerminalEvent(this.state.budId, result.data.session_id, {
+    await this.terminalSessionManager.handleTerminalEvent(this.state.machineId, result.data.session_id, {
       event: result.data.event,
       data: result.data.data,
       ts: result.data.ts,
@@ -707,7 +723,7 @@ class GrpcControlConnection {
       return;
     }
     const { proto: _proto, type: _type, id: _id, ts: _ts, ext: _ext, session_id, ...grid } = result.data;
-    await this.terminalSessionManager.handleTerminalGrid(this.state.budId, session_id, grid);
+    await this.terminalSessionManager.handleTerminalGrid(this.state.machineId, session_id, grid);
   }
 
   private async handleTerminalObserveResult(raw: unknown): Promise<void> {
@@ -722,7 +738,7 @@ class GrpcControlConnection {
       );
       return;
     }
-    await this.terminalSessionManager.handleObserveResult(this.state.budId, result.data.session_id, {
+    await this.terminalSessionManager.handleObserveResult(this.state.machineId, result.data.session_id, {
       requestId: result.data.request_id,
       view: result.data.view,
       output: result.data.output,
@@ -754,7 +770,7 @@ class GrpcControlConnection {
       );
       return;
     }
-    await this.terminalSessionManager.handleSendResult(this.state.budId, result.data.session_id, {
+    await this.terminalSessionManager.handleSendResult(this.state.machineId, result.data.session_id, {
       requestId: result.data.request_id,
       dispatched: result.data.dispatched,
       outcome: result.data.outcome ?? null,
@@ -762,21 +778,21 @@ class GrpcControlConnection {
     });
   }
 
-  private async registerSession(budId: string, sessionId: string, hello: HelloFrame): Promise<void> {
+  private async registerSession(machineId: MachineId, sessionId: string, hello: HelloFrame): Promise<void> {
     const deviceSession = await this.daemonStateStore.registerDeviceSession({
       deviceSessionId: sessionId,
-      budId,
+      machineId,
       capabilities: hello.capabilities,
     });
     const transportSession = await this.daemonStateStore.registerTransportSession({
-      budId,
+      machineId,
       deviceSessionId: deviceSession.deviceSessionId,
       transportKind: "h2_grpc",
       remoteAddr: this.call.getPeer?.(),
       userAgent: "grpc-js",
     });
     const tracker: GrpcSessionTracker = {
-      budId,
+      machineId,
       sessionId,
       browserCapability: hello.capabilities.browser,
       deviceSessionId: deviceSession.deviceSessionId,
@@ -789,7 +805,7 @@ class GrpcControlConnection {
     this.tracker = tracker;
     this.logger.info(
       {
-        budId,
+        machineId,
         sessionId,
         replacedSessionId: previous?.sessionId ?? null,
         component: "grpc_control_gateway",
@@ -816,17 +832,17 @@ class GrpcControlConnection {
     const deleted = deleteGrpcSessionTrackerIfCurrent(tracker);
     if (!deleted) {
       this.logger.info(
-        { budId: tracker.budId, sessionId: tracker.sessionId, component: "grpc_control_gateway" },
+        { machineId: tracker.machineId, sessionId: tracker.sessionId, component: "grpc_control_gateway" },
         "Ignoring timeout for superseded gRPC Bud session",
       );
       return;
     }
     this.logger.warn(
-      { budId: tracker.budId, sessionId: tracker.sessionId, component: "grpc_control_gateway" },
+      { machineId: tracker.machineId, sessionId: tracker.sessionId, component: "grpc_control_gateway" },
       "Active gRPC Bud session heartbeat timed out",
     );
     await this.closeTrackerTransport(tracker, "heartbeat_timeout");
-    await this.handleOfflineTransitionIfNoOtherTransport(tracker.budId);
+    await this.handleOfflineTransitionIfNoOtherTransport(tracker.machineId);
     this.closed = true;
     this.terminal = true;
     this.tracker = null;
@@ -840,7 +856,7 @@ class GrpcControlConnection {
     if (this.state.kind !== "connected") {
       return null;
     }
-    return getActiveGrpcSessionTracker(this.state.budId, this.tracker);
+    return getActiveGrpcSessionTracker(this.state.machineId, this.tracker);
   }
 
   private async handleClose(reason: string): Promise<void> {
@@ -855,31 +871,31 @@ class GrpcControlConnection {
         clearGrpcTrackerTimeout(this.tracker);
         if (this.tracker?.finalizing || this.tracker?.finalized) {
           this.logger.info(
-            { budId: this.state.budId, sessionId: this.state.sessionId, component: "grpc_control_gateway" },
+            { machineId: this.state.machineId, sessionId: this.state.sessionId, component: "grpc_control_gateway" },
             "Ignoring close for finalized gRPC Bud session",
           );
         } else {
           await this.closeTrackerTransport(this.tracker, "superseded", { markUnknown: false });
           this.logger.info(
-            { budId: this.state.budId, sessionId: this.state.sessionId, component: "grpc_control_gateway" },
+            { machineId: this.state.machineId, sessionId: this.state.sessionId, component: "grpc_control_gateway" },
             "Ignoring close for superseded gRPC Bud session",
           );
         }
       } else {
         this.logger.info(
-          { budId: this.state.budId, sessionId: this.state.sessionId, reason, component: "grpc_control_gateway" },
+          { machineId: this.state.machineId, sessionId: this.state.sessionId, reason, component: "grpc_control_gateway" },
           "Active gRPC Bud session closed",
         );
         await this.closeTrackerTransport(this.tracker, reason);
-        await this.handleOfflineTransitionIfNoOtherTransport(this.state.budId);
+        await this.handleOfflineTransitionIfNoOtherTransport(this.state.machineId);
       }
     }
     this.tracker = null;
     this.state = { kind: "closed" };
   }
 
-  private async handleOfflineTransitionIfNoOtherTransport(budId: string): Promise<void> {
-    await handleOfflineTransitionIfNoOtherTransport(budId, this.terminalSessionManager, this.logger);
+  private async handleOfflineTransitionIfNoOtherTransport(machineId: MachineId): Promise<void> {
+    await handleOfflineTransitionIfNoOtherTransport(machineId, this.terminalSessionManager, this.logger);
   }
 
   private async closeTrackerTransport(
@@ -941,19 +957,19 @@ class GrpcControlConnection {
 }
 
 async function handleOfflineTransitionIfNoOtherTransport(
-  budId: string,
+  machineId: MachineId,
   terminalSessionManager: TerminalSessionManager,
   logger: FastifyBaseLogger,
 ): Promise<void> {
-  if (grpcDaemonTransportRouter.isBudOnline(budId) || websocketDaemonTransportRouter.isBudOnline(budId)) {
+  if (grpcDaemonTransportRouter.isMachineOnline(machineId) || websocketDaemonTransportRouter.isMachineOnline(machineId)) {
     return;
   }
-  await terminalSessionManager.rejectPendingRequestsForBud(budId, "bud_offline");
-  await terminalSessionManager.clearCachesForBud(budId);
-  await terminalSessionManager.clearEventBuffersForBud(budId);
-  await terminalSessionManager.suspendSessionsForBud(budId);
-  await terminalSessionManager.emitBudOfflineForSessions(budId);
-  await markBudOffline(budId, logger);
+  await terminalSessionManager.rejectPendingRequestsForMachine(machineId, "machine_offline");
+  await terminalSessionManager.clearCachesForMachine(machineId);
+  await terminalSessionManager.clearEventBuffersForMachine(machineId);
+  await terminalSessionManager.suspendSessionsForMachine(machineId);
+  await terminalSessionManager.emitMachineOfflineForSessions(machineId);
+  await markMachineOffline(machineId, logger);
 }
 
 async function closeGrpcTrackerDurable(
@@ -992,12 +1008,12 @@ async function closeGrpcTrackerDurable(
   }
 }
 
-async function markBudOffline(budId: string, logger: FastifyBaseLogger): Promise<void> {
+async function markMachineOffline(machineId: MachineId, logger: FastifyBaseLogger): Promise<void> {
   await db
-    .update(budTable)
+    .update(machineTable)
     .set({ status: "offline", lastSeenAt: new Date() })
-    .where(eq(budTable.budId, budId));
-  logger.info({ budId, component: "grpc_control_gateway" }, "Bud marked offline");
+    .where(eq(machineTable.machineId, machineId));
+  logger.info({ machineId, component: "grpc_control_gateway" }, "Bud marked offline");
 }
 
 function grpcServerOptions(): grpc.ChannelOptions {

@@ -67,10 +67,16 @@ function prepareMail(args: Args): Preparation {
   if (normalized.body_truncated || normalized.metadata_truncated) return deferred("gmail_truncated_content");
   const bodies = normalized.bodies as { mime_type: string; content: string }[];
   const readable = bodies.map(body => body.mime_type === "text/html"
-    ? body.content.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "").replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "").replace(/<[^>]*>/g, " ")
-    : body.content).join(" ").replace(/\s+/g, " ").trim();
+    ? body.content.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "").replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "")
+      .replace(/<br\b[^>]*>|<\/(?:p|div|li)>/gi, "\n").replace(/<[^>]*>/g, " ")
+    : body.content).join("\n").trim();
   const attachmentCount = (normalized.attachments as unknown[]).length;
-  if (!readable || (attachmentCount && (readable.length < 40 || /^(?:please )?(?:see|read|review|find|check) (?:the )?(?:attached|attachment)[.! ]*$/i.test(readable))))
+  // Signatures cannot supply the missing attachment's contents. This is only a
+  // completeness check: retain every original body byte in the model evidence.
+  const accompanying = readable.split(/\n\s*(?:--[ \t]*|(?:best(?: regards)?|kind regards|regards|sincerely|thanks|thank you)[,!]?)\s*\n/i)[0]
+    .replace(/\s+/g, " ").trim();
+  const attachmentPointer = /^(?:please )?(?:see|read|review|find|check) (?:the )?(?:attached(?: (?:document|file|report|notice|invoice|pdf))?|attachment)(?: for (?:details|more information))?[.! ]*$/i;
+  if (!readable || (attachmentCount && (accompanying.length < 40 || attachmentPointer.test(accompanying))))
     return deferred(attachmentCount ? "gmail_attachment_content_required" : "gmail_missing_body");
   const rawHeaders = (message.payload as Json).headers as { name: string; value: string }[] | undefined;
   const headers = rawHeaders ?? [];

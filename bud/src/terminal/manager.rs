@@ -24,7 +24,7 @@ use tracing::{debug, info, warn};
 
 use stem::client::HolderClient;
 use stem::events::Integration;
-use stem::registry::{HolderLauncher, Registry};
+use stem::registry::{HolderLauncher, LostReason, Registry, StartOptions, Terminated};
 use stem::session::{Session, SessionConfig};
 
 use crate::protocol::{
@@ -81,6 +81,9 @@ const STALL_QUIET_MS: u64 = 1500;
 /// a program redrawing identical content is static; cursor blink is not
 /// content. Must comfortably exceed STALL_QUIET_MS and normal repaint gaps.
 const WAIT_STATIC_CAP: Duration = Duration::from_secs(10);
+/// How often a command-await samples the visible grid for the static cap
+/// (`command_running`). Coarse on purpose: the cap is 10 s.
+const COMMAND_STATIC_POLL: Duration = Duration::from_millis(250);
 /// Fresh-session grace: how long a command-await will wait for the shell's
 /// FIRST prompt before falling back to the visible sentinel trailer. Only
 /// applies when a shim was installed and no marker has arrived yet (the shell
@@ -227,7 +230,7 @@ impl TerminalManager {
 
     /// Remove the session entry IF it is still the one owning `shared`
     /// (a re-ensure may have replaced it). Called when a pump ends.
-    async fn remove_entry_if_current(&self, session_id: &str, shared: &Arc<SessionShared>) {
+    async fn remove_entry_if_current(&self, session_id: &str, shared: &Arc<SessionShared>) -> bool {
         let mut inner = self.inner.lock().await;
         let current = inner
             .sessions
@@ -238,6 +241,48 @@ impl TerminalManager {
                 entry.abort_tasks();
             }
         }
+        current
+    }
+
+    /// Sessions whose holder answers right now, for `reconnect_report`.
+    pub async fn live_session_ids(&self) -> Vec<String> {
+        if !self.config.enabled {
+            return Vec::new();
+        }
+        let registry = match self.registry() {
+            Ok(registry) => registry,
+            Err(err) => {
+                warn!(error = %err, "terminal registry unavailable; reporting no sessions");
+                return Vec::new();
+            }
+        };
+        registry.live_sessions().await.unwrap_or_else(|err| {
+            warn!(error = %err, "terminal registry listing failed; reporting no sessions");
+            Vec::new()
+        })
+    }
+
+    /// Tell the service a session has no holder, if that is the case. Returns
+    /// whether it was reported. A frame addressed to a session whose holder
+    /// is alive but could not be attached reports nothing.
+    async fn report_if_lost(&self, sender: &OutboundSender, session_id: &str) -> bool {
+        let Ok(registry) = self.registry() else {
+            return false;
+        };
+        if registry.session_alive(session_id).await {
+            return false;
+        }
+        let reason = registry.lost_reason(session_id);
+        info!(session_id = %session_id, reason = lost_reason_str(reason), "terminal session has no holder; reporting lost");
+        let _ = send_transport_frame(
+            sender,
+            terminal_status_frame(
+                session_id,
+                "lost",
+                Some(json!({ "reason": lost_reason_str(reason) })),
+            ),
+        );
+        true
     }
 
     /// Best-effort cwd for the file adapter (no session creation).
@@ -274,6 +319,12 @@ impl TerminalManager {
         }
 
         let resume_from_offset = frame.resume_from_offset.unwrap_or(0);
+        // Only `start` may spawn. An attach to a session with no holder is
+        // answered `lost`: a shell is never replaced without being asked.
+        let start = frame.mode.as_deref() == Some("start");
+        if !start && self.report_if_lost(&sender, &session_id).await {
+            return Ok(());
+        }
         match self
             .spawn_and_attach(&session_id, frame.config, resume_from_offset, &sender)
             .await
@@ -353,10 +404,23 @@ impl TerminalManager {
             cols,
             rows,
         };
-        registry
-            .ensure(session_id, &launcher, &spec, RING_CAP_BYTES)
+        // A holder ran here before and is gone: the one spawned now replaces
+        // it, and says so in its output before the shell starts.
+        let replaces_earlier =
+            registry.has_run(session_id) && !registry.session_alive(session_id).await;
+        let options = StartOptions {
+            // The service has stored output up to here; a ring that starts
+            // over (its directory was removed) must not reuse those offsets.
+            min_offset: resume_from_offset,
+            notice: replaces_earlier.then(|| restart_notice(registry.lost_reason(session_id))),
+        };
+        let ensured = registry
+            .ensure_with(session_id, &launcher, &spec, RING_CAP_BYTES, &options)
             .await
             .context("holder ensure")?;
+        if ensured.spawned && replaces_earlier {
+            info!(session_id, "terminal holder restarted in place");
+        }
 
         self.attach(session_id, &dir, resume_from_offset, sender)
             .await
@@ -444,13 +508,25 @@ impl TerminalManager {
             let pump_sender = sender.clone();
             let pump_tx = pump_tx.clone();
             async move {
-                run_pump(events, pump_sender, Arc::clone(&pump_shared), pump_tx).await;
+                let vanished = run_pump(
+                    events,
+                    pump_sender.clone(),
+                    Arc::clone(&pump_shared),
+                    pump_tx,
+                )
+                .await;
                 // Holder gone (or session torn down): drop OUR map entry so
-                // later gestures re-ensure instead of writing to a dead
+                // later gestures reattach instead of writing to a dead
                 // socket. ptr_eq guards against removing a newer attachment.
-                manager
+                let current = manager
                     .remove_entry_if_current(&pump_session_id, &pump_shared)
                     .await;
+                // The stream ended with no child exit. If the holder is gone
+                // the terminal is lost; if only the connection dropped, the
+                // next gesture reattaches. A displaced attachment says nothing.
+                if vanished && current {
+                    manager.report_if_lost(&pump_sender, &pump_session_id).await;
+                }
             }
         });
 
@@ -597,7 +673,10 @@ impl TerminalManager {
 
         let entry = match self.entry_or_attach(&frame.session_id).await {
             Ok(Some(entry)) => entry,
-            Ok(None) => return self.send_result_error(&sender, &frame, "session_not_found"),
+            Ok(None) => {
+                self.report_if_lost(&sender, &frame.session_id).await;
+                return self.send_result_error(&sender, &frame, "session_not_found");
+            }
             Err(err) => {
                 warn!(request_id = %frame.request_id, error = %err, "terminal_send attach failed");
                 return self.send_result_error(&sender, &frame, "session_not_found");
@@ -902,9 +981,13 @@ impl TerminalManager {
 
         let entry = match self.entry_or_attach(&frame.session_id).await {
             Ok(Some(entry)) => entry,
-            Ok(None) => return self.observe_error(&sender, &frame, "session_not_found"),
+            Ok(None) => {
+                self.report_if_lost(&sender, &frame.session_id).await;
+                return self.observe_error(&sender, &frame, "session_not_found");
+            }
             Err(err) => {
                 warn!(request_id = %frame.request_id, error = %err, "terminal_observe attach failed");
+                self.report_if_lost(&sender, &frame.session_id).await;
                 return self.observe_error(&sender, &frame, "session_not_found");
             }
         };
@@ -1026,6 +1109,11 @@ impl TerminalManager {
             Ok(Some(entry)) => entry,
             Ok(None) => {
                 debug!(session_id = %frame.session_id, "terminal_grid_watch: no session");
+                if frame.enabled {
+                    if let Some(sender) = self.sender().await {
+                        self.report_if_lost(&sender, &frame.session_id).await;
+                    }
+                }
                 return Ok(());
             }
             Err(err) => {
@@ -1099,6 +1187,9 @@ impl TerminalManager {
                 session_id = %frame.session_id,
                 "terminal_input dropped; no session"
             );
+            if let Some(sender) = self.sender().await {
+                self.report_if_lost(&sender, &frame.session_id).await;
+            }
             return Ok(());
         };
         if !bytes.is_empty() {
@@ -1127,14 +1218,17 @@ impl TerminalManager {
             return Ok(());
         }
         let Some(entry) = self.entry_or_attach(&frame.session_id).await? else {
-            // Normal in the window between daemon (re)start and terminal_ensure:
-            // the service forwards resizes based on its DB session row, and the
-            // upcoming ensure carries current dimensions anyway.
+            // The service forwards resizes based on its DB session row. With
+            // no holder there is nothing to resize; say so, or the service
+            // goes on believing the terminal is there.
             debug!(
                 message_id = %frame.envelope.id,
                 session_id = %frame.session_id,
                 "terminal_resize dropped; no session"
             );
+            if let Some(sender) = self.sender().await {
+                self.report_if_lost(&sender, &frame.session_id).await;
+            }
             return Ok(());
         };
         // Subscribe BEFORE deciding, so a `command_started`/`prompt_ready`
@@ -1229,6 +1323,14 @@ impl TerminalManager {
         Ok(())
     }
 
+    /// Close a terminal and report whether its holder is provably gone.
+    ///
+    /// The in-memory session map is not the authority: after a daemon restart
+    /// it is empty while detached holders keep running. The holder is found
+    /// through the registry on disk, killed, and seen to exit. The reply is
+    /// `closed` with `info.close_confirmed` only then (or when there was no
+    /// holder to begin with); otherwise `close_failed`, so the service keeps
+    /// the close pending and asks again.
     pub async fn handle_close(&self, frame: TerminalCloseFrame) -> Result<()> {
         if !self.config.enabled {
             return Ok(());
@@ -1241,20 +1343,34 @@ impl TerminalManager {
             if let Err(err) = session.kill().await {
                 warn!(session_id = %session_id, error = %err, "holder kill failed");
             }
-            // Best-effort registry litter cleanup once the holder is gone.
-            let base = self.config.term_base_dir.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                let _ = tokio::task::spawn_blocking(move || {
-                    if let Ok(registry) = Registry::new(base) {
-                        let _ = registry.gc_stale();
-                    }
-                })
-                .await;
-            });
         }
+        let outcome = match Registry::new(self.config.term_base_dir.clone()) {
+            Ok(registry) => registry.terminate(&session_id).await,
+            Err(err) => Err(err),
+        };
+        let status = match &outcome {
+            Ok(terminated) => terminal_status_frame(
+                &session_id,
+                "closed",
+                Some(json!({
+                    "close_confirmed": true,
+                    "holder": match terminated {
+                        Terminated::Killed => "killed",
+                        Terminated::NoHolder => "none",
+                    },
+                })),
+            ),
+            Err(err) => {
+                warn!(session_id = %session_id, error = %err, "terminal close could not be confirmed");
+                terminal_status_frame(
+                    &session_id,
+                    "close_failed",
+                    Some(json!({ "error": err.to_string() })),
+                )
+            }
+        };
         if let Some(sender) = self.sender().await {
-            send_transport_frame(&sender, terminal_status_frame(&session_id, "closed", None))?;
+            send_transport_frame(&sender, status)?;
         }
         info!(
             message_id = %frame.envelope.id,
@@ -1264,6 +1380,29 @@ impl TerminalManager {
         );
         Ok(())
     }
+}
+
+fn lost_reason_str(reason: LostReason) -> &'static str {
+    match reason {
+        LostReason::MachineRestarted => "machine_restarted",
+        LostReason::HolderGone => "holder_gone",
+    }
+}
+
+/// What a replacement holder writes before its shell starts. The earlier
+/// shell may have died mid-screen, so first leave whatever state it left the
+/// terminal in (alternate screen, colours, hidden cursor, mouse reporting,
+/// bracketed paste, application cursor and keypad modes); a reader replaying
+/// the output would otherwise draw the new shell inside a dead program's
+/// screen.
+fn restart_notice(reason: LostReason) -> String {
+    let why = match reason {
+        LostReason::MachineRestarted => "the machine restarted",
+        LostReason::HolderGone => "the earlier shell's process was gone",
+    };
+    format!(
+        "\x1b[?1049l\x1b[0m\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l\x1b>\r\n\x1b[2m[bud] Shell restarted: {why}. Programs that were running here are gone.\x1b[0m\r\n"
+    )
 }
 
 /// Resolve a `terminal_send` await against pump events. `await: "command"`
@@ -1368,12 +1507,26 @@ async fn await_outcome(
     // (painted + quiet) or the readiness cap expires — the tool result must
     // mean "you can drive it now", not "it emitted its first escape".
     let mut interactive: Option<(tokio::time::Instant, Value)> = None;
+    // Active hold for commands (debug/terminal-send-server-holds-budget.md):
+    // a command-await holds while the visible grid changes and resolves
+    // `command_running` once it has been static for WAIT_STATIC_CAP — a
+    // server or watcher that went idle returns in seconds instead of riding
+    // the service's send budget. Same rule and cap as the knobless wait's
+    // `no_activity`; judged on the grid, not damage.
+    let static_hold = kind == TerminalSendAwait::Command;
+    let mut last_screen = entry.session.lock().await.screen_lines();
+    let mut static_since = tokio::time::Instant::now();
     loop {
-        let deadline = match (absorbed.as_ref(), interactive.as_ref()) {
+        let candidate_deadline = match (absorbed.as_ref(), interactive.as_ref()) {
             (Some((a, _)), Some((b, _))) => Some((*a).min(*b)),
             (Some((a, _)), None) => Some(*a),
             (None, Some((b, _))) => Some(*b),
             (None, None) => None,
+        };
+        let poll_deadline = static_hold.then(|| tokio::time::Instant::now() + COMMAND_STATIC_POLL);
+        let deadline = match (candidate_deadline, poll_deadline) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         };
         let received = match deadline {
             Some(deadline) => match tokio::time::timeout_at(deadline, rx.recv()).await {
@@ -1387,10 +1540,36 @@ async fn await_outcome(
                             "data": data,
                         }));
                     }
-                    if let Some((_, data)) = interactive.take() {
+                    if interactive.as_ref().is_some_and(|(d, _)| *d <= now) {
+                        let (_, data) = interactive.take().expect("interactive pending");
                         let screen = entry.session.lock().await.screen_lines();
                         let painted = program_painted(&entry.shared.facts.lock().unwrap(), &screen);
                         return interactive_result(data, false, painted);
+                    }
+                    if static_hold {
+                        let (mode, screen) = {
+                            let session = entry.session.lock().await;
+                            (session.mode(), session.screen_lines())
+                        };
+                        if screen != last_screen {
+                            last_screen = screen;
+                            static_since = now;
+                        } else if absorbed.is_none()
+                            && interactive.is_none()
+                            && static_since.elapsed() >= WAIT_STATIC_CAP
+                        {
+                            let mut data = json!({
+                                "mode": mode_str(mode),
+                                "static_ms": static_since.elapsed().as_millis() as u64,
+                            });
+                            if let Some(command_id) = started_after_dispatch.iter().next() {
+                                data["command_id"] = Value::String(command_id.clone());
+                            }
+                            return AwaitResult::Outcome(json!({
+                                "event": "command_running",
+                                "data": data,
+                            }));
+                        }
                     }
                     continue;
                 }

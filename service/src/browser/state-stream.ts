@@ -42,8 +42,10 @@ export async function attachBrowserState(socket: WebSocket, events: BrowserState
     if (!await authorize()) { socket.close(4404); stop(); return; }
     if (stopped) return;
     unsubscribe = events.subscribe(hint => {
-      if (hint.bud_id !== scope.bud_id ||
-          (scope.thread_id && hint.thread_id && hint.thread_id !== scope.thread_id)) return;
+      // A thread-level hint is matched by thread; a machine-level one (presence,
+      // the shared browser resource) by the machine this scope resolved to.
+      if (scope.thread_id && hint.thread_id ? hint.thread_id !== scope.thread_id
+        : hint.machine_id !== scope.machine_id) return;
       dirty = true;
       void check();
     }, () => { socket.terminate(); stop(); });

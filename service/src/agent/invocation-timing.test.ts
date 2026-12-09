@@ -98,7 +98,10 @@ test("durable execution timing excludes waits, survives recovery and publishes a
     const columns = await pool.query(`select column_default, is_nullable from information_schema.columns where table_schema=$1 and table_name='agent_invocation' and column_name in ('work_duration_ms','work_started_at')`, [isolated]);
     assert.equal(columns.rows.length, 2);
     assert.ok(columns.rows.every(row => row.column_default === null && row.is_nullable === 'YES'));
-    await db.insert(schema.budTable).values({ budId: bud, name: "Fixture", os: "test", arch: "test", createdByUserId: owner });
+    const machine = "machine-" + randomUUID();
+    await db.insert(schema.machineTable).values({ machineId: machine, name: "Fixture", os: "test", arch: "test", createdByUserId: owner });
+    await db.insert(schema.budTable).values({ budId: bud, name: "Fixture", originMachineId: machine, createdByUserId: owner });
+    await db.insert(schema.budMachineTable).values({ budId: bud, machineId: machine, isDefault: true, createdByUserId: owner });
     const repo = new InvocationRepository(db);
     const admit = async () => {
       const threadId = randomUUID();
@@ -210,6 +213,8 @@ test("durable execution timing excludes waits, survives recovery and publishes a
       await elapsed(lease.id, 2);
       await repo.invalidateInterruptedTiming();
       assert.ok((await row(lease.id)).workStartedAt);
+      // A recorded tool intent makes the outcome unknown; an untouched run would be replayed.
+      await repo.recordAction(lease, "call", "terminal.send");
       await db.update(inv).set({ leaseExpiresAt: new Date(0) }).where(eq(inv.id, lease.id));
       await repo.recoverExpired(owner);
       const interrupted = await row(lease.id);

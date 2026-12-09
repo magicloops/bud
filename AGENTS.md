@@ -7,14 +7,15 @@
 
 ## 0) Project Overview
 
-Bud is a **device-agent platform** enabling AI-assisted terminal access and command execution across remote machines. The system has three tiers:
+Bud is a **device-agent platform** enabling AI-assisted terminal access and command execution across remote machines. A **Bud** is an agent the user talks to; a **machine** is a device running the daemon. A Bud uses machines through grants and can exist with none. The system has three tiers:
 
-- **Bud Daemon** (`/bud`): Rust CLI that connects to the backend via WebSocket and manages persistent PTY terminal sessions via the `stem` crate (detached holder processes).
+- **Bud Daemon** (`/bud`): Rust CLI that runs on a machine, connects to the backend via WebSocket and manages persistent PTY terminal sessions via the `stem` crate (detached holder processes).
 - **Service** (`/service`): Node.js/Fastify backend with REST + SSE to the web, WebSocket to buds, and LLM integration via OpenAI Responses API.
 - **Web UI** (`/web`): React + Vite chat interface with real-time terminal streaming via xterm.js.
 
 **Core Concepts**:
-- **Thread-Scoped Sessions**: Each conversation thread owns its terminal session, enabling parallel workstreams without state collision.
+- **Buds and Machines**: `bud_id` always means the agent Bud; `machine_id` always means a device. A thread belongs to a Bud and reaches a machine only through that Bud's grant (`bud_machine`); one grant is the Bud's default machine. On the daemon wire the id is `machine_id`; daemons released before the rename send `bud_id`, which the service still accepts.
+- **Thread-Scoped Sessions**: Each conversation thread owns its terminals, enabling parallel workstreams without state collision. A thread has one default terminal (opened on first use) and can open more, each named by a handle (`t1`, `t2`, …).
 - **Persistent Terminals**: `stem` holder-backed sessions survive network disconnects AND daemon restarts, maintaining state across agent interactions.
 - **Terminal Facts**: OSC 133 shell integration yields exact command lifecycle (real exit codes); VT-emulator damage tracking yields TUI settling; sessions carry typed mode/integration facts instead of readiness guesses.
 
@@ -183,7 +184,7 @@ If you change:
 ### 3.7) Define ownership before adding browser-facing features
 
 Before adding or changing any browser-facing route, SSE stream, loader, or DB-backed UI feature, explicitly identify:
-- who owns the resource (`bud`, `thread`, `message`, `run`, `terminal_session`, etc.)
+- who owns the resource (`bud`, `machine`, `thread`, `message`, `run`, `terminal_session`, etc.)
 - how the acting viewer is resolved
 - where authorization happens before data is read, written, or streamed
 - which rows must be stamped with `created_by_user_id` or acting `user_id`
@@ -249,14 +250,19 @@ names, areas and fields are documented in bud-mobile's `LOGGING.md`; the contrac
 
 ### 4.2) Terminal Session Model
 
-Sessions are **thread-scoped** (one terminal per thread):
+Sessions are **thread-scoped**. A thread can hold several terminals (up to 8), each named by a per-thread handle (`t1`, `t2`, …) that is never reused; one is the default, used when a tool call names none, and it opens on first use. Each terminal follows this lifecycle:
 
 ```
 pending → creating → ready ↔ active → idle → closed
+                       ↓ (holder gone)        ↑
+                      lost ── restart → pending
+                        └──── close ──────────┘
 ```
 
-- Sessions persist across reconnects AND daemon restarts (`stem` holder processes: detached PTY holders with file-backed output rings)
-- Session IDs are service-owned ULIDs (`sess_<ULID>`)
+- A terminal whose holder process is gone (its machine restarted, or the holder was killed) is `lost`: the row stays open and keeps its handle, default status and stored output, and it still counts toward the limit. It leaves `lost` only by an explicit restart (`TerminalSessionManager.restartTerminal`, a new shell in the same session) or a close. The service never starts a shell for a terminal that has had one except through that restart: `terminal_ensure` carries `mode: "start"` only for a first start or a restart, and the daemon answers anything else for a session with no holder with `terminal_status` `lost`
+- Closing a terminal is durable: the row is closed and a pending close recorded in one transaction, the close is resent on every reconnect of its machine, and it is cleared only when the daemon confirms the holder process is gone (`terminal_status` `closed` with `info.close_confirmed`)
+- Sessions persist across reconnects AND daemon restarts (`stem` holder processes: detached PTY holders with file-backed output rings). They do not persist across a machine restart; the session directory and its output ring do, so a restarted terminal continues the same byte offsets
+- Session IDs are service-owned ULIDs (`sess_<ULID>`); REST and SSE address a terminal as `/api/threads/:thread_id/terminals/:session_id/…`, and every terminal row is created by one operation (`TerminalSessionStore.openTerminal`)
 - Output stored in `terminal_session_output` with byte offsets; command lifecycle stored in `terminal_command` (ULID ids, exit codes, output byte ranges)
 
 ### 4.3) Agent Tools
@@ -265,11 +271,26 @@ The LLM agent has these tools (defined in `service/src/agent/`):
 
 | Tool | Purpose |
 |------|---------|
-| `terminal.run` | Run one shell command deterministically: dispatched with `await:"command"`, resolves on OSC 133 (or sentinel) `command_finished` with a **real exit code**, duration, and byte-exact output. Non-zero exit is a normal result; a long command reports still-running, never a fabricated failure |
-| `terminal.send` | One interactive gesture for TUIs/REPLs: `raw_text` (presses Enter by default; `submit:false` to compose) or a semantic `key` (`ctrl+c`, `enter`, `up`, …); waits for damage-quiet settling and returns a grid delta as proof |
-| `terminal.observe` | Inspect the emulator-backed screen (`delta`/`screen`/`history`) explicitly |
+| `terminal_send` | Send input to the thread terminal: the one way to run shell commands and drive interactive programs. Exactly one of `text` (presses Enter by default; `submit:false` to compose) or a semantic `key` (`ctrl+c`, `enter`, `up`, …). At a shell prompt the result carries the **real exit code**, duration, and output; inside a running program it carries the screen delta. Non-zero exit is a normal result; a long command reports still-running, never a fabricated failure |
+| `terminal_observe` | Inspect the emulator-backed screen (`delta`/`screen`/`history`) without sending input |
+| `terminal_wait` | Wait until the terminal needs attention (command finished, prompt returned, or output settled), then return what changed. The service owns the wait budget |
+| `terminal_open` / `terminal_close` / `terminal_list` | Open another terminal in the thread (`cwd?`, `label?`; returns its handle), close one by handle, list the open ones |
+| `thread_start` | Start a new thread with a task: on this Bud (fresh, or `context: "fork"` to inherit this conversation), another existing Bud, a `"clone"` of this Bud, or a `"new"` Bud with machines taken from this one's grants. Returns the thread and invocation ids; does not wait |
+| `thread_send` | Send a message to another thread of the same owner as attributed input, or to a Bud to start a thread there. A busy thread reads it at its next turn boundary |
+| `thread_wait` | Have the results of work on other threads (up to 8; `until: "all"` by default, or `"first"`) delivered to this thread as one message. Returns the results at once if they are ready; otherwise it ends the turn after the current step, and the delivery starts a new turn. The user's messages in between are ordinary turns. Failed, stopped and deleted work counts as finished |
+| `thread_stop` | Stop another thread of the same owner, as the Stop button does (and the threads it started with `stop_with_me`), and interrupt (ctrl+c) any command still running in their terminals; a wait on it reports it as canceled |
+| `bud_list` | The owner's Buds with their machines and recent listed threads |
+| `bud_read` | Read the Bud's own files (`BUD.md`, and files under `skills/<name>/`): a listing, or one file at the current commit or an earlier one. Needs no machine |
+| `skill_load` | Load a skill's instructions by name: the Bud's own skill, or else the built-in one. The prompt lists only names and descriptions. Reads the Bud's current content, so a skill written a moment ago loads |
+| `bud_apply_patch` | Change the Bud's own files with an `apply_patch`-style patch, saved as a commit attributed to the thread, invocation and call. A patch that does not apply returns the current text. Not offered to automation runs. New threads see the change at once; running threads at their next compaction |
 
-**Retired**: `shell.run`, `terminal.exec`, and `wait_for` mode selection.
+`terminal_send`, `terminal_observe` and `terminal_wait` take an optional `terminal` handle; omitted means the thread's default terminal. Every result carries `terminal_handle` and `terminal_session_id`, and an unknown or closed handle is a normal tool error that lists the open terminals.
+
+A lost terminal (§4.2) is listed by `terminal_list` with `state: "lost"` and `lost_reason`. `terminal_send` to one starts a new shell in its place and **does not send the input**: the result is a failure (`ok: false`, `code: "TERMINAL_RESTARTED"`) that says nothing was typed and that running programs and shell state are gone. `terminal_observe` and `terminal_wait` on one start nothing and fail with `code: "TERMINAL_LOST"`.
+
+The terminal tools are defined in `service/src/agent/tool-definitions.ts`, alongside the non-terminal tools (web view, browser, personal data, automations).
+
+**Retired**: `shell.run`, `terminal.exec`, `terminal.run`, the dotted `terminal.send` / `terminal.observe` names, and `wait_for` mode selection.
 
 ### 4.4) Terminal Facts (replaces readiness detection)
 
@@ -294,29 +315,38 @@ Bud is now an authenticated, user-scoped system. Treat these as hard contracts:
 
 - Every browser-facing Bud/thread/run/message/terminal read must be scoped to the authenticated viewer.
 - List endpoints must filter by owner in SQL. Do not fetch globally and filter in memory.
-- Resource lookups must resolve through ownership-aware helpers such as `getAuthorizedBud(...)` and `getAuthorizedThread(...)`.
+- Resource lookups must resolve through ownership-aware helpers such as `getAuthorizedBud(...)`, `getAuthorizedMachine(...)` and `getAuthorizedThread(...)`.
+- Wherever a thread touches a machine (terminal, file, proxy, web view, browser, local model), check the grant through `service/src/machines/grants.ts` (`getThreadMachine` / `threadMayUseMachine`), on each request.
 - `401` is for unauthenticated browser requests only. If a signed-in user asks for another user's resource, return `404`.
 - SSE and stream endpoints must authorize before attaching listeners or replaying buffered events.
 - Terminal history/output reads must follow the same ownership rules as normal REST reads.
 
 Row stamping rules:
-- `bud.created_by_user_id` is set from the approving human during device claim.
+- `machine.created_by_user_id` is set from the approving human during device claim and is never null.
+- `bud.created_by_user_id` is set when the Bud is created and is never null.
+- `bud_machine.created_by_user_id` must equal both the Bud's and the machine's owner (composite foreign keys).
 - `thread.created_by_user_id` is set when the thread is created.
 - `message.created_by_user_id` is set for user, assistant, tool, and system messages.
 - `run.created_by_user_id` is set from the owning thread or acting user.
 - `run.canceled_by_user_id` is set when a human-triggered cancel path is added or updated.
+- A change to a Bud's content is a commit attributed by the service: to the thread, invocation and tool call for the Bud's own edit, or to the acting user for an edit in the product. No person's name or email goes into a commit.
+- A thread or Bud an agent creates is stamped with the creating thread's owner and `created_by_thread_id`. An input an agent sends to another thread is stamped with that owner and attributed to the sending thread and Bud in message metadata, written by the service at admission and never taken from model text. A `thread_wait` delivery is such an input, written by the service in the transaction that finishes the awaited work and attributed to a target thread.
 - `terminal_session.created_by_user_id` is set from the owning thread/user.
 - `terminal_session_input_log.user_id` is set for human-originated terminal input.
 
 Ownership inheritance rules:
-- Bud ownership is the root for browser-visible Bud inventory.
+- Bud ownership is the root for browser-visible Bud inventory; machine ownership is the root for the machine inventory.
 - Thread ownership must match the owning Bud user in the current single-user-per-Bud model.
+- A thread may use a machine only when its Bud holds a grant to it. Owning the machine is not enough.
 - Assistant/tool/system messages inherit the thread owner unless a future collaboration model changes this explicitly.
 - Terminal sessions inherit thread ownership.
+- A thread's agent may start, message and wait on threads and Buds of the same owner only, resolved in SQL on every call.
+- A Bud's content (`BUD.md` and skills) belongs to the Bud. An agent reaches only the content of its own thread's Bud, resolved from the thread for the thread's owner on every call and never named by the model. Browser routes resolve the Bud with `getAuthorizedBud` before any content is read. Every change, by the Bud or by its owner, goes through `BudContentChanges` (`service/src/bud-content/accept.ts`), which resolves the Bud for the owner itself.
+- A thread started by an agent is a normal thread. Its origin (`created_by_thread_id`, `forked_from_thread_id`) and `listed` are attributes; no behaviour branches on how a thread or Bud was made.
 - Shared-Bud ACLs and multi-user collaboration are out of scope unless a design doc explicitly introduces them.
 
 Implementation guardrails:
-- Never trust raw `bud_id`, `thread_id`, or `session_id` from the client without re-resolving ownership on the server.
+- Never trust raw `bud_id`, `machine_id`, `thread_id`, or `session_id` from the client without re-resolving ownership on the server.
 - When adding a new browser-facing table, decide whether it needs `created_by_user_id`, `tenant_id`, or both before shipping.
 - When adding a new write path, verify both authorization and owner stamping in the same change.
 - When adding a new read/stream path, add the corresponding multi-user validation item to the auth checklist in `plan/init-auth/validation-checklist.md`.
@@ -473,7 +503,7 @@ See `debug/drizzle-migration-not-applied.md` for context on this decision.
 - **React**: Small components, no global mutable state for streams.
 - **API / SSE / WSS fields**: Bud-owned wire contracts should use `snake_case` for request bodies, response bodies, SSE payloads, and Bud↔Service WebSocket payload fields. Internal code may use language-native naming, but translate at the boundary. Only deviate when matching an external third-party contract.
 - **IDs**: ULIDs for runs, events, sessions.
-- **Errors**: Canonical codes: `AUTH_FAILED`, `PROTO_VERSION_MISMATCH`, `BUD_BUSY`, `EXEC_FAILED`, `TIMEOUT`, `CANCELED`, `BUD_DISCONNECTED`, `SERVER_RESTARTED`.
+- **Errors**: Canonical codes: `AUTH_FAILED`, `PROTO_VERSION_MISMATCH`, `MACHINE_BUSY` (`BUD_BUSY` from daemons released before the rename), `EXEC_FAILED`, `TIMEOUT`, `CANCELED`, `MACHINE_DISCONNECTED`, `SERVER_RESTARTED`.
 
 ---
 

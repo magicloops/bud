@@ -194,7 +194,7 @@ test("buildRequest targets the served model id and wires tools", () => {
   const request = provider.buildRequest(
     [{ role: "user", content: "hi" }],
     [{ name: "t", description: "d", parameters: { type: "object" } }],
-    { model: "bud-local:b_01ABC:llama-3.3-70b", maxOutputTokens: 2048 },
+    { model: "machine-local:b_01ABC:llama-3.3-70b", maxOutputTokens: 2048 },
   );
   assert.equal(request.model, "llama-3.3-70b");
   assert.equal(request.max_tokens, 2048);
@@ -202,4 +202,23 @@ test("buildRequest targets the served model id and wires tools", () => {
   assert.equal(request.stream_options.include_usage, true);
   assert.equal(request.tools?.[0].function.name, "t");
   assert.equal(request.tool_choice, "auto");
+});
+
+test("invoke routes to the machine named in the model id only when the thread's Bud holds a grant", async () => {
+  const checks: Array<[string, string]> = [];
+  const granted = new Set(["b_GRANTED"]);
+  const provider = new BudLocalChatCompletionsProvider(async (threadId, machineId) => {
+    checks.push([threadId, machineId]);
+    return granted.has(machineId);
+  });
+  // The context's machine is the Bud's default; the model id decides the route.
+  const context = { threadId: "thread-1", machineId: "b_DEFAULT", ownerUserId: "owner" };
+  const run = (model: string) => collect(provider.invoke([{ role: "user", content: "hi" }], [], { model }, undefined, context));
+
+  await assert.rejects(run("machine-local:b_UNGRANTED:llama-3.3-70b"), /has not been granted/);
+  // Granted but not connected: past the grant check, refused by the data plane.
+  await assert.rejects(run("machine-local:b_GRANTED:llama-3.3-70b"), { name: "BudLocalLlmUnavailableError" });
+  assert.deepEqual(checks, [["thread-1", "b_UNGRANTED"], ["thread-1", "b_GRANTED"]]);
+  await assert.rejects(collect(provider.invoke([{ role: "user", content: "hi" }], [],
+    { model: "machine-local:b_GRANTED:llama-3.3-70b" })), /requires a thread invocation context/);
 });

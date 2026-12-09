@@ -98,6 +98,13 @@ Documents:
 - rollback entry points if the edge layer misroutes traffic
 - the fact that this runbook is the staging default, not a final production commitment
 
+### `bud-content-s3.md`
+
+Setup for the production S3 bucket that holds Bud content packs (`us-west-2`): the bucket
+(versioned, private, TLS only), a dedicated IAM user without delete rights, the Render
+`BLOB_S3_*` variables, a fix so a missing bucket gives `blob_store_not_configured`, and the
+checks to run after the deploy.
+
 ## Dependencies
 
 - [../../design/render-deployment-review-and-topology-options.md](../../design/render-deployment-review-and-topology-options.md) - deployment review and recommended topology

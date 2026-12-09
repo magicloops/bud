@@ -235,3 +235,14 @@ test('provider total drives utilization while estimated composition has its own 
   assert.equal(presentation.rows.reduce((n, row) => n + row.tokens, 0), TOTAL)
   assert.match(presentation.footer[0]!, /^Provider usage \+ estimated additions/)
 })
+
+test('Bud instructions get their own row, apart from the system prompt', () => {
+  const breakdown = [...BREAKDOWN.filter((item) => item.kind !== 'user_messages'), entry('user_messages', 4_000), entry('bud_content', 2_000)]
+  const presentation = getContextBudgetMeterPresentation({ ...AVAILABLE_BUDGET, breakdown })
+  const row = presentation?.rows.find((candidate) => candidate.id === 'bud_content')
+  assert.equal(row?.label, 'Bud instructions')
+  assert.equal(row?.tokens, 2_000)
+  assert.equal(presentation?.rows.find((candidate) => candidate.id === 'system_prompt')?.tokens, 5_100)
+  // A Bud with no content has no such row.
+  assert.equal(getContextBudgetMeterPresentation(AVAILABLE_BUDGET)?.rows.some((candidate) => candidate.id === 'bud_content'), false)
+})

@@ -1,5 +1,289 @@
 # Bud Protocol
 
+## Machines and Buds — 2026-12-01 (phase 2a)
+
+The old `bud` (a claimed daemon install) is now two things. A **machine** is the
+install: it keeps its id (`b_<ULID>` for machines claimed before the split,
+`m_<ULID>` after), OS, capabilities, status and credentials. A **Bud** is the
+agent a thread talks to (`bud_<ULID>`): a name, an accent colour and the
+machines it has been granted. In REST and SSE, `bud_id` always means the agent
+Bud and `machine_id` always means the device. On the daemon wire the device's
+id is still called `bud_id` until the daemon is upgraded (§5, §6).
+
+**Buds**
+
+`GET /api/buds` returns the viewer's Buds in creation order:
+
+```json
+[{
+  "bud_id": "bud_01H...", "name": "laptop", "accent_color": "oklch(0.70 0.25 330)",
+  "created_at": "2026-05-26T22:48:20.000Z",
+  "default_machine_id": "b_01H...",
+  "machines": [{ "machine_id": "b_01H...", "name": "laptop", "os": "macos", "arch": "arm64",
+    "version": "0.4.1", "tags": [], "capabilities": {}, "status": "online",
+    "last_seen_at": "2026-05-26T22:48:20.000Z", "created_at": "2026-05-26T22:48:20.000Z",
+    "is_default": true }]
+}]
+```
+
+`default_machine_id` is the machine tools use when a call names none; it is
+null for a Bud with no machine. `PATCH /api/buds/:bud_id` takes
+`{ "name"?, "accent_color"? }` and returns the same shape. Another user's Bud
+is `404 bud_not_found`.
+
+**Machines**
+
+`GET /api/machines` returns the viewer's machine inventory: the machine object
+above plus `bud_ids`, the Buds granted it (possibly empty). Device routes are
+addressed by machine and authorize the machine's owner; another user's machine
+is `404 machine_not_found`:
+
+- `GET /api/machines/:machine_id/sessions` lists the machine's open terminals
+  with `thread_id`, `bud_id` and `thread_title`, plus `machine_online`.
+  `DELETE /api/machines/:machine_id/sessions/:session_id` closes one and
+  returns `closed_on_machine`.
+- `proxy-sessions`, `proxied-sites`, `file-sessions`, `browser`,
+  `browser/lifecycle` and the `browser/state` stream are under
+  `/api/machines/:machine_id/…`.
+
+A thread-derived resource (a file or proxy session created with `thread_id`, a
+thread web view, a browser workspace) also requires that the thread's Bud holds
+a grant to the machine. Owning both is not enough.
+
+**Thread routes**
+
+- Thread rows keep `bud_id` (the agent Bud). Each entry of `terminals` adds
+  `machine_id`. Terminal objects serialize `machine_id`.
+- `POST /api/threads/:thread_id/terminals` opens on the default machine of the
+  thread's Bud and can fail with `409 no_machine` or `409 machine_not_granted`.
+- `POST /api/threads/:thread_id/files/open` resolves the machine from where the
+  link's message was produced: the recorded `path_context.machine_id` while
+  still granted; for a stamp with a working directory and no machine, the
+  machine the Bud was made from; with no path context, the Bud's default
+  machine. It answers `424 FILE_MACHINE_UNAVAILABLE` rather than opening the
+  same path on another machine.
+- Local model ids are `machine-local:<machine_id>:<served id>`. A model is
+  usable by a thread only while its machine is granted to the thread's Bud.
+  `/api/models` reports `source: { "kind": "bud_local", "machine_id" }`.
+- The invocation status `waiting_for_bud` is `waiting_for_machine`.
+
+**Device claim**
+
+The public claim flow reports `approved_machine_id`. Approval returns
+`{ "status": "approved", "machine_id", "bud_id" }`, where `bud_id` is a Bud that
+can use the machine, or null. A newly claimed machine that no Bud can use gets
+a Bud of its own, named after it. The daemon-facing poll still returns
+`bud_id`.
+
+**Buds, grants and machines (phase 2b)**
+
+- `POST /api/buds` `{ "name"?, "accent_color"?, "machine_id"?, "default_model"?,
+  "default_reasoning_effort"? }` creates a Bud (`201`), with `machine_id` as
+  its default machine when given. A new account already has one Bud named
+  "Bud" with no machine.
+- `PATCH /api/buds/:bud_id` also takes `default_model` (null clears it) and
+  `default_reasoning_effort`. Buds serialize both. A thread created with no
+  model of its own copies them at creation.
+- `DELETE /api/buds/:bud_id` deletes the Bud and its threads and removes its
+  grants. Machines are not deleted. Returns `{ "ok", "bud_id",
+  "threads_deleted" }`.
+- `POST /api/buds/:bud_id/clone` `{ "creation_key"? }` clones a Bud (`201`,
+  or `200` on a retry with the same key): a new Bud with the source's colour,
+  default model and machine grants, named "<name> copy". It has no threads and
+  changes independently afterwards. Buds serialize `cloned_from_bud_id` and
+  `listed`.
+- Bud content (`BUD.md` and skills), owner only; another user's Bud is `404`
+  `bud_not_found` on every route. Commit ids are 40-character git ids, and one
+  that is not in this Bud's history is `404` `commit_not_found`.
+  - `GET /api/buds/:bud_id/content` → `{ "commit", "bud_md", "files":
+    [{ "path", "size", "executable" }], "skills": [{ "name", "description",
+    "valid", "problem", "files" }], "built_in_skills": [{ "name",
+    "description", "replaced" }] }`. `commit` is null and the Bud's own parts
+    empty for a Bud with no content yet. A skill with `valid: false` has a
+    missing or malformed `SKILL.md`; `problem` says why and the Bud is not
+    shown it. `built_in_skills` are the skills every Bud has; `replaced` is
+    true when this Bud has its own skill of that name.
+  - `GET /api/buds/:bud_id/content/file?path=&commit=` → `{ "commit", "path",
+    "content" }` (the current commit by default); `404` `file_not_found`.
+  - `PUT /api/buds/:bud_id/content` `{ "expected_commit": <id or null>,
+    "changes": [{ "path", "content": <text or null to delete>,
+    "executable"? }], "summary"? }` → `{ "commit", "parent",
+    "changed_paths" }`. `409` `{ "error": "stale_commit", "commit" }` when the
+    content has changed since `expected_commit`; nothing is written. `400` with
+    `error` and `message` when the change is refused (`invalid_path`,
+    `file_too_large`, `not_text`, `too_many_files`, `too_many_skills`,
+    `invalid_skill`, `catalog_too_large`, `no_change`). A skill a change
+    touches must afterwards have a `SKILL.md` whose frontmatter has `name`
+    equal to its directory and a `description` of at most 1,024 characters. Only `BUD.md` and `skills/<name>/…` may be written.
+  - `GET /api/buds/:bud_id/content/log?before=&limit=` → `{ "commits":
+    [{ "commit", "parent", "summary", "actor": "agent" | "user" | "unknown",
+    "thread": { "thread_id", "title" } | null, "restores", "committed_at",
+    "changed_paths" }], "next_before" }`, newest first. `thread` is set for an
+    agent's change while that thread exists.
+  - `GET /api/buds/:bud_id/content/commits/:commit` → that entry plus
+    `"files": [{ "path", "status": "added" | "modified" | "deleted",
+    "patch" }]`, a unified diff against the parent.
+  - `POST /api/buds/:bud_id/content/restore` `{ "commit",
+    "expected_commit" }` → a new commit with the earlier commit's content;
+    `409` `stale_commit` and `400` `no_change` as for `PUT`.
+  - `503` `content_unavailable` when the content store cannot be reached.
+- Agent tool row `skill_load` carries `kind: "bud_content"`, `ok`, and on
+  success `name`, `source` (`"bud"` or `"built_in"`), `description`,
+  `instructions`, `files` and, for the Bud's own skill, `commit`. `error` is
+  `skill_not_found` (with `available`) or `invalid_skill`.
+- Agent tool rows `bud_read` and `bud_apply_patch` carry `kind:
+  "bud_content"`, `ok`, and on success `bud_id` and `commit` with `files` or `path` and
+  `content` (read), or `changed_paths` and `note` (patch). A refused patch has
+  `error`, `message`, and for `patch_does_not_apply` also `head` and
+  `current_files`.
+- `POST /api/threads/:thread_id/fork` `{ "creation_key"? }` forks a thread
+  (`201` `{ "thread_id", "thread" }`, `200` on a retry): a new thread on the
+  same Bud whose model context continues from the source's conversation at that
+  moment. No rows are copied and the fork's own transcript starts empty; it has
+  no terminal until it opens one, and it can be created with no machine at
+  all. Threads serialize `forked_from_thread_id`, `created_by_thread_id` and
+  `listed`. "Fork" always means a thread and "clone" always means a Bud.
+- **Agent-started threads (phase 3b, 3c).** A thread an agent starts is a
+  normal thread with `created_by_thread_id` set and `listed: false`; a Bud an
+  agent creates is `listed: false`. Unlisted threads and Buds are absent from
+  `GET /api/threads`, the list feed, unseen counts and push, and from
+  `GET /api/buds` unless `?include_unlisted=true`. They stay reachable by id.
+  - `GET /api/threads/:thread_id/started` returns `{ "threads": [...] }`: the
+    threads that thread's agent started, each a list row plus `state`
+    (`queued`, `working`, `waiting_for_you`, `waiting_on_thread`,
+    `needs_review`, `finished`, `failed`, `stopped`, `idle`) and
+    `started_count`.
+  - `PATCH /api/threads/:thread_id/listed` `{ "listed" }` and
+    `PATCH /api/buds/:bud_id` `{ "listed" }` list or unlist. Listing a thread
+    also lists its Bud, since a listed thread on an unlisted Bud would be in
+    no list. Thread list rows carry `in_list` (thread and Bud both listed).
+  - `POST /api/threads/:thread_id/cancel` (Stop) also stops the threads that
+    thread started, and theirs, except any started with `stop_with_me: false`,
+    and cancels that thread's pending `thread_wait`s (nothing is delivered
+    after Stop). A follow-up message does neither. A thread stopped this way, by another thread or by the waiting strip, also
+    has ctrl+c sent to each of its terminals with a command still running; the
+    thread's own Stop leaves its own terminals alone. `DELETE /api/threads/:id`
+    cancels the thread's pending waits, and a wait for work on it delivers
+    that work as `deleted`.
+  - An input from another thread's agent is a message row with `role:
+    "system"`, `display_role` set to the sending Bud's name, and metadata
+    `origin: "agent"`, `source_thread_id`, `source_invocation_id`,
+    `source_bud_id`, `source_bud_name`. `agent_invocation.origin` is `agent`.
+  - Tool rows `thread_start`, `thread_send`, `thread_wait`, `thread_stop` and
+    `bud_list` carry `kind: "thread"`, `ok`, `summary`; start, send and stop
+    name the other `thread_id` and `bud_id` (start and send also
+    `invocation_id`). A wait carries `status` (`finished`: the results are in
+    the row; `waiting`: they will be delivered), `until` (`all` | `first`),
+    `thread_wait_id` when waiting, and `threads`: per target `thread_id`,
+    `bud_id`, `title`, `invocation_id`, `status` (a finished invocation status,
+    `deleted`, or `running`), `reason`, `summary` and `final_message`. A wait
+    for exactly the same target invocations with the same `until` as one of the
+    thread's pending waits returns that wait (same `thread_wait_id`) with
+    `already_waiting: true`, and its results are delivered once; a wait that
+    only overlaps is a wait of its own.
+  - A delivery (phase 3b) is an `agent`-origin message row in the waiting
+    thread (attributed to the first finished target) with metadata
+    `kind: "thread_wait_delivery"`, `thread_wait_id`, `call_id`, `until` and
+    `threads` (per target `thread_id`, `bud_id`, `title`, `invocation_id`,
+    `status`, `reason`; the final messages are in the content). It starts a
+    turn like any other input. A thread that is idle with a pending wait has
+    the started-thread state `waiting_on_thread`.
+  - `GET /api/threads/:thread_id/waits` returns `{ "waits": [{ wait_id,
+    call_id, until, created_at, threads: [{ thread_id, bud_id, title,
+    invocation_id, state }] }] }`: the thread's pending waits, oldest first.
+    `state` is `queued`, `working`, `waiting_for_you`, `needs_review`,
+    `finished`, `failed`, `stopped` or `deleted`.
+  - `POST /api/threads/:thread_id/waits/stop` `{ "thread_id"? }` stops one
+    awaited thread, or with no `thread_id` every unfinished one, outright: its
+    unfinished work is canceled (running work interrupted) and the threads it
+    started with `stop_with_me` stop too, and a command still running in
+    any of their terminals gets ctrl+c. Nothing is sent to it. Only a thread
+    still queued, working or waiting for its owner in one of this thread's
+    pending waits can be named; anything else is `404
+    awaited_thread_not_found`. Returns the waits as `GET` does. The wait
+    delivers as usual once its condition is met, reporting stopped threads as
+    `canceled` with reason `user_canceled`.
+- `PUT /api/buds/:bud_id/machines/:machine_id` `{ "is_default"? }` grants a
+  machine the viewer owns to a Bud the viewer owns, or moves the default. A
+  Bud's first machine is its default. `DELETE` on the same path removes the
+  grant (`404 grant_not_found` if there is none). Both return the Bud.
+- `DELETE /api/machines/:machine_id` removes a machine from the account. Every
+  Bud loses its grant; no Bud and no thread is deleted.
+- Removing a grant (or deleting the Bud or the machine) ends what that Bud's
+  threads hold on the machine: terminals are closed, file and proxy sessions
+  created through those threads are revoked with reason `grant_removed`
+  (`bud_deleted`, `machine_deleted`) and an attached stream ends with an
+  error, thread web views for sites on the machine are detached, and browser
+  workspaces are closed. Other Buds' resources on the machine, and anything
+  the owner opened on it without a thread, are untouched. Adding the grant
+  back revives nothing.
+- Claiming a machine creates no Bud. `POST
+  /api/device-auth/flows/:flow_id/approve` takes `{ "bud_id"? }`, and `POST
+  /api/device-install-claims` takes `{ "bud_id"? }` (serialized as
+  `grant_bud_id`): the machine is granted to that Bud.
+- The owner feed `/api/me/thread-list/stream` adds the event
+  `machine_presence` with `{ "machine_id", "status": "online" | "offline" }`,
+  sent only to the machine's owner.
+- Agent tools: `terminal_open` takes an optional `machine` (a machine name).
+  When a Bud has more than one machine, `terminal_list` results add
+  `machines: [{ machine, os, status, default }]`, terminal entries add
+  `machine`, and `terminal_send` / `terminal_observe` / `terminal_wait`
+  results add `machine`. With one machine nothing is added.
+
+**Daemon wire (phases 2b and 2c)**
+
+- The machine's id is `machine_id` in `hello`, `hello_proof`, `hello_ack`,
+  `reconnect_report`, `data_attach` and the device-auth poll response. Daemons
+  released before this call it `bud_id`. During the rollout the service reads
+  either name on every one of those frames and sends both in `hello_ack`,
+  `data_attach_ack` and the poll response; a daemon reads only its own name.
+  The typed envelope fields keep their numbers, so the binary form is the
+  same for both. Sections 5 and 6 below still show `bud_id` in older examples.
+- `terminal_close` is answered with `terminal_status`:
+  - `{ "state": "closed", "info": { "close_confirmed": true, "holder":
+    "killed" | "none" } }` once the daemon has found the session's holder
+    process through its on-disk registry, killed it and seen it exit (or found
+    none). This holds after a daemon restart, when the daemon has no memory of
+    the session.
+  - `{ "state": "close_failed", "info": { "error": "…" } }` when it could not
+    confirm that.
+  The `hello` capability `terminal_close_confirmed: true` advertises this. The
+  service records a pending close for every terminal it closes, resends
+  `terminal_close` on each reconnect, and clears the pending close only on
+  `close_confirmed`. A bare `closed` from an older daemon clears nothing.
+- **Lost terminals** (hello capability `terminal_session_report: true`). A
+  session's holder process does not outlive a machine restart. A daemon with
+  this capability:
+  - lists in `reconnect_report.terminal_sessions` every session whose holder
+    answers at that moment. The service asks, with an attach-only
+    `terminal_ensure`, for each started terminal of that machine that is not
+    listed. Without the capability the list is ignored: an older daemon sends
+    it empty whatever it holds.
+  - spawns a holder for `terminal_ensure` only with `mode: "start"`. Any other
+    ensure attaches to a live holder or is answered `lost` (below).
+  - answers any frame addressed to a session with no holder
+    (`terminal_ensure` without `start`, `terminal_send`, `terminal_observe`,
+    `terminal_input`, `terminal_resize`, `terminal_grid_watch` enable) with
+    `terminal_status` `{ "state": "lost", "info": { "reason":
+    "machine_restarted" | "holder_gone" } }`. `machine_restarted` means the
+    machine has booted since the holder started. Request frames still get
+    their own error result (`session_not_found`) as well.
+  - sends the same `lost` status when an attached holder disappears without
+    its child having exited (killed, crashed). A shell that exits still
+    reports `child_exited` and `closed`.
+  - when `start` replaces a holder that ran before, has the new holder write
+    one line before the shell starts (`[bud] Shell restarted: …`, preceded by
+    sequences that leave the alternate screen and reset modes). It is ordinary
+    output at ordinary byte offsets. Offsets continue from the session's ring;
+    if the ring is gone they continue from `resume_from_offset`, never from 0.
+  The service keeps a lost terminal open in state `lost` and starts a shell
+  for it only on an explicit restart. A `terminal_observe_result` or
+  `terminal_send_result` may carry `error` alone (no `view`, `output` or
+  `lines_captured`); the service also reads `session_not_found` from a daemon
+  without the capability as "lost".
+- The daemon's busy error code is `MACHINE_BUSY` (was `BUD_BUSY`; the service
+  accepts both).
+
 ## Mobile performance additions — 2026-09-30
 
 These additive service contracts supersede the older scheduling/create descriptions
@@ -10,7 +294,8 @@ measurements remain pending.
 
 The existing owner-authorized thread agent stream emits `agent.invocation_changed`.
 Its JSON data is exactly one public `/agent/state.invocations[]` row, including
-`invocation_id`, `turn_id`, `input_message_id`, `origin`, `status`, `model`,
+`invocation_id`, `turn_id`, `input_message_id`, `origin` (`human`, `automation`
+or `agent`), `status`, `model`,
 `reasoning_effort`, `reserves_thread`, `attempt`, `outcome_code`, scheduling/cancel
 timestamps, `created_at`, `updated_at` and optional settled `work_duration_ms`.
 Worker IDs, leases, fences and owner IDs remain private.
@@ -38,7 +323,7 @@ It requires an owner-scoped `creation_key` (1–128 characters) on this path:
 First success is 201; equivalent retries are 200. Both return
 `{thread_id, thread, message, invocation, agent}` using existing canonical
 serializers. `agent` contains `started:false` (this request did not synchronously
-start execution), `queued`, `mode` and `bud_status`. On retry, `queued` reflects
+start execution), `queued`, `mode` and `machine_status`. On retry, `queued` reflects
 the recovered invocation status, and identities stay stable while current state
 may have advanced to completed. No stream cursor is returned: use the canonical
 bootstrap before attachment, including work completed before the HTTP response.
@@ -142,7 +427,7 @@ Phase 1 durable state now exists in the service schema:
 - `bud_stream` records stream lifecycle, byte offsets, credits, reset reasons, and typed stream errors
 - `audit_event` is the append-only audit foundation for daemon/session/operation/stream events
 
-The daemon has a local journal foundation for accepted operations, active stream checkpoints, terminal session ids, and local policy version. After a successful handshake, the daemon sends a live `reconnect_report`; the service records an audit event, compares reported operation/stream ids to durable service state, and replies with `reconciliation_decision`. Unknown service-side matches are reported as `unknown` instead of invented success/failure.
+The daemon keeps no local journal (the unwritten journal foundation was removed in the agent-architecture phase 0 groundwork), so its `reconnect_report` carries empty `operations` and `streams` lists and a null `local_policy_version`. `terminal_sessions` lists the sessions whose holder is alive (see "Lost terminals" above; empty and meaningless from a daemon without `terminal_session_report`). After a successful handshake, the daemon sends that `reconnect_report`; the service records an audit event, compares reported operation/stream ids to durable service state, and replies with `reconciliation_decision`. Unknown service-side matches are reported as `unknown` instead of invented success/failure.
 
 Gateway drain is process-local in the current daemon transport adapters. When enabled, the gateway refuses new long-lived daemon work such as `terminal_ensure`, proxy-open, and file-open/read frames while allowing short control traffic to continue. If an active transport closes or times out, affected durable operation and stream rows owned by that transport are marked `unknown`.
 
@@ -598,8 +883,12 @@ File resolve result (Bud → Service on control):
 `file_resolve` is metadata-only. The service uses it before creating a
 thread-scoped file session for absolute POSIX user-clicked paths. Bud
 canonicalizes the requested path, rejects symlinks, directories, non-regular
-files, and paths outside the `workspace` policy root, then returns the
-workspace-relative target that the service may persist. Rejected file resolves
+files, and anything inside the daemon's own state directory, then returns the
+root and root-relative target that the service may persist. A file inside the
+daemon's workspace comes back with `root_key: "workspace"` and a
+workspace-relative path; any other file comes back with `root_key: "fs"` and a
+path relative to `/`. Daemons released before this (v0.1.29 and earlier)
+reject paths outside the workspace with `POLICY_DENIED`. Rejected file resolves
 use `accepted: false` and the same typed `error` object shape as file opens.
 The service requires normal `file_read` data-plane availability before sending
 the preflight so a successful open can immediately proceed to `HEAD` / `GET`.
@@ -672,9 +961,11 @@ File open result (Bud → Service on control):
 }
 ```
 
-`resolution_hint` is optional and service-created; browsers do not submit cwd hints. When present with `kind: "host_cwd"`, Bud attempts the relative path against that message-time cwd first, but only if the cwd canonicalizes inside the workspace root. Hinted requests do not fall back to click-time terminal cwd; invalid or out-of-workspace hints fall back directly to the workspace root candidate.
+`resolution_hint` is optional and service-created; browsers do not submit cwd hints. When present with `kind: "host_cwd"`, Bud attempts the relative path against that message-time cwd first, wherever that directory is. Hinted requests do not fall back to click-time terminal cwd; an invalid hint, or one where the file is missing, falls back directly to the workspace root candidate.
 
-For contextless opens, when `terminal_session_id` is present, the daemon may query that tmux pane's current directory once and try the `pane_current_path + relative_path` candidate before falling back to the daemon workspace root. Both candidates remain constrained by canonical workspace-root policy. `resolved_against` is optional metadata and currently one of `message_cwd`, `terminal_cwd`, or `workspace`; `resolved_relative_path` is the canonical workspace-relative path actually served.
+For contextless opens, when `terminal_session_id` is present, the daemon may query that tmux pane's current directory once and try the `pane_current_path + relative_path` candidate before falling back to the daemon workspace root. Neither candidate is confined to the workspace root. `resolved_against` is optional metadata and currently one of `message_cwd`, `terminal_cwd`, `workspace`, or `absolute_path`; `resolved_relative_path` is the canonical path actually served, workspace-relative when the file is inside the workspace and relative to `/` otherwise.
+
+**File roots.** `root_key` is `workspace` (the daemon's default working directory) or `fs` (the whole filesystem; `relative_path` is relative to `/`, and no cwd candidates are tried). The file viewer can open any regular file the daemon's user can read, with one exception enforced on every request under either root: the daemon's own state (its base directory, terminal state directory, identity file and installation id file), which holds the device secret and other threads' terminal output. Those are rejected with `POLICY_DENIED`, including when reached through a working directory or a symlinked parent directory. Symlinks as the final path component are still rejected. Authorization is unchanged and is the service's: the request resolves through the owned thread and a machine granted to its Bud.
 
 Rejected file opens and resolves use the same frame-family shape with
 `accepted: false` and a typed `error` object. Common file error codes include
@@ -687,16 +978,20 @@ Rejected file opens and resolves use the same frame-family shape with
 - URL: `GET /api/threads/:thread_id/agent/state`
 - Returns the current best-effort in-flight runtime snapshot for the authorized viewer
 - Snapshot includes `active`, `turn_id`, `phase`, `can_cancel`, `stream_cursor`, `pending_tool`, `draft_assistant`, `draft_reasoning`, `environment`, `updated_at`, and best-effort `context_budget`
-- `environment` is always returned for the authorized thread, including idle snapshots. It is derived from the thread's owning Bud and current service transport state, not from client-supplied Bud ids.
+- `environment` is always returned for the authorized thread, including idle snapshots. It is derived from the machines granted to the thread's Bud and current service transport state, not from client-supplied ids. `machine_id` is the Bud's default machine, where tools run when a call names none; `mode` follows it. `no_machine` means the Bud has been granted no machine.
 - Environment shape:
 
 ```json
 {
-  "mode": "normal|bud_offline",
-  "bud_id": "b_01H...",
-  "bud_status": "online|offline",
-  "reason": "bud_disconnected|null",
+  "mode": "normal|machine_offline|no_machine",
+  "bud_id": "bud_01H...",
+  "machine_id": "b_01H...|null",
+  "machine_status": "online|offline|none",
+  "reason": "machine_disconnected|no_machine|null",
   "last_seen_at": "2026-05-26T22:48:20.000Z",
+  "machines": [
+    { "machine_id": "b_01H...", "name": "laptop", "os": "macos", "status": "online|offline", "is_default": true, "last_seen_at": "2026-05-26T22:48:20.000Z" }
+  ],
   "tools": {
     "terminal": "available|unavailable",
     "web_view": "available|unavailable",
@@ -705,9 +1000,9 @@ Rejected file opens and resolves use the same frame-family shape with
 }
 ```
 
-- When `mode` is `bud_offline`, provider calls use a Bud-specific tool denylist: `terminal_send`, `terminal_observe`, `terminal_wait`, `web_view_open`, `web_view_close`, and `web_view_list` are omitted. Service-level non-Bud tools remain available by default.
+- When `mode` is `machine_offline` or `no_machine`, provider calls use a machine-tool denylist: `terminal_send`, `terminal_observe`, `terminal_wait`, `web_view_open`, `web_view_close`, and `web_view_list` are omitted. Service-level tools that need no machine remain available by default.
 - `context_budget` reports the shared service utilization/compaction total. Compatible completed provider input plus estimated appended canonical content drives `estimated_input_tokens`; otherwise it falls back to `message_estimated_tokens + tool_schema_tokens`. Raw output/reasoning usage is not added. `basis` is `provider_token_count` for unchanged measured input, `provider_usage_trigger` for measured input plus estimated additions, or `model_agnostic_estimate` for fallback. Optional `provider_usage_estimate` describes the same validated anchor, not independent accounting. Provenance (`source`, `phase`, `turn_id`, `checked_at`) is unchanged.
-- `breakdown` entries `{kind,tokens,percent_of_estimated_input}` describe **estimated composition** across system_prompt, runtime_instructions, compaction_summary, user_messages, assistant_text, reasoning, tool_calls, tool_output, images and tool_schemas. Their sum is the heuristic message/tool total, which may differ from primary usage; percentages use that composition sum. `compaction_count` is completed checkpoints or null when not counted. Existing field shapes remain compatible; clients must not treat categories as measured attribution. Model-context top-level/per-message estimates remain heuristic composition; its nested `context_budget` carries shared utilization.
+- `breakdown` entries `{kind,tokens,percent_of_estimated_input}` describe **estimated composition** across system_prompt, bud_content (the Bud's own instructions, `BUD.md`, and the skill catalog), runtime_instructions, compaction_summary, user_messages, assistant_text, reasoning, tool_calls, tool_output, images and tool_schemas. Their sum is the heuristic message/tool total, which may differ from primary usage; percentages use that composition sum. `compaction_count` is completed checkpoints or null when not counted. Existing field shapes remain compatible; clients must not treat categories as measured attribution. Model-context top-level/per-message estimates remain heuristic composition; its nested `context_budget` carries shared utilization.
 
 - `pending_tool` includes `client_id`, `call_id`, `name`, `args`, and `started_at` while an agent tool is running
 - `draft_assistant` includes `client_id`, `text`, `started_at`, and `updated_at` while assistant text is streaming or awaiting persistence. Optional `segment_kind: "intermediate" | "final"` is present once text completion has been classified. Its presence means text is complete; it does not mean the turn is durably finished. Absence means classification is not yet known. The enclosing `phase` can remain `streaming_message` during this handoff; clients should use draft classification for text presentation.
@@ -754,7 +1049,7 @@ Rejected file opens and resolves use the same frame-family shape with
 }
 ```
 
-- `source.kind` is one of `system_prompt` (`scope`, `version`), `runtime_instruction`, `checkpoint_summary` / `checkpoint_history` (`checkpoint_id`), `message` (`message_id`, `client_id`, `role`), `ledger` (`llm_call_id`), or `repair` (a synthesized tool result for an orphaned call). `system_prompt.scope` is `default` today; Bud/thread prompt overrides will add scopes without changing the shape.
+- `source.kind` is one of `system_prompt` (`scope`, `version`), `bud_content` (`bud_id`, `commit`: the Bud's `BUD.md` and skill catalog at the commit this thread uses, which changes only when the thread compacts; `commit` is null when the Bud has written nothing and the message lists only the built-in skills), `runtime_instruction`, `fork_note` (`source_thread_id`), `checkpoint_summary` / `checkpoint_history` (`checkpoint_id`), `message` (`message_id`, `client_id`, `role`), `ledger` (`llm_call_id`), or `repair` (a synthesized tool result for an orphaned call). `system_prompt.scope` is `default` today; Bud/thread prompt overrides will add scopes without changing the shape.
 - Content blocks are the canonical shapes in snake_case: `text` (optional `assistant_phase`), `image` (`media_type`, `data`), `tool_use` (`id`, `name`, `input`), `tool_result` (`tool_use_id`, `content`, optional `is_error`), `reasoning` (`text`), `reasoning_redacted`.
 - `estimated_tokens` uses the heuristic composition estimator; the per-message sum plus `tool_schema_tokens` equals this document’s top-level `estimated_input_tokens`, not necessarily the provider-anchored total in nested `context_budget`. Content is returned in full (no clamping); clients fetch on demand and refetch when a turn ends or a compaction lands. The document never includes provider secrets or raw provider request bodies.
 
@@ -769,15 +1064,15 @@ Rejected file opens and resolves use the same frame-family shape with
 
 ### 3.4 Terminal SSE Stream
 
-- URL: `GET /api/threads/:thread_id/terminal/stream`
+- URL: `GET /api/threads/:thread_id/terminals/:session_id/stream`
 - Authorized, thread-scoped SSE stream
 - Carries live terminal output/status/typed terminal events plus Bud online/offline notices for the owning thread
 - Reconnect resume: the cursor is a byte offset (see §7.2/§7.3), supplied via `?from_offset=<n>` on first connects (browsers cannot set the header then) or `Last-Event-ID` on reconnects; when both are present the HIGHER cursor wins (native EventSource reconnects reuse the URL's stale query param while sending a fresher header). The server replays durably stored output from the cursor before live forwarding on one ordered stream
-- Snapshot bootstrap: `GET /api/threads/:thread_id/terminal/snapshot?lines=<n>` returns `{ session_id, mode, integration, alt_screen, history_text, screen_text, screen_ansi?, cols, rows, ring_next_offset }` (prefer `screen_ansi` — ANSI-serialized grid with colors and cursor) — emulator-backed scrollback lines + visible grid; render it, then open the stream with `from_offset=ring_next_offset` for a duplication-free, gap-free handoff. Bulk byte-range backfill remains available via `GET /api/threads/:thread_id/terminal/history`
+- Snapshot bootstrap: `GET /api/threads/:thread_id/terminals/:session_id/snapshot?lines=<n>` returns `{ session_id, mode, integration, alt_screen, history_text, screen_text, screen_ansi?, cols, rows, ring_next_offset }` (prefer `screen_ansi` — ANSI-serialized grid with colors and cursor) — emulator-backed scrollback lines + visible grid; render it, then open the stream with `from_offset=ring_next_offset` for a duplication-free, gap-free handoff. Bulk byte-range backfill remains available via `GET /api/threads/:thread_id/terminals/:session_id/history`
 
 ### 3.4.1 Terminal Interrupt
 
-- URL: `POST /api/threads/:thread_id/terminal/interrupt`
+- URL: `POST /api/threads/:thread_id/terminals/:session_id/interrupt`
 - Authorized, thread-scoped human interrupt endpoint
 - Sends `ctrl+c` through the normal `terminal_send` request path with `key: "ctrl+c"` (dispatch-only, no `await`)
 - Rejects older pending send/observe waits for the same terminal session as `interrupted`, excluding the newly-created Ctrl+C request
@@ -826,8 +1121,8 @@ Successful response:
   },
   "agent": {
     "started": true,
-    "mode": "normal|bud_offline",
-    "bud_status": "online|offline",
+    "mode": "normal|machine_offline|no_machine",
+    "machine_status": "online|offline|none",
     "stream_cursor": "01..."
   }
 }
@@ -946,9 +1241,9 @@ bodies and browser-disconnect cancellation.
 
 Create session:
 
-- URL: `POST /api/buds/:bud_id/proxy-sessions`
+- URL: `POST /api/machines/:machine_id/proxy-sessions`
 - Authenticated viewer required
-- `bud_id` must belong to the viewer
+- `machine_id` must be a machine the viewer owns
 - optional `thread_id` must belong to the same viewer and Bud
 - target is restricted to loopback hosts: `localhost`, `127.0.0.1`, or `::1`
 - if no active data-plane carrier has negotiated `localhost_http_proxy`, the session records degraded state and proxy edge requests fail closed with `424`
@@ -971,7 +1266,7 @@ Response:
 ```json
 {
   "proxy_session_id": "ps_01H...",
-  "bud_id": "b_01H...",
+  "machine_id": "b_01H...",
   "thread_id": null,
   "operation_id": null,
   "active_stream_id": null,
@@ -1024,7 +1319,7 @@ Response:
 
 Additional routes:
 
-- `GET /api/buds/:bud_id/proxy-sessions` lists owned proxy sessions for an owned Bud
+- `GET /api/machines/:machine_id/proxy-sessions` lists owned proxy sessions for an owned machine
 - `GET /api/proxy-sessions/:proxy_session_id` reads one owned session
 - `DELETE /api/proxy-sessions/:proxy_session_id` revokes one owned session
 - `/api/proxy/:proxy_session_id/*` authorizes the viewer/session, enforces method/expiry/revocation/transport readiness, and streams through daemon `proxy_open` plus the selected data-plane carrier
@@ -1041,8 +1336,8 @@ view, and multiple threads can attach to the same proxied site.
 
 Product routes:
 
-- `POST /api/buds/:bud_id/proxied-sites` creates or reuses an owned proxied site
-- `GET /api/buds/:bud_id/proxied-sites` lists owned proxied sites for an owned Bud
+- `POST /api/machines/:machine_id/proxied-sites` creates or reuses an owned proxied site
+- `GET /api/machines/:machine_id/proxied-sites` lists owned proxied sites for an owned machine
 - `GET /api/proxied-sites/:proxied_site_id` reads one owned proxied site
 - `PATCH /api/proxied-sites/:proxied_site_id` updates display name, default path, or enabled state
 - `DELETE /api/proxied-sites/:proxied_site_id` disables one owned proxied site
@@ -1072,7 +1367,7 @@ Proxied site response:
 ```json
 {
   "proxied_site_id": "site_01H...",
-  "bud_id": "b_01H...",
+  "machine_id": "b_01H...",
   "display_name": "Vite app",
   "slug": "vite-app-abc123",
   "endpoint_host": "vite-app-abc123.bud.show",
@@ -1120,9 +1415,9 @@ Phase 4.4 adds browser-facing file sessions and daemon-backed `HEAD`, full read,
 
 Create session:
 
-- URL: `POST /api/buds/:bud_id/file-sessions`
+- URL: `POST /api/machines/:machine_id/file-sessions`
 - Authenticated viewer required
-- `bud_id` must belong to the viewer
+- `machine_id` must be a machine the viewer owns
 - optional `thread_id` must belong to the same viewer and Bud
 - root is restricted to `workspace`
 - `relative_path` must be POSIX-style, root-relative, non-empty, and must not contain absolute, drive-prefix, backslash, NUL, or parent-directory traversal segments
@@ -1147,12 +1442,12 @@ Thread file-viewer open:
 - URL: `POST /api/threads/:thread_id/files/open`
 - Authenticated viewer required
 - `thread_id` must belong to the viewer; signed-in non-owners receive `404`
-- the service derives `bud_id` from the owned thread and ignores any client-supplied Bud identity
+- the service derives the machine from the owned thread (where the link's message was produced, else the Bud's default machine) and ignores any client-supplied identity
 - accepts workspace-relative path strings and daemon-preflighted absolute POSIX path strings when the Bud advertises `files.resolve.absolute_posix`
 - `path` may include `:line`, `:line:column`, or `#Lline` / `#Lline-Lend` metadata
-- created sessions use `root_key: "workspace"`, permissions `["stat", "read", "range"]`, the default short TTL, and `max_bytes: 1048576`
+- created sessions use `root_key: "workspace"`, or `"fs"` for an absolute path the daemon resolved outside its workspace, permissions `["stat", "read", "range"]`, the default short TTL, and `max_bytes: 1048576`
 - source metadata is display/audit metadata only; opening a file remains user-initiated and does not grant the agent file-read authority
-- absolute POSIX opens call daemon `file_resolve` before session creation; accepted results are stored as normal workspace-relative file sessions with `display_metadata.requested_path_kind = "absolute_posix"` and `display_metadata.resolved_against = "absolute_path"`
+- absolute POSIX opens call daemon `file_resolve` before session creation; accepted results are stored as file sessions under the root the daemon returned (`workspace` or `fs`) with `display_metadata.requested_path_kind = "absolute_posix"` and `display_metadata.resolved_against = "absolute_path"`
 - when `source.message_id` belongs to the same authorized thread and that message has server-stamped `metadata.path_context`, the service copies that context into the file session and sends a daemon `resolution_hint`
 - context-bearing reads prefer message-time cwd, then workspace root; they do not fall back to click-time terminal cwd
 - contextless or pre-rollout reads include the active thread terminal session id when one exists, allowing the daemon to resolve relative links against the tmux pane cwd first and workspace root second
@@ -1177,7 +1472,7 @@ Response:
 {
   "file_session": {
     "file_session_id": "fs_01H...",
-    "bud_id": "b_01H...",
+    "machine_id": "b_01H...",
     "thread_id": "11111111-1111-4111-8111-111111111111",
     "root": { "key": "workspace" },
     "path": {
@@ -1209,7 +1504,7 @@ Response:
 
 Additional routes:
 
-- `GET /api/buds/:bud_id/file-sessions` lists owned file sessions for an owned Bud
+- `GET /api/machines/:machine_id/file-sessions` lists owned file sessions for an owned machine
 - `GET /api/file-sessions/:file_session_id` reads one owned session
 - `DELETE /api/file-sessions/:file_session_id` revokes one owned session
 - `HEAD /api/files/:file_session_id` authorizes `stat` and returns daemon stat headers through `file_open`
@@ -1274,7 +1569,6 @@ Dev-only token bypass example:
   "installation_id": "inst_123",
   "token": "<DEV_BUD_TOKEN_BYPASS>",
   "capabilities": {
-    "max_concurrency": 1,
     "shell_default": "/bin/sh",
     "sessions": true,
     "terminal": true,
@@ -1369,7 +1663,6 @@ Reconnect example:
   "installation_id": "inst_123",
   "bud_id": "b_01H...",
   "capabilities": {
-    "max_concurrency": 1,
     "shell_default": "/bin/zsh",
     "sessions": true,
     "terminal": true,
@@ -1560,7 +1853,7 @@ Sent by the daemon after a successful handshake so the service can reconcile dur
       "updated_at": "2026-04-25T18:00:00.000Z"
     }
   ],
-  "terminal_sessions": ["bud-b_123-thread-456"],
+  "terminal_sessions": ["sess_01H..."],
   "local_policy_version": "local",
   "ext": {}
 }
@@ -1616,7 +1909,8 @@ readiness/deltas; `terminal_status.info.output_log_bytes` is retired.
 Request families: `terminal_ensure`, `terminal_resize`, `terminal_send`,
 `terminal_observe`, `terminal_input`, `terminal_close`.
 
-`terminal_ensure` creates or reattaches the thread session:
+`terminal_ensure` attaches to the thread session's holder, or with
+`mode: "start"` creates it:
 
 ```json
 {
@@ -1625,12 +1919,19 @@ Request families: `terminal_ensure`, `terminal_resize`, `terminal_send`,
   "id": "01...",
   "ts": 1731,
   "session_id": "sess_01H...",
+  "mode": "start",
   "config": { "cols": 120, "rows": 40, "cwd": "/Users/adam/bud" },
   "resume_from_offset": 16384,
   "ext": {}
 }
 ```
 
+- `mode` (optional): `"start"` spawns a holder if none is alive. The service
+  sends it for a terminal that has never reported `ready` and for an explicit
+  restart of a lost one. Absent or anything else: attach only; with no holder
+  the reply is `terminal_status` `lost` and nothing is spawned. A daemon
+  without `terminal_session_report` ignores the field and spawns as before.
+  Typed envelope field 4.
 - `resume_from_offset` (optional) is the service's highest durably stored end
   offset; the daemon backfills ring-buffered output from exactly that offset
   before live output. Omitted or `0` on first ensure.
@@ -1895,7 +2196,12 @@ Rules:
 `outcome` mirrors the terminating `terminal_event` when `await` was requested,
 `null` otherwise; `await:"command"` may also terminate with the synthetic
 `{ "event": "input_absorbed", "data": { "signal": "settled"|"prompt_ready", ... } }`
-outcome (§6.1). Await failures use canonical codes (`TIMEOUT`, `CANCELED`);
+outcome (§6.1), or with the synthetic
+`{ "event": "command_running", "data": { "mode", "static_ms", "command_id"? } }`
+outcome when the command is still running but the visible grid has been
+static for the daemon's 10s cap (a server or watcher gone idle, or a silent
+step): the active-hold rule of the awaited observe's `no_activity`, applied to
+command sends. The service reports it as `status: "still_running"`. Await failures use canonical codes (`TIMEOUT`, `CANCELED`);
 validation failures use descriptive strings (`ambiguous_interaction`,
 `session_not_found`, …). Screen/delta payloads are not part of send results;
 `terminal_observe` is the inspection surface, and byte-exact history is a
@@ -1958,7 +2264,9 @@ did).
 - `terminal.run { command }` → send with `await: "command"` → tool result
   `{ exit_code, duration_ms, command_id, output, truncated?, mode,
   integration, cwd }` (output sliced by the command byte range, tail-kept at
-  64 KiB). On service timeout (~2 minutes) the result reports still-running —
+  64 KiB of raw bytes, then rendered as plain text: escape sequences dropped,
+  `\r`/`\b` and CSI `K`/`G` line edits applied, CRLF to LF, trailing spaces
+  and blank edge lines trimmed; `output_bytes` counts the raw bytes). On service timeout (~2 minutes) the result reports still-running —
   never a fabricated failure. A non-zero exit code is a normal result, not an
   error. While a command is already open the result is `status:
   "terminal_busy"` with guidance (nothing is typed). Every terminal tool
@@ -2086,7 +2394,7 @@ fields; all are optional for compatibility with pre-phase-3 peers.
 - `terminal_input` (Service → Bud) gains `input_seq` (client-minted,
   monotonic per page session; BudEnvelope typed field **4** — field 3 is the
   retired 0.2 `await_ready`). Browser input posts carry it as `seq` on
-  `POST /terminal/input`.
+  `POST /terminals/:session_id/input`.
 - `terminal_grid` gains:
   - `applied_input_seq`: highest `input_seq` the daemon has written to the
     PTY. A client retires its prediction chunks with `seq <= applied` — the
@@ -2242,10 +2550,10 @@ All browser-facing streams must authorize the viewer before attaching listeners 
   - includes `turn_id`, `client_id`, `call_id`, compact tool `summary`, optional truncation metadata, authoritative `started_at`, `finished_at`, `duration_ms`, `duration_source`, and the persisted canonical `message`
   - completed `terminal.send` results expose gesture metadata in addition to the low-level `submitted` dispatch acknowledgement: `input_dispatched`, `command_sent`, `raw_text_sent`, `key_sent`, and `enter_requested`. Clients should prefer those fields over interpreting `submitted` as "Enter was pressed."
   - terminal tool messages may carry `message.metadata.path_context_before` and `message.metadata.path_context_after` when the service has cached daemon cwd context
-  - terminal transport failures are recorded as structured tool results instead of uncaught agent-loop failures. Known offline cases include `error: "bud_offline"`, `code: "BUD_DISCONNECTED"`, `retryable: true`, and `ok: false`; timed-out waits use `TIMEOUT`, canceled waits use `CANCELED`, and unavailable sessions use `EXEC_FAILED`.
+  - terminal transport failures are recorded as structured tool results instead of uncaught agent-loop failures. Known offline cases include `error: "machine_offline"`, `code: "MACHINE_DISCONNECTED"`, `retryable: true`, and `ok: false`; timed-out waits use `TIMEOUT`, canceled waits use `CANCELED`, and unavailable sessions use `EXEC_FAILED`.
   - web-view tool results include a `web_view` payload with owned proxied-site
     and thread-attachment state instead of terminal `output`/`readiness`
-  - web-view transport unavailability is also exposed as a structured tool result with `code: "BUD_DISCONNECTED"`, `retryable: true`, and `ok: false`
+  - web-view transport unavailability is also exposed as a structured tool result with `code: "MACHINE_DISCONNECTED"`, `retryable: true`, and `ok: false`
   - all tool details above are in `message.tool_payload`; duplicated outer fields are removed
   - `ask_user_questions` results use `message.tool_payload.result` with
     `schema: "ask_user_questions_tool_result_v1"` and `summary_markdown`.
@@ -2271,7 +2579,8 @@ All browser-facing streams must authorize the viewer before attaching listeners 
 - `agent.resync_required`
   - `{ "error": "resync_required", "provided_cursor": "01CUR..." }`
 - `final`
-  - `{ "turn_id": "01TURN...", "status": "succeeded|failed|canceled", "message_id"?: "uuid", "text"?: "...", "reason"?: "superseded_by_user_message", "error"?: "..." }`
+  - `{ "turn_id": "01TURN...", "status": "succeeded|failed|canceled", "message_id"?: "uuid", "text"?: "...", "reason"?: "superseded_by_user_message" | "waiting_for_threads", "error"?: "..." }`
+  - `reason: "waiting_for_threads"`: the turn registered a `thread_wait` and ended without a final answer; the results arrive later as a delivery message (§ agent-started threads) that starts a new turn
 - `heartbeat`
 
 Resume rules:
@@ -2411,30 +2720,52 @@ must tolerate missing capability and pending-review fields on older services.
 
 ### 7.2 Terminal Stream Events
 
-`GET /api/threads/:thread_id/terminal/stream` may emit:
+A thread can hold several terminals (up to 8), each with a per-thread handle
+(`t1`, `t2`, …) and one marked default. Terminals are addressed by session id:
+
+- `GET /api/threads/:thread_id/terminals` lists the live ones.
+- `POST /api/threads/:thread_id/terminals` opens one: `{ "ensure_default": true }`
+  returns the default (creating it only if the thread has none); otherwise
+  `{ "cwd"?, "label"?, "request_key"? }` opens another, and a retry with the same
+  `request_key` returns the same terminal. `409 terminal_limit_reached` at the cap.
+- `DELETE /api/threads/:thread_id/terminals/:session_id` closes one.
+- Everything else is per terminal: `/terminals/:session_id/{ensure,snapshot,stream,input,interrupt,resize,history}`.
+  One SSE connection per terminal. A session id that does not belong to the
+  thread, or is closed, is `404 no_terminal_session`.
+
+The thread-level routes (`/api/threads/:thread_id/terminal…`) are removed. Thread
+rows (list, detail, owner feed) carry
+`terminals: [{ session_id, handle, label, state, is_default }]` in place of
+`session_id`, `session_state` and `has_terminal_session`.
+
+`terminal_ensure.config.cwd` is now sent when the session row has a directory
+(the `cwd` given at open, or the last directory the shell reported). No frame
+shapes changed and no daemon release is needed.
+
+`GET /api/threads/:thread_id/terminals/:session_id/stream` may emit:
 
 - `terminal.output`
-  - `{ "session_id": "sess_01H...", "data": "base64 payload", "byte_offset": 16384 }`
+  - `{ "data": "base64 payload", "byte_offset": 16384 }` (no `session_id`: the stream is thread-scoped)
   - SSE `id:` is the chunk's END offset (`byte_offset + decoded length`); a client's `Last-Event-ID` therefore always names the next byte it needs, and the server replays durable output from that offset on reconnect
 - `terminal.status`
-  - `{ "session_id": "bud-b_123-thread-456", "state": "ready|active|idle|closed", "info"?: { ... } }`
+  - `{ "state": "ready|active|idle|closed", "info"?: { ... } }`, or `{ "state": "closed", "reason": "..." }` when the service closes the session (no `session_id`)
 - `terminal.event`
   - `{ "session_id": "sess_01H...", "event": "command_finished", "data": { ... }, "ts": 1731 }` — §6.4 frames forwarded verbatim; non-output events carry no SSE `id` so output offsets stay the resume cursor
 - `terminal.grid`
   - `{ "session_id": "sess_01H...", "generation": 42, "full": false, "cols": 120, "rows": 40, "alt_screen": false, "cursor": { ... }, "dirty_rows": [ ... ], "scrollback_push": [ ... ], "scrollback_dropped": 0 }` — §6.8.2 frames forwarded verbatim, minus envelope
   - emitted only to connections that opted in with `?grid=1` registered as grid viewers; carries no SSE `id` and is never buffered/replayed (a reconnecting grid client re-arms the watch and receives a fresh `full` frame)
-- `terminal.bud_offline`
-  - `{ "bud_id": "b_01H...", "reason": "disconnected" }`
-- `terminal.bud_online`
-  - `{ "bud_id": "b_01H..." }`
+- `terminal.machine_offline`
+  - `{ "machine_id": "b_01H...", "reason": "disconnected" }`
+- `terminal.machine_online`
+  - `{ "machine_id": "b_01H..." }`
 - `heartbeat`
 
-`terminal.bud_offline` / `terminal.bud_online` are live presence signals and
+`terminal.machine_offline` / `terminal.machine_online` are live presence signals and
 are **never buffered/replayed**: a replayed stale transition reads as fresh
 and triggers spurious client reconnects (which loop forever on connections
 that never resume by offset).
 
-Grid opt-in: `GET /terminal/stream?grid=1` registers the SSE connection as a
+Grid opt-in: `GET /terminals/:session_id/stream?grid=1` registers the SSE connection as a
 grid viewer for its lifetime (refcounted across connections; every join
 re-arms `terminal_grid_watch enabled:true`, the last one leaving sends
 `enabled:false`). Grid connections attach **live-only** — no buffered-event
@@ -2498,7 +2829,7 @@ Common service/Bud codes:
 - `EXEC_FAILED` — terminal/session operation failed before completion
 - `TIMEOUT` — terminal wait/observe/send operation timed out
 - `CANCELED` — user or system canceled the active work
-- `BUD_DISCONNECTED` — Bud disconnected during active work
+- `MACHINE_DISCONNECTED` — the machine disconnected during active work
 - `SERVER_RESTARTED` — service restarted and lost ephemeral runtime state
 
 HTTP auth rules:
@@ -2532,7 +2863,7 @@ hello(bud_id)  ─────▶ issue nonce
 hello_challenge ◀────
 hello_proof    ─────▶ verify HMAC(device_secret, nonce)
 hello_ack      ◀──── session_id
-reconnect_report ───▶ journal operation/stream summary
+reconnect_report ───▶ operation/stream summary (empty lists today)
 reconciliation_decision ◀── service current/unknown states
 ```
 
@@ -2549,7 +2880,7 @@ Agent tool args/results exposed to browsers use `terminal.send{command|raw_text|
 ### 10.3.1 Human Terminal Interrupt
 
 ```text
-Browser → Service: POST /api/threads/:thread_id/terminal/interrupt
+Browser → Service: POST /api/threads/:thread_id/terminals/:session_id/interrupt
 Service → Bud: terminal_send{key:"ctrl+c"} (dispatch-only)
 Service: reject older pending send/observe waits for the session as "interrupted"
 Service → Browser SSE: agent.tool_result with conservative interrupted result when an agent tool was pending
@@ -2603,8 +2934,8 @@ Browser → Service: POST /api/threads/:thread_id/messages
 Service: authorize thread and resolve owning Bud environment
 Service: if Bud is offline, skip terminal context sync and terminal ensure
 Service: persist user message
-Service: start agent with environment.mode="bud_offline"
-Service → Browser: 201 with canonical message and agent.mode="bud_offline"
+Service: start agent with environment.mode="machine_offline"
+Service → Browser: 201 with canonical message and agent.mode="machine_offline"
 Service → LLM provider: normal transcript plus offline instruction, with Bud-specific tools omitted
 Service → Browser SSE: normal assistant/tool/final events
 ```
@@ -2655,7 +2986,21 @@ If the Bud reconnects before a later provider step, the service refreshes enviro
 ## 12. Changelog
 
 - **Current**
+  - Command output in terminal tool results is plain text (`commandOutputText`): no colour codes, no OSC 133 `D` marker or zsh partial-line mark, carriage-return redraws resolved to their last state. Service only.
+  - The task a fresh thread is started with carries `metadata.kind: "thread_task"` (the model sees it labelled as a task from the user's own agent).
+  - Stopping a thread from another thread (`thread_stop`, the waiting strip, Stop's cascade) sends ctrl+c to its running terminal commands. Deliveries for stopped, failed or expired work suggest retrying in the same thread with `thread_send`.
+  - A repeated `thread_wait` for the same work returns the pending wait (`already_waiting: true`) instead of a second delivery.
+  - Waits strip (phase 3b.4): `GET /api/threads/:thread_id/waits` and `POST /api/threads/:thread_id/waits/stop`.
+  - Delegated thread waits (phase 3b, plan/bud-agent-architecture/phase-3b-delegated-waits.md): `thread_wait` takes `threads: [{ thread, invocation? }]` and `until: "all" | "first"`, never parks, and ends the turn (`final.reason: "waiting_for_threads"`) when the results are not ready; they arrive as one `thread_wait_delivery` message. New `thread_stop` tool row. Service and web together, with migrations `0084`/`0085`; no daemon change.
   - Inline-TUI misroute fixes (codex endgame; debug/terminal-send-codex-endgame-misclassification.md, plan/terminal-send-codex-misroute-fix.md). Daemon: per-attachment facts (open command, real-marker evidence) are seeded from ring replay on (re)attach; a bracketed-paste enable with no open command and no boundary within 1 s marks `interactive_foreground`, which `await:"auto"` treats as "not at a prompt"; sentinel command-awaits resolve `input_absorbed` (`data.bracketed_paste: true`) at a quiet point while `?2004` is enabled instead of riding the service budget; every auto resolution logs its decision inputs. Service (effective for all daemon versions): a durable open `terminal_command` row forces `await:"settled"` (reattach-amnesia override); still-running send reports attach a capped current-screen observation; the `terminal_send` tool description routes interrupts through `key` gestures. No frame shape changes.
+  - Active hold for command sends: `terminal_send` `await:"command"` (and
+    `auto` resolved to a command) resolves a new `command_running` outcome
+    (`data.mode`, `data.static_ms`, `data.command_id` when started) once the
+    visible grid has been static for the 10s cap, instead of holding to the
+    service's 2-minute send budget (a foreground server returned only at the
+    budget; debug/terminal-send-server-holds-budget.md). The service maps it
+    to `status: "still_running"` with the current screen. Deploy the service
+    first: an older service would treat the unknown outcome as program input.
   - Active-hold wait (v0.1.17): an awaited `terminal_observe` holds only while the visible grid is CHANGING; a screen static for the daemon's 10s cap resolves a new `no_activity` outcome (`data.static_ms`) instead of holding to the service budget (design/terminal-launch-proof-and-active-wait.md). Service-side launch proof: `status:"interactive"` and `input_absorbed` send results now attach the settled screen `delta` (send-plus-proof for launches — the trust-prompt incident, debug/terminal-send-interactive-launch-blind-screen.md).
   - `terminal_send` `await:"settled"` (and `auto` inside a program) resolves on the program's settled REACTION (stall window from the last change since dispatch, boundaries win, `data.reacted`) instead of the first quiet point after the echo.
   - `terminal_send` `await:"auto"` (daemon-resolved: command boundary at an idle shell prompt, settle otherwise) with `resolved_await`, `gated_ms`, `program_ready` on the result; input into an open command is gated on readiness (painted + quiet, 10 s cap); `interactive_started` is held until ready and carries `ready`/`painted`; the `command_in_flight` refusal is retired. Model-facing: `terminal.send { text | key, submit? }` is the single input tool (`terminal.run` retired).
@@ -2724,7 +3069,7 @@ If the Bud reconnects before a later provider step, the service refreshes enviro
   - `agent.resync_required.provided_cursor` is explicitly a rejected cursor; clients must refresh `/messages` plus `/agent/state` and reconnect with the fresh state cursor instead of retrying the same `after` URL
   - `/agent/state.environment` now reports the owning Bud's current availability on idle and active snapshots; Bud-offline message sends can start an LLM turn without terminal ensure, and create-message responses include `agent` startup metadata
   - Bud-offline provider calls use a Bud-specific tool denylist that removes terminal and web-view tools while keeping service-level tools such as `ask_user_questions` available by default
-  - terminal and web-view transport failures during agent tools now persist structured tool results such as `BUD_DISCONNECTED`, `TIMEOUT`, `EXEC_FAILED`, or `CANCELED` instead of automatically failing the whole turn
+  - terminal and web-view transport failures during agent tools now persist structured tool results such as `MACHINE_DISCONNECTED`, `TIMEOUT`, `EXEC_FAILED`, or `CANCELED` instead of automatically failing the whole turn
   - `/agent/state.context_budget` and post-compaction budget snapshots expose
     `message_estimated_tokens` and `tool_schema_tokens`; the primary
     `estimated_input_tokens` includes normal agent tool-schema overhead for
@@ -2745,7 +3090,7 @@ If the Bud reconnects before a later provider step, the service refreshes enviro
   - settled `terminal_send` and `terminal_observe(wait_for:"settled")` now use a service-owned one-hour timeout budget, while non-settled waits keep shorter defaults
   - model-facing terminal tool schemas now advertise only `wait_for` modes `settled`, `changed`, and `none`; lower layers still tolerate compatibility-only `shell_ready` and legacy `screen_stable` where implemented
   - the service owns model-facing terminal timeout policy; `timeout_ms` remains a Bud wire field but is not advertised as a normal agent tool argument
-  - human terminal interrupt is thread-scoped at `POST /api/threads/:thread_id/terminal/interrupt` and sends `key:"ctrl+c"` through `terminal_send` while rejecting older pending waits as `interrupted`
+  - human terminal interrupt is thread-scoped at `POST /api/threads/:thread_id/terminals/:session_id/interrupt` and sends `key:"ctrl+c"` through `terminal_send` while rejecting older pending waits as `interrupted`
   - model-facing `terminal.send` now uses `command`, `raw_text`, or `key` instead of `text` plus optional `submit`; browser-facing tool args follow the same shape while the service still adapts to the existing Bud `terminal_send{text|key, submit?}` wire frame
   - completed `terminal.send` tool results now include `input_dispatched`, `command_sent`, `raw_text_sent`, `key_sent`, and `enter_requested` so clients do not infer Enter behavior from `submitted`
   - model-facing `web_view_open`, `web_view_close`, and `web_view_list` tools
@@ -2839,8 +3184,22 @@ The same thread SSE stream emits `agent.output_activity`:
 {"turn_id":"…","llm_call_id":"…","state":"working"}
 ```
 
-A null `state` clears that call. Each call begins with working. Emit transitions
-only; no token or argument payloads. Snapshot state/cursor updates precede event
+While the model is writing a tool call, a `working` value also names it:
+
+```json
+{"turn_id":"…","llm_call_id":"…","state":"working","tool":{"name":"terminal_send","bytes":18432,"started_at":"2026-12-02T06:51:25.000Z"}}
+```
+
+`tool.name` is the tool's name as the model calls it, `bytes` is how much of
+the call's JSON arguments has arrived, and `started_at` is when the call began.
+The event repeats with a larger `bytes` at most once a second while the
+arguments grow, and once more with the final size. `tool` is absent in the
+other states and after the model call ends, so it never describes a tool that
+is running. It carries no argument content. Clients that do not read it show
+the generic indicator.
+
+A null `state` clears that call. Each call begins with working. Otherwise emit
+transitions only; no token or argument payloads. Snapshot state/cursor updates precede event
 delivery, using existing bounded replay and resync. Old turn/call completions
 cannot clear a newer call. Text and awaiting-completion suppress the generic
 spinner; working permits it subject to existing wait/final eligibility. This
@@ -3369,6 +3728,17 @@ adds optional `work_duration_ms` with the same meaning. Succeeded, failed,
 canceled and expired totals are nonnegative safe integer milliseconds or null;
 needs_review is explicitly null. Active, queued and waiting invocations omit it.
 
+A `needs_review` entry in `/agent/state.invocations[]`, and the same row on
+`agent.invocation_changed`, adds `review: { action_count, used_terminal }`:
+how many tool intents the run recorded and whether any was a terminal tool.
+Other statuses, and invocation objects returned by write routes, omit it; a
+client that sees no `review` must assume an action may have run.
+
+A run whose lease expired while `running` with nothing recorded for its turn
+(no tool intent, provider call or transcript row) is not reviewed. It moves to
+`retry_wait` with `outcome_code: "untouched_lease_expired"`, keeps
+`reserves_thread: true`, and is replayed once after 15 seconds.
+
 Duration is accumulated DB-clock running time from acknowledged leased→running
 to durable park/defer/finish. Includes provider startup, tools, gaps and final text;
 excludes queue/preflight and durable human/retry waits. Unknown end or historical
@@ -3437,7 +3807,7 @@ receipt/global-epoch acknowledgement completes pending Stop/Reset; retries of
 these idempotent lifecycle requests never replay agent mutations. Stop retains
 private intent and stored data; Reset clears privacy and advances profile generation.
 
-Owner-authenticated GET `/api/buds/:bud_id/browser` returns the active resource's
+Owner-authenticated GET `/api/machines/:machine_id/browser` returns the active resource's
 public status or null. Origin-checked POST `.../browser/lifecycle` accepts
 `{revision,operation:"stop"|"reset",confirmed:true}` (reset requires confirmation),
 stamps the acting user and returns 202 pending status. Offline intent stays pending.
@@ -3926,7 +4296,7 @@ Server-only JSON WebSocket feeds:
 | --- | --- | --- |
 | Thread inventory | `/api/threads/:thread_id/browser-state` | Current viewer owns thread and its Bud |
 | Session metadata | `/api/browser/sessions/:session_id/state` | Current viewer owns session/Bud; scoped mobile grant must match session |
-| Bud lifecycle | `/api/buds/:bud_id/browser/state` | Current viewer owns Bud |
+| Machine lifecycle | `/api/machines/:machine_id/browser/state` | Current viewer owns the machine |
 
 Resolve existing authenticated cookie/scoped-mobile viewer and validate Origin
 before upgrade. Unauthenticated requests return 401, foreign resources 404.

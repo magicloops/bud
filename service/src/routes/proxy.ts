@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { getAuthorizedBud, requireViewer } from "../auth/session.js";
+import { getAuthorizedMachine, requireViewer } from "../auth/session.js";
 import {
   CreateProxySessionBodySchema,
   ProxySessionValidationError,
@@ -8,7 +8,7 @@ import {
   effectiveProxySessionState,
   getAuthorizedProxySession,
   getAuthorizedThreadForProxySession,
-  listAuthorizedProxySessionsForBud,
+  listAuthorizedProxySessionsForMachine,
   methodAllowedForProxySession,
   resolveProxyTransportStatus,
   revokeAuthorizedProxySession,
@@ -16,9 +16,10 @@ import {
   serializeProxyTransportStatus,
 } from "../proxy/proxy-session.js";
 import { openProxyEdgeStream } from "../proxy/proxy-edge.js";
+import { asMachineId } from "../db/schema.js";
 
-const BudProxyParamsSchema = z.object({
-  budId: z.string().min(1),
+const MachineProxyParamsSchema = z.object({
+  machineId: z.string().min(1).transform(asMachineId),
 });
 
 const ProxySessionParamsSchema = z.object({
@@ -30,15 +31,15 @@ const RevokeProxySessionBodySchema = z.object({
 });
 
 export async function registerProxyRoutes(server: FastifyInstance): Promise<void> {
-  server.post("/api/buds/:budId/proxy-sessions", async (request, reply) => {
+  server.post("/api/machines/:machineId/proxy-sessions", async (request, reply) => {
     const viewer = await requireViewer(request, reply);
     if (!viewer) {
       return;
     }
 
-    const params = BudProxyParamsSchema.parse(request.params);
-    if (!(await getAuthorizedBud(viewer, params.budId))) {
-      return reply.status(404).send({ error: "bud_not_found" });
+    const params = MachineProxyParamsSchema.parse(request.params);
+    if (!(await getAuthorizedMachine(viewer, params.machineId))) {
+      return reply.status(404).send({ error: "machine_not_found" });
     }
 
     const bodyResult = CreateProxySessionBodySchema.safeParse(request.body ?? {});
@@ -53,7 +54,7 @@ export async function registerProxyRoutes(server: FastifyInstance): Promise<void
       const thread = await getAuthorizedThreadForProxySession({
         viewer,
         threadId: bodyResult.data.thread_id,
-        budId: params.budId,
+        machineId: params.machineId,
       });
       if (!thread) {
         return reply.status(404).send({ error: "thread_not_found" });
@@ -63,7 +64,7 @@ export async function registerProxyRoutes(server: FastifyInstance): Promise<void
     try {
       const result = await createProxySession({
         viewer,
-        budId: params.budId,
+        machineId: params.machineId,
         body: bodyResult.data,
       });
       return reply.status(201).send(serializeProxySession(result.session, result.transportStatus));
@@ -78,21 +79,21 @@ export async function registerProxyRoutes(server: FastifyInstance): Promise<void
     }
   });
 
-  server.get("/api/buds/:budId/proxy-sessions", async (request, reply) => {
+  server.get("/api/machines/:machineId/proxy-sessions", async (request, reply) => {
     const viewer = await requireViewer(request, reply);
     if (!viewer) {
       return;
     }
 
-    const params = BudProxyParamsSchema.parse(request.params);
-    if (!(await getAuthorizedBud(viewer, params.budId))) {
-      return reply.status(404).send({ error: "bud_not_found" });
+    const params = MachineProxyParamsSchema.parse(request.params);
+    if (!(await getAuthorizedMachine(viewer, params.machineId))) {
+      return reply.status(404).send({ error: "machine_not_found" });
     }
 
-    const transportStatus = resolveProxyTransportStatus(params.budId);
-    const sessions = await listAuthorizedProxySessionsForBud({
+    const transportStatus = resolveProxyTransportStatus(params.machineId);
+    const sessions = await listAuthorizedProxySessionsForMachine({
       viewer,
-      budId: params.budId,
+      machineId: params.machineId,
     });
 
     return {
@@ -113,7 +114,7 @@ export async function registerProxyRoutes(server: FastifyInstance): Promise<void
       return reply.status(404).send({ error: "proxy_session_not_found" });
     }
 
-    return serializeProxySession(session, resolveProxyTransportStatus(session.budId));
+    return serializeProxySession(session, resolveProxyTransportStatus(session.machineId));
   });
 
   server.delete("/api/proxy-sessions/:proxySessionId", async (request, reply) => {
@@ -137,7 +138,7 @@ export async function registerProxyRoutes(server: FastifyInstance): Promise<void
       return reply.status(404).send({ error: "proxy_session_not_found" });
     }
 
-    return serializeProxySession(session, resolveProxyTransportStatus(session.budId));
+    return serializeProxySession(session, resolveProxyTransportStatus(session.machineId));
   });
 
   server.route({
@@ -171,7 +172,7 @@ export async function registerProxyRoutes(server: FastifyInstance): Promise<void
         return reply.status(410).send({ error: "proxy_session_revoked" });
       }
 
-      const transportStatus = resolveProxyTransportStatus(session.budId);
+      const transportStatus = resolveProxyTransportStatus(session.machineId);
       if (!transportStatus.available || state === "unavailable") {
         return reply.status(424).send({
           error: transportStatus.code ?? "PROXY_TRANSPORT_UNAVAILABLE",

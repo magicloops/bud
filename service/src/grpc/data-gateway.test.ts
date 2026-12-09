@@ -18,7 +18,7 @@ import {
 
 function makeTracker(overrides: Partial<GrpcSessionTracker> = {}): GrpcSessionTracker {
   return {
-    budId: "b_test",
+    machineId: "b_test",
     sessionId: "s_test",
     deviceSessionId: "s_test",
     transportSessionId: "ts_control",
@@ -36,7 +36,7 @@ function makeDataTracker(
   onEnd: () => void = () => undefined,
 ): GrpcDataSessionTracker {
   return {
-    budId: "b_test",
+    machineId: "b_test",
     deviceSessionId: "s_test",
     controlTransportSessionId: "ts_control",
     transportSessionId: "ts_data",
@@ -86,7 +86,7 @@ test("parseDataAttachFrame accepts the negotiated terminal-output attach shape",
     id: "msg_data_attach",
     ts: 1777132800000,
     ext: {},
-    bud_id: "b_test",
+    machine_id: "b_test",
     device_session_id: "s_test",
     control_transport_session_id: "ts_control",
     streams: ["terminal_output"],
@@ -94,8 +94,15 @@ test("parseDataAttachFrame accepts the negotiated terminal-output attach shape",
     initial_credit_bytes: 1048576,
   });
 
-  assert.equal(frame?.bud_id, "b_test");
+  assert.equal(frame?.machine_id, "b_test");
   assert.deepEqual(frame?.streams, ["terminal_output"]);
+
+  // A daemon from before the rename names itself `bud_id`; it is the same thing.
+  const legacy = parseDataAttachFrame({ proto: "0.1", type: "data_attach", id: "msg_data_attach", ts: 1777132800000, ext: {},
+    bud_id: "b_old", device_session_id: "s_test", streams: ["terminal_output"] });
+  assert.equal(legacy?.machine_id, "b_old");
+  // Neither name: not an attach.
+  assert.equal(parseDataAttachFrame({ proto: "0.1", type: "data_attach", id: "m", ts: 1, ext: {}, device_session_id: "s_test" }), null);
 });
 
 test("parseDataAttachFrame rejects non-attach frames", () => {
@@ -137,7 +144,7 @@ test("dataAttachMatchesControlSession binds data streams to active control sessi
     id: "msg_data_attach",
     ts: 1777132800000,
     ext: {},
-    bud_id: "b_test",
+    machine_id: "b_test",
     device_session_id: "s_test",
     control_transport_session_id: "ts_control",
     streams: ["terminal_output"],
@@ -165,14 +172,14 @@ test("finalizeGrpcDataSessionsForControlTracker closes matching subordinate data
   const matching = makeDataTracker({}, () => ended.push("matching"));
   const other = makeDataTracker(
     {
-      budId: "b_test",
+      machineId: "b_test",
       deviceSessionId: "s_other",
       transportSessionId: "ts_other_data",
     },
     () => ended.push("other"),
   );
-  grpcDataSessions.set(grpcDataSessionKey(matching.budId, matching.deviceSessionId), matching);
-  grpcDataSessions.set(grpcDataSessionKey(other.budId, other.deviceSessionId), other);
+  grpcDataSessions.set(grpcDataSessionKey(matching.machineId, matching.deviceSessionId), matching);
+  grpcDataSessions.set(grpcDataSessionKey(other.machineId, other.deviceSessionId), other);
 
   const finalized = await finalizeGrpcDataSessionsForControlTracker({
     tracker: makeTracker({ deviceSessionId: "s_test" }),
@@ -225,7 +232,7 @@ test("finalizing a data session resets active runtime streams", async (t) => {
     },
   });
   const tracker = makeDataTracker({ runtimeStreams });
-  grpcDataSessions.set(grpcDataSessionKey(tracker.budId, tracker.deviceSessionId), tracker);
+  grpcDataSessions.set(grpcDataSessionKey(tracker.machineId, tracker.deviceSessionId), tracker);
 
   await finalizeGrpcDataSessionsForControlTracker({
     tracker: makeTracker(),
@@ -258,7 +265,7 @@ test("finalizing a data session resets active runtime streams", async (t) => {
   assert.equal(auditEvents.length, 1);
   assert.deepEqual(auditEvents[0], {
     eventType: "data_plane.stream_reset",
-    budId: tracker.budId,
+    machineId: tracker.machineId,
     streamId: "st_proxy",
     eventData: {
       reason: "transport_lost",

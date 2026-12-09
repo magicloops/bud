@@ -10,7 +10,10 @@ import type { BrowserHandoffContext } from "../agent/browser-tool-executor.js";
 export type BrowserSession = {
   id: string;
   thread_id: string;
+  /** The thread's Bud. */
   bud_id: string;
+  /** The machine whose browser holds this workspace. */
+  machine_id: string;
   created_by_user_id: string;
   tenant_id: string | null;
   browser_id: string;
@@ -38,7 +41,10 @@ const owned = `select s.*,r.control_state,r.private_content,r.revision,r.control
   r.control_epoch as browser_epoch,r.control_session_id from browser_session s
   join browser_resource r on r.id=s.browser_id and r.retired_at is null and r.desired_state='open'
   join thread t on t.thread_id=s.thread_id
-  join bud b on b.bud_id=s.bud_id where s.created_by_user_id=$1 and t.created_by_user_id=$1
+  join bud b on b.bud_id=s.bud_id
+  join machine m on m.machine_id=s.machine_id and m.created_by_user_id=$1
+  join bud_machine g on g.bud_id=s.bud_id and g.machine_id=s.machine_id
+  where s.created_by_user_id=$1 and t.created_by_user_id=$1
   and b.created_by_user_id=$1 and t.bud_id=s.bud_id and t.deleted_at is null and s.closed_at is null`;
 
 /** Viewer inventory is always SQL-scoped; transitions use short row locks, not network transactions. */
@@ -48,7 +54,7 @@ export class BrowserControlRepository {
   /** Install the exact override after the acknowledged acquisition fence. */
   async grantOverride(owner: string, id: string, revision: number, override: string, viewer: string, carrier: string, expires: number) {
     const initial = await this.get(owner, id);
-    return new BrowserResourceRepository(this.database).withLocked(owner, initial.bud_id, async (client, resource) => {
+    return new BrowserResourceRepository(this.database).withLocked(owner, initial.machine_id, async (client, resource) => {
       if (resource.revision !== revision || resource.control_session_id !== id || resource.control_state !== "human_private")
         throw new BrowserError("browser_revision_conflict");
       if (expires <= Date.now()) throw new BrowserError("browser_control_expired");
@@ -66,7 +72,7 @@ export class BrowserControlRepository {
     // The database owns the persisted deadline. Comparing a service-generated
     // now()+6s against the DB's now()+6s rejects even millisecond clock offsets.
     const result = await this.database.query(`update browser_resource r set override_expires_at=now()+interval '6 seconds'
-      from browser_session s,bud b where s.id=$1 and s.browser_id=r.id and b.bud_id=r.bud_id
+      from browser_session s,machine b where s.id=$1 and s.browser_id=r.id and b.machine_id=r.machine_id
       and s.created_by_user_id=$2 and r.created_by_user_id=$2 and b.created_by_user_id=$2
       and r.control_session_id=s.id and r.override_id=$3 and r.override_viewer_id=$4
       and r.override_carrier_id=$5 and r.override_expires_at>now()
@@ -78,7 +84,7 @@ export class BrowserControlRepository {
   /** Retire first, before waiting for page work. A late end cannot clear a new override. */
   async endOverride(owner: string, id: string, override: string, reason: string, candidate?: BrowserSession) {
     const initial = candidate ?? await this.get(owner,id);
-    return new BrowserResourceRepository(this.database).withLocked(owner,initial.bud_id,async (client,resource) => {
+    return new BrowserResourceRepository(this.database).withLocked(owner, initial.machine_id,async (client,resource) => {
       const result = await client.query(`update browser_resource set ended_override_id=override_id,
         override_id=null,override_viewer_id=null,override_carrier_id=null,override_expires_at=null,
         override_end_reason=$3,revision=revision+1,updated_at=now() where id=$1 and override_id=$2 returning id`,
@@ -95,7 +101,7 @@ export class BrowserControlRepository {
       from browser_resource r join lateral (select candidate.* from browser_session candidate
         where candidate.browser_id=r.id and candidate.created_by_user_id=r.created_by_user_id
         order by (candidate.id=r.control_session_id) desc nulls last,candidate.created_at desc limit 1) s on true
-      join bud b on b.bud_id=r.bud_id and b.created_by_user_id=r.created_by_user_id
+      join machine b on b.machine_id=r.machine_id and b.created_by_user_id=r.created_by_user_id
       join thread t on t.thread_id=s.thread_id and t.created_by_user_id=r.created_by_user_id
       where r.retired_at is null and r.desired_state='open'
       and r.control_state<>'agent' and (r.override_id is null or r.override_expires_at<=now())
@@ -103,7 +109,7 @@ export class BrowserControlRepository {
   }
   /** Internal cleanup accepts an archived workspace, but still locks the current owned resource. */
   async prepareEnd(candidate: BrowserSession, boot: string) {
-    return new BrowserResourceRepository(this.database).withLocked(candidate.created_by_user_id,candidate.bud_id,async (client,resource) => {
+    return new BrowserResourceRepository(this.database).withLocked(candidate.created_by_user_id, candidate.machine_id,async (client,resource) => {
       if (resource.id !== candidate.browser_id || resource.desired_state !== "open" || resource.override_id)
         throw new BrowserError("browser_control_conflict");
       const requestId=ulid();
@@ -168,8 +174,8 @@ export class BrowserControlRepository {
     const client = await this.database.connect();
     try {
       await client.query("begin");
-      await client.query("select bud_id from bud where bud_id=$1 and created_by_user_id=$2 for update", [context.budId,context.ownerUserId]);
-      await client.query("select id from browser_resource where bud_id=$1 and created_by_user_id=$2 and retired_at is null for update", [context.budId,context.ownerUserId]);
+      await client.query("select machine_id from machine where machine_id=$1 and created_by_user_id=$2 for update", [context.machineId,context.ownerUserId]);
+      await client.query("select id from browser_resource where machine_id=$1 and created_by_user_id=$2 and retired_at is null for update", [context.machineId,context.ownerUserId]);
       await client.query("select thread_id from thread where thread_id=$1 and created_by_user_id=$2 for update", [context.threadId,context.ownerUserId]);
       const inv = (
         await client.query(
@@ -238,7 +244,7 @@ export class BrowserControlRepository {
   /** Active demand only. Inventory reads never call this method. */
   async prepareEnsure(owner: string, id: string, boot: string, explicitUrl: boolean) {
     const initial = await this.get(owner, id);
-    return new BrowserResourceRepository(this.database).withLocked(owner, initial.bud_id, async (client, resource) => {
+    return new BrowserResourceRepository(this.database).withLocked(owner, initial.machine_id, async (client, resource) => {
       if (resource.desired_state !== "open") throw new BrowserError("browser_stopped");
       await client.query("select thread_id from thread where thread_id=$1 and created_by_user_id=$2 for update", [initial.thread_id,owner]);
       const current = (await client.query<BrowserSession>(`${owned} and s.id=$2 for update of s`, [owner,id])).rows[0];
@@ -263,7 +269,7 @@ export class BrowserControlRepository {
   }
 
   async ensured(owner: string, session: BrowserSession) {
-    await new BrowserResourceRepository(this.database).withLocked(owner, session.bud_id, async (client, resource) => {
+    await new BrowserResourceRepository(this.database).withLocked(owner, session.machine_id, async (client, resource) => {
       if (resource.desired_state !== "open") throw new BrowserError("browser_stopped");
       const updated = await client.query(`update browser_session s set state='ready',updated_at=now()
         from thread t where s.id=$1 and s.generation=$2 and s.created_by_user_id=$3
@@ -284,7 +290,7 @@ export class BrowserControlRepository {
     nextState: string,
   ): Promise<{ session: BrowserSession; request: BrowserCommand }> {
     const initial = await this.get(owner, id);
-    return new BrowserResourceRepository(this.database).withLocked(owner, initial.bud_id, async (client, resource) => {
+    return new BrowserResourceRepository(this.database).withLocked(owner, initial.machine_id, async (client, resource) => {
       await client.query("select thread_id from thread where thread_id=$1 and created_by_user_id=$2 for update", [initial.thread_id,owner]);
       const current = (await client.query<BrowserSession>(`${owned} and s.id=$2 for update of s`, [owner,id])).rows[0];
       if (!current) throw new BrowserError("browser_not_found");
@@ -345,7 +351,7 @@ export class BrowserControlRepository {
   async pauseAfterFailure(owner: string, id: string, revision: number) {
     const session = await this.get(owner,id);
     const repository = new BrowserResourceRepository(this.database);
-    const resource = await repository.get(owner,session.bud_id);
+    const resource = await repository.get(owner,session.machine_id);
     if (resource && resource.revision === revision) await repository.failControl(resource);
   }
   async recover() {
@@ -357,7 +363,7 @@ export class BrowserControlRepository {
     const client = await this.database.connect();
     try {
       await client.query("begin");
-      await client.query("select bud_id from bud where bud_id=$1 and created_by_user_id=$2 for update", [initial.bud_id,owner]);
+      await client.query("select machine_id from machine where machine_id=$1 and created_by_user_id=$2 for update", [initial.machine_id,owner]);
       await client.query("select id from browser_resource where id=$1 for update", [initial.browser_id]);
       await client.query("select thread_id from thread where thread_id=$1 for update", [initial.thread_id]);
       const row = (

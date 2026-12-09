@@ -21,7 +21,7 @@ import { providerRegistry, type CanonicalTool, type CanonicalMessage, type LLMPr
 import { OpenAIProvider } from "../llm/providers/openai.js";
 
 const logger = { info() {}, warn() {}, error() {} };
-const context: BrowserAgentContext = { threadId: "thread", budId: "bud", ownerUserId: "alice", turnId: "turn", signal: new AbortController().signal };
+const context: BrowserAgentContext = { threadId: "thread", budId: "bud", machineId: "machine", ownerUserId: "alice", turnId: "turn", signal: new AbortController().signal };
 const call = (tool: ExecutedBrowserTool["directive"]["tool"], args: Record<string, unknown> = {}): ExecutedBrowserTool["directive"] => ({ type: "tool_call", tool, args, callId: tool });
 const backend = (overrides: Partial<BrowserAgentBackend> = {}): BrowserAgentBackend => ({
   available: async () => true,
@@ -30,11 +30,17 @@ const backend = (overrides: Partial<BrowserAgentBackend> = {}): BrowserAgentBack
 });
 
 test("browser catalog is explicitly composed and excluded offline; REPL tools replay", () => {
-  const online = buildAgentEnvironmentSnapshot({ budId: "bud", online: true });
+  const online = buildAgentEnvironmentSnapshot({ budId: "bud", machines: [{ machineId: "machine", name: "Fixture", os: "test", online: true, isDefault: true }] });
   assert.equal(resolveAgentToolsForEnvironment(online).filter(t => BROWSER_TOOL_NAMES.includes(t.name as never)).length, 0);
   assert.equal(resolveAgentToolsForEnvironment(online, { browser: true }).filter(t => BROWSER_TOOL_NAMES.includes(t.name as never)).length, 1);
   assert.equal(resolveAgentToolsForEnvironment(online, { browser: true, browserHandoff: true }).filter(t => BROWSER_TOOL_NAMES.includes(t.name as never)).length, 2);
-  assert.equal(resolveAgentToolsForEnvironment({ ...online, mode: "bud_offline" }, { browser: true }).filter(t => BROWSER_TOOL_NAMES.includes(t.name as never)).length, 0);
+  const offline = buildAgentEnvironmentSnapshot({ budId: "bud", machines: [{ machineId: "machine", name: "Fixture", os: "test", online: false, isDefault: true }] });
+  assert.equal(resolveAgentToolsForEnvironment(offline, { browser: true }).filter(t => BROWSER_TOOL_NAMES.includes(t.name as never)).length, 0);
+  // The browser is on the default machine: another machine being online does not bring it back.
+  const defaultDown = buildAgentEnvironmentSnapshot({ budId: "bud", machines: [
+    { machineId: "machine", name: "Fixture", os: "test", online: false, isDefault: true },
+    { machineId: "other", name: "Other", os: "test", online: true, isDefault: false }] });
+  assert.equal(resolveAgentToolsForEnvironment(defaultDown, { browser: true }).filter(t => BROWSER_TOOL_NAMES.includes(t.name as never)).length, 0);
   const runner = new AgentModelRunner({} as never, logger as never, false, false);
   const loader = new AgentConversationLoader();
   for (const name of BROWSER_TOOL_NAMES) {
@@ -101,7 +107,7 @@ async function loopFixture(t: any, browser: BrowserToolExecutor, responses: Arra
   mock.method(db, "transaction", async (fn: any) => fn({ insert: db.insert.bind(db), execute: db.execute.bind(db), select: () => ({ from: () => ({ innerJoin: () => ({ where: () => ({ limit: async () => [] }) }) }) }) }));
   mock.method(db, "update", () => ({ set: () => ({ where: async () => undefined }) }) as never);
   const runtime = new AgentRuntimeStateManager();
-  const environment = buildAgentEnvironmentSnapshot({ budId: "bud", online: true });
+  const environment = buildAgentEnvironmentSnapshot({ budId: "bud", machines: [{ machineId: "machine", name: "Fixture", os: "test", online: true, isDefault: true }] });
   const service = new AgentService({} as never, runtime, logger as never, false, false, undefined, false, false, false, browser);
   Reflect.set(service, "refreshEnvironmentForProviderStep", async () => ({ snapshot: environment, sessionId: null }));
   Reflect.set(service, "compactConversationIfNeeded", async () => null);
@@ -239,7 +245,7 @@ test("REPL is the only catalog in development and production, ignoring retired e
   t.after(()=>{ if(mode===undefined) delete process.env.BUD_BROWSER_TOOL_MODE; else process.env.BUD_BROWSER_TOOL_MODE=mode;
     if(env===undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV=env; });
   delete process.env.BUD_BROWSER_TOOL_MODE; process.env.NODE_ENV='development';
-  const online=buildAgentEnvironmentSnapshot({budId:'bud',online:true});
+  const online=buildAgentEnvironmentSnapshot({budId:'bud',machines:[{machineId:'machine',name:'Fixture',os:'test',online:true,isDefault:true}]});
   const names=()=>resolveAgentToolsForEnvironment(online,{browser:true,browserHandoff:true}).filter(t=>BROWSER_TOOL_NAMES.includes(t.name as never)).map(t=>t.name);
   assert.deepEqual(names(), BROWSER_REPL_TOOLS.map(t=>t.name));
   process.env.BUD_BROWSER_TOOL_MODE='tools'; assert.deepEqual(names(),BROWSER_REPL_TOOLS.map(t=>t.name));

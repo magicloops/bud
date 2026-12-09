@@ -6,6 +6,7 @@ import type { CanonicalContentBlock } from "../llm/types.js";
 export function deferredToolResult(block: Extract<CanonicalContentBlock, { type: "tool_use" }>, waitingFor: "question" | "permission" | "automation" | "browser" = "question", browserRestarted = false) {
   const names: Record<string, string> = {
     terminal_send: "terminal.send", terminal_observe: "terminal.observe", terminal_wait: "terminal.wait",
+    terminal_open: "terminal.open", terminal_close: "terminal.close", terminal_list: "terminal.list",
     web_view_open: "web_view.open", web_view_close: "web_view.close", web_view_list: "web_view.list",
   };
   return {

@@ -1,4 +1,3 @@
-import { useFileDraft } from '@/features/uploads/attachments'
 import { requestViewport } from '@/features/browser/request-viewport'
 /**
  * New Thread View - workspace for composing a new thread
@@ -18,6 +17,7 @@ import { ChatTimeline, type ChatMessage } from '@/components/workbench/chat-time
 import { CommandComposer } from '@/components/workbench/command-composer'
 import { DebugPanel } from '@/components/debug-panel'
 import { useLayout } from '@/contexts/layout-context'
+import { useBudRouteContext } from '@/contexts/bud-route-context'
 import {
   normalizeReasoningForModel,
   useAvailableModels,
@@ -44,7 +44,6 @@ function NewThreadView() {
   const chatPaneRef = useRef<HTMLDivElement | null>(null)
 
   const [messageText, setMessageText] = useState('')
-  const files = useFileDraft()
   const [optimisticMessage, setOptimisticMessage] = useState<ChatMessage | null>(null)
   const [status, setStatus] = useState<'idle' | 'dispatching' | 'streaming'>('idle')
   const [error, setError] = useState<string | null>(null)
@@ -61,7 +60,10 @@ function NewThreadView() {
   const handleViewChange = useCallback((view: ViewMode) => {
     setViewMode((current) => (view === current && view !== 'chat' ? 'none' : view))
   }, [])
-  const { models, selectedModel, setSelectedModel, defaultReasoningEffort } = useAvailableModels(budId)
+  // The picker starts on the Bud's default model and follows a change to it in Bud settings.
+  const bud = useBudRouteContext().buds.find((entry) => entry.bud_id === budId)
+  const { models, selectedModel, setSelectedModel, defaultReasoningEffort } = useAvailableModels(
+    budId, `${bud?.default_model ?? ''} ${bud?.default_reasoning_effort ?? ''}`)
 
   // Terminal state (no connection in "new thread" mode)
   const [terminalState] = useState<string>('idle')
@@ -149,10 +151,8 @@ function NewThreadView() {
     const formData = new FormData(e.currentTarget)
     const submittedMessage = String(formData.get('message') ?? '')
     const trimmedMessage = submittedMessage.trim()
-    if (files.blocked) { setError('Wait for uploads to finish or remove failed files.'); return }
-    const fileIds = files.ready.map(file => file.file_id)
     const browserViewport = requestViewport(chatPaneRef.current, chatPaneWidth)
-    if (!trimmedMessage && !fileIds.length) {
+    if (!trimmedMessage) {
       setError('Message cannot be empty')
       return
     }
@@ -162,12 +162,12 @@ function NewThreadView() {
     setMessageText('')
     const model = (modelTouchedRef.current || reasoningTouchedRef.current) ? selectedModel || undefined : undefined
     const reasoning = model ? reasoningEffort : undefined
-    const intent = JSON.stringify({ bud_id: budId, text: trimmedMessage, file_ids: fileIds, model, reasoning_effort: reasoning })
+    const intent = JSON.stringify({ bud_id: budId, text: trimmedMessage, model, reasoning_effort: reasoning })
     if (creationAttemptRef.current?.intent !== intent) {
       const clientId = generateMessageClientId()
       creationAttemptRef.current = { intent, clientId, body: JSON.stringify({ bud_id: budId,
         creation_key: clientId, model, reasoning_effort: reasoning,
-        opening_message: { text: trimmedMessage, file_ids: fileIds, client_id: clientId, browser_viewport: browserViewport },
+        opening_message: { text: trimmedMessage, client_id: clientId, browser_viewport: browserViewport },
       }) }
     }
     // Keep the exact geometry and IDs when retrying a lost response.
@@ -175,7 +175,7 @@ function NewThreadView() {
     const clientId = attempt.clientId
     submittingRef.current = true
     setOptimisticMessage({ message_id: clientId, client_id: clientId, role: 'user', display_role: 'User',
-      content: trimmedMessage, created_at: new Date().toISOString(), metadata: { optimistic: true, attachments: files.ready } })
+      content: trimmedMessage, created_at: new Date().toISOString(), metadata: { optimistic: true } })
 
     try {
       // Create and admit atomically; the destination loader recovers any work
@@ -268,7 +268,6 @@ function NewThreadView() {
       )}
       composer={(
         <CommandComposer
-          files={files}
           messageText={messageText}
           onMessageChange={setMessageText}
           status={status}

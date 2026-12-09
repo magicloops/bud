@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   normalizeFileRelativePath,
+  isFileRootKey,
   normalizeFileRootKey,
   normalizeFileSessionPermissions,
   parseViewerFilePath,
@@ -13,16 +14,14 @@ import {
   type DataPlaneSessionTracker,
 } from "../transport/data-plane-router.js";
 
-test("file root validation only permits workspace root in Phase 4.3", () => {
-  assert.equal(normalizeFileRootKey("workspace"), "workspace");
-  assert.throws(
-    () => normalizeFileRootKey("home"),
-    /Only the workspace file root is allowed/,
-  );
-  assert.throws(
-    () => normalizeFileRootKey("/"),
-    /Only the workspace file root is allowed/,
-  );
+test("file root validation permits the workspace and fs roots only", () => {
+  assert.equal(normalizeFileRootKey(" workspace "), "workspace");
+  assert.equal(normalizeFileRootKey("fs"), "fs");
+  assert.throws(() => normalizeFileRootKey("home"), /Unsupported file root/);
+  assert.throws(() => normalizeFileRootKey("/"), /Unsupported file root/);
+  assert.equal(isFileRootKey("fs"), true);
+  assert.equal(isFileRootKey("home"), false);
+  assert.equal(isFileRootKey(undefined), false);
 });
 
 test("file path validation normalizes safe root-relative POSIX paths", () => {
@@ -86,7 +85,7 @@ test("file permission validation normalizes implied read/stat permissions", () =
 
 function makeDataPlaneTracker(streams: string[]): DataPlaneSessionTracker {
   return {
-    budId: "bud-1",
+    machineId: "machine-1",
     deviceSessionId: "ds_1",
     controlTransportSessionId: "ts_ws",
     transportSessionId: "ts_ws",
@@ -113,7 +112,7 @@ function makeDataPlaneTracker(streams: string[]): DataPlaneSessionTracker {
 test("file transport status requires an active carrier with file-read support", () => {
   dataPlaneSessions.clear();
 
-  const missingStatus = resolveFileTransportStatus("bud-1");
+  const missingStatus = resolveFileTransportStatus("machine-1");
   assert.equal(missingStatus.available, false);
   assert.equal(missingStatus.code, "DATA_PLANE_UNAVAILABLE");
   assert.equal(missingStatus.transportKind, null);
@@ -122,7 +121,7 @@ test("file transport status requires an active carrier with file-read support", 
   const dataTracker = makeDataPlaneTracker(["localhost_http_proxy"]);
   registerActiveDataPlaneSessionTracker(dataTracker);
 
-  const unsupportedStatus = resolveFileTransportStatus("bud-1");
+  const unsupportedStatus = resolveFileTransportStatus("machine-1");
   assert.equal(unsupportedStatus.available, false);
   assert.equal(unsupportedStatus.code, "STREAM_FAMILY_UNSUPPORTED");
   assert.equal(unsupportedStatus.deviceSessionId, "ds_1");
@@ -131,7 +130,7 @@ test("file transport status requires an active carrier with file-read support", 
 
   dataTracker.streams.add("file_read");
 
-  const readyStatus = resolveFileTransportStatus("bud-1");
+  const readyStatus = resolveFileTransportStatus("machine-1");
   assert.equal(readyStatus.available, true);
   assert.equal(readyStatus.code, null);
   assert.equal(readyStatus.deviceSessionId, "ds_1");

@@ -605,16 +605,20 @@ impl BrowserManager {
                 ) {
                     return Reply::error(&request, "browser_interrupted", false);
                 }
-                if !matches!(request.command, Action::Close | Action::Control { control: ControlCommand::End })
-                    && entries.values().any(|entry| {
-                        entry.thread == request.thread_id
-                            && entry
-                                .state
-                                .try_lock()
-                                .map(|e| e.closed_at.is_none())
-                                .unwrap_or(true)
-                    })
-                {
+                if !matches!(
+                    request.command,
+                    Action::Close
+                        | Action::Control {
+                            control: ControlCommand::End
+                        }
+                ) && entries.values().any(|entry| {
+                    entry.thread == request.thread_id
+                        && entry
+                            .state
+                            .try_lock()
+                            .map(|e| e.closed_at.is_none())
+                            .unwrap_or(true)
+                }) {
                     return Reply::error(&request, "browser_thread_already_open", false);
                 }
                 let entry = Arc::new(Slot {
@@ -872,7 +876,14 @@ impl BrowserManager {
         {
             return Reply::error(&request, "browser_stale_request", false);
         }
-        if entry.closed_at.is_some() && !matches!(request.command, Action::Control { control: ControlCommand::End }) {
+        if entry.closed_at.is_some()
+            && !matches!(
+                request.command,
+                Action::Control {
+                    control: ControlCommand::End
+                }
+            )
+        {
             return Reply::error(&request, "browser_closed", false);
         }
         if entry.connection != request.device_session_id
@@ -884,10 +895,7 @@ impl BrowserManager {
             }
             entry.connection = request.device_session_id.clone();
         }
-        if matches!(
-            control,
-            Some(ControlCommand::Acquire { .. })
-        ) {
+        if matches!(control, Some(ControlCommand::Acquire { .. })) {
             // Validate before persisting the pre-takeover shared inventory.
             let mut candidate = self.authority.lock().unwrap().clone();
             if let Err(code) = candidate.transition(request.browser_epoch, control.unwrap()) {
@@ -2301,7 +2309,7 @@ mod tests {
                     3,
                     ControlCommand::Acquire {
                         controller_id: "viewer".into(),
-                    lease_expires_at_ms: crate::util::now_millis() + 6000,
+                        lease_expires_at_ms: crate::util::now_millis() + 6000,
                     }
                 ))
                 .await
@@ -2324,7 +2332,7 @@ mod tests {
                     3,
                     ControlCommand::Renew {
                         controller_id: "viewer".into(),
-                    lease_expires_at_ms: crate::util::now_millis() + 6000,
+                        lease_expires_at_ms: crate::util::now_millis() + 6000,
                     },
                 )),
             )
@@ -2337,7 +2345,7 @@ mod tests {
                     3,
                     ControlCommand::Renew {
                         controller_id: "other".into(),
-                    lease_expires_at_ms: crate::util::now_millis() + 6000,
+                        lease_expires_at_ms: crate::util::now_millis() + 6000,
                     },
                 ))
                 .await;
@@ -2431,7 +2439,7 @@ mod tests {
                         3,
                         ControlCommand::Renew {
                             controller_id: "viewer".into(),
-                    lease_expires_at_ms: crate::util::now_millis() + 6000,
+                            lease_expires_at_ms: crate::util::now_millis() + 6000,
                         },
                     ))
                     .await;
@@ -2443,22 +2451,8 @@ mod tests {
         socket.close(None).await.unwrap();
         drop(socket);
         tokio::time::sleep(Duration::from_millis(150)).await;
-        assert!(
-            manager
-                .execute(command(
-                    8,
-                    4,
-                    ControlCommand::End
-                ))
-                .await
-                .ok
-        );
-        assert!(
-            manager
-                .execute(command(9, 5, ControlCommand::End))
-                .await
-                .ok
-        );
+        assert!(manager.execute(command(8, 4, ControlCommand::End)).await.ok);
+        assert!(manager.execute(command(9, 5, ControlCommand::End)).await.ok);
         let mut observe = request(10, inspect_snapshot());
         observe.control_epoch = 5;
         observe.browser_epoch = 5;
@@ -2734,7 +2728,7 @@ mod tests {
                     3,
                     ControlCommand::Acquire {
                         controller_id: "viewer".into(),
-                    lease_expires_at_ms: crate::util::now_millis() + 6000,
+                        lease_expires_at_ms: crate::util::now_millis() + 6000,
                     }
                 ))
                 .await
@@ -2756,22 +2750,8 @@ mod tests {
                 .error,
             Some("browser_private_or_paused")
         );
-        assert!(
-            manager
-                .execute(control(
-                    6,
-                    4,
-                    ControlCommand::End
-                ))
-                .await
-                .ok
-        );
-        assert!(
-            manager
-                .execute(control(7, 5, ControlCommand::End))
-                .await
-                .ok
-        );
+        assert!(manager.execute(control(6, 4, ControlCommand::End)).await.ok);
+        assert!(manager.execute(control(7, 5, ControlCommand::End)).await.ok);
         let mut open = request(8, Action::Open { url: None });
         open.control_epoch = 5;
         open.browser_epoch = 5;
@@ -2877,7 +2857,7 @@ mod tests {
                     3,
                     ControlCommand::Acquire {
                         controller_id: "viewer".into(),
-                    lease_expires_at_ms: crate::util::now_millis() + 6000,
+                        lease_expires_at_ms: crate::util::now_millis() + 6000,
                     }
                 ))
                 .await
@@ -2911,9 +2891,7 @@ mod tests {
                 .urls,
             vec![expected.clone()]
         );
-        let invalid_return = manager
-            .execute(control(4, 4, ControlCommand::End))
-            .await;
+        let invalid_return = manager.execute(control(4, 4, ControlCommand::End)).await;
         assert_eq!(invalid_return.error, Some("browser_control_conflict"));
         assert_eq!(
             slot.state
@@ -3042,7 +3020,7 @@ mod tests {
                     3,
                     ControlCommand::Acquire {
                         controller_id: "viewer".into(),
-                    lease_expires_at_ms: crate::util::now_millis() + 6000,
+                        lease_expires_at_ms: crate::util::now_millis() + 6000,
                     }
                 ))
                 .await
@@ -3072,9 +3050,7 @@ mod tests {
         }
         let prepared = manager.execute(control(4, ControlCommand::End)).await;
         assert!(prepared.ok, "{prepared:?}");
-        let returned = manager
-            .execute(control(5, ControlCommand::End))
-            .await;
+        let returned = manager.execute(control(5, ControlCommand::End)).await;
         assert!(returned.ok, "{returned:?}");
         assert!(!manager.authority.lock().unwrap().private_content());
         assert_eq!(
@@ -3139,7 +3115,7 @@ mod tests {
                     Action::Control {
                         control: ControlCommand::Acquire {
                             controller_id: "viewer".into(),
-                    lease_expires_at_ms: crate::util::now_millis() + 6000,
+                            lease_expires_at_ms: crate::util::now_millis() + 6000,
                         }
                     }
                 ))

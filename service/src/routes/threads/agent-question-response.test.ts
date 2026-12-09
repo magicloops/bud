@@ -147,16 +147,20 @@ test("review abandonment requires owner access and an explicit current-state ack
   assert.equal((await invokeRoute(handler, request)).statusCode, 404);
 });
 
+/** The thread's Bud with one granted machine, its default. */
+function environmentFixture(online: boolean, lastSeenAt: Date | null = null) {
+  return buildAgentEnvironmentSnapshot({
+    budId: THREAD.budId,
+    machines: [{ machineId: "machine-1", name: "Fixture", os: "linux", online, isDefault: true, lastSeenAt }],
+  });
+}
+
 test("agent-state route includes runtime last_error after authorization", async (t) => {
   t.after(() => mock.restoreAll());
   mock.method(auth.api, "getSession", async () => SESSION as never);
   mock.method(db.query.threadTable, "findFirst", async () => THREAD as never);
 
-  const environment = buildAgentEnvironmentSnapshot({
-    budId: THREAD.budId,
-    online: true,
-    lastSeenAt: new Date("2026-05-19T20:00:00.000Z"),
-  });
+  const environment = environmentFixture(true, new Date("2026-05-19T20:00:00.000Z"));
   const lastError = {
     turn_id: "01KT80FP55HJS8MYBN9TB9AW57",
     code: "DATA_PLANE_STREAM_LIMIT_EXCEEDED",
@@ -397,7 +401,7 @@ test("agent state recovers persisted app and automation requests only after thre
   let bootstrapResolved = false;
   const server = createServer();
   await registerThreadAgentRoutes(server, {
-    getEnvironmentForBud: async () => buildAgentEnvironmentSnapshot({ budId: THREAD.budId, online: false }),
+    getEnvironmentForBud: async () => environmentFixture(false),
     durableInvocations: {
       listForThread: async () => [], pendingQuestionsForThread: async () => [], pendingSourceRequestsForThread: async () => [],
       pendingDataRequestsForThread: async (owner: string, thread: string) => {
@@ -441,7 +445,7 @@ test("dedicated budget authorizes before runtime reads; cheap idle state omits o
   const budget = { status: "unknown", turn_id: "turn", source: "unknown", stale: false };
   const server = createServer();
   await registerThreadAgentRoutes(server, {
-    getEnvironmentForBud: async () => buildAgentEnvironmentSnapshot({ budId: THREAD.budId, online: false }),
+    getEnvironmentForBud: async () => environmentFixture(false),
     getContextTools: () => { throw new Error("cheap state must not reconstruct context"); },
   } as never, { getSnapshot: () => { reads++; return { active, turn_id: "turn", context_budget: budget }; } } as never);
   const handler = server.routes.get("GET /api/threads/:threadId/context-budget")!;

@@ -1,5 +1,3 @@
-import { browserFiles } from "../uploads/browser-files.js";
-import { attachmentIds, FileError } from "../uploads/contracts.js";
 import { BrowserLifecycle } from "./lifecycle.js";
 import { BrowserResourceRepository } from "./resource-repository.js";
 import { beginAgentCapture } from "./agent-capture.js";
@@ -26,8 +24,8 @@ export class BrowserBroker implements BrowserAgentBackend {
     readonly control = new BrowserControl(),
   ) {}
   async handoffAvailable(context: BrowserAgentContext): Promise<boolean> {
-    if (!browserCarrier(context.budId)?.handoff) return false;
-    const resource = await new BrowserResourceRepository().get(context.ownerUserId,context.budId);
+    if (!context.machineId || !browserCarrier(context.machineId)?.handoff) return false;
+    const resource = await new BrowserResourceRepository().get(context.ownerUserId,context.machineId);
     return !resource || resource.desired_state === "open" && resource.control_state === "agent" && !resource.private_content;
   }
   async park(context: BrowserHandoffContext) {
@@ -35,7 +33,7 @@ export class BrowserBroker implements BrowserAgentBackend {
   }
   async available(context: BrowserAgentContext): Promise<boolean> {
     // Catalog discovery also runs outside a turn; dispatch validates the real lease.
-    const carrier = browserCarrier(context.budId);
+    const carrier = context.machineId ? browserCarrier(context.machineId) : null;
     return Boolean(carrier?.repl);
   }
   async execute(
@@ -44,22 +42,19 @@ export class BrowserBroker implements BrowserAgentBackend {
     args: Record<string, unknown>,
   ): Promise<BrowserBackendResult> {
     if (tool !== "browser_exec") return { ok: false, outcome: "rejected", error: "unsupported_tool" };
-    return this.executeCell(context, args.code as string, attachmentIds.parse(args.file_ids ?? []));
+    return this.executeCell(context, args.code as string);
   }
   /** Durable cell receipt path shared by the catalog and integration fixtures. */
-  async executeCell(context: BrowserAgentContext, code: string, fileIds: string[] = []): Promise<BrowserBackendResult> {
-    const result = await this.executeInternal(context, code, fileIds);
+  async executeCell(context: BrowserAgentContext, code: string): Promise<BrowserBackendResult> {
+    const result = await this.executeInternal(context, code);
     return { ...result, data: { ...result.data,
       execution_state: result.data?.execution_state ?? (result.outcome === "rejected" ? "not_executed" : "unknown") } };
   }
   private async executeInternal(
     context: BrowserAgentContext,
     code: string,
-    fileIds: string[],
   ): Promise<BrowserBackendResult> {
-    // Bind the durable code hash to selected file identities, never ephemeral grants.
-    if (fileIds.length) code = `/* uploaded_file_ids:${JSON.stringify(fileIds)} */\n${code}`;
-    const carrier = browserCarrier(context.budId);
+    const carrier = context.machineId ? browserCarrier(context.machineId) : null;
     if (!carrier) {
       try { await this.repository.prepare(context, "", { action: "exec", code }, "receipt_only"); }
       catch (error) {
@@ -87,26 +82,19 @@ export class BrowserBroker implements BrowserAgentBackend {
     }
     const cellTransfers: ReturnType<typeof beginAgentCapture>[] = [];
     let result: BrowserBackendResult;
-    let transfer: Awaited<ReturnType<typeof browserFiles>> | undefined;
     try {
-      if (fileIds.length) transfer = await browserFiles(context, fileIds, async () => carrier.current() && await this.repository.evidenceAllowed(request));
       if (carrier.agentCapture) {
         const model = await this.repository.modelForCapture(context);
         let vision = false;
         try { vision = Boolean(model && providerRegistry.getProviderForModel(model).getModelCapabilities(model).supportsVision); }
         catch { /* Unavailable provider cannot receive images. */ }
         if (vision) for (let i = 0; i < 2; i++) {
-          cellTransfers.push(beginAgentCapture(request, carrier, context.callId!, context.budId));
+          cellTransfers.push(beginAgentCapture(request, carrier, context.callId!, context.machineId!));
         }
       }
-      if (transfer && Buffer.byteLength(transfer.prefix + code) > 64 * 1024) throw new FileError("browser_file_code_too_large");
       result = await dispatchBrowser(carrier, { ...request,
-        ...(transfer ? { command: { action: "exec" as const, code: transfer.prefix + code } } : {}),
         repl_images: cellTransfers.map(t => ({ endpoint: t.command.endpoint, ticket: t.command.ticket })) }, context.signal);
-    } catch (error) {
-      if (!(error instanceof FileError)) throw error;
-      result = { ok: false, outcome: "rejected", error: error.code, data: { execution_state: "not_executed" } };
-    } finally { transfer?.dispose(); for (const t of cellTransfers) t.dispose(); }
+    } finally { for (const t of cellTransfers) t.dispose(); }
     await this.repository.complete(request, result);
     return this.deliver(request, result);
   }
@@ -149,7 +137,7 @@ export class BrowserBroker implements BrowserAgentBackend {
     await new BrowserLifecycle(this.control).reconcile(this.shutdown.signal);
     for (const session of await this.repository.cleanupCandidates()) {
       if (this.shutdown.signal.aborted) return;
-      const carrier = browserCarrier(session.bud_id);
+      const carrier = browserCarrier(session.machine_id);
       if (!carrier) continue;
       const request = await this.repository.prepareCleanup(
         session,

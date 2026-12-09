@@ -1,6 +1,6 @@
 import type { ContextRequestBaseline, ContextUsageAnchor } from "../agent/context-accounting.js";
 import { ulid } from "ulid";
-import { and, asc, desc, eq, gt, or, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, lt, lte, or, sql, type SQL } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { llmCallItemTable, llmCallTable } from "../db/schema.js";
 import type {
@@ -107,8 +107,9 @@ export type ProviderLedgerMessage = {
   content: CanonicalContentBlock[];
 };
 
+/** A lower bound on provider calls. `createdAt` is PostgreSQL timestamp text at full precision. */
 export type ProviderLedgerBoundary = {
-  createdAt: Date | null;
+  createdAt: string | null;
   llmCallId: string | null;
 };
 
@@ -183,7 +184,7 @@ export async function recordLlmToolResultItem(
 export async function loadProviderLedgerMessages(
   threadId: string,
   provider: CanonicalProviderId,
-  options?: { after?: ProviderLedgerBoundary | null },
+  options?: { after?: ProviderLedgerBoundary | null; through?: ProviderLedgerThroughBoundary | null },
 ): Promise<ProviderLedgerMessage[]> {
   const afterBoundary = llmCallAfterBoundary(options?.after ?? null);
   const conditions: SQL<unknown>[] = [
@@ -192,6 +193,10 @@ export async function loadProviderLedgerMessages(
   ];
   if (afterBoundary) {
     conditions.push(afterBoundary);
+  }
+  const throughBoundary = llmCallThroughBoundary(options?.through ?? null);
+  if (throughBoundary) {
+    conditions.push(throughBoundary);
   }
 
   const rows = await db
@@ -261,12 +266,16 @@ export async function loadProviderLedgerMessages(
 
 export async function loadProviderLedgerThreadDiagnostics(
   threadId: string,
-  options?: { after?: ProviderLedgerBoundary | null },
+  options?: { after?: ProviderLedgerBoundary | null; through?: ProviderLedgerThroughBoundary | null },
 ): Promise<ProviderLedgerThreadDiagnostics> {
   const afterBoundary = llmCallAfterBoundary(options?.after ?? null);
   const conditions: SQL<unknown>[] = [eq(llmCallTable.threadId, threadId)];
   if (afterBoundary) {
     conditions.push(afterBoundary);
+  }
+  const throughBoundary = llmCallThroughBoundary(options?.through ?? null);
+  if (throughBoundary) {
+    conditions.push(throughBoundary);
   }
 
   const rows = await db
@@ -633,15 +642,38 @@ function parseRequestMode(value: string): LlmCallRequestMode {
     : "openai_responses";
 }
 
+/**
+ * An upper bound for a forked thread's read of its source. `createdAt` is
+ * PostgreSQL timestamp text at full precision: a `Date` drops the microseconds
+ * and would place the boundary before the call it names.
+ */
+export type ProviderLedgerThroughBoundary = { createdAt: string; llmCallId: string };
+
+/** Calls up to and including the boundary: what a forked thread inherits from its source. */
+function llmCallThroughBoundary(boundary: ProviderLedgerThroughBoundary | null): SQL<unknown> | undefined {
+  if (!boundary?.createdAt || !boundary.llmCallId) {
+    return undefined;
+  }
+  const at = sql`${boundary.createdAt}::timestamptz`;
+  return or(
+    lt(llmCallTable.createdAt, at),
+    and(
+      eq(llmCallTable.createdAt, at),
+      lte(llmCallTable.llmCallId, boundary.llmCallId),
+    ),
+  );
+}
+
 function llmCallAfterBoundary(boundary: ProviderLedgerBoundary | null): SQL<unknown> | undefined {
   if (!boundary?.createdAt || !boundary.llmCallId) {
     return undefined;
   }
 
+  const at = sql`${boundary.createdAt}::timestamptz`;
   return or(
-    gt(llmCallTable.createdAt, boundary.createdAt),
+    gt(llmCallTable.createdAt, at),
     and(
-      eq(llmCallTable.createdAt, boundary.createdAt),
+      eq(llmCallTable.createdAt, at),
       gt(llmCallTable.llmCallId, boundary.llmCallId),
     ),
   );

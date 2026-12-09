@@ -2,7 +2,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { db, type Database } from "../db/client.js";
 import { agentInvocationTable as inv, threadTable as threads, budTable as buds } from "../db/schema.js";
 import type { AgentRuntimeStateManager } from "../runtime/agent-runtime-state.js";
-import { serializeInvocation } from "./invocation-view.js";
+import { attachInvocationReview, serializeInvocation } from "./invocation-view.js";
 import type { Invocation } from "./invocation-repository.js";
 
 /** Serialize reload/publication, not stale rows captured by commit callbacks. */
@@ -43,6 +43,6 @@ export function invocationEvents(runtime: AgentRuntimeStateManager, failed: () =
       .innerJoin(threads, and(eq(threads.threadId, inv.threadId), eq(threads.createdByUserId, inv.createdByUserId)))
       .innerJoin(buds, and(eq(buds.budId, inv.budId), eq(buds.createdByUserId, inv.createdByUserId)))
       .where(and(eq(inv.id, id), isNull(threads.deletedAt))).limit(1);
-    return row?.invocation ?? null;
+    return row ? (await attachInvocationReview(database, [row.invocation]))[0] : null;
   });
 }

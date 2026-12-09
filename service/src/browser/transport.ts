@@ -10,6 +10,7 @@ import {
 import { isGatewayDraining } from "../transport/gateway-drain.js";
 import { orderedControlTransportKinds } from "../transport/carrier-policy.js";
 import type { BrowserBackendResult } from "../agent/browser-tool-executor.js";
+import type { MachineId } from "../db/schema.js";
 
 const capability = z.object({
   version: z.literal(1),
@@ -93,10 +94,11 @@ export type BrowserCarrier = {
 };
 
 /** Capture one authenticated control connection. Never fall back after send. */
-export function browserCarrier(budId: string): BrowserCarrier | null {
+export function browserCarrier(machine: string): BrowserCarrier | null {
+  const machineId = machine as MachineId;
   const candidates = orderedControlTransportKinds()
     .map((kind) =>
-      kind === "websocket" ? sessions.get(budId) : grpcSessions.get(budId),
+      kind === "websocket" ? sessions.get(machineId) : grpcSessions.get(machineId),
     )
     .filter((t): t is Tracker => Boolean(t));
   for (const tracker of candidates) {
@@ -105,11 +107,11 @@ export function browserCarrier(budId: string): BrowserCarrier | null {
     const current = () =>
       tracker.drainState !== "draining" &&
       ("call" in tracker
-        ? grpcSessions.get(budId) === tracker &&
+        ? grpcSessions.get(machineId) === tracker &&
           !tracker.finalizing &&
           !tracker.finalized &&
           !tracker.call.destroyed
-        : sessions.get(budId) === tracker &&
+        : sessions.get(machineId) === tracker &&
           tracker.socket.readyState === tracker.socket.OPEN);
     if (!current()) continue;
     return {
@@ -129,7 +131,7 @@ export function browserCarrier(budId: string): BrowserCarrier | null {
       send(frame) {
         if (!current()) return false;
         if ("call" in tracker)
-          return grpcDaemonTransportRouter.sendFrameToBud(budId, frame);
+          return grpcDaemonTransportRouter.sendFrameToMachine(machineId, frame);
         tracker.socket.send(encodeBudFrame(frame));
         return true;
       },

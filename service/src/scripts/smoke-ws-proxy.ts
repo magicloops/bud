@@ -194,6 +194,7 @@ async function stopBud(child: ChildProcessWithoutNullStreams | null) {
 const serverPort = await reservePort();
 const smokeId = ulid();
 const token = `smoke-ws-proxy-${smokeId}`;
+const smokeUserId = `smoke-ws-proxy-user-${ulid()}`;
 const deviceName = `bud-ws-proxy-smoke-${smokeId}`;
 
 process.env.GRPC_CONTROL_ENABLED = "false";
@@ -201,6 +202,8 @@ process.env.GRPC_DATA_ENABLED = "false";
 delete process.env.BUD_GRPC_CONTROL_URL;
 delete process.env.BUD_GRPC_DATA_URL;
 process.env.DEV_BUD_TOKEN_BYPASS = token;
+// The dev bypass enrolls the machine on behalf of this user; it must be set before config loads.
+process.env.DEV_BUD_TOKEN_BYPASS_OWNER = smokeUserId;
 process.env.LOG_LEVEL = process.env.LOG_LEVEL ?? "warn";
 
 const [
@@ -236,7 +239,9 @@ const {
   authUserTable,
   budOperationTable,
   budStreamTable,
+  budMachineTable,
   budTable,
+  machineTable,
   proxySessionTable,
   transportSessionTable,
 } = schema;
@@ -252,10 +257,11 @@ const viewer: Viewer = {
   authType: "bearer",
   email: "smoke-ws-proxy@example.local",
   sessionId: null,
-  userId: `smoke-ws-proxy-user-${ulid()}`,
+  userId: smokeUserId,
 };
 
 let bud: ChildProcessWithoutNullStreams | null = null;
+let machineId: string | null = null;
 let budId: string | null = null;
 let proxySessionId: string | null = null;
 
@@ -287,7 +293,7 @@ app.route({
       return reply.status(405).send({ error: "method_not_allowed" });
     }
 
-    const transportStatus = resolveProxyTransportStatus(session.budId);
+    const transportStatus = resolveProxyTransportStatus(session.machineId);
     if (!transportStatus.available) {
       return reply.status(424).send({
         error: "proxy_transport_unavailable",
@@ -326,24 +332,29 @@ try {
     token,
   });
 
-  const budRow = await waitFor(
+  const machineRow = await waitFor(
     async () => {
       const rows = await db
         .select()
-        .from(budTable)
-        .where(eq(budTable.name, deviceName))
-        .orderBy(desc(budTable.createdAt))
+        .from(machineTable)
+        .where(eq(machineTable.name, deviceName))
+        .orderBy(desc(machineTable.createdAt))
         .limit(1);
       return rows[0] ?? null;
     },
     { label: "Bud enrollment" },
   );
-  budId = budRow.budId;
+  machineId = machineRow.machineId;
 
-  await db
-    .update(budTable)
-    .set({ createdByUserId: viewer.userId })
-    .where(eq(budTable.budId, budId));
+  // The bypass enrolled the machine for the smoke user and made a Bud with a default grant on it.
+  assert(machineRow.createdByUserId === viewer.userId, "dev-enrolled machine is not owned by the smoke user");
+  const [grant] = await db
+    .select({ budId: budMachineTable.budId, isDefault: budMachineTable.isDefault })
+    .from(budMachineTable)
+    .where(and(eq(budMachineTable.machineId, machineId), eq(budMachineTable.createdByUserId, viewer.userId)))
+    .limit(1);
+  assert(grant?.isDefault, "dev enrollment did not create a Bud with a default grant on the machine");
+  budId = grant.budId;
 
   await waitFor(
     async () => {
@@ -352,7 +363,7 @@ try {
         .from(transportSessionTable)
         .where(
           and(
-            eq(transportSessionTable.budId, budId!),
+            eq(transportSessionTable.machineId, machineId!),
             eq(transportSessionTable.transportKind, "websocket"),
             eq(transportSessionTable.status, "active"),
           ),
@@ -363,14 +374,14 @@ try {
     { label: "active WebSocket transport" },
   );
 
-  await assertNoActiveTransport(budId, "h2_grpc");
-  await assertNoActiveTransport(budId, "h2_data");
+  await assertNoActiveTransport(machineId, "h2_grpc");
+  await assertNoActiveTransport(machineId, "h2_data");
 
   const dataTracker = await waitFor(
     () => {
       for (const tracker of dataPlaneSessions.values()) {
         if (
-          tracker.budId === budId &&
+          tracker.machineId === machineId &&
           tracker.transportKind === "websocket" &&
           tracker.streams.has(PROXY_STREAM_TYPE)
         ) {
@@ -400,7 +411,7 @@ try {
       target_port: target.port,
       ttl_seconds: 900,
     },
-    budId,
+    machineId,
     viewer,
   });
   proxySessionId = proxySession.session.proxySessionId;
@@ -477,7 +488,7 @@ try {
         .from(budOperationTable)
         .where(
           and(
-            eq(budOperationTable.budId, budId!),
+            eq(budOperationTable.machineId, machineId!),
             eq(budOperationTable.operationType, PROXY_STREAM_TYPE),
           ),
         )
@@ -491,7 +502,7 @@ try {
       const streams = await db
         .select()
         .from(budStreamTable)
-        .where(eq(budStreamTable.budId, budId!));
+        .where(eq(budStreamTable.machineId, machineId!));
       const closed = streams.filter((stream) => stream.streamType === PROXY_STREAM_TYPE && stream.state === "closed");
       if (closed.length < 2) {
         return null;
@@ -521,7 +532,7 @@ try {
         .from(auditEventTable)
         .where(
           and(
-            eq(auditEventTable.budId, budId!),
+            eq(auditEventTable.machineId, machineId!),
             eq(auditEventTable.eventType, "proxy.stream_open"),
           ),
         )
@@ -545,7 +556,7 @@ try {
       {
         active_transport: "websocket",
         body_bytes: Buffer.byteLength(response.body),
-        bud_id: budId,
+        bud_id: machineId,
         data_bytes_delta: dataTracker.bytesReceived - bytesBefore,
         data_frames_delta: dataTracker.framesReceived - framesBefore,
         h2_data_active: false,
@@ -571,19 +582,22 @@ try {
   await app.close().catch(() => undefined);
   await closeServer(target.server).catch(() => undefined);
 
-  if (budId) {
+  if (machineId) {
     await db
       .delete(auditEventTable)
-      .where(eq(auditEventTable.budId, budId));
+      .where(eq(auditEventTable.machineId, machineId));
     await db
       .delete(proxySessionTable)
-      .where(eq(proxySessionTable.budId, budId));
+      .where(eq(proxySessionTable.machineId, machineId));
     await db
       .delete(budStreamTable)
-      .where(eq(budStreamTable.budId, budId));
+      .where(eq(budStreamTable.machineId, machineId));
     await db
       .delete(budOperationTable)
-      .where(eq(budOperationTable.budId, budId));
+      .where(eq(budOperationTable.machineId, machineId));
+    await db.delete(machineTable).where(eq(machineTable.machineId, machineId));
+  }
+  if (budId) {
     await db.delete(budTable).where(eq(budTable.budId, budId));
   }
   await db.delete(authUserTable).where(eq(authUserTable.id, viewer.userId));
@@ -593,13 +607,13 @@ try {
   await authPool.end();
 }
 
-async function assertNoActiveTransport(budId: string, transportKind: string): Promise<void> {
+async function assertNoActiveTransport(machineId: string, transportKind: string): Promise<void> {
   const rows = await db
     .select({ transportSessionId: transportSessionTable.transportSessionId })
     .from(transportSessionTable)
     .where(
       and(
-        eq(transportSessionTable.budId, budId),
+        eq(transportSessionTable.machineId, machineId),
         eq(transportSessionTable.transportKind, transportKind),
         eq(transportSessionTable.status, "active"),
       ),

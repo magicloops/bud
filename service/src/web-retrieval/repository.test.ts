@@ -16,11 +16,14 @@ test("PostgreSQL ownership, durable budgets, replay, pagination, cancellation an
   const pool = new Pool({ connectionString: config.databaseUrl, options: `-c search_path=${namespace}` });
   try {
     await admin.query(`create schema "${namespace}"`);
-    for (const table of ["bud", "thread", "agent_invocation", "agent_invocation_action"])
+    for (const table of ["machine", "bud", "bud_machine", "thread", "agent_invocation", "agent_invocation_action"])
       await pool.query(`create table "${table}" (like public."${table}" including all)`);
     const migration = await readFile(new URL("../../drizzle/migrations/0037_huge_wendigo.sql", import.meta.url), "utf8");
     await pool.query(migration.replaceAll('"public".', `"${namespace}".`));
-    await pool.query("insert into bud (bud_id,name,os,arch,created_by_user_id) values ('a','fixture','test','test','alice'),('b','fixture','test','test','bob')");
+    // Each owner has a machine, and a Bud granted it by default. Retrieval itself needs no machine.
+    await pool.query("insert into machine (machine_id,name,os,arch,created_by_user_id) values ('ma','fixture','test','test','alice'),('mb','fixture','test','test','bob')");
+    await pool.query("insert into bud (bud_id,name,origin_machine_id,created_by_user_id) values ('a','fixture','ma','alice'),('b','fixture','mb','bob')");
+    await pool.query("insert into bud_machine (bud_id,machine_id,is_default,created_by_user_id) values ('a','ma',true,'alice'),('b','mb',true,'bob')");
     const threads = [randomUUID(), randomUUID(), randomUUID()];
     await pool.query("insert into thread (thread_id,bud_id,created_by_user_id) values ($1,'a','alice'),($2,'a','alice'),($3,'b','bob')", threads);
     const context: RetrievalContext = { owner: "alice", threadId: threads[0], turnId: "turn", callId: "search" };

@@ -34,6 +34,7 @@ export async function loadNotificationSummary(owner: string, database: Pick<Data
     FROM thread t JOIN bud b ON b.bud_id = t.bud_id AND b.created_by_user_id = ${owner}
     LEFT JOIN thread_read_state r ON r.thread_id = t.thread_id AND r.user_id = ${owner}
     WHERE t.created_by_user_id = ${owner} AND t.deleted_at IS NULL
+      AND t.listed AND b.listed
       AND t.last_attention_message_id IS NOT NULL AND t.last_attention_message_created_at IS NOT NULL
       AND (r.last_seen_message_id IS NULL OR r.last_seen_message_created_at IS NULL
         OR (date_trunc('milliseconds', t.last_attention_message_created_at), t.last_attention_message_id)

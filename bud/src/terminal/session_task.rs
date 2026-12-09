@@ -183,13 +183,14 @@ pub(crate) fn new_command_id() -> String {
 
 /// Consume the session's event stream until it ends. Every wire emission goes
 /// through `sender`; await-correlation facts go through `pump_tx` (best
-/// effort — no receivers is normal).
+/// effort — no receivers is normal). Returns true when the stream ended with
+/// no child exit announced: the holder vanished or its connection dropped.
 pub(crate) async fn run_pump(
     mut events: mpsc::Receiver<Event>,
     sender: OutboundSender,
     shared: Arc<SessionShared>,
     pump_tx: broadcast::Sender<PumpEvent>,
-) {
+) -> bool {
     // stem command_index -> (wire ULID, started-at) for open commands.
     let mut open_commands: HashMap<u64, (String, Instant)> = HashMap::new();
     let session_id = shared.session_id.clone();
@@ -448,28 +449,27 @@ pub(crate) async fn run_pump(
         for frame in frames {
             if send_transport_frame(&sender, frame).is_err() {
                 debug!(session_id = %session_id, "terminal pump stopping: transport gone");
-                return;
+                return false;
             }
         }
     }
 
     // Event stream ended without a graceful ChildExited: the holder died
-    // (e.g. SIGKILL) or its connection dropped. Announce the closure —
-    // without this the service kept the session "ready" and every subsequent
-    // gesture hit the dead socket with Broken pipe (found live, 2026-08-17 §A
-    // holder-crash scenario).
+    // (e.g. SIGKILL) or its connection dropped. The caller decides which and
+    // tells the service (a dead holder is reported `lost`) — without that the
+    // service kept the session "ready" and every subsequent gesture hit the
+    // dead socket with Broken pipe (found live, 2026-08-17 §A holder-crash
+    // scenario).
     let announced = shared.facts.lock().unwrap().closed;
     if !announced {
-        {
-            let mut facts = shared.facts.lock().unwrap();
-            facts.closed = true;
-            facts.input_pending_at_prompt = false;
-        }
-        let _ = send_transport_frame(&sender, terminal_status_frame(&session_id, "closed", None));
-        debug!(session_id = %session_id, "terminal pump ended without child_exited; session closed");
+        let mut facts = shared.facts.lock().unwrap();
+        facts.closed = true;
+        facts.input_pending_at_prompt = false;
+        debug!(session_id = %session_id, "terminal pump ended without child_exited");
     }
 
     let _ = pump_tx.send(PumpEvent::Closed);
+    !announced
 }
 
 #[cfg(test)]
@@ -538,17 +538,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stream_end_without_child_exit_announces_closed() {
+    async fn stream_end_without_child_exit_is_reported_to_the_caller() {
         // Holder SIGKILL: the event channel just closes with no ChildExited.
-        // The pump must announce the closure or the service keeps routing
-        // gestures at a dead socket (live §A holder-crash finding).
+        // The pump reports that to its caller, which tells the service the
+        // terminal is lost; it sends no status of its own.
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Message>();
         let sender = TransportSender::websocket(tx, false);
         let (event_tx, event_rx) = mpsc::channel(64);
         let (pump_tx, _keep) = broadcast::channel(64);
         let shared = shared();
         drop(event_tx);
-        run_pump(event_rx, sender, Arc::clone(&shared), pump_tx).await;
+        let vanished = run_pump(event_rx, sender, Arc::clone(&shared), pump_tx).await;
+        assert!(vanished);
 
         let mut frames = Vec::new();
         while let Ok(message) = rx.try_recv() {
@@ -556,9 +557,10 @@ mod tests {
                 frames.push(serde_json::from_str::<Value>(&text).unwrap());
             }
         }
-        assert_eq!(frames.len(), 1, "exactly one closure frame: {frames:?}");
-        assert_eq!(frames[0]["type"], "terminal_status");
-        assert_eq!(frames[0]["state"], "closed");
+        assert!(
+            frames.is_empty(),
+            "the pump sends no status itself: {frames:?}"
+        );
         assert!(shared.facts.lock().unwrap().closed);
     }
 

@@ -34,6 +34,11 @@ pretending the update is unimportant. A model timeout, unavailable provider or
 invalid output also yields `deferred` with `notify:false` so an ingestion worker
 can retry or request additional context.
 
+An attachment pointer with a conventional signature is still incomplete. The
+completeness check ignores that signature but preserves original body content
+for assessment. Meaningful accompanying text can be assessed with an explicit
+unread-attachment flag; the model cannot claim to have read the file.
+
 ## Preview API
 
 `POST /api/google/importance/preview` resolves the signed-in viewer through
@@ -89,6 +94,11 @@ pnpm exec tsx scripts/evaluate-google-importance.ts
 The last command requires the configured model provider. It classifies synthetic
 examples of deadlines, security claims, travel disruptions, receipts, marketing,
 prompt injection and calendar changes. It never reads Google or sends an alert.
+The scenarios separately check necessary action with no deadline, time-sensitive
+changes needing no response, resolved requests and unrelated shared events.
+Assertions cover expected status and notification decisions plus the attention
+category where unambiguous. An expected incomplete-attachment deferral passes;
+an unexpected provider or assessment failure does not.
 `GOOGLE_IMPORTANCE_MODEL` can select a registered model for this evaluation.
 Fixture validation and mocked unit tests do not establish semantic accuracy;
 review live scenario results before enabling delivery.

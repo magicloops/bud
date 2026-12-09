@@ -13,10 +13,6 @@ artifact source referenced by those docs.
 
 ## Subfolders
 
-### [AWS chat uploads](./aws/aws.spec.md)
-
-CloudFormation roles, Fargate deployment and migration instructions for private file storage.
-
 ### `cloudflare/` -> [cloudflare.spec.md](./cloudflare/cloudflare.spec.md)
 
 Cloudflare Worker artifacts for the Render-backed front door.

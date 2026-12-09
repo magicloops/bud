@@ -133,3 +133,71 @@ attention is an invalid assessment, not a silent default.
 - Diff checks passed. Google sources and the evaluation script are identical
   to the original PR head; main's dependencies, schema and migrations are
   unchanged.
+
+## December 9 isolated PR review
+
+- Exact PR head `775eb1a` passes all 50 importance tests with PostgreSQL enabled
+  on Node 22.23.2 and a fresh isolated PostgreSQL 17.11 database.
+- Merging current main `d846e2b` conflicts only in the auth checklist: main
+  removed the upload feature, while the threshold section followed it. Preserve
+  main's checklist and append only the Google importance section. Keep main's
+  dependencies, schema and migration history unchanged.
+- Reproduced incomplete attachment evidence: an unread PDF accompanied only by
+  “Please see the attached document.” and a normal signature returns `ready`.
+  The length guard counts the signature as meaningful content. Strip conventional
+  signature blocks for this completeness check only, preserve original model
+  evidence, and defer pointer-only bodies. Cover plain text and HTML alongside
+  a meaningful-action control so attachments do not blanket-suppress valid mail.
+- Strengthen the opt-in synthetic evaluation with explicit attention categories
+  for action without a deadline and time-sensitive notices needing no response,
+  full-shaped prompt injections, resolved requests and unrelated shared events.
+  Live model calls use synthetic evidence only and an isolated ignored credential
+  file; no Google reads/writes, watchers or notifications are involved.
+- Original-base installation under ambient pnpm 12 generated an untracked
+  `pnpm-workspace.yaml` and exited `ERR_PNPM_IGNORED_BUILDS`. Removed that
+  generated file and installed current main's unchanged lockfile using its
+  pinned pnpm 10.34.9; installation succeeded.
+
+### Final results
+
+- The attachment regression failed before the patch (16/17 normalizer tests
+  passed), then all 17 passed. It covers plain-text conventional sign-offs,
+  the standard `-- ` separator, HTML paragraphs/line breaks, a longer pointer
+  without a signature, and a meaningful approval request whose original text
+  remains unchanged in the evidence.
+- All **133 Google and Google-account migration tests passed**, zero failures
+  and zero skips, against the isolated database with PostgreSQL enabled. This
+  includes 51 importance tests and account ownership/revocation races.
+- Service production build, source-module ESLint and an explicit strict
+  TypeScript check of the top-level evaluation script passed. The normal ESLint
+  config only includes `src/**/*.ts`, so its ignored-script warning is not
+  counted as script validation.
+- Original live synthetic suite: **19/19 passed** on `gpt-5.6-luna`.
+- Expanded suite: **25/25 passed on both `gpt-5.6-luna` and `gpt-6-luna`**.
+  Each run produced 21 classifications, three deliberate skips and one expected
+  unread-attachment deferral. No provider failures or unexpected deferrals.
+  Necessary action without a deadline returned `action_required`; an imminent
+  accepted meeting move needing no reply returned `time_sensitive`. Passive and
+  resolved updates, full-shaped Gmail/Calendar prompt injections and another
+  person's shared-calendar change stayed quiet.
+- All 25 fixture preparation expectations passed without a model. This is a
+  finite synthetic evaluation, not a claim about every real inbox or calendar.
+- Main's schema, migration history and package/lockfile are unchanged. The
+  main-relative patch contains only the original 16 threshold files. The local
+  merge remains uncommitted; no remote branch or PR was changed.
+
+Validation commands from the isolated worktree's `service/`:
+
+```sh
+DOTENV_CONFIG_PATH=/dev/null DATABASE_URL=postgres://sp@127.0.0.1:5432/bud_threshold_validation_20261209_01 BUD_DATA_DB_TEST=1 DEFAULT_MODEL=gpt-5.6-luna pnpm exec node --import tsx --test --test-concurrency=1 src/google/*.test.ts src/db/google-accounts-migration.test.ts
+DOTENV_CONFIG_PATH=/dev/null pnpm build
+DOTENV_CONFIG_PATH=/dev/null pnpm exec eslint src/google/importance*.ts src/google/routes.ts
+DOTENV_CONFIG_PATH=/dev/null pnpm exec tsc --noEmit --strict --target ES2022 --module ES2022 --moduleResolution node --esModuleInterop --skipLibCheck --resolveJsonModule --types node scripts/evaluate-google-importance.ts
+DOTENV_CONFIG_PATH=/dev/null DEFAULT_MODEL=gpt-5.6-luna pnpm exec tsx scripts/evaluate-google-importance.ts --check-inputs
+DOTENV_CONFIG_PATH=/dev/null node --env-file=.env.semantic --import tsx scripts/evaluate-google-importance.ts
+DOTENV_CONFIG_PATH=/dev/null GOOGLE_IMPORTANCE_MODEL=gpt-6-luna node --env-file=.env.semantic --import tsx scripts/evaluate-google-importance.ts
+```
+
+`.env.semantic` is ignored, mode 0600, and contains only the existing local OpenAI
+key plus the scratch database URL and fixture model selection. No Google or
+Sendblue credentials were copied; no notification or Google operation occurred.

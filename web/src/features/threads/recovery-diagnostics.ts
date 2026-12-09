@@ -46,7 +46,7 @@ export function createRecoveryDiagnostics(component: string, threadId: string) {
       const key = `${failure.status}:${failure.code}`
       if (episode?.failure !== key) {
         // Offline is an availability state, not an exception needing a stack.
-        emit(failure.code === 'bud_offline' ? 'debug' : 'warn', 'failed', failure)
+        emit(failure.code === 'machine_offline' ? 'debug' : 'warn', 'failed', failure)
         if (episode) episode.failure = key
       }
       return failure

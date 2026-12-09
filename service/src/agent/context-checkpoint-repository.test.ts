@@ -114,9 +114,9 @@ test("recordCompletedContextCheckpoint stamps ownership and boundaries", async (
       },
     ],
     boundaries: {
-      messageCreatedAt: new Date("2026-05-23T09:59:00.000Z"),
+      messageCreatedAt: "2026-05-23 09:59:00.123456+00",
       messageId: "017dbb12-3865-44fc-8228-17bc55af2cd5",
-      llmCallCreatedAt: new Date("2026-05-23T09:59:30.000Z"),
+      llmCallCreatedAt: "2026-05-23 09:59:30.654321+00",
       llmCallId: "llm-call-1",
     },
     inputTokensBefore: 1000,

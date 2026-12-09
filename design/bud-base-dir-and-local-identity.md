@@ -1,5 +1,11 @@
 # Design: Bud Base Directory, Launch CWD Defaults, and Local Identity Mode
 
+> **Superseded in part (2026-11-30).** The defaults proposed here did not ship
+> as written. Today the base dir defaults to `~/.bud` and the default cwd to
+> `~`; only `--local` moves them to the launch directory (`<launch>/.bud` and
+> the launch directory). See `ResolvedBudPaths` in `bud/src/config.rs`. The
+> flags and the local-identity idea still apply.
+
 ## Problem Statement
 
 Bud currently mixes together three different concepts:

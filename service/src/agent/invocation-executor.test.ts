@@ -7,23 +7,57 @@ import type { AgentExecutionHooks } from "./execution-lifecycle.js";
 
 const invocation = { id: "inv", turnId: "turn", threadId: "thread", budId: "bud", createdByUserId: "owner",
   origin: "automation", model: "gpt-5.6-sol", reasoningEffort: "low" } as Invocation;
-const environment = (online: boolean) => buildAgentEnvironmentSnapshot({ budId: "bud", online, lastSeenAt: null });
+const environment = (online: boolean) => buildAgentEnvironmentSnapshot({ budId: "bud",
+  machines: [{ machineId: "machine", name: "Fixture", os: "test", online, isDefault: true, lastSeenAt: null }] });
+/** The Bud as preflight loads it: its default machine, plus any further granted machines. */
+const owned = (capabilities: Record<string, unknown> = {},
+  others: Array<{ machineId: string; capabilities: Record<string, unknown>; isDefault: boolean }> = []) =>
+  async () => ({ machines: [{ machineId: "machine", capabilities, isDefault: true }, ...others] });
+const localCapabilities = { llm: { servers: [{ id: "local", provider: "bud_local", healthy: true,
+  request_mode: "openai_chat_completions", generation_path: "/v1/chat/completions",
+  compatibility: ["openai_chat_completions"], models: [{ id: "fixture-local", validated: false }] }] } };
 
-test("automation waits for its Bud while manual cloud chat remains available offline", async () => {
+test("automation waits for its machine while manual cloud chat remains available offline", async () => {
   const agent = { getEnvironmentForBud: async () => environment(false) } as never;
-  const executor = new ServiceInvocationExecutor(agent, async () => ({ capabilities: {} }), () => true, false, undefined, async () => "ready");
-  assert.equal(await executor.preflight(invocation), "waiting_for_bud");
+  const executor = new ServiceInvocationExecutor(agent, owned(), () => true, false, undefined, async () => "ready");
+  assert.equal(await executor.preflight(invocation), "waiting_for_machine");
   assert.equal(await executor.preflight({ ...invocation, origin: "human" }), "ready");
   const absent = new ServiceInvocationExecutor(agent, async () => null, () => true, false, undefined, async () => "ready");
   await assert.rejects(absent.preflight(invocation), /invocation_authority_lost/);
 });
 
-test("preflight preserves exact provider and rejects another Bud's local model", async () => {
+test("an automation runs on a Bud with no machine and waits only while all its machines are offline", async () => {
+  let env = buildAgentEnvironmentSnapshot({ budId: "bud", machines: [] });
+  const executor = new ServiceInvocationExecutor({ getEnvironmentForBud: async () => env } as never,
+    async () => ({ machines: [] }), () => true, false, undefined, async () => "ready");
+  // No machine: nothing to wait for. The turn gets the "no machine" environment.
+  assert.equal(env.mode, "no_machine");
+  assert.equal(await executor.preflight(invocation), "ready");
+  // A machine-local model whose machine is not granted keeps an automation waiting for the model...
+  assert.equal(await executor.preflight({ ...invocation, model: "machine-local:gone:fixture-local" } as Invocation), "waiting_for_model");
+  // ...and is an error for a person, who chose it for this turn.
+  await assert.rejects(executor.preflight({ ...invocation, origin: "human", model: "machine-local:gone:fixture-local" } as Invocation),
+    /model_machine_not_granted/);
+
+  // Two machines, both offline: wait. One back online: run.
+  const two = (first: boolean, second: boolean) => buildAgentEnvironmentSnapshot({ budId: "bud", machines: [
+    { machineId: "machine", name: "Default", os: "test", online: first, isDefault: true },
+    { machineId: "second", name: "Second", os: "test", online: second, isDefault: false }] });
+  env = two(false, false);
+  assert.equal(await executor.preflight(invocation), "waiting_for_machine");
+  env = two(false, true);
+  assert.equal(await executor.preflight(invocation), "ready");
+});
+
+test("preflight preserves exact provider and rejects a local model on a machine the Bud is not granted", async () => {
   const agent = { getEnvironmentForBud: async () => environment(true) } as never;
-  const executor = new ServiceInvocationExecutor(agent, async () => ({ capabilities: {} }), () => false, false, undefined, async () => "ready");
+  const executor = new ServiceInvocationExecutor(agent, owned(), () => false, false, undefined, async () => "ready");
   assert.equal(await executor.preflight(invocation), "waiting_for_model");
-  await assert.rejects(executor.preflight({ ...invocation, model: "bud-local:other:llama", reasoningEffort: "none" }), /model_bud_mismatch/);
-  assert.equal(await executor.preflight({ ...invocation, model: "bud-local:bud:llama", reasoningEffort: "none" }), "waiting_for_model");
+  await assert.rejects(executor.preflight({ ...invocation, origin: "human", model: "machine-local:other:llama", reasoningEffort: "none" }),
+    /model_machine_not_granted/);
+  // An automation waits instead: the grant may come back.
+  assert.equal(await executor.preflight({ ...invocation, model: "machine-local:other:llama", reasoningEffort: "none" }), "waiting_for_model");
+  assert.equal(await executor.preflight({ ...invocation, model: "machine-local:machine:llama", reasoningEffort: "none" }), "waiting_for_model");
   assert.equal(await executor.preflight({ ...invocation, model: "ds4-deepseek-v4-flash" }), "waiting_for_model");
 });
 
@@ -42,7 +76,7 @@ test("executor preserves invocation identity and fences tools if availability ch
     },
   } as never;
   let dispatched = 0;
-  const executor = new ServiceInvocationExecutor(agent, async () => ({ capabilities: {} }), () => true, false, undefined, async () => "ready");
+  const executor = new ServiceInvocationExecutor(agent, owned(), () => true, false, undefined, async () => "ready");
   assert.deepEqual(await executor.execute(invocation, new AbortController().signal, {
     checkpoint: async () => {}, beforeTool: async () => { dispatched++; }, afterTool: async () => {},
   }), { status: "succeeded" });
@@ -52,12 +86,35 @@ test("executor preserves invocation identity and fences tools if availability ch
 });
 
 test("healthy advertised local models are reconstructed after service restart", async () => {
-  const capabilities = { llm: { servers: [{ id: "local", provider: "bud_local", healthy: true,
-    request_mode: "openai_chat_completions", generation_path: "/v1/chat/completions",
-    compatibility: ["openai_chat_completions"], models: [{ id: "fixture-local", validated: false }] }] } };
+  const capabilities = localCapabilities;
   const executor = new ServiceInvocationExecutor({ getEnvironmentForBud: async () => environment(true) } as never,
-    async () => ({ capabilities }), provider => provider === "bud_local", false, undefined, async () => "ready");
-  assert.equal(await executor.preflight({ ...invocation, model: "bud-local:bud:fixture-local", reasoningEffort: "none" }), "ready");
+    owned(capabilities), provider => provider === "bud_local", false, undefined, async () => "ready");
+  assert.equal(await executor.preflight({ ...invocation, model: "machine-local:machine:fixture-local", reasoningEffort: "none" }), "ready");
+});
+
+test("a machine-local model runs on the granted machine named in its id, default or not", async () => {
+  const machines = (defaultOnline: boolean, secondOnline: boolean) => buildAgentEnvironmentSnapshot({ budId: "bud", machines: [
+    { machineId: "machine", name: "Default", os: "test", online: defaultOnline, isDefault: true },
+    { machineId: "second", name: "Second", os: "test", online: secondOnline, isDefault: false },
+  ] });
+  let env = machines(true, true);
+  const executor = new ServiceInvocationExecutor({ getEnvironmentForBud: async () => env } as never,
+    owned({}, [{ machineId: "second", capabilities: localCapabilities, isDefault: false }]),
+    provider => provider === "bud_local", false, undefined, async () => "ready");
+  const onSecond = { ...invocation, model: "machine-local:second:fixture-local", reasoningEffort: "none" } as Invocation;
+  assert.equal(await executor.preflight(onSecond), "ready");
+  // The default machine does not serve the model, so its id is not a route to it.
+  assert.equal(await executor.preflight({ ...onSecond, model: "machine-local:machine:fixture-local" }), "waiting_for_model");
+  // Neither a person's turn nor an automation needs the default machine while another is online.
+  env = machines(false, true);
+  assert.equal(await executor.preflight({ ...onSecond, origin: "human" }), "ready");
+  assert.equal(await executor.preflight(onSecond), "ready");
+  env = machines(true, false);
+  assert.equal(await executor.preflight({ ...onSecond, origin: "human" }), "waiting_for_model");
+  // Online and serving the model, but not granted to this Bud.
+  const ungranted = { ...onSecond, model: "machine-local:third:fixture-local" };
+  await assert.rejects(executor.preflight({ ...ungranted, origin: "human" }), { code: "model_machine_not_granted" });
+  assert.equal(await executor.preflight(ungranted), "waiting_for_model");
 });
 
 test("lease interruption releases pending waits and removes its listener after completion", async () => {
@@ -70,7 +127,7 @@ test("lease interruption releases pending waits and removes its listener after c
   const executor = new ServiceInvocationExecutor({
     getEnvironmentForBud: async () => environment(true),
     startUserMessage: async () => { started(); return { completion }; },
-  } as never, async () => ({ capabilities: {} }), () => true, false, async threadId => {
+  } as never, owned(), () => true, false, async threadId => {
     assert.equal(threadId, invocation.threadId);
     interrupts++;
     finish({ status: "canceled" });
@@ -101,7 +158,7 @@ test("automation policy defers paused work and rejects revoked authority before 
       return { completion: Promise.resolve({ status: "succeeded" }) };
     },
   } as never;
-  const executor = new ServiceInvocationExecutor(agent, async () => ({ capabilities: {} }), () => true, false,
+  const executor = new ServiceInvocationExecutor(agent, owned(), () => true, false,
     undefined, async (_invocation, checkPause) => {
       if (revoked) throw new Error("data_permission_changed");
       return checkPause ? "retry_wait" : "ready";
@@ -119,6 +176,6 @@ test("automation policy defers paused work and rejects revoked authority before 
 
 test("retired automation model fails explicitly without running or selecting a replacement", async () => {
   const executor = new ServiceInvocationExecutor({ getEnvironmentForBud: async () => environment(true) } as never,
-    async () => ({ capabilities: {} }), () => true, false, undefined, async () => "ready");
+    owned(), () => true, false, undefined, async () => "ready");
   await assert.rejects(executor.preflight({ ...invocation, model: "gpt-5.5" }), { code: "invalid_model" });
 });

@@ -10,7 +10,8 @@ import type {
   TerminalSendAwait,
 } from "../../terminal/types.js";
 import { normalizeTerminalSendKeyName } from "../../terminal/types.js";
-import type { TerminalSession } from "./session-types.js";
+import { TERMINAL_LOST, type TerminalSession } from "./session-types.js";
+import type { MachineId } from "../../db/schema.js";
 
 type ObserveDebugState = {
   sessionId: string;
@@ -175,7 +176,7 @@ type TerminalRequestDispatcherDeps = {
   logger: FastifyBaseLogger;
   getSession: (sessionId: string) => Promise<TerminalSession | null>;
   getLastOffset: (sessionId: string) => number;
-  sendFrameToBud: (budId: string, payload: Record<string, unknown>) => boolean;
+  sendFrameToMachine: (machineId: MachineId, payload: Record<string, unknown>) => boolean;
   summarizeObservedOutput: (output: string) => Record<string, unknown>;
 };
 
@@ -198,6 +199,10 @@ export class TerminalRequestDispatcher {
     const session = await this.deps.getSession(sessionId);
     if (!session) {
       throw new Error("session_not_found");
+    }
+    if (session.state === "lost") {
+      // No holder to ask. Fail now instead of waiting out the request timeout.
+      throw new Error(TERMINAL_LOST);
     }
 
     const requestId = `obs_${ulid()}`;
@@ -245,9 +250,9 @@ export class TerminalRequestDispatcher {
       ...(awaitMode === "settled" && quietMs !== undefined ? { quiet_ms: quietMs } : {}),
     };
 
-    const sent = this.deps.sendFrameToBud(session.budId, payload);
+    const sent = this.deps.sendFrameToMachine(session.machineId, payload);
     if (!sent) {
-      throw new Error("bud_offline");
+      throw new Error("machine_offline");
     }
 
     this.pruneRecentObserveStates(startedAt);
@@ -315,6 +320,10 @@ export class TerminalRequestDispatcher {
     if (!session) {
       throw new Error("session_not_found");
     }
+    if (session.state === "lost") {
+      // No holder to ask. Fail now instead of waiting out the request timeout.
+      throw new Error(TERMINAL_LOST);
+    }
 
     const requestId = `send_${ulid()}`;
     const awaitMode = interaction.await;
@@ -365,9 +374,9 @@ export class TerminalRequestDispatcher {
       ...(awaitMode ? { await: awaitMode } : {}),
     };
 
-    const sent = this.deps.sendFrameToBud(session.budId, payload);
+    const sent = this.deps.sendFrameToMachine(session.machineId, payload);
     if (!sent) {
-      throw new Error("bud_offline");
+      throw new Error("machine_offline");
     }
 
     this.pruneRecentSendStates(startedAt);

@@ -1,12 +1,16 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { budTable, threadTable } from "../db/schema.js";
+import { budTable, threadTable, type BudId, type MachineId } from "../db/schema.js";
+import { threadMayUseMachine } from "../machines/grants.js";
 import type { AgentToolCallDirective, ExecutedBrowserTool } from "./contracts.js";
 import { BROWSER_ARGUMENT_GUIDANCE, parseBrowserInput, validBrowserInput, type BrowserToolName } from "./browser-tools.js";
 
 export type BrowserAgentContext = {
   threadId: string;
-  budId: string;
+  /** The thread's Bud. */
+  budId: BudId;
+  /** The machine whose browser is used: the Bud's default. Null when the Bud has none. */
+  machineId: MachineId | null;
   ownerUserId: string;
   turnId: string;
   signal: AbortSignal;
@@ -50,7 +54,7 @@ async function authorize(context: BrowserAgentContext): Promise<boolean> {
     .where(and(eq(threadTable.threadId, context.threadId), eq(threadTable.budId, context.budId),
       eq(threadTable.createdByUserId, context.ownerUserId), isNull(threadTable.deletedAt),
       eq(budTable.createdByUserId, context.ownerUserId))).limit(1);
-  return Boolean(owned);
+  return Boolean(owned && context.machineId && await threadMayUseMachine(context.threadId, context.machineId));
 }
 
 export class BrowserToolExecutor {

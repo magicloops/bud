@@ -761,7 +761,14 @@ after cancellation/sequence/private checks under the page lock. Local computatio
 alone does not set sizing intent. `adapter.rs` keeps one preferred size and last
 sizing invocation per workspace; target sessions apply changed dimensions before
 semantic work/capture and new target creation inherits them. References/viewport
-identity invalidate on actual changes. Same-invocation cells preserve explicit
+identity invalidate on actual changes. A size counts as already applied only
+when the page really has it: the per-target record of the last applied size is
+checked against `Page.getLayoutMetrics` (allowing for a classic scrollbar,
+`SCROLLBAR_ALLOWANCE`), because the emulated size can be dropped behind the
+adapter's back and the page then takes the window's size. Trusting the record
+alone confirmed a Fit that changed nothing. The live
+`fit_resizes_again_after_the_emulated_size_is_dropped` test clears the override
+and checks that Fit resizes again. Same-invocation cells preserve explicit
 Fit; later invocation hints replace it. Missing hints preserve existing/default
 geometry. Runtime loss reconstructs the preference on subsequent admitted work.
 
@@ -916,11 +923,3 @@ URLs, target/document/frame/focus/controller tokens, tickets or raw errors are
 logged. Deadlines, credit, authority and retry behavior are unchanged. Rebuild
 and restart the daemon to collect these events; see
 [production investigation](../../../debug/production-browser-media-delivery-stall.md).
-
-## File-input REPL operations
-
-`repl_execution.rs` permits `file_inputs` and `set_files` through the same
-per-operation page lock, owned target and private/invocation fences. set_files
-accepts bounded absolute staging paths and passes MIME metadata to the helper.
-The live transfer fixture checks exact bytes, integrity rejection and no submit.
-Matching rebuilt service/daemon/helper required; WebSocket envelope unchanged.

@@ -38,6 +38,40 @@ retry recovery and post-commit invocation publication. PostgreSQL tests cover
 concurrent retries, rollback at each insert, owner/tenant inheritance, deletion
 tombstones and execution of the exact generated migration.
 
+`insertThread` stamps `thread.bud_commit`, the Bud content commit the thread's
+prompt starts on: the Bud's current `content_commit` for a new thread, and the
+source's revision for a fork (the `bud_commit` of the source's checkpoint at
+the fork point, or else the source's own), so a fork's prompt repeats its
+source's.
+
+Every way of starting work is one operation with two independent choices
+(design D8): `BudChoice` (`existing`, `new`, `clone`) and `ThreadContext`
+(`fresh`, or `fork` of a thread at its current end).
+
+- `resolveBudChoice(tx, owner, choice, provenance?)` finds, creates or clones
+  the Bud inside the caller's transaction. A new Bud's `machineIds` must be the
+  owner's.
+- `ThreadCreationRepository.create(…)` is the thread with its first message.
+  It takes an optional `bud` choice, `context`, `origin` and provenance
+  (`createdByThreadId`, `listed`). A creation the caller refuses in `prepare`
+  leaves nothing behind, a Bud made for it included.
+- `ThreadCreationRepository.createWithoutMessage(…)` is the same operation
+  with no first message: a forked thread nobody has typed in yet, or
+  (`context: null`) a cloned Bud with no thread. With a key it is idempotent
+  through the same receipts.
+- A fork is on its source's Bud (`fork_requires_same_bud`), locks the source
+  row while it reads the boundary (`../../agent/fork-context.ts`), starts on the
+  source's model so its first request repeats the source's prefix, continues
+  the source's terminal handle counter, and needs nothing from a machine.
+  Covered against PostgreSQL in `../../agent/fork-context.test.ts`.
+
+`insertThread(tx, …)` is the one place a thread row is inserted. It runs in the
+caller's transaction, checks that the owner owns the Bud, stamps the Bud's
+tenant and admits nothing. Its callers are `ThreadCreationRepository.create`,
+the empty-thread branch of `POST /api/threads`, automation admission and
+contact-bootstrap admission; each keeps its own transaction and invocation
+origin. No other code inserts into `thread` (scripts and test fixtures aside).
+
 `POST /api/threads` accepts `opening_message` using the message schema and requires
 `creation_key` (1–128 characters) on that path. Viewer and Bud authorization precede
 the transaction; a locked owner/Bud check repeats inside it. A fresh request returns
@@ -54,6 +88,19 @@ do not re-resolve defaults, validate model availability or generate another titl
 Shared Zod schemas, cursor helpers, model-selection serialization/metadata helpers, ownership-aware thread lookup, and Bud-local model availability validation helpers.
 
 ### `core.ts`
+
+`GET /api/threads` and the list feed return listed threads only (`listed` on
+the thread and on its Bud, filtered in SQL by `loadThreadSummaries({ listedOnly })`;
+the feed ignores an unlisted thread it never showed and removes one that was
+just unlisted). `GET /api/threads/:threadId/started` returns the threads a
+thread's agent started with `state` and `started_count`
+(`loadStartedThreadStates`). `PATCH /api/threads/:threadId/listed` lists or
+unlists a thread. `POST /api/threads/:threadId/cancel` also stops threads the
+thread started (`cancelStartedThreads`).
+
+`POST /api/threads/:threadId/fork` forks an owned thread on its own Bud through
+`createWithoutMessage` and returns `{ thread_id, thread }`. Serialized threads
+carry `forked_from_thread_id`, `created_by_thread_id` and `listed`.
 
 Thread list/create/read/delete routes plus `PATCH /api/threads/:threadId/model-preference` for owned model/reasoning selection persistence.
 
@@ -74,7 +121,7 @@ Thread message history, read-watermark, and create/send routes, including follow
 
 Message history returns normal user/assistant/tool/system transcript rows plus persisted `role: "reasoning"` display artifacts and `role: "compaction"` marker rows (one per completed context checkpoint; `content` is the summary the model now carries — see `agent/compaction-message.ts`). Both artifact kinds are browser-visible, owner-scoped through the same route, and intentionally excluded from model-visible reconstruction, thread previews, attention, and push notification side effects.
 
-Create-message now resolves the current Bud environment before agent startup, but it does not run preflight context sync or `terminal_observe` before persisting the user message. When the Bud is offline, the route skips cached terminal path-context stamping, still persists the user message, and starts an offline-aware agent turn. Successful create responses include an `agent` object with `started`, `mode`, `bud_status`, and `stream_cursor` so clients can treat Bud-offline startup as a successful send rather than a failed request.
+Create-message now resolves the current Bud environment before agent startup, but it does not run preflight context sync or `terminal_observe` before persisting the user message. When the Bud is offline, the route skips cached terminal path-context stamping, still persists the user message, and starts an offline-aware agent turn. Successful create responses include an `agent` object with `started`, `mode`, `machine_status`, and `stream_cursor` so clients can treat Bud-offline startup as a successful send rather than a failed request.
 
 Terminal freshness is handled inside `AgentService` before provider calls: if DB/runtime state shows terminal output, cwd, readiness, or human input may be newer than the latest model-visible terminal tool result, the provider request receives a transient freshness hint telling the model to call `terminal.observe` when terminal state matters.
 
@@ -94,9 +141,10 @@ Focused route-handler coverage for the thread read-watermark route.
 
 ### `agent.ts`
 
-Agent runtime routes for `/agent/state`, `/agent/stream`, `/cancel`, and `ask_user_questions` response submission.
+Agent runtime routes for `/agent/state`, `/agent/stream`, `/cancel`, `/waits`, and `ask_user_questions` response submission.
 
 **Behavior**:
+- `GET /waits` returns the thread's pending `thread_wait`s with each awaited thread's state (`listPendingThreadWaits`, owner-scoped in SQL). `POST /waits/stop` `{ thread_id? }` stops one awaited thread or every unfinished one outright (`InvocationRepository.stopThread`, then `AgentService.cancelThread` for each thread touched); only unfinished targets of this thread's pending waits can be named (`unfinishedAwaitedThreads`), anything else is `404 awaited_thread_not_found`. Nothing is admitted to the stopped threads; their running terminal commands get ctrl+c (`cancelThread(…, { interruptCommands: true })`), as do those of threads stopped by `/cancel`'s cascade (the cancelled thread's own terminals are left alone)
 - authorizes the owning thread before state reads, SSE attach, cancel, or question-response submission
 - enriches `/agent/state` with the owning Bud's current `environment` snapshot on idle and active responses
 - enriches `/agent/state` with a best-effort `context_budget` snapshot after authorization, using only a runtime decision for the matching active turn; idle reconstruction moved to GET `/context-budget`
@@ -154,11 +202,11 @@ Thread-scoped file viewer route for `POST /api/threads/:threadId/files/open`.
 - accepts workspace-relative path candidates and absolute POSIX candidates
 - rejects home, parent traversal, Windows, URL, NUL, empty, backslash, and directory path forms at the service boundary
 - requires file-read transport availability and daemon `files.resolve.absolute_posix` capability before absolute POSIX preflight
-- sends daemon `file_resolve` for absolute POSIX inputs and creates sessions only from daemon-approved workspace-relative results
+- sends daemon `file_resolve` for absolute POSIX inputs and creates sessions only from daemon-approved results under a known root (`workspace`, or `fs` for files outside the daemon's workspace)
 - parses optional line/column metadata and carries it into display metadata and viewer hints
 - loads the clicked source message by authorized thread/user and copies trusted `metadata.path_context` into file-session display metadata
 - omits message-time path context for absolute POSIX opens because the absolute candidate resolves through daemon policy rather than cwd context
-- creates a viewer-owned `file_session` with `root_key: "workspace"`, `stat/read/range` permissions, the default short TTL, and a 1 MiB preview byte cap
+- creates a viewer-owned `file_session` under the resolved root (`workspace` unless the daemon returned `fs`), with `stat/read/range` permissions, the default short TTL, and a 1 MiB preview byte cap
 - persists daemon preflight content identity on absolute POSIX sessions
 - stores click source metadata such as assistant `message_id` / `client_id` when supplied by the UI
 
@@ -166,14 +214,16 @@ Thread-scoped file viewer route for `POST /api/threads/:threadId/files/open`.
 
 Thread-scoped terminal routes for session create/ensure/read, snapshot, SSE attach, human input/interrupt/resize, and history reads (terminal proto 0.3).
 
+Many terminals per thread (agent-architecture phase 1): the routes live under `/api/threads/:threadId/terminals`. `GET /terminals` lists the live terminals; `POST /terminals` opens one through `TerminalSessionManager.openTerminal` (`ensure_default` for the pane's first view, otherwise an explicit open with `cwd`, `label` and an idempotent `request_key`; `409 terminal_limit_reached` at the cap); `DELETE /terminals/:sessionId` closes one. Every other route is `/terminals/:sessionId/{ensure,snapshot,stream,input,interrupt,resize,history}` and resolves the session with `getThreadSession(threadId, sessionId)` after authorizing the thread, so a session id from another thread (or a closed one) is `404 no_terminal_session` before any listener is attached or byte read. The thread-level routes are deleted. Lost terminals (agent-architecture phase 1b): a terminal in state `lost` serializes with `lost_at` and `lost_reason`; `ensure`, `snapshot`, `interrupt`, `input` and `resize` answer `409 { error: "terminal_lost", session_id, lost_reason }` for one without sending anything to the machine (a snapshot that finds the holder gone mid-request answers the same); `POST /terminals/:sessionId/restart` calls `TerminalSessionManager.restartTerminal` and returns the terminal, or `409 not_lost`, `503 machine_offline`, `404 no_terminal_session`. The stream route still attaches for a lost terminal: it touches nothing on the machine and is how a viewer learns of a restart. Thread summaries (`summary-loader.ts`: list, detail, owner feed) carry `terminals: [{ session_id, handle, label, state, is_default }]` from a correlated subquery instead of `session_id` / `session_state` / `has_terminal_session`, so a thread with several terminals is still one row.
+
 - The stream route treats `Last-Event-ID` as the stringified byte offset the client last applied: a numeric cursor triggers durable output replay from that offset (via `readOutputRange`, internally paginated) before attaching live, with offset-based dedupe between replayed and live `terminal.output` events. `?from_offset=<n>` carries the same cursor via the query string for first connects (browsers cannot set `Last-Event-ID` on a fresh EventSource) and wins over the header when both are present. Non-numeric/absent cursors fall back to the in-memory buffer replay. Output SSE events carry offset ids; `terminal.event` and other non-output events carry no id.
-- `GET /terminal/snapshot?lines=<N>` (default 1000, cap 2000) serves the Phase 3 line-oriented initial render: it observes the daemon emulator's `history` view (scrollback text) then its `screen` view on the same session and responds with `{ session_id, mode, integration, alt_screen, history_text, screen_text, cols, rows, ring_next_offset }`. `ring_next_offset` comes from the SCREEN observe (the daemon's `terminal_observe_result` watermark) so resuming the stream via `?from_offset=ring_next_offset` yields no duplication; a line that scrolls off between the two observes is lost from the snapshot only (accepted). Errors: `404 no_terminal_session`, `503 bud_offline` (pre-check plus observe-time race), `502 observe_failed` on daemon observe failure/timeout. Mode/integration fall back to the runtime context and the watermark to the durable stream offset for older daemons that omit observe facts.
+- `GET /terminal/snapshot?lines=<N>` (default 1000, cap 2000) serves the Phase 3 line-oriented initial render: it observes the daemon emulator's `history` view (scrollback text) then its `screen` view on the same session and responds with `{ session_id, mode, integration, alt_screen, history_text, screen_text, cols, rows, ring_next_offset }`. `ring_next_offset` comes from the SCREEN observe (the daemon's `terminal_observe_result` watermark) so resuming the stream via `?from_offset=ring_next_offset` yields no duplication; a line that scrolls off between the two observes is lost from the snapshot only (accepted). Errors: `404 no_terminal_session`, `503 machine_offline` (pre-check plus observe-time race), `502 observe_failed` on daemon observe failure/timeout. Mode/integration fall back to the runtime context and the watermark to the durable stream offset for older daemons that omit observe facts.
 - The history route serves `since_offset` reads through `readOutputRange(...)` (covering-chunk trim, explicit `truncated`/`next_offset`) and tail reads through the byte-budget `tailOutput(...)`.
 - The interrupt route sends a human Ctrl+C as a dispatch-only `terminal_send` (no `wait_for`/`await` field) and rejects older pending terminal waits as `interrupted`, so a long awaited agent tool can return a conservative tool result instead of remaining pending for the full awaited budget. The HTTP response keeps the `submitted` field name (mapped from the runtime's `dispatched`).
 
 ### `terminal.test.ts`
 
-Focused route-handler coverage for the terminal interrupt route, the snapshot route, and the offset-resume SSE stream (durable replay from `Last-Event-ID` and `?from_offset`, overlap dedupe against live events, verbatim `terminal.event` forwarding).
+Focused route-handler coverage for the terminal interrupt route, the snapshot route, and the offset-resume SSE stream (durable replay from `Last-Event-ID` and `?from_offset`, overlap dedupe against live events, verbatim `terminal.event` forwarding). It also covers the collection routes (list; default and explicit open with the request key passed through; strict body; the `409` cap response; close) and asserts that every per-terminal route returns `404` for a session the thread does not own without touching the terminal or attaching a stream listener.
 
 **Current Coverage**:
 - owned terminal interrupt returns dispatch metadata from the terminal manager
@@ -222,7 +272,7 @@ Regression test for the split thread-route registration surface.
 
 ## Optional durable admission mode
 
-When AgentService is constructed with a durable repository (`AGENT_INVOCATION_MODE=durable`, default legacy), message creation uses atomic message/invocation admission and returns canonical `invocation` plus `agent.started: false, queued: true`. Retries of existing messages recover their invocation identity. New admissions do not supersede pending questions or launch a detached turn. Thread model preferences and message metadata commit with admission.
+Durable admission is the only message path: the service always starts in durable mode, and the legacy detached-turn branch of `POST /messages` was removed (agent-architecture phase 0). Without a durable repository the route returns `503 durable_admission_required`. Message creation uses atomic message/invocation admission and returns canonical `invocation` plus `agent.started: false, queued: true`. Retries of existing messages recover their invocation identity. New admissions do not supersede pending questions or launch a detached turn. Thread model preferences and message metadata commit with admission.
 
 `/agent/state` adds up to 50 owner-scoped recent/reserved `invocations` and up to 20 persisted `pending_questions`, allowing recovery independent of process-local runtime state. `/cancel` stamps durable cancellation before stopping the local executor. Answer responses may report `continuation: "durable_invocation"` and `invocation_id`; they do not create legacy fallback messages. Ownership is resolved before these reads/writes, and repository queries repeat owner/thread filtering. Route fixtures and PostgreSQL tests cover the integration; real OAuth and both-client adapters remain gates.
 
@@ -369,11 +419,16 @@ only `{context_budget}` with no-store. State/open include only matching active-t
 budgets (`activeTurnContextBudget` in `state-loader.ts`, shared with the budget route); omission means no update, and open's inclusion flag means supplied.
 See [handoff](../../../../plan/client-state-performance/mobile-api-handoff.md).
 
-## Chat attachment admission
+## Machine and Bud split (agent architecture phase 2a)
 
-Opening and follow-up messages accept `file_ids` (max ten unique IDs); text can
-be empty only with attachments. Resolve the authenticated owned thread/Bud and
-ready user-owned originals before admission. Store `{file_id,name,mime_type,
-size_bytes}` in message.metadata.attachments. Retry comparison uses immutable
-IDs, independent of PostgreSQL JSONB object key order. Existing SSE/message
-metadata carries references only. Deleted files cannot be attached again.
+- `thread.bud_id` is the agent Bud. Thread rows add `machine_id` to each `terminals` entry.
+- Terminal routes serialize `machine_id`. `POST /terminals` opens on the default machine of
+  the thread's Bud and answers `409 no_machine` or `409 machine_not_granted`.
+- Thread delete refuses (`409 session_active_machine_offline`) while any of the thread's
+  terminals is on a machine that is not connected.
+- `files.ts` `resolveFileMachine`: the recorded `path_context.machine_id` while the Bud still
+  holds a grant; for a stamp with a working directory and no machine, `bud.origin_machine_id`
+  while granted; with no path context, the default machine. Otherwise
+  `424 FILE_MACHINE_UNAVAILABLE`. It never falls back from a recorded machine to another.
+- `shared.ts` `sendLocalModelAvailabilityError` checks a machine-local model against the
+  Bud's granted machines, and ds4 against the default machine.

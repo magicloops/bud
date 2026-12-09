@@ -297,13 +297,215 @@ constraint prompt. No table rebuild, grant-version change or deployment.
 
 Earlier files follow Drizzle Kit's `{sequence}_{adjective}_{noun}.sql` pattern. Later files may use explicit semantic names when they are authored to preserve a deliberate rollout.
 
+### Agent architecture migrations, renumbered (`0073` to `0085`)
+
+The agent architecture branch wrote these as `0070` to `0082`. They were renumbered
+when `main` was merged in (2026-12-08), to follow main's Google migrations `0070` to
+`0072`, with their SQL unchanged. Their journal `when` values were also reset to the
+time of the merge. This matters because `drizzle-kit migrate` applies only the entries
+later than the newest one the database has run. Production had already run
+`0073_user_files` (from #158, since reverted, `when` 1796770481265), and that is later
+than these migrations' original values. With their old values they would have been
+skipped. Their snapshots carry main's two Google tables.
+
+The reverted `0073_user_files` is no longer in the folder, but production still has
+its `user_file` table and its journal row. The table is unused and is kept until the
+upload feature returns. That feature's migration must have a `when` value later than
+`0085` and must account for the existing table. The plan is
+[merge-main-into-bud-agent-architecture.md](../../../plan/merge-main-into-bud-agent-architecture.md).
+
+### `0073_narrow_cable.sql`
+
+Groundwork for the agent architecture plan (phase 0). Generated, then one
+statement added by hand ahead of the generated one: it nulls
+`terminal_command.thread_id` where the thread no longer exists, so the new key
+can be added. Then adds `terminal_command_thread_fk` (`thread_id` to `thread`,
+`ON DELETE SET NULL`). The command row's lifetime is still owned by its
+session key (cascade).
+
+Applied locally as exact SQL; no local rows needed the cleanup.
+
+<!-- SPEC:TODO --> Migrations `0066` to `0069` have no entry in this file.
+
+### `0074_clumsy_fabian_cortez.sql`
+
+Many terminals per thread (agent architecture phase 1). Generated, with two
+hand-written parts.
+
+Generated: drops `terminal_session_thread_active_unique_idx` (one live terminal
+per thread); adds `terminal_session.handle`, `is_default`, `label`,
+`open_request_key` and `thread.terminal_handle_seq`; adds partial unique indexes
+on `(thread_id, handle)`, on `(thread_id)` for the live default, and on
+`(thread_id, open_request_key)`.
+
+Hand-written, between the columns and the indexes: a backfill that makes every
+live terminal `t1` and the default, and sets its thread's counter to 1. Rows
+closed before this migration keep a null handle.
+
+Hand-written, at the end: `CREATE OR REPLACE FUNCTION bud_thread_joined_changed`
+(first defined in `0049`) so a change to a terminal's handle, label or default
+flag publishes a thread-summary hint, since the summary now carries them.
+
+Applied locally as exact SQL (168 live sessions backfilled).
+
+### `0075_fancy_hardball.sql`
+
+Machine and Bud split (agent architecture phase 2a). **Hand-written.** The
+snapshot was generated from `schema.ts`; the SQL Drizzle proposed (drop and
+re-add) was replaced, because it would have lost every device row and every
+thread's parent. A schema pushed from `schema.ts` into an empty database and a
+copy of real data migrated with this file were compared column by column,
+constraint by constraint and index by index: they match.
+
+In order:
+
+1. Owners: a thread with no owner takes its device's owner; unowned devices
+   (dev enrollments) and any thread still unowned are deleted.
+2. Drops the triggers and the function that name the old shape.
+3. `bud` is renamed `machine` and `bud_id` to `machine_id`, so every
+   machine-meaning foreign key follows. Owner becomes NOT NULL; adds
+   `machine_owner_key` and `machine_owner_idx`.
+4. Renames `bud_id` to `machine_id` (and the constraint and index names) in
+   the machine-meaning tables listed in `../../src/db/db.spec.md`.
+5. Adds `machine_id` to `data_access_request` and `browser_session`, copied
+   from `bud_id` while that still holds the machine id.
+6. Creates the new `bud` and a temporary map from `(machine, owner)` to a new
+   Bud id (`bud_<ULID>`, time part from the machine's `created_at`). A machine
+   yields a Bud for its owner; a user with threads on a machine someone else
+   owns gets a Bud of their own with no grant.
+7. Creates `bud_machine` and one default grant per machine-owner Bud.
+8. Drops the composite keys around thread identity, rewrites `bud_id` in
+   `thread` and the nine tables that carry it, and re-adds the keys unchanged
+   (with user triggers disabled so no client hears about it). Thread owner
+   becomes NOT NULL.
+9. Rewrites the target `bud_id` inside `automation.draft`,
+   `automation_revision.definition` and `automation_proposal.definition`.
+   Pending `automation_bootstrap_proposal` rows are marked `stale`: they store
+   a SHA-256 of their frozen JSON that SQL cannot recompute.
+10. Renames the local model id prefix `bud-local:` to `machine-local:` in
+    `thread.model_id`, `agent_invocation.model`, `llm_call.model`,
+    `agent_context_checkpoint.source_model` and the automation JSON.
+11. Drops `machine.display_name` and `machine.accent_color` (now the Bud's
+    `name` and `accent_color`) and the temporary map and function.
+12. Recreates triggers and functions: `retire_machine_browser_claim` (was
+    `retire_bud_browser_claim`); `browser_state_changed` now notifies
+    `machine_id`, resolving it through the session for a hand-off and through
+    the Bud's grants for a thread; `browser_state_machine` (was
+    `browser_state_bud`); `bud_thread_owner_changed` on both `bud` and
+    `machine`.
+13. Message `path_context.bud_id` becomes `path_context.machine_id`.
+14. `agent_invocation.status` `waiting_for_bud` becomes `waiting_for_machine`
+    (check constraint replaced).
+
+Check it with `plan/bud-agent-architecture/phase-2a-post-migration-checks.sql`
+after it runs: every check must report 0. Tested on a copy of the local
+database (4 machines, 198 threads, 594 invocations, 11 automations): all 29
+checks pass and row counts are unchanged.
+
+### `0076_illegal_silverclaw.sql`
+
+Agent architecture phase 2b. Generated, with one hand-written statement:
+drizzle-kit cannot name an existing primary key, so the `DROP CONSTRAINT
+"thread_web_view_pkey"` before the new composite key was filled in by hand.
+Adds `terminal_pending_close`; `bud.default_model_id`,
+`bud.default_reasoning_effort`, `bud.deleted_at`; and re-keys
+`thread_web_view` by `(thread_id, proxied_site_id)` (existing rows already
+satisfy the wider key). Additive otherwise.
+
+### `0077_dark_orphan.sql`
+
+Generated and additive: `device_install_claim.grant_bud_id`, the Bud a claimed
+machine is added to (set null when that Bud's row goes).
+
+### `0078_new_colossus.sql`
+
+Generated and additive (agent architecture phase 3a): `thread.created_by_thread_id`
+(set null on delete), `thread.forked_from_thread_id` with the fork boundary
+(`fork_message_created_at`, `fork_message_id`, `fork_llm_call_created_at`,
+`fork_llm_call_id`, `fork_source_checkpoint_id`), the fork's terminal starting
+point (`fork_terminal_machine_id`, `fork_terminal_cwd`), `thread.listed`;
+`bud.cloned_from_bud_id`, `bud.created_by_thread_id`, `bud.listed`; and
+`thread_creation_receipt.bud_id`. No backfill: existing rows are listed and
+are not forks.
+
+### `0079_uneven_white_tiger.sql`
+
+Generated and additive (agent architecture phase 3b): `agent_invocation.origin`
+gains `agent` (check constraint replaced) with `source_thread_id` and
+`source_invocation_id`; new table `thread_wait`; `thread.fork_call_id` and
+`thread.cancel_with_creator` (default true).
+
+### `0080_compaction_boundary_precision.sql`
+
+Custom data repair, no schema change. Compaction boundaries
+(`agent_context_checkpoint.compacted_through_message_created_at` and
+`compacted_through_llm_call_created_at`) were written through a JavaScript
+`Date` and so cut to milliseconds, which placed each boundary before the row it
+names. The migration sets each boundary to the exact timestamp of the message
+(its model-context timestamp) and provider call it names. It touches only
+boundaries equal to that timestamp cut to milliseconds, leaves a boundary whose
+row is gone, and is safe to run twice.
+
+Applied locally as exact SQL (9 checkpoints, both boundaries each).
+
+### `0081_confused_roxanne_simpson.sql`
+
+Generated and additive (agent architecture phase 4a): `bud.content_commit`
+(nullable text), the pointer to a Bud's current content commit. No data step:
+existing Buds have null, which reads as empty content.
+
+Applied locally as exact SQL.
+
+### `0082_young_havok.sql`
+
+Generated and additive (agent architecture phase 4b): `thread.bud_commit` and
+`agent_context_checkpoint.bud_commit` (nullable text), the Bud content commit a
+thread's prompt uses. No data step: existing threads and checkpoints have null,
+so a thread from before this change gets its Bud's content at its next
+compaction.
+
+Applied locally as exact SQL.
+
+### `0083_naive_longshot.sql`
+
+Generated and additive (agent architecture phase 1b, lost terminals):
+`terminal_session.lost_at` (nullable timestamptz) and
+`terminal_session.lost_reason` (nullable text), set while `state` is `lost`.
+`state` is plain text, so the new value needs no schema change. No data step:
+a terminal already stranded by a machine restart becomes `lost` the first time
+it is used or its machine reconnects.
+
+Applied locally as exact SQL.
+
+### `0084_retire_parked_thread_waits.sql`
+
+Phase 3b (delegated waits). Generated drop of the old `thread_wait` table, with
+two data statements added before it: any invocation still parked on a
+`thread_wait` (`waiting_for_user` with a `waiting_for_user` action of kind
+`thread_wait`) is canceled with `outcome_code = 'thread_wait_retired'` and its
+thread released, and those actions are completed with
+`evidence.retired = "thread_wait_parking"`. Existing waits are development data;
+nothing is delivered for them. Generated as a separate step from `0085` so
+drizzle-kit had no table or column rename to ask about.
+
+Applied locally as exact SQL.
+
+### `0085_delegated_thread_waits.sql`
+
+Phase 3b. Generated and additive: the new `thread_wait` (a delegated wait:
+`until`, `status` `pending | delivered | canceled`, the delivered invocation and
+message) and `thread_wait_target` (its targets, composite owner foreign key to
+the wait). Apply after `0084`.
+
+Applied locally as exact SQL.
+
 ## Subfolder
 
 ### `meta/`
 
 Drizzle Kit metadata tracking migration state. Contains:
 - `_journal.json` - Migration history
-- Snapshot files for each migration (`0000` through `0072` currently)
+- Snapshot files, one per generated migration; the latest is `0085_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
 
 `meta/` is operationally important, not disposable. `drizzle-kit generate` uses the latest snapshot chain as its diff baseline; if `_journal.json` entries exist without matching `*_snapshot.json` files, future migration generation can drift into bogus rename prompts instead of clean SQL diffs.
 
@@ -686,7 +888,3 @@ distance. Candidates for a visit away from saved places. Existing names get null
 until they're named again.
 
 Applied locally as exact SQL.
-
-### `0073_user_files.sql`
-
-Creates `user_file` with its owner foreign key, listing index and size and state checks. Ready rows require a non-null SHA-256. Apply before enabling uploads.

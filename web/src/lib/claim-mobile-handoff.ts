@@ -15,7 +15,8 @@ export type ClaimMobileHandoff = {
 
 type ClaimSuccessCallbackPayload = {
   flowId: string
-  budId: string
+  /** A Bud that can use the claimed machine; null when none has been granted it. */
+  budId: string | null
 }
 
 type ClaimErrorCallbackPayload = {
@@ -95,7 +96,11 @@ export function buildClaimSuccessCallbackUrl(
 ) {
   const callbackUrl = new URL(baseUrl)
   callbackUrl.searchParams.set('flow_id', payload.flowId)
-  callbackUrl.searchParams.set('bud_id', payload.budId)
+  if (payload.budId) {
+    callbackUrl.searchParams.set('bud_id', payload.budId)
+  } else {
+    callbackUrl.searchParams.delete('bud_id')
+  }
   return callbackUrl.toString()
 }
 

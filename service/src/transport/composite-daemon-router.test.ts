@@ -15,13 +15,13 @@ function makeRouter(args: {
   calls: string[];
 }): DaemonTransportRouter {
   return {
-    getActiveBudIds() {
+    getActiveMachineIds() {
       return args.online === false ? [] : ["b_test"];
     },
-    isBudOnline(budId: string) {
-      return budId === "b_test" && args.online !== false;
+    isMachineOnline(machineId: string) {
+      return machineId === "b_test" && args.online !== false;
     },
-    sendFrameToBud(_budId: string, _payload: DaemonTransportPayload) {
+    sendFrameToMachine(_machineId: string, _payload: DaemonTransportPayload) {
       args.calls.push(args.kind);
       if (args.throws) {
         throw new Error(`${args.kind} send failed`);
@@ -47,7 +47,7 @@ test("composite control router falls back when preferred H2 refuses a frame", ()
     orderedKinds: () => ["h2_grpc", "websocket"],
   });
 
-  const sent = router.sendFrameToBud("b_test", { type: "terminal_ensure" });
+  const sent = router.sendFrameToMachine("b_test", { type: "terminal_ensure" });
 
   assert.equal(sent, true);
   assert.deepEqual(calls, ["h2_grpc", "websocket"]);
@@ -63,7 +63,7 @@ test("composite control router falls back when preferred H2 throws", () => {
     orderedKinds: () => ["h2_grpc", "websocket"],
   });
 
-  const sent = router.sendFrameToBud("b_test", { type: "terminal_ensure" });
+  const sent = router.sendFrameToMachine("b_test", { type: "terminal_ensure" });
 
   assert.equal(sent, true);
   assert.deepEqual(calls, ["h2_grpc", "websocket"]);
@@ -79,8 +79,8 @@ test("composite control router reports unavailable when no carrier is online", (
     orderedKinds: () => ["h2_grpc", "websocket"],
   });
 
-  assert.equal(router.isBudOnline("b_test"), false);
-  assert.equal(router.sendFrameToBud("b_test", { type: "terminal_ensure" }), false);
+  assert.equal(router.isMachineOnline("b_test"), false);
+  assert.equal(router.sendFrameToMachine("b_test", { type: "terminal_ensure" }), false);
   assert.deepEqual(calls, []);
   assert.deepEqual(router.getTransportStatus("b_test"), {
     online: false,

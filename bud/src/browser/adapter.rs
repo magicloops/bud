@@ -905,11 +905,34 @@ impl Browser {
         }
     }
 
+    /// Whether the page really has this size. `fitted_sizes` records only what
+    /// was last applied: the emulated size can be dropped behind our back (for
+    /// example when the connection that set it detaches), and the page then
+    /// takes the window's size. Trusting the record alone confirmed a Fit that
+    /// changed nothing. Layout metrics run no page script, so a busy page or an
+    /// open dialog cannot block this.
+    async fn has_size(
+        &mut self,
+        target: &str,
+        session: &str,
+        width: u32,
+        height: u32,
+    ) -> Result<bool> {
+        if self.fitted_sizes.get(target) != Some(&(width, height)) {
+            return Ok(false);
+        }
+        let metrics = self
+            .cdp
+            .call(Some(session), "Page.getLayoutMetrics", json!({}))
+            .await?;
+        Ok(size_matches(&metrics, width, height))
+    }
+
     async fn apply_preferred_size(&mut self, target: &str, session: &str) -> Result<()> {
         let Some((width, height)) = self.preferred_size else {
             return Ok(());
         };
-        if self.fitted_sizes.get(target) == Some(&(width, height)) {
+        if self.has_size(target, session, width, height).await? {
             return Ok(());
         }
         self.invalidate_references();
@@ -937,7 +960,7 @@ impl Browser {
         if self.document(&session).await? != document {
             bail!("browser_document_changed");
         }
-        if self.fitted_sizes.get(target) == Some(&(width, height)) {
+        if self.has_size(target, &session, width, height).await? {
             return Ok(json!({"viewport_applied":true,"viewport_id":self.viewport_id}));
         }
         self.invalidate_references();
@@ -2161,6 +2184,25 @@ fn discovery_endpoint(text: &str) -> Option<String> {
     Some(format!("ws://127.0.0.1:{port}{path}"))
 }
 
+/// Chrome's layout viewport leaves out classic (non-overlay) scrollbars, so a
+/// page with one reports up to a scrollbar's width or height less than the size
+/// it was given. A dropped emulated size shows the window's size instead, which
+/// is far off. Without this allowance a page with a scrollbar would never match,
+/// and every command would re-apply the size and discard element references.
+const SCROLLBAR_ALLOWANCE: f64 = 24.0;
+
+fn size_matches(metrics: &serde_json::Value, width: u32, height: u32) -> bool {
+    let within = |reported: Option<f64>, wanted: u32| {
+        reported.is_some_and(|reported| {
+            let wanted = f64::from(wanted);
+            reported <= wanted && wanted - reported <= SCROLLBAR_ALLOWANCE
+        })
+    };
+    let viewport = &metrics["cssLayoutViewport"];
+    within(viewport["clientWidth"].as_f64(), width)
+        && within(viewport["clientHeight"].as_f64(), height)
+}
+
 #[cfg(test)]
 mod launch_tests {
     use super::discovery_endpoint;
@@ -2617,6 +2659,18 @@ mod cache_tests {
         assert_eq!(sessions.len(), 1);
         assert!(sessions.contains_key("t2"));
         assert!(prune_sessions(&mut sessions, &live).is_empty());
+    }
+
+    #[test]
+    fn a_recorded_size_counts_only_when_the_page_really_has_it() {
+        let metrics = |width: f64, height: f64| json!({"cssLayoutViewport": {"clientWidth": width, "clientHeight": height}});
+        assert!(size_matches(&metrics(440.0, 816.0), 440, 816));
+        // A classic vertical scrollbar takes its width out of the layout viewport.
+        assert!(size_matches(&metrics(425.0, 816.0), 440, 816));
+        // The emulated size was dropped: the page shows the wide window instead.
+        assert!(!size_matches(&metrics(1280.0, 720.0), 440, 816));
+        assert!(!size_matches(&metrics(400.0, 816.0), 440, 816));
+        assert!(!size_matches(&json!({}), 440, 816));
     }
 
     #[test]

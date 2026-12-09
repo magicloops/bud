@@ -446,7 +446,25 @@ test("POST /api/threads/:threadId/messages rejects ds4 max reasoning while conte
   assert.equal(selectCalled, false);
 });
 
-test("POST /api/threads/:threadId/messages rejects unavailable Bud-local ds4 before message insert", async (t) => {
+/**
+ * The two reads message admission makes through `db.select`: the client-id
+ * lookup (`…limit()`, no earlier message) and the Bud's granted machines
+ * (`…orderBy()`, as `listGrantedMachines` reads them).
+ */
+function mockMessageAndMachineReads(
+  machines: Array<{ machineId: string; status: string; isDefault: boolean; capabilities: unknown }>,
+) {
+  return mock.method(db, "select", () => {
+    const chain = {
+      from: () => chain, innerJoin: () => chain, where: () => chain,
+      limit: async () => [],
+      orderBy: async () => machines.map(({ isDefault, ...machine }) => ({ machine, isDefault })),
+    };
+    return chain as never;
+  });
+}
+
+test("POST /api/threads/:threadId/messages rejects unavailable machine-local ds4 before message insert", async (t) => {
   t.after(() => {
     mock.restoreAll();
   });
@@ -472,21 +490,9 @@ test("POST /api/threads/:threadId/messages rejects unavailable Bud-local ds4 bef
 
   mock.method(auth.api, "getSession", async () => SESSION as never);
   mock.method(db.query.threadTable, "findFirst", async () => ACCESS.thread as never);
-  mock.method(db.query.budTable, "findFirst", async () => null);
   mock.method(providerRegistry, "getProviderForModel", () => ({ name: "ds4" }) as never);
-  mock.method(db, "select", () => ({
-    from() {
-      return {
-        where() {
-          return {
-            limit() {
-              return Promise.resolve([]);
-            },
-          };
-        },
-      };
-    },
-  }) as never);
+  // No earlier message with this client id; the Bud's default machine is offline.
+  mockMessageAndMachineReads([{ machineId: "machine-1", status: "offline", isDefault: true, capabilities: {} }]);
 
   let insertCalled = false;
   mock.method(db, "insert", () => {
@@ -507,7 +513,7 @@ test("POST /api/threads/:threadId/messages rejects unavailable Bud-local ds4 bef
   assert.equal(response.statusCode, 424);
   assert.deepEqual(response.payload, {
     error: "local_model_unavailable",
-    message: "Bud-local ds4 is not available for this Bud",
+    message: "Machine-local ds4 is not available for this Bud",
     model: "ds4-deepseek-v4-flash",
     bud_id: "bud-1",
   });
@@ -519,7 +525,7 @@ test("durable message admission stamps the viewer and does not launch a detached
   mock.method(auth.api, "getSession", async () => SESSION as never);
   mock.method(db.query.threadTable, "findFirst", async () => ACCESS.thread as never);
   mock.method(providerRegistry, "getProviderForModel", () => ({ name: "openai" }) as never);
-  mock.method(db, "select", () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }) as never);
+  mockMessageAndMachineReads([{ machineId: "machine-1", status: "offline", isDefault: true, capabilities: {} }]);
   const server = createServer();
   let admitted = 0;
   await registerThreadMessageRoutes(server, {
@@ -533,7 +539,7 @@ test("durable message admission stamps the viewer and does not launch a detached
       return { duplicate: false, message: { messageId: "msg", clientId: input.clientId, role: "user", content: input.text, metadata: {}, createdAt: new Date() },
         invocation: { id: "inv", turnId: "turn", status: "pending", model: input.model, origin: "human" } };
     } },
-    getEnvironmentForBud: async () => ({ mode: "bud_offline", bud_status: "offline" }),
+    getEnvironmentForBud: async () => ({ mode: "machine_offline", machine_status: "offline" }),
     startUserMessage: async () => { throw new Error("must not detach"); },
     supersedePendingUserQuestionsForFollowUp: async () => { throw new Error("must not steal a question reservation"); },
   } as never, { maybeGenerateFromFirstUserMessage: async () => {} } as never);

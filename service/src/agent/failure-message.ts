@@ -7,6 +7,8 @@ export type AgentRuntimeFailure = {
 const FALLBACK_CODE = "AGENT_FAILED";
 
 const RETRYABLE_CODES = new Set([
+  "MACHINE_BUSY",
+  // Sent by daemons older than the Bud/machine split. Remove once they have upgraded.
   "BUD_BUSY",
   "DATA_PLANE_STREAM_LIMIT_EXCEEDED",
   "LOCAL_LLM_CONNECT_FAILED",
@@ -76,14 +78,14 @@ function messageForCode(code: string): string {
   if (code === "GOOGLE_OUTCOME_UNKNOWN") {
     return "The connected app may have applied this action, but Bud could not confirm the result. Check the app before trying again; this run has been paused for review.";
   }
-  if (code === "DATA_PLANE_STREAM_LIMIT_EXCEEDED" || code === "BUD_BUSY") {
+  if (code === "DATA_PLANE_STREAM_LIMIT_EXCEEDED" || code === "MACHINE_BUSY" || code === "BUD_BUSY") {
     return "The local model is already busy. Try again after the current run finishes.";
   }
   if (code === "LOCAL_LLM_RESPONSE_IDLE_TIMEOUT" || code === "LOCAL_LLM_OPEN_IDLE_TIMEOUT") {
     return "The local model stopped streaming for too long. Try again with a shorter request.";
   }
   if (code === "LOCAL_LLM_CONNECT_FAILED" || code === "LOCAL_LLM_NOT_CONFIGURED") {
-    return "The local model is unavailable. Check that it is running on the Bud machine.";
+    return "The local model is unavailable. Check that it is running on the machine.";
   }
   return "Bud could not complete this turn. Try again.";
 }

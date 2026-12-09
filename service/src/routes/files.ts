@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { getAuthorizedBud, requireViewer } from "../auth/session.js";
+import { getAuthorizedMachine, requireViewer } from "../auth/session.js";
 import { openFileEdgeStream } from "../files/file-edge.js";
 import {
   CreateFileSessionBodySchema,
@@ -10,16 +10,17 @@ import {
   filePermissionAllowedForSession,
   getAuthorizedFileSession,
   getAuthorizedThreadForFileSession,
-  listAuthorizedFileSessionsForBud,
+  listAuthorizedFileSessionsForMachine,
   resolveFileTransportStatus,
   revokeAuthorizedFileSession,
   serializeFileSession,
   serializeFileTransportStatus,
   type FileSessionPermission,
 } from "../files/file-session.js";
+import { asMachineId } from "../db/schema.js";
 
-const BudFileParamsSchema = z.object({
-  budId: z.string().min(1),
+const MachineFileParamsSchema = z.object({
+  machineId: z.string().min(1).transform(asMachineId),
 });
 
 const FileSessionParamsSchema = z.object({
@@ -31,15 +32,15 @@ const RevokeFileSessionBodySchema = z.object({
 });
 
 export async function registerFileRoutes(server: FastifyInstance): Promise<void> {
-  server.post("/api/buds/:budId/file-sessions", async (request, reply) => {
+  server.post("/api/machines/:machineId/file-sessions", async (request, reply) => {
     const viewer = await requireViewer(request, reply);
     if (!viewer) {
       return;
     }
 
-    const params = BudFileParamsSchema.parse(request.params);
-    if (!(await getAuthorizedBud(viewer, params.budId))) {
-      return reply.status(404).send({ error: "bud_not_found" });
+    const params = MachineFileParamsSchema.parse(request.params);
+    if (!(await getAuthorizedMachine(viewer, params.machineId))) {
+      return reply.status(404).send({ error: "machine_not_found" });
     }
 
     const bodyResult = CreateFileSessionBodySchema.safeParse(request.body ?? {});
@@ -54,7 +55,7 @@ export async function registerFileRoutes(server: FastifyInstance): Promise<void>
       const thread = await getAuthorizedThreadForFileSession({
         viewer,
         threadId: bodyResult.data.thread_id,
-        budId: params.budId,
+        machineId: params.machineId,
       });
       if (!thread) {
         return reply.status(404).send({ error: "thread_not_found" });
@@ -64,7 +65,7 @@ export async function registerFileRoutes(server: FastifyInstance): Promise<void>
     try {
       const result = await createFileSession({
         viewer,
-        budId: params.budId,
+        machineId: params.machineId,
         body: bodyResult.data,
       });
       return reply.status(201).send(serializeFileSession(result.session, result.transportStatus));
@@ -79,21 +80,21 @@ export async function registerFileRoutes(server: FastifyInstance): Promise<void>
     }
   });
 
-  server.get("/api/buds/:budId/file-sessions", async (request, reply) => {
+  server.get("/api/machines/:machineId/file-sessions", async (request, reply) => {
     const viewer = await requireViewer(request, reply);
     if (!viewer) {
       return;
     }
 
-    const params = BudFileParamsSchema.parse(request.params);
-    if (!(await getAuthorizedBud(viewer, params.budId))) {
-      return reply.status(404).send({ error: "bud_not_found" });
+    const params = MachineFileParamsSchema.parse(request.params);
+    if (!(await getAuthorizedMachine(viewer, params.machineId))) {
+      return reply.status(404).send({ error: "machine_not_found" });
     }
 
-    const transportStatus = resolveFileTransportStatus(params.budId);
-    const sessions = await listAuthorizedFileSessionsForBud({
+    const transportStatus = resolveFileTransportStatus(params.machineId);
+    const sessions = await listAuthorizedFileSessionsForMachine({
       viewer,
-      budId: params.budId,
+      machineId: params.machineId,
     });
 
     return {
@@ -114,7 +115,7 @@ export async function registerFileRoutes(server: FastifyInstance): Promise<void>
       return reply.status(404).send({ error: "file_session_not_found" });
     }
 
-    return serializeFileSession(session, resolveFileTransportStatus(session.budId));
+    return serializeFileSession(session, resolveFileTransportStatus(session.machineId));
   });
 
   server.delete("/api/file-sessions/:fileSessionId", async (request, reply) => {
@@ -138,7 +139,7 @@ export async function registerFileRoutes(server: FastifyInstance): Promise<void>
       return reply.status(404).send({ error: "file_session_not_found" });
     }
 
-    return serializeFileSession(session, resolveFileTransportStatus(session.budId));
+    return serializeFileSession(session, resolveFileTransportStatus(session.machineId));
   });
 
   server.route({
@@ -174,7 +175,7 @@ export async function registerFileRoutes(server: FastifyInstance): Promise<void>
         return reply.status(410).send({ error: "file_session_revoked" });
       }
 
-      const transportStatus = resolveFileTransportStatus(session.budId);
+      const transportStatus = resolveFileTransportStatus(session.machineId);
       if (!transportStatus.available || state === "unavailable") {
         return reply.status(424).send({
           error: transportStatus.code ?? "FILE_TRANSPORT_UNAVAILABLE",

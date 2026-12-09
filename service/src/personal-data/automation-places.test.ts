@@ -35,7 +35,7 @@ test("visits at saved places publish arrival, departure and visit end once, matc
     "location_observation", "location_visit", "location_visit_name", "place", "place_presence", "place_presence_event",
     "health_workout", "data_domain_event",
     "automation", "automation_revision", "automation_delivery", "automation_bootstrap", "automation_bootstrap_member", "automation_bootstrap_group",
-    "agent_invocation", "agent_invocation_action", "agent_data_grant", "agent_data_grant_history", "data_access_log", "bud", "thread", "message", "browser_handoff"])
+    "agent_invocation", "agent_invocation_action", "agent_data_grant", "agent_data_grant_history", "data_access_log", "machine", "bud", "bud_machine", "thread", "message", "browser_handoff"])
     await admin.query(`create table "${namespace}"."${table}" (like public."${table}" including all)`);
 
   const owner = "place-owner", budId = "bud", originThread = randomUUID();
@@ -109,7 +109,10 @@ test("visits at saved places publish arrival, departure and visit end once, matc
   assert.deepEqual([labels.get("a"), labels.get("b"), labels.get("c"), labels.get("d")], [["Home"], ["Gym"], ["Office"], []]);
 
   // Rules, activated before matching. Contact rules never see visit events.
-  await db.insert(s.budTable).values({ budId, name: "Fixture", os: "test", arch: "test", createdByUserId: owner });
+  // The device, the agent Bud, and the grant that makes the device the Bud's default machine.
+  await db.insert(s.machineTable).values({ machineId: "machine", name: "Fixture", os: "test", arch: "test", createdByUserId: owner });
+  await db.insert(s.budTable).values({ budId, name: "Fixture", createdByUserId: owner });
+  await db.insert(s.budMachineTable).values({ budId, machineId: "machine", isDefault: true, createdByUserId: owner });
   await db.insert(s.threadTable).values({ threadId: originThread, budId, createdByUserId: owner, modelId: "gpt-6-astra", reasoningEffort: "medium" });
   await db.insert(s.agentDataGrantTable).values({ createdByUserId: owner, updatedByUserId: owner, version: 1,
     scopes: ["location.read", "contacts.read"], historyDays: 90 });

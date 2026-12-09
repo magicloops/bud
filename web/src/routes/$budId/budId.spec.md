@@ -63,7 +63,7 @@ New thread creation view - allows users to start a new conversation.
   `useAvailableModels(budId)` hook using the normalized snake_case catalog
   contract (`service_default_model`, `default_model`,
   `default_reasoning_effort`, model `display_name`, `provider_model`,
-  capabilities, per-model `reasoning`, and optional Bud-local ds4 source
+  capabilities, per-model `reasoning`, and optional machine-local source
   metadata)
 - Normalizes the selected reasoning level against the selected model and default reasoning metadata, omitting model fields only if the model list has not loaded yet
 - Follows the service default reasoning level (e.g. GPT-5.6 Luna's `high`) until the user explicitly picks one — the pre-load `'low'` seed never sticks just because the default model also supports it
@@ -85,6 +85,19 @@ New thread creation view - allows users to start a new conversation.
 - `error` - Error messages
 - `reasoningEffort` - Agent thinking level, normalized from selected model metadata
 - `viewMode` - terminal | web
+
+### `content.tsx`
+
+**Route**: `/$budId/content`
+
+The Bud's instructions, skills and history page. `validateSearch` keeps
+`commit` only when it is a 40-character hex id. The component reads the Bud's
+name from `useBudRouteContext()`, keys `BudContentScreen` by `budId`, passes
+`initialCommit`, a "← Threads" link, and `onOpenThread` (navigation to
+`/$budId/$threadId` for the thread links in the history). It has no loader:
+the screen reads the content itself and reads it again after a write and when
+the window regains focus, because the Bud can change the same files at any
+time and no stream announces it.
 
 ### `$threadId.tsx`
 
@@ -122,6 +135,13 @@ return { messagePage, agentState, thread }
    - Delegates xterm/session/reconnect ownership to `useTerminalSession(...)` in `web/src/features/threads/`
    - The hook owns xterm.js + `FitAddon`, terminal SSE attach/reconnect/recovery, keyboard/paste translation, and terminal history replay
    - Delegates terminal overlays, the status bar, and terminal menu rendering to `ThreadTerminalPane` in `web/src/components/workbench/`
+   - Passes `openAddMachine` (from `BudRouteContext`) as the pane's `onAddMachine`, so a Bud with no machine gets an "Add a machine" action on the terminal's "No machine" overlay
+   - A thread can hold several terminals. `useThreadTerminals(...)` owns the live list (from the thread row's `terminals`, falling back to the loader's `/open` thread when the thread is outside the loaded list window) and the selection; the route passes `selectedSessionId` to `useTerminalSession({ sessionId })`, so the pane renders and streams one terminal at a time and switching tabs reconnects to the other. With none selected the hook resolves the thread's default (`POST /terminals {ensure_default:true}`) and reports it back (`onTerminalResolved` → `noteTerminal`); a terminal the service no longer has is dropped (`onTerminalGone` → `forgetTerminal`), and selection falls back to the default, then the oldest
+   - Open (`POST /terminals` with a fresh `request_key`, limit shown as a pane notice) and close (`DELETE /terminals/:sessionId`, behind a confirm) come from the pane's tab strip
+   - `terminal.open` / `terminal.close` / `terminal.list` tool results update the list immediately from their `terminals` payload
+   - `ThreadTerminalGridPane` is keyed by the rendered session so geometry assertion and scroll state restart per terminal
+   - `TerminalTagContext` is provided as true once the thread has more than one live terminal or the loaded transcript shows several, which turns on the `t2` tags on terminal tool rows
+   - The dev `DebugPanel` receives the session being rendered
 
 3. **Agent Stream**
    - Runtime bootstrap from `/api/threads/:id/open`
@@ -136,7 +156,7 @@ return { messagePage, agentState, thread }
    - Applies `thread.title` patches into the Bud-level thread-summary state so the thread list and workspace top bar update live
    - Shared auth-expiry detection before reconnecting, including reconnect-loop aborts after redirect
    - Relies on `useAgentStream(...)` bootstrap recovery to close native EventSource stale-cursor loops, refetch `/open` and reconcile loaded older message IDs, and reconnect from the refreshed stream cursor
-   - Tracks `/agent/state.environment` and message-send `agent.mode` so offline Bud sends remain successful UI submissions while the composer shows Bud-specific tools are unavailable
+   - Tracks `/agent/state.environment` so sends to a Bud whose machine is offline (or that has none) remain successful UI submissions while the composer shows machine tools are unavailable. The terminal connection is applied to the environment through `applyTerminalMachinePresence` only when the terminal on screen runs on the Bud's default machine
    - Tracks `/agent/state.last_error` on loader bootstrap, normal state refresh, and stream resync so non-cancel runtime failures render in the composer error slot even if the live failed final event was missed
    - Passes the route-owned cancel action into the shared composer so the send button becomes a context-budget-aware stop button during dispatching/streaming agent turns
    - Preserves the local dispatching state if the immediate post-send `/agent/state` refresh races ahead of backend active-turn visibility, so the stop affordance remains available before the first stream token/tool event
@@ -148,7 +168,8 @@ return { messagePage, agentState, thread }
 4. **Bud-Level Thread State**
    - Parent `/$budId` route now owns mutable `threads` state rather than treating loader data as immutable
    - Child routes receive `threads`, `upsertThreadSummary(...)`, `patchThreadSummary(...)`, and `removeThreadSummary(...)` through a Bud-route React context
-   - Thread-detail upserts merge canonical fields like `title` and `last_message_preview` without clobbering session fields that only come from the thread-list join
+   - The same context carries `forkThread(threadId)` and `forkingThreadId`; the parent route makes the call and navigates to the fork
+   - Thread-detail upserts merge canonical fields like `title` and `last_message_preview` without clobbering `terminals`, which only list, `/open` and owner-feed rows carry (mutation responses omit it; the live title update passes `terminals: undefined` so the loader's older copy cannot overwrite the feed's)
 
 5. **Connection Management**
    - Terminal connection states: connected, reconnecting, offline, disconnected
@@ -188,10 +209,10 @@ return { messagePage, agentState, thread }
    - The first pass supports Markdown, source/code, and unknown UTF-8 text; binary/image/PDF preview and line scrolling remain follow-ups
 
 9. **Web View**
-   - Delegates proxied-site and thread web-view state to `useWebView(...)`
+   - Delegates proxied-site and thread web-view state to `useWebView(...)`, passing the Bud's default machine (`defaultMachineId` from `BudRouteContext`); with no machine the Web view stays idle
    - Exposes the Web view toolbar button only while that thread has an attached proxy, including during transport errors
    - The Web view tab can create or reuse an owned loopback proxied site for
-     the current Bud
+     the Bud's default machine
    - Existing owned sites can be attached to the thread so multiple threads can
      point at the same local app
    - The pane mints one-time viewer grants and loads the endpoint-host iframe
@@ -222,7 +243,12 @@ return { messagePage, agentState, thread }
 fresh chat expands a collapsed viewer to the terminal — derived from the
 transcript (fires only when loaded history has no prior terminal tool
 rows), once per thread visit, desktop only, and never replaces an open
-web/file view. No storage.
+web/file view. No storage. When it fires, the pane selects the terminal that
+call names: a result's `terminal_session_id` / `terminal_handle`, or the
+call's `args.terminal` handle resolved through the thread's `terminals`, else
+the default. A terminal tool already pending when the thread loads selects its
+terminal the same way. A terminal pane the user already has open is never
+switched to another tab.
 
 **State**:
 ```typescript
@@ -260,7 +286,7 @@ contextCompactionNotices: ChatTimelineNotice[]  // failures + legacy-service com
 | `output` | Decode base64, write to xterm (no resize - xterm handles rendering) |
 | `status` | Update terminal state |
 | `ready` | Update readiness indicators |
-| `terminal.bud_offline` / `terminal.bud_online` | Update Bud status from snake_case `bud_id` payloads and trigger recovery |
+| `terminal.machine_offline` / `terminal.machine_online` | Record presence for the machine named by the payload's `machine_id` (`updateMachineStatus`; the status context maps it to Buds) and trigger recovery |
 | `heartbeat` | Track last event time |
 | `history` | Backfill initial output |
 
@@ -269,8 +295,8 @@ contextCompactionNotices: ChatTimelineNotice[]  // failures + legacy-service com
 **Connection Recovery**:
 - SSE close → Start reconnect timer
 - Exponential backoff: 1s, 2s, 4s, ... up to 30s
-- On reconnect: rerun `terminal/ensure`, fetch authoritative session state, backfill history, and only then return to `connected`
-- If the SSE stream remains open but the Bud is offline, the terminal hook keeps polling `terminal/ensure`; if the stream itself closes, reconnect attempts are driven only by the backoff timer
+- On reconnect: rerun `terminals/:sessionId/ensure`, fetch authoritative session state, backfill history, and only then return to `connected`
+- If the SSE stream remains open but the machine is offline, the terminal hook keeps polling `terminals/:sessionId/ensure`; if the stream itself closes, reconnect attempts are driven only by the backoff timer
 - Web view recovery watches the terminal connection transition to `connected`
   and only refreshes the Web view REST snapshot when the current active Web view
   was gated by unavailable HTTP proxy transport
@@ -313,8 +339,11 @@ inventory hints trigger coalesced cheap state reads; the five-second thread poll
 is removed in favor of one cheap backstop state read per visible minute. Only full bootstrap adopts a new stream cursor. Requests are fenced
 by owner/thread and generation; foreground/reconnect reconcile canonical state.
 
-For unexpected `needs_review` interruptions, an inline notice explains possible
-ongoing commands and offers a single Stop run button plus terminal access. The
+For unexpected `needs_review` interruptions, an inline notice says what the run
+recorded (`invocationReviewPrompt`, from the row's `review` facts) and offers a
+single Stop run button. It mentions the terminal and offers terminal access only
+when the run used a terminal tool. A `failed` or `expired` run shows its final
+state as a note with a Dismiss button, remembered per run in local storage. The
 button submits the existing owner-authorized timestamp-bound abandonment request;
 no additional checkbox is required. Duplicate submissions and obsolete visits
 remain guarded. Explicit Stop during execution completes cancellation without a
@@ -460,9 +489,43 @@ Failures retain the last known meter. Explicit refreshes after send, model
 change, cancel and final start independent `/context-budget` reads; pending-inventory
 recovery is event-driven. Browser notices use structured tool payloads only.
 
-## Chat uploads
+## Fork
 
-New and existing thread routes compose useFileDraft, send verified `file_ids` with
-text and preserve drafts on failure. New-chat idempotency intent includes IDs;
-existing thread content remounts by owner/thread, isolating drafts. Opening
-optimistic transcript metadata includes attachments. Success clears the draft.
+A thread is forked from its rail row (`thread-panel.tsx`, the Bud route's
+`forkThread(threadId)`); the top-bar fork button was removed (2026-12-08) ahead
+of forking from a chosen message (TODO.md).
+`useForkSource(initialThread)` resolves the thread this one was forked from and
+the route passes a `ForkMarker` to `ChatTimeline` (`forkMarker`), whose link
+navigates to the source thread. A fork's own transcript starts empty: the
+inherited conversation is model context only, so the marker and
+`FORK_EMPTY_NOTE` are all the empty fork shows. The fork appears in the thread
+list three ways: the parent route upserts the fork response, the fork's loader
+upserts its `/open` row, and the owner feed publishes the inserted thread row.
+`new.tsx` is unchanged and stays the "New chat" entry in the thread panel.
+
+## Threads an agent starts
+
+Ownership: the open thread is the viewer's (the loader's `/open` 404s
+otherwise). `GET /api/threads/:thread_id/started` and
+`PATCH /api/threads/:thread_id/listed` are authorized by the service through
+that thread, and links to other threads go through their own loaders.
+
+- **Started list**: `useStartedThreads(threadId, liveTurnId !== null)` feeds
+  `StartedThreads`, a collapsed strip at the top of the chat pane. The route
+  calls `refresh()` when a thread tool result (`isThreadToolName`) arrives.
+- **Markers**: `useStartedBySource(initialThread)` gives the "Started by"
+  marker (`startedByMarker`), above the fork marker; a thread can have both.
+- **Links**: the route provides `ThreadLinksContext`: `openThread` navigates
+  to `/$budId/$threadId` (with a null Bud it reads `GET /api/threads/:id`
+  first and reports a missing thread in the error line), `budIdForThread`
+  answers from the started list, `budAccentColor` from the route context's `buds`.
+  It also carries `budId` and `openBudContent`, which navigates to
+  `/$budId/content` (with `?commit=`), for the link on a `bud_apply_patch` row.
+- **Listed**: `useThreadListed(initialThread, upsertThreadSummary)` drives
+  `ThreadListedNotice` at the top of the chat pane. Adding to the list upserts
+  the returned row; removing passes a `listed: false` row, which the Bud route
+  removes. While the thread is unlisted the route does not upsert it (the
+  loader row, title updates and model-preference responses are all skipped),
+  so it never shows in the thread panel; its title then comes from the loader
+  row and the live `thread.title` event (`liveTitle`).
+- **Unlisted Bud**: see `routes.spec.md` (`loadBudsForRoute`).

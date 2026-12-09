@@ -17,13 +17,14 @@ import {
   getOptionalViewer,
   getOptionalBearerViewer,
   getAuthorizedThread,
-  getAuthorizedBud,
+  getAuthorizedMachine,
   type Viewer,
 } from "../auth/session.js";
 import { BrowserControl } from "./control.js";
 import { BrowserMedia } from "./media.js";
 import { BrowserError } from "./repository.js";
 import type { BrowserSession } from "./control-repository.js";
+import { getDefaultMachineForThread } from "../machines/grants.js";
 
 const id = z.string().min(1).max(128);
 const bodyBase = { viewer_id: z.string().uuid() };
@@ -83,6 +84,7 @@ const publicSession = (s: BrowserSession, canResize = false, canCapture = false,
   session_id: s.id,
   thread_id: s.thread_id,
   bud_id: s.bud_id,
+  machine_id: s.machine_id,
   generation: s.generation,
   state: s.desired_state === "closed" ? "closing" : s.state,
   control_state: s.override_id && s.override_expires_at && new Date(s.override_expires_at).getTime() > Date.now() ? "human_private" : "agent",
@@ -154,7 +156,7 @@ export function viewerHandshake(socket: WebSocket, attach: (hello: string) => Pr
   socket.on("error", () => {});
 }
 
-/** Browser session is owner/Bud/thread scoped. No page content is persisted here. */
+/** Browser session is owner/thread scoped and lives on one machine. No page content is persisted here. */
 export async function registerBrowserRoutes(
   server: FastifyInstance,
   control: BrowserControl,
@@ -163,8 +165,8 @@ export async function registerBrowserRoutes(
   await registerAgentCaptures(server);
   const stateEvents = new BrowserStateEvents(pool);
   server.addHook("onReady", () => stateEvents.ready());
-  const unsubscribePresence = subscribePresence(bud_id => stateEvents.publish({bud_id}));
-  control.onStateChange = session => stateEvents.publish({bud_id: session.bud_id});
+  const unsubscribePresence = subscribePresence(machine_id => stateEvents.publish({machine_id}));
+  control.onStateChange = session => stateEvents.publish({machine_id: session.machine_id, thread_id: session.thread_id});
   server.addHook("preClose", async () => {
     unsubscribePresence();
     control.onStateChange = () => {};
@@ -188,7 +190,7 @@ export async function registerBrowserRoutes(
   );
   server.websocketServer.handleUpgrade = (request, socket, head, callback) => {
     const path = request.url?.split("?")[0] ?? "";
-    if (/^\/api\/(threads\/[^/]+\/browser-state|browser\/sessions\/[^/]+\/state|buds\/[^/]+\/browser\/state)$/.test(path)) {
+    if (/^\/api\/(threads\/[^/]+\/browser-state|browser\/sessions\/[^/]+\/state|machines\/[^/]+\/browser\/state)$/.test(path)) {
       stateSockets.handleUpgrade(request,socket,head,callback);
       return;
     }
@@ -253,10 +255,10 @@ export async function registerBrowserRoutes(
         )
         .send({ error: code });
     });
-    for (const scopeKind of ["thread", "session", "bud"] as const) {
+    for (const scopeKind of ["thread", "session", "machine"] as const) {
       const path = scopeKind === "thread" ? "/api/threads/:thread_id/browser-state"
         : scopeKind === "session" ? "/api/browser/sessions/:session_id/state"
-        : "/api/buds/:bud_id/browser/state";
+        : "/api/machines/:machine_id/browser/state";
       const authorized = new WeakMap<FastifyRequest, {scope: BrowserStateHint; check: () => Promise<boolean>}>();
       routes.get(path, {websocket: true, preValidation: async (request, reply) => {
         // Only native thread discovery accepts bearer credentials. A scoped visit
@@ -289,20 +291,23 @@ export async function registerBrowserRoutes(
           if (!await authenticated()) return null;
           if (scopeKind === "session") {
             const session = await control.repository.get(actor.userId, sessionId(request));
-            return {bud_id:session.bud_id, thread_id:session.thread_id};
+            return {machine_id:session.machine_id, thread_id:session.thread_id};
           }
           if (scopeKind === "thread") {
             const thread = await getAuthorizedThread(actor, z.string().uuid().parse(params.thread_id));
-            return thread && await getAuthorizedBud(actor,thread.budId) ? {bud_id:thread.budId, thread_id:params.thread_id} : null;
+            // The thread's browser is on its Bud's default machine. A Bud with
+            // no machine still gets a stream, scoped to the thread alone.
+            if (!thread) return null;
+            return {machine_id:(await getDefaultMachineForThread(thread.threadId))?.machineId ?? null, thread_id:params.thread_id};
           }
-          return await getAuthorizedBud(actor,params.bud_id) ? {bud_id:params.bud_id} : null;
+          return await getAuthorizedMachine(actor,params.machine_id) ? {machine_id:params.machine_id} : null;
         };
         const scope = await resolve();
         if (!scope) throw new BrowserError("browser_not_found");
         authorized.set(request, {scope, check: async () => {
           try {
             const current = await resolve();
-            return !!current && current.bud_id === scope.bud_id && current.thread_id === scope.thread_id;
+            return !!current && current.machine_id === scope.machine_id && current.thread_id === scope.thread_id;
           } catch (error) {
             if (error instanceof BrowserError && error.code === "browser_not_found") return false;
             throw error;
@@ -364,24 +369,24 @@ export async function registerBrowserRoutes(
       else if (!await mobileAuth.refresh(actor.userId,visit,body.grant)) return reply.code(410).send({error:"browser_visit_expired"});
       return {ok:true};
     });
-    // Bud owns the shared profile; actor and owner are resolved before resource I/O.
-    routes.get("/api/buds/:bud_id/browser", async (request, reply) => {
+    // The machine owns the shared profile; actor and owner are resolved before resource I/O.
+    routes.get("/api/machines/:machine_id/browser", async (request, reply) => {
       const actor = await viewer(request, reply);
       if (!actor) return;
-      const { bud_id } = z.object({ bud_id: id }).parse(request.params);
-      if (!(await getAuthorizedBud(actor, bud_id))) throw new BrowserError("browser_not_found");
-      const resource = await new BrowserResourceRepository().get(actor.userId, bud_id);
+      const { machine_id } = z.object({ machine_id: id }).parse(request.params);
+      if (!(await getAuthorizedMachine(actor, machine_id))) throw new BrowserError("browser_not_found");
+      const resource = await new BrowserResourceRepository().get(actor.userId, machine_id);
       return { browser: resource && { browser_id: resource.id, revision: resource.revision,
         desired_state: resource.desired_state, control_state: resource.override_id && resource.override_expires_at && new Date(resource.override_expires_at).getTime()>Date.now() ? "human_private" : "agent", execution_ready: resource.control_state === "agent" } };
     });
-    routes.post("/api/buds/:bud_id/browser/lifecycle", { bodyLimit: 1024 }, async (request, reply) => {
+    routes.post("/api/machines/:machine_id/browser/lifecycle", { bodyLimit: 1024 }, async (request, reply) => {
       const actor = await viewer(request, reply);
       if (!actor) return;
-      const { bud_id } = z.object({ bud_id: id }).parse(request.params);
-      if (!(await getAuthorizedBud(actor, bud_id))) throw new BrowserError("browser_not_found");
+      const { machine_id } = z.object({ machine_id: id }).parse(request.params);
+      if (!(await getAuthorizedMachine(actor, machine_id))) throw new BrowserError("browser_not_found");
       const body = z.object({ revision: z.number().int().nonnegative(), operation: z.enum(["stop", "reset"]),
         confirmed: z.boolean().default(false) }).strict().parse(request.body);
-      const resource = await new BrowserLifecycle(control).request(actor.userId, bud_id, body.revision, body.operation, body.confirmed);
+      const resource = await new BrowserLifecycle(control).request(actor.userId, machine_id, body.revision, body.operation, body.confirmed);
       return reply.code(202).send({ browser_id: resource.id, desired_state: resource.desired_state, revision: resource.revision });
     });
     routes.get(

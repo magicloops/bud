@@ -80,6 +80,25 @@ test("attachment-only mail defers, but complete meaningful accompanying text can
   if (result.status === "ready") assert.equal(result.input.content.attachments_unread, true);
 });
 
+test("attachment pointers with signatures remain incomplete, while an explicit action stays assessable", () => {
+  const attachment = { mimeType: "application/pdf", filename: "notice.pdf", body: { attachmentId: "attachment1", size: 123 } };
+  const withAttachment = (content: string, mimeType = "text/plain") => receive(mail({ payload: {
+    mimeType: "multipart/mixed", headers: mail().payload.headers,
+    parts: [{ mimeType, body: { data: Buffer.from(content).toString("base64url") } }, attachment],
+  } }));
+  for (const signature of ["Best regards,\nSam Smith\nCustomer Support Team", "Thanks,\nSam Smith", "-- \nSam Smith\nCustomer Support Team"]) {
+    state(withAttachment(`Please see the attached document.\n\n${signature}`), "deferred", "gmail_attachment_content_required");
+  }
+  state(withAttachment("<p>Please see the attached document.</p><p>Best regards,<br>Sam Smith<br>Customer Support Team</p>", "text/html"),
+    "deferred", "gmail_attachment_content_required");
+  state(withAttachment("Please review the attached document for more information."), "deferred", "gmail_attachment_content_required");
+  const content = "Please approve the launch budget by Friday. The supporting invoice is attached.\n\nBest regards,\nSam Smith";
+  const result = withAttachment(content);
+  assert.equal(result.status, "ready");
+  if (result.status === "ready") assert.deepEqual(result.input.content.bodies, [{ mime_type: "text/plain", content }],
+    "completeness checks must preserve the original evidence");
+});
+
 test("invalid provider shapes and ambiguous sender information defer safely", () => {
   for (const change of [{ id: {} }, { labelIds: "INBOX" }, { labelIds: [7] }, { internalDate: "yesterday" },
     { internalDate: "9999999999999999" }, { payload: { headers: [null] } }, { payload: { parts: "broken" } }])

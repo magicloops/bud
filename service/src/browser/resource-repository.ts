@@ -6,7 +6,7 @@ import { BrowserError } from "./repository.js";
 
 export type BrowserResource = {
   id: string;
-  bud_id: string;
+  machine_id: string;
   created_by_user_id: string;
   tenant_id: string | null;
   profile_generation: number;
@@ -30,45 +30,45 @@ export type BrowserResource = {
 };
 
 /**
- * Durable Bud-wide intent and exact expiring human override; no page data.
- * Lock order: owned Bud -> browser resource -> thread/invocation -> workspace.
+ * Durable machine-wide intent and exact expiring human override; no page data.
+ * Lock order: owned machine -> browser resource -> thread/invocation -> workspace.
  * Control/admission transactions use this same order.
  */
 export class BrowserResourceRepository {
   constructor(private readonly database: Pool = pool) {}
 
-  async get(owner: string, bud: string): Promise<BrowserResource | null> {
+  async get(owner: string, machine: string): Promise<BrowserResource | null> {
     return (await this.database.query<BrowserResource>(
-      `select r.* from browser_resource r join bud b on b.bud_id=r.bud_id
-       where r.bud_id=$1 and r.created_by_user_id=$2 and b.created_by_user_id=$2
-       and r.retired_at is null`, [bud, owner],
+      `select r.* from browser_resource r join machine b on b.machine_id=r.machine_id
+       where r.machine_id=$1 and r.created_by_user_id=$2 and b.created_by_user_id=$2
+       and r.retired_at is null`, [machine, owner],
     )).rows[0] ?? null;
   }
 
   /** The callback may lock workspace/invocation rows, but must not perform I/O. */
-  async withLocked<T>(owner: string, bud: string,
+  async withLocked<T>(owner: string, machine: string,
     operation: (client: PoolClient, resource: BrowserResource) => Promise<T>,
     create = false): Promise<T> {
     const client = await this.database.connect();
     try {
       await client.query("begin");
       const owned = (await client.query<{tenant_id: string | null}>(
-        "select tenant_id from bud where bud_id=$1 and created_by_user_id=$2 for update",
-        [bud, owner],
+        "select tenant_id from machine where machine_id=$1 and created_by_user_id=$2 for update",
+        [machine, owner],
       )).rows[0];
       if (!owned) throw new BrowserError("browser_not_found");
       // Never reuse another owner's resource/profile, even if ownership changed
       // while this service was down. Claim/unclaim must also retire proactively.
       await client.query(`update browser_resource set retired_at=now(),control_state='paused',
         control_epoch=control_epoch+1,revision=revision+1,updated_at=now()
-        where bud_id=$1 and created_by_user_id<>$2 and retired_at is null`, [bud, owner]);
+        where machine_id=$1 and created_by_user_id<>$2 and retired_at is null`, [machine, owner]);
       let resource = (await client.query<BrowserResource>(
-        "select * from browser_resource where bud_id=$1 and created_by_user_id=$2 and retired_at is null for update",
-        [bud, owner],
+        "select * from browser_resource where machine_id=$1 and created_by_user_id=$2 and retired_at is null for update",
+        [machine, owner],
       )).rows[0];
       if (!resource && create) resource = (await client.query<BrowserResource>(
-        `insert into browser_resource(id,bud_id,created_by_user_id,tenant_id)
-         values($1,$2,$3,$4) returning *`, [`managed_${ulid()}`, bud, owner, owned.tenant_id],
+        `insert into browser_resource(id,machine_id,created_by_user_id,tenant_id)
+         values($1,$2,$3,$4) returning *`, [`managed_${ulid()}`, machine, owner, owned.tenant_id],
       )).rows[0];
       if (!resource) throw new BrowserError("browser_not_found");
       const result = await operation(client, resource);
@@ -80,8 +80,8 @@ export class BrowserResourceRepository {
     } finally { client.release(); }
   }
 
-  ensure(owner: string, bud: string): Promise<BrowserResource> {
-    return this.withLocked(owner, bud, async (_client, resource) => resource, true);
+  ensure(owner: string, machine: string): Promise<BrowserResource> {
+    return this.withLocked(owner, machine, async (_client, resource) => resource, true);
   }
 
   /** Commit only daemon-confirmed runtime replacement against the captured authority. */
@@ -95,7 +95,7 @@ export class BrowserResourceRepository {
   }
 
   private async releaseAuthority(expected: BrowserResource, restarted: boolean, workspace?: {id:string; generation:string}): Promise<BrowserResource> {
-    const result = await this.withLocked(expected.created_by_user_id, expected.bud_id, async (client, resource) => {
+    const result = await this.withLocked(expected.created_by_user_id, expected.machine_id, async (client, resource) => {
       if (restarted) {
         this.revision(resource, expected.revision);
         if (resource.id !== expected.id || resource.control_epoch !== expected.control_epoch || resource.profile_generation !== expected.profile_generation || resource.desired_state !== "open")
@@ -140,7 +140,7 @@ export class BrowserResourceRepository {
   /** A late failure must not pause a newer control decision. */
   async failControl(expected: BrowserResource): Promise<boolean> {
     const result = await this.database.query(`update browser_resource r set control_state='paused',
-      revision=revision+1,updated_at=now() from bud b where r.id=$1 and r.bud_id=b.bud_id
+      revision=revision+1,updated_at=now() from machine b where r.id=$1 and r.machine_id=b.machine_id
       and r.created_by_user_id=$2 and b.created_by_user_id=$2 and r.revision=$3
       and r.control_epoch=$4 and r.control_request_id=$5 and r.retired_at is null`,
       [expected.id, expected.created_by_user_id, expected.revision, expected.control_epoch, expected.control_request_id]);
@@ -154,10 +154,10 @@ export class BrowserResourceRepository {
       and control_state in ('human_private','resume_pending','paused')`);
   }
 
-  requestLifecycle(owner: string, bud: string, revision: number,
+  requestLifecycle(owner: string, machine: string, revision: number,
     operation: "stop" | "reset", confirmedReset = false): Promise<BrowserResource> {
     if (operation === "reset" && !confirmedReset) throw new BrowserError("browser_reset_confirmation_required");
-    return this.withLocked(owner, bud, async (client, resource) => {
+    return this.withLocked(owner, machine, async (client, resource) => {
       this.revision(resource, revision);
       if (["stop_pending", "reset_pending"].includes(resource.desired_state))
         throw new BrowserError("browser_lifecycle_pending");
@@ -171,7 +171,7 @@ export class BrowserResourceRepository {
 
   /** Stop/reset completion is recorded only after owned-process/storage acknowledgement. */
   acknowledgeLifecycle(expected: BrowserResource): Promise<BrowserResource> {
-    return this.withLocked(expected.created_by_user_id, expected.bud_id, async (client, resource) => {
+    return this.withLocked(expected.created_by_user_id, expected.machine_id, async (client, resource) => {
       this.receipt(resource, expected, "lifecycle");
       if (!["stop_pending", "reset_pending"].includes(resource.desired_state))
         throw new BrowserError("browser_lifecycle_conflict");
@@ -194,12 +194,12 @@ export class BrowserResourceRepository {
 
   private async lockThreads(client: PoolClient, resource: BrowserResource) {
     // Lock affected threads in stable order before invocation/workspace mutations.
-    await client.query(`select t.thread_id from thread t where t.bud_id=$1
-      and t.created_by_user_id=$2 and exists (select 1 from browser_session s
-        where s.thread_id=t.thread_id and s.bud_id=$1 and s.created_by_user_id=$2
+    await client.query(`select t.thread_id from thread t where t.created_by_user_id=$2
+      and exists (select 1 from browser_session s
+        where s.thread_id=t.thread_id and s.machine_id=$1 and s.created_by_user_id=$2
         and s.browser_id=$3)
       order by t.thread_id for update of t`,
-      [resource.bud_id, resource.created_by_user_id, resource.id]);
+      [resource.machine_id, resource.created_by_user_id, resource.id]);
   }
 
   private revision(resource: BrowserResource, expected: number) {

@@ -1,3 +1,4 @@
+import { attachInvocationReview } from "./invocation-view.js";
 import { beginWorkTiming, settleWorkTiming, invalidateWorkTiming, settledTurnTiming, recordSettledTiming, recordInvocationChange, invocationTimingTransaction } from "./invocation-timing.js";
 import { browserHandoffTable as browserHandoff, browserSessionTable as browserSession, browserResourceTable as browserResource } from "../db/schema.js";
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -21,9 +22,16 @@ import { AutomationProposals, AUTOMATION_PROPOSAL_TOOL, serializeAutomationPropo
 
 import { AutomationBootstrapProposals, BOOTSTRAP_PROPOSAL_TOOL, serializeBootstrapProposal } from "../personal-data/automation-bootstrap-proposals.js";
 
+import { FINISHED_INVOCATION_STATUSES, cancelThreadWaitsOf, deliverThreadWaits, lockThreadWaitOwner, registerThreadWait,
+  type ThreadWaitUntil } from "./thread-waits.js";
+
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
+/** Who sent an `agent`-origin input: another thread's agent, named so the row can be attributed. */
+export type InvocationSource = { threadId: string; invocationId: string; budId: string; budName: string };
 export type InvocationAdmission = {
-  owner: string; threadId: string; origin: "human" | "automation";
+  owner: string; threadId: string; origin: "human" | "automation" | "agent";
+  /** Required for `agent` origin, absent otherwise. */
+  source?: InvocationSource;
   idempotencyKey: string; clientId?: string; text: string;
   model: string; reasoningEffort: string; latestStartAt?: Date;
   metadata?: Record<string, unknown>; persistModelSelection?: boolean;
@@ -76,8 +84,8 @@ export class InvocationRepository {
   }
 
   async listForThread(owner: string, threadId: string) {
-    return this.database.select().from(inv).where(and(eq(inv.createdByUserId, owner), eq(inv.threadId, threadId)))
-      .orderBy(desc(inv.reservesThread), desc(inv.createdAt), desc(inv.id)).limit(50);
+    return attachInvocationReview(this.database, await this.database.select().from(inv).where(and(eq(inv.createdByUserId, owner), eq(inv.threadId, threadId)))
+      .orderBy(desc(inv.reservesThread), desc(inv.createdAt), desc(inv.id)).limit(50));
   }
 
   async pendingQuestionsForThread(owner: string, threadId: string) {
@@ -176,7 +184,7 @@ export class InvocationRepository {
 
   /** Caller owns the transaction so delivery, thread and input commit together. */
   async admitInTransaction(tx: Transaction, input: InvocationAdmission) {
-    if (!input.owner || !input.idempotencyKey || input.idempotencyKey.length > 256 || (!input.text && !(Array.isArray(input.metadata?.attachments) && input.metadata.attachments.length)) || input.text.length > 100_000) {
+    if (!input.owner || !input.idempotencyKey || input.idempotencyKey.length > 256 || !input.text || input.text.length > 100_000) {
       throw new InvocationError("invalid_admission");
     }
     const [thread] = await tx.select({ threadId: threadTable.threadId, budId: threadTable.budId, tenantId: threadTable.tenantId })
@@ -185,13 +193,13 @@ export class InvocationRepository {
         eq(budTable.createdByUserId, input.owner), isNull(threadTable.deletedAt)))
       .for("update", { of: threadTable }).limit(1);
     if (!thread) throw new InvocationError("thread_not_found");
+    if ((input.origin === "agent") !== Boolean(input.source)) throw new InvocationError("invalid_admission");
     const [existing] = await tx.select().from(inv)
       .where(and(eq(inv.createdByUserId, input.owner), eq(inv.idempotencyKey, input.idempotencyKey))).limit(1);
     if (existing) {
       const [message] = await tx.select().from(messageTable).where(eq(messageTable.messageId, existing.inputMessageId));
       if (existing.threadId !== input.threadId || existing.origin !== input.origin || existing.model !== input.model ||
         existing.reasoningEffort !== input.reasoningEffort || (existing.origin === "automation" ? message?.metadata?.automation_admission_text ?? message?.content : message?.content) !== input.text ||
-        JSON.stringify((message?.metadata?.attachments as Array<{file_id: string}> | undefined)?.map(file => file.file_id) ?? []) !== JSON.stringify((input.metadata?.attachments as Array<{file_id: string}> | undefined)?.map(file => file.file_id) ?? []) ||
         (input.clientId && message.clientId !== input.clientId)) throw new InvocationError("admission_conflict");
       return { invocation: existing, message, duplicate: true };
     }
@@ -216,14 +224,19 @@ export class InvocationRepository {
     const [message] = await tx.insert(messageTable).values({
       clientId: input.clientId ?? generateMessageClientId(), threadId: thread.threadId,
       role: input.origin === "human" ? "user" : "system",
-      displayRole: input.origin === "human" ? "User" : "Automation",
+      // A message from another thread is shown under the sending Bud's name.
+      displayRole: input.origin === "human" ? "User" : input.origin === "agent" ? input.source!.budName.slice(0, 120) : "Automation",
       content: input.text, createdByUserId: input.owner, tenantId: thread.tenantId,
-      metadata: { ...input.metadata, invocation_id: id, origin: input.origin, model_context_at: null },
+      metadata: { ...input.metadata, invocation_id: id, origin: input.origin, model_context_at: null,
+        // Attribution is written here, from the admitting invocation, never from model-supplied text.
+        ...(input.source ? { source_thread_id: input.source.threadId, source_invocation_id: input.source.invocationId,
+          source_bud_id: input.source.budId, source_bud_name: input.source.budName } : {}) },
     }).returning();
     if (!message) throw new InvocationError("message_insert_failed");
     const [invocation] = await tx.insert(inv).values({
       id, turnId: ulid(), threadId: thread.threadId, budId: thread.budId, inputMessageId: message.messageId,
       origin: input.origin, idempotencyKey: input.idempotencyKey, model: input.model,
+      sourceThreadId: input.source?.threadId, sourceInvocationId: input.source?.invocationId,
       workDurationMs: 0, reasoningEffort: input.reasoningEffort, latestStartAt: input.latestStartAt,
       createdByUserId: input.owner, tenantId: thread.tenantId,
     }).returning();
@@ -245,7 +258,7 @@ export class InvocationRepository {
         .innerJoin(threadTable, eq(threadTable.threadId, inv.threadId))
         .innerJoin(budTable, eq(budTable.budId, inv.budId))
         .where(and(
-          sql`(${inv.status} in ('pending','retry_wait','waiting_for_bud','waiting_for_model') or
+          sql`(${inv.status} in ('pending','retry_wait','waiting_for_machine','waiting_for_model') or
             (${inv.status} = 'waiting_for_user' and (exists (
               select 1 from agent_invocation_action a join agent_question_request q
                 on q.question_request_id = a.evidence->>'question_request_id'
@@ -294,7 +307,7 @@ export class InvocationRepository {
           isNull(inv.cancelRequestedAt), isNull(threadTable.deletedAt),
           eq(threadTable.createdByUserId, inv.createdByUserId), eq(budTable.createdByUserId, inv.createdByUserId),
           ownerFilter ? eq(inv.createdByUserId, ownerFilter) : undefined,
-          sql`(${inv.origin} = 'human' or ${inv.reservesThread} or
+          sql`(${inv.origin} <> 'automation' or ${inv.reservesThread} or
             (select count(*) from agent_invocation capacity where capacity.bud_id = ${inv.budId}
               and capacity.origin = 'automation' and capacity.reserves_thread) < ${this.automationConcurrencyPerBud})`,
           sql`not exists (select 1 from agent_invocation active where active.thread_id = ${inv.threadId}
@@ -310,7 +323,7 @@ export class InvocationRepository {
           and not exists (select 1 from agent_invocation_action a where a.invocation_id = agent_invocation.id and a.status = 'waiting_for_user')` })
         .from(inv).where(eq(inv.id, candidate.id));
       const current = selected?.invocation;
-      if (!current || current.cancelRequestedAt || !["pending", "retry_wait", "waiting_for_bud", "waiting_for_model", "waiting_for_user"].includes(current.status)) return null;
+      if (!current || current.cancelRequestedAt || !["pending", "retry_wait", "waiting_for_machine", "waiting_for_model", "waiting_for_user"].includes(current.status)) return null;
       // Private browser authority is enforced at browser dispatch, not chat claim.
       const [active] = await tx.select({ id: inv.id }).from(inv).where(and(eq(inv.threadId, current.threadId),
         sql`${inv.id} <> ${current.id}`,
@@ -321,6 +334,7 @@ export class InvocationRepository {
           .set({ ...settleWorkTiming(), status: "expired", reservesThread: false, outcomeCode: "latest_start_elapsed", updatedAt: sql`clock_timestamp()` })
           .where(eq(inv.id, current.id)).returning();
         recordSettledTiming(tx, timed);
+        await this.deliverWaitsFor(tx, timed);
         return null;
       }
       if (current.origin === "automation" && !current.reservesThread) {
@@ -413,13 +427,23 @@ export class InvocationRepository {
     });
   }
 
+  /** Anything a started turn leaves behind: a tool intent, a provider call or a transcript row. */
+  private async hasRecordedWork(tx: Transaction, row: Invocation) {
+    const result = await tx.execute<{ recorded: boolean }>(sql`select (
+      exists (select 1 from agent_invocation_action a where a.invocation_id = ${row.id})
+      or exists (select 1 from llm_call c where c.thread_id = ${row.threadId}::uuid and c.turn_id = ${row.turnId})
+      or exists (select 1 from message m where m.thread_id = ${row.threadId}::uuid and m.metadata->>'turn_id' = ${row.turnId})
+    ) as recorded`);
+    return result.rows[0]?.recorded !== false;
+  }
+
   private async hasBrowserWait(tx: Transaction, invocationId: string) {
     const [wait] = await tx.select({id:action.id}).from(action).where(and(eq(action.invocationId,invocationId),
       eq(action.status,"waiting_for_user"),sql`${action.evidence}->>'browser_handoff_id' is not null`)).limit(1);
     return Boolean(wait);
   }
 
-  async defer(lease: InvocationLease, status: "waiting_for_bud" | "waiting_for_model" | "retry_wait", delaySeconds = 15) {
+  async defer(lease: InvocationLease, status: "waiting_for_machine" | "waiting_for_model" | "retry_wait", delaySeconds = 15) {
     if (!Number.isInteger(delaySeconds) || delaySeconds < 1 || delaySeconds > 300) throw new InvocationError("invalid_retry_delay");
     return invocationTimingTransaction(this.database, async tx => {
       recordInvocationChange(tx, lease.id);
@@ -470,7 +494,48 @@ export class InvocationRepository {
         outcomeCode: current.cancelRequestedAt ? "user_canceled" : pending ? "unresolved_action_intent" : outcomeCode,
         workerId: null, leaseExpiresAt: null, updatedAt: sql`clock_timestamp()` }).where(eq(inv.id, lease.id)).returning();
       recordSettledTiming(tx, timed);
+      await this.deliverWaitsFor(tx, timed);
     });
+  }
+
+  /**
+   * Stop on a thread cancels its pending waits (nothing is delivered after
+   * Stop) and stops the threads its agent started, and theirs,
+   * except any started with `stop_with_me: false` (and everything below one).
+   * Requests cancellation of each one's unfinished work and returns the
+   * threads touched, so the caller can also interrupt work running in memory.
+   * A follow-up message is not a Stop and never reaches here.
+   */
+  async cancelStartedThreads(owner: string, threadId: string): Promise<string[]> {
+    const rows = (await this.database.execute<{ thread_id: string; invocation_id: string }>(sql`
+      with recursive down as (
+        select thread_id, 1 as depth from thread where created_by_thread_id = ${threadId}::uuid
+          and created_by_user_id = ${owner} and cancel_with_creator
+        union all
+        select child.thread_id, down.depth + 1 from thread child join down on child.created_by_thread_id = down.thread_id
+          where child.created_by_user_id = ${owner} and child.cancel_with_creator and down.depth < 64
+      ) select d.thread_id, i.id as invocation_id from down d join agent_invocation i on i.thread_id = d.thread_id
+        where i.created_by_user_id = ${owner} and i.status not in ('succeeded','failed','canceled','expired','needs_review')`)).rows;
+    // Nothing is delivered after Stop: not to this thread, and not to a thread stopped with it.
+    await this.database.transaction(tx => cancelThreadWaitsOf(tx, owner, [threadId, ...new Set(rows.map(row => row.thread_id))]));
+    for (const row of rows) await this.requestCancel(owner, row.invocation_id);
+    return [...new Set(rows.map(row => row.thread_id))];
+  }
+
+  /**
+   * Stop a thread outright, as Stop would: cancel all its unfinished work
+   * (running work is asked to stop, queued work is canceled), then the threads
+   * it started with `cancel_with_creator`. Nothing is admitted to it. Returns
+   * every thread touched, so the caller can also interrupt work in memory.
+   * Used by `thread_stop` and by Stop on an awaited thread.
+   */
+  async stopThread(owner: string, threadId: string): Promise<{ threadIds: string[]; stoppedInvocations: number }> {
+    const open = await this.database.select({ id: inv.id }).from(inv).where(and(eq(inv.threadId, threadId),
+      eq(inv.createdByUserId, owner), sql`${inv.status} not in ('succeeded','failed','canceled','expired','needs_review')`))
+      .orderBy(asc(inv.createdAt), asc(inv.id));
+    for (const row of open) await this.requestCancel(owner, row.id);
+    const cascaded = await this.cancelStartedThreads(owner, threadId);
+    return { threadIds: [threadId, ...cascaded.filter(id => id !== threadId)], stoppedInvocations: open.length };
   }
 
   async requestCancel(owner: string, invocationId: string) {
@@ -509,6 +574,7 @@ export class InvocationRepository {
         updatedAt: sql`clock_timestamp()`,
       }).where(eq(inv.id, row.id)).returning();
       recordSettledTiming(tx, updated);
+      await this.deliverWaitsFor(tx, updated);
       return updated;
   }
 
@@ -621,6 +687,45 @@ export class InvocationRepository {
     });
   }
 
+  /**
+   * Registers a delegated wait (`thread_wait`) for invocations on other
+   * threads, or returns their outcomes at once when the condition already
+   * holds. Never parks: the turn keeps its lease and ends after this step,
+   * and the results arrive later as a message in this thread.
+   */
+  async registerThreadWait(lease: InvocationLease, callId: string, clientId: string,
+    input: { targets: Array<{ threadId: string; invocationId?: string | null }>; until: ThreadWaitUntil }) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clientId))
+      throw new InvocationError("invalid_tool_client_id");
+    return this.database.transaction(async tx => {
+      // Owner lock before the lease row: two turns that register waits on each
+      // other at the same moment would otherwise each hold their own row and
+      // wait for the other's.
+      await lockThreadWaitOwner(tx, lease.createdByUserId);
+      const row = await this.lockedLease(tx, lease, ["running"]);
+      return registerThreadWait(tx, { owner: lease.createdByUserId, waiting: row, callId, toolClientId: clientId,
+        targets: input.targets, until: input.until });
+    });
+  }
+
+  /**
+   * A deleted thread: its pending waits are canceled, and a wait for work on
+   * it counts that work as finished. Called after the thread is marked deleted.
+   */
+  async threadDeleted(owner: string, threadId: string) {
+    return invocationTimingTransaction(this.database, async tx => {
+      await cancelThreadWaitsOf(tx, owner, [threadId]);
+      await deliverThreadWaits(tx, owner, { threadId }, (inner, admission) => this.admitInTransaction(inner, admission));
+    });
+  }
+
+  /** A finished invocation may complete delegated waits: they are delivered in the same transaction. */
+  private async deliverWaitsFor(tx: Transaction, row: Invocation | undefined) {
+    if (!row || !(FINISHED_INVOCATION_STATUSES as readonly string[]).includes(row.status)) return;
+    await deliverThreadWaits(tx, row.createdByUserId, { invocationIds: [row.id] },
+      (inner, admission) => this.admitInTransaction(inner, admission));
+  }
+
   async parkAutomationProposal(lease: InvocationLease, callId: string, clientId: string, input: unknown) {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clientId))
       throw new InvocationError("invalid_tool_client_id");
@@ -704,6 +809,7 @@ export class InvocationRepository {
         workerId: null, leaseExpiresAt: null, updatedAt: sql`clock_timestamp()` })
         .where(eq(inv.id, row.id)).returning();
       recordSettledTiming(tx, updated);
+      await this.deliverWaitsFor(tx, updated);
       return updated;
     });
   }
@@ -877,7 +983,7 @@ export class InvocationRepository {
   async expireQueued(ownerFilter?: string) {
     return invocationTimingTransaction(this.database, async tx => {
       const rows = await tx.select({ id: inv.id }).from(inv).where(and(
-        sql`${inv.status} in ('pending','retry_wait','waiting_for_bud','waiting_for_model')`,
+        sql`${inv.status} in ('pending','retry_wait','waiting_for_machine','waiting_for_model')`,
         sql`${inv.latestStartAt} <= clock_timestamp()`,
         sql`not exists (select 1 from agent_invocation_action a where a.invocation_id = agent_invocation.id and a.status = 'waiting_for_user')`,
         ownerFilter ? eq(inv.createdByUserId, ownerFilter) : undefined,
@@ -886,6 +992,7 @@ export class InvocationRepository {
         const [timed] = await tx.update(inv).set({ ...settleWorkTiming(), status: "expired", reservesThread: false, outcomeCode: "latest_start_elapsed", updatedAt: sql`clock_timestamp()` })
           .where(eq(inv.id, row.id)).returning();
         recordSettledTiming(tx, timed);
+        await this.deliverWaitsFor(tx, timed);
       }
       return rows.length;
     });
@@ -894,7 +1001,7 @@ export class InvocationRepository {
   async recoverExpired(ownerFilter?: string) {
     return invocationTimingTransaction(this.database, async tx => {
       const ended = await tx.select({id:inv.id}).from(inv).where(and(
-        sql`${inv.status} in ('waiting_for_user','waiting_for_bud','waiting_for_model','retry_wait')`,
+        sql`${inv.status} in ('waiting_for_user','waiting_for_machine','waiting_for_model','retry_wait')`,
         sql`exists (select 1 from agent_invocation_action a where a.invocation_id=agent_invocation.id
           and a.status='waiting_for_user' and a.evidence ? 'browser_handoff_id')`,
         ownerFilter ? eq(inv.createdByUserId,ownerFilter) : undefined,
@@ -913,6 +1020,7 @@ export class InvocationRepository {
         const [timed] = await tx.update(inv).set({...settleWorkTiming(),status:"canceled",reservesThread:false,outcomeCode:"browser_session_ended",
           fence:sql`${inv.fence}+1`,workerId:null,leaseExpiresAt:null,updatedAt:sql`clock_timestamp()`}).where(eq(inv.id,row.id)).returning();
         recordSettledTiming(tx, timed);
+        await this.deliverWaitsFor(tx, timed);
       }
       const rows = await tx.select().from(inv).where(and(sql`${inv.status} in ('leased','running')`,
         sql`${inv.leaseExpiresAt} <= clock_timestamp()`, ownerFilter ? eq(inv.createdByUserId, ownerFilter) : undefined))
@@ -923,14 +1031,24 @@ export class InvocationRepository {
         if(row.cancelRequestedAt || row.status==='running')await tx.update(browserHandoff)
           .set({status:'canceled',resolvedAt:sql`clock_timestamp()`})
           .where(and(eq(browserHandoff.invocationId,row.id),eq(browserHandoff.status,'pending')));
+        // A run that lost its lease before any model call, message or tool
+        // intent has nothing to review: replaying it repeats no effect. It is
+        // replayed once, keeping its place in the thread; a second loss in a
+        // row goes to review, so a run that kills its worker cannot loop.
+        const untouched = row.status === "running" && !row.cancelRequestedAt
+          && row.outcomeCode !== "untouched_lease_expired" && !await this.hasRecordedWork(tx, row);
         const [timed] = await tx.update(inv).set({
           ...(row.status === "running" ? invalidateWorkTiming() : settleWorkTiming()),
           reservesThread: !row.cancelRequestedAt && (row.status === "running" || Boolean(continuation) && !await this.hasBrowserWait(tx,row.id)),
-          status: row.cancelRequestedAt ? "canceled" : row.status === "leased" ? "retry_wait" : "needs_review",
-          outcomeCode: row.cancelRequestedAt ? "user_canceled" : row.status === "leased" ? "preflight_lease_expired" : "execution_lease_expired",
+          status: row.cancelRequestedAt ? "canceled" : row.status === "leased" || untouched ? "retry_wait" : "needs_review",
+          outcomeCode: row.cancelRequestedAt ? "user_canceled" : row.status === "leased" ? "preflight_lease_expired"
+            : untouched ? "untouched_lease_expired" : "execution_lease_expired",
           fence: sql`${inv.fence} + 1`, workerId: null, leaseExpiresAt: null,
-          nextAttemptAt: sql`clock_timestamp()`, updatedAt: sql`clock_timestamp()` }).where(eq(inv.id, row.id)).returning();
+          // The delay lets a stalled executor in this process observe its lost fence first.
+          nextAttemptAt: untouched ? sql`clock_timestamp() + interval '15 seconds'` : sql`clock_timestamp()`,
+          updatedAt: sql`clock_timestamp()` }).where(eq(inv.id, row.id)).returning();
         recordSettledTiming(tx, timed);
+        await this.deliverWaitsFor(tx, timed);
       }
       return rows.length;
     });

@@ -12,7 +12,7 @@ import {
   disableAuthorizedProxiedSite,
   getAuthorizedProxiedSite,
   getThreadWebViewForThread,
-  listAuthorizedProxiedSitesForBud,
+  listAuthorizedProxiedSitesForMachine,
   normalizeProxiedSitePath,
   proxiedSiteViewUrl,
   serializeProxiedSite,
@@ -31,6 +31,8 @@ import {
   type WebViewCallResult,
   type WebViewToolCallDirective,
 } from "./contracts.js";
+import type { MachineId } from "../db/schema.js";
+import { getDefaultMachineForThread } from "../machines/grants.js";
 
 export class WebViewToolExecutor {
   private readonly logger: FastifyBaseLogger;
@@ -84,14 +86,29 @@ export class WebViewToolExecutor {
       authType: "cookie",
     } satisfies Viewer;
 
+    // Web views run on the default machine of the thread's Bud.
+    const machineId = (await getDefaultMachineForThread(threadId))?.machineId ?? null;
+    if (!machineId && directive.tool !== "web_view.close") {
+      return this.buildExecution(
+        directive,
+        args,
+        {
+          kind: "web_view",
+          action: actionForDirective(directive),
+          error: "no_machine",
+        },
+        "This Bud has no machine to open a web view on",
+      );
+    }
+
     try {
       switch (directive.tool) {
         case "web_view.open":
-          return await this.openWebView({ directive, args, thread, viewer });
+          return await this.openWebView({ directive, args, thread, viewer, machineId: machineId! });
         case "web_view.close":
           return await this.closeWebView({ directive, args, threadId, viewer });
         case "web_view.list":
-          return await this.listWebViews({ directive, args, thread, viewer });
+          return await this.listWebViews({ directive, args, thread, viewer, machineId: machineId! });
       }
     } catch (err) {
       if (err instanceof ProxiedSiteValidationError) {
@@ -115,6 +132,7 @@ export class WebViewToolExecutor {
     args: Record<string, unknown>;
     thread: typeof threadTable.$inferSelect;
     viewer: Viewer;
+    machineId: MachineId;
   }): Promise<ExecutedWebViewTool> {
     const targetPort = args.directive.targetPort;
     if (!Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535) {
@@ -133,7 +151,7 @@ export class WebViewToolExecutor {
     const path = normalizeProxiedSitePath(args.directive.path);
     const result = await createOrReuseProxiedSite({
       viewer: args.viewer,
-      budId: args.thread.budId,
+      machineId: args.machineId,
       body: {
         target_host: args.directive.targetHost ?? DEFAULT_PROXIED_SITE_TARGET_HOST,
         target_port: targetPort,
@@ -166,7 +184,7 @@ export class WebViewToolExecutor {
       );
     }
 
-    const websocketTransportStatus = resolveWebSocketProxyTransportStatus(result.site.budId);
+    const websocketTransportStatus = resolveWebSocketProxyTransportStatus(result.site.machineId);
     const serializedSite = serializeProxiedSite(result.site, result.transportStatus, websocketTransportStatus);
     const summary = summarizeOpenWebView({
       reused: result.reused,
@@ -229,8 +247,8 @@ export class WebViewToolExecutor {
     const site = disabledSite ?? current?.site ?? (
       targetProxiedSiteId ? await getAuthorizedProxiedSite(args.viewer, targetProxiedSiteId) : null
     );
-    const transportStatus = site ? resolveProxyTransportStatus(site.budId) : null;
-    const websocketTransportStatus = site ? resolveWebSocketProxyTransportStatus(site.budId) : null;
+    const transportStatus = site ? resolveProxyTransportStatus(site.machineId) : null;
+    const websocketTransportStatus = site ? resolveWebSocketProxyTransportStatus(site.machineId) : null;
     const result: WebViewCallResult = {
       kind: "web_view",
       action: "close",
@@ -259,12 +277,13 @@ export class WebViewToolExecutor {
     args: Record<string, unknown>;
     thread: typeof threadTable.$inferSelect;
     viewer: Viewer;
+    machineId: MachineId;
   }): Promise<ExecutedWebViewTool> {
-    const transportStatus = resolveProxyTransportStatus(args.thread.budId);
-    const websocketTransportStatus = resolveWebSocketProxyTransportStatus(args.thread.budId);
-    const sites = await listAuthorizedProxiedSitesForBud({
+    const transportStatus = resolveProxyTransportStatus(args.machineId);
+    const websocketTransportStatus = resolveWebSocketProxyTransportStatus(args.machineId);
+    const sites = await listAuthorizedProxiedSitesForMachine({
       viewer: args.viewer,
-      budId: args.thread.budId,
+      machineId: args.machineId,
     });
     const current = await getThreadWebViewForThread({
       viewer: args.viewer,
@@ -344,8 +363,8 @@ function buildWebViewTransportFailure(
   }
 
   return {
-    error: "bud_offline",
-    errorCode: "BUD_DISCONNECTED",
+    error: "machine_offline",
+    errorCode: "MACHINE_DISCONNECTED",
     retryable: true,
   };
 }
@@ -412,7 +431,7 @@ function serializeThreadWebView(
 ): Record<string, unknown> {
   return {
     thread_id: attachment.threadId,
-    bud_id: attachment.budId,
+    machine_id: attachment.machineId,
     proxied_site_id: attachment.proxiedSiteId,
     selected_path: attachment.selectedPath,
     view_url: proxiedSiteViewUrl(site, attachment.selectedPath ?? site.defaultPath),

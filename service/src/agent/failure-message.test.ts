@@ -5,7 +5,7 @@ import { formatAgentRuntimeFailure } from "./failure-message.js";
 test("formatAgentRuntimeFailure preserves local stream-limit code and hides raw transport text", () => {
   const failure = formatAgentRuntimeFailure({
     code: "DATA_PLANE_STREAM_LIMIT_EXCEEDED",
-    message: "Bud already has 1 active local_llm_http stream(s)",
+    message: "Machine already has 1 active local_llm_http stream(s)",
     retryable: true,
   });
 

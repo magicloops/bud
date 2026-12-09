@@ -82,10 +82,12 @@ Drizzle schema definitions. Defines all tables:
 
 | Table | Purpose | Key Columns |
 |-------|---------|-------------|
-| `budTable` | Registered devices | `budId`, `installationId`, `name`, `os`, `arch`, `capabilities`, `status`, `deviceSecret`, `createdByUserId` |
+| `machineTable` | Claimed daemon installs. Ids predate the Bud/machine split (`b_<ULID>` before it, `m_<ULID>` after) because installed daemons keep theirs. `createdByUserId` is NOT NULL; unique `(machineId, createdByUserId)` | `machineId`, `installationId`, `name`, `os`, `arch`, `capabilities`, `status`, `deviceSecret`, `createdByUserId` |
+| `budTable` | The agent a thread talks to. Owns no machine and can exist with no grant. `createdByUserId` is NOT NULL; unique `(budId, createdByUserId)` | `budId` (`bud_<ULID>`), `name`, `accentColor`, `originMachineId`, `createdByUserId` |
+| `budMachineTable` | Grants: this Bud's threads may use this machine. Composite foreign keys to `bud` and `machine` on the owner make "grant owner = Bud owner = machine owner" a database invariant; a partial unique index allows one default per Bud | `budId`, `machineId`, `isDefault`, `createdByUserId` |
 | `enrollmentTokenTable` | Legacy one-time registration tokens retained for migration/debug compatibility; gateways no longer accept these for production enrollment | `tokenHash`, `expiresAt`, `consumedAt` |
-| `deviceAuthFlowTable` | Browser-mediated device claim state | `flowId`, `installationId`, `pollSecretHash`, `status`, `approvedByUserId`, `budId` |
-| `deviceInstallClaimTable` | Authenticated one-command daemon install claim state | `installClaimId`, `claimTokenHash`, `createdByUserId`, `expiresAt`, `redeemedAt`, `redeemedBudId` |
+| `deviceAuthFlowTable` | Browser-mediated device claim state | `flowId`, `installationId`, `pollSecretHash`, `status`, `approvedByUserId`, `machineId` |
+| `deviceInstallClaimTable` | Authenticated one-command daemon install claim state | `installClaimId`, `claimTokenHash`, `createdByUserId`, `expiresAt`, `redeemedAt`, `redeemedMachineId` |
 | `threadTable` | Conversations | `threadId`, `budId`, `title`, `modelId`, `reasoningEffort`, `lastActivityAt`, `messageCount`, `lastAttentionMessageId`, `lastAttentionMessageCreatedAt`, `lastAttentionKind`, `deletedAt`, `createdByUserId` |
 | `messageTable` | Chat messages plus browser-visible artifacts (reasoning rows, compaction marker rows) | `messageId`, `clientId`, `threadId`, `role`, `content`, `metadata`, `createdByUserId` |
 | `llmCallTable` | Provider invocation ledger for same-provider replay, cache diagnostics, and reconstruction-mode metadata | `llmCallId`, `threadId`, `turnId`, `stepIndex`, `provider`, `model`, `requestMode`, `providerResponseId`, `usage`, `cacheMetadata`, `createdByUserId` |
@@ -137,10 +139,10 @@ Migration `0024_true_luminals.sql` was generated and reviewed; equivalent schema
 
 | Table | Purpose | Key Columns |
 |-------|---------|-------------|
-| `terminalSessionTable` | Thread-scoped terminal sessions (historical rows allowed; one active row per thread) | `sessionId`, `threadId`, `budId`, `state`, `stateSnapshot`, `createdByUserId`, `closedAt` |
+| `terminalSessionTable` | Thread-scoped terminal sessions. A thread can hold several live rows (cap 8, enforced in `openTerminal`); historical closed rows are kept | `sessionId`, `threadId`, `budId`, `handle` (`t1`, `t2`, …; unique per thread; null only on rows closed before handles existed), `isDefault` (at most one live per thread), `label`, `openRequestKey` (idempotency key of an explicit open; unique per thread), `state` (`lost`: open, but the holder process on the machine is gone), `lostAt` / `lostReason` (`machine_restarted` \| `holder_gone`; set only while `state` is `lost`, added in `0083`), `stateSnapshot`, `createdByUserId`, `closedAt` |
 | `terminalSessionOutputTable` | Terminal output chunks keyed by `(sessionId, byteOffset)` (proto 0.3 dropped `seq`) | `sessionId`, `byteOffset`, `data` (bytea) |
 | `terminalSessionInputLogTable` | Input audit log | `sessionId`, `source`, `userId`, `createdAt` |
-| `terminalCommandTable` | Command lifecycle rows minted from proto 0.3 `terminal_event` frames (`command_started`/`command_finished`); daemon-minted ULID PK; output sliced from `terminal_session_output` by byte range; owner stamping inherited from the owning terminal session (AGENTS.md §4.6) | `commandId`, `terminalSessionId` (FK cascade), `threadId`, `budId`, `createdByUserId`, `tenantId`, `commandStartedAt`, `commandFinishedAt`, `exitCode`, `outputByteStart`, `outputByteEnd` |
+| `terminalCommandTable` | Command lifecycle rows minted from proto 0.3 `terminal_event` frames (`command_started`/`command_finished`); daemon-minted ULID PK; output sliced from `terminal_session_output` by byte range; owner stamping inherited from the owning terminal session (AGENTS.md §4.6) | `commandId`, `terminalSessionId` (FK cascade), `threadId` (FK to `thread`, set null; added in `0073`), `budId` (no FK; renamed in the machine/Bud split), `createdByUserId`, `tenantId`, `commandStartedAt`, `commandFinishedAt`, `exitCode`, `outputByteStart`, `outputByteEnd` |
 
 **stateSnapshot Column** (JSONB): Legacy — populated by the deleted 0.2-era `ContextSyncService`; nothing writes or reads it anymore (dropping the column is a separate migration decision). Historical shape:
 ```typescript
@@ -186,14 +188,14 @@ const byteaColumn = customType<{ data: Buffer }>({
 - the service stores a fresh long-lived `issuedDeviceSecret` until the daemon reconnects
 - successful `/ws` auth marks approved flows as `completed` and clears the pending issued secret
 
-`budTable.installationId` is unique when present so the same physical install can re-claim the same `bud_id` if only the device secret is lost.
+`machineTable.installationId` is unique when present so the same physical install can re-claim the same `machine_id` if only the device secret is lost.
 
 `deviceInstallClaimTable` backs the authenticated one-command install path:
 
 - browser users create 10 minute install claims through `/api/device-install-claims`
 - the copyable shell command carries a high-entropy `BUD_CLAIM_ID` bearer value
 - only the SHA-256 claim-token hash is stored at rest
-- daemon redemption is single-use and records `redeemed_at`, `redeemed_bud_id`, `redeemed_installation_id`, user agent, and IP when available
+- daemon redemption is single-use and records `redeemed_at`, `redeemed_machine_id`, `redeemed_installation_id`, user agent, and IP when available
 - the redeemed Bud inherits `created_by_user_id` from the issuing claim owner
 
 #### Indexes
@@ -209,14 +211,14 @@ const byteaColumn = customType<{ data: Buffer }>({
 - `llm_call_item_tool_call_idx` / `llm_call_item_message_idx` - Tool/message joins for diagnostics
 - `agent_context_checkpoint_thread_status_created_idx` - Latest completed checkpoint lookup by thread
 - `agent_context_checkpoint_message_boundary_idx` / `agent_context_checkpoint_llm_boundary_idx` - Compacted-through transcript and provider-ledger replay boundaries
+- The two boundary timestamps (`compacted_through_message_created_at`, `compacted_through_llm_call_created_at`) are declared with `mode: "string"`: they are read and written as PostgreSQL timestamp text so they keep microseconds. A `Date` keeps milliseconds and would place the boundary before the row it names
 - `agent_question_request_thread_call_idx` - One durable question request per provider tool call in a thread
 - `agent_question_request_client_response_idx` - Idempotent response retry lookup by client response id
 - `agent_question_request_thread_status_idx` / `agent_question_request_owner_status_idx` - Pending/answered prompt lookup by thread or owner
-- `run_thread_idx` - Runs by thread + started_at
 - `bud_installation_id_idx` - Device continuity lookup by stable installation identity
 - `device_auth_flow_installation_idx` / `device_auth_flow_status_idx` - Claim lookup, expiry, and polling
 - `device_install_claim_token_hash_idx` / `device_install_claim_owner_expires_idx` - Install-claim bearer lookup and owner-scoped status reads
-- `terminal_session_thread_active_unique_idx` - Enforces at most one non-closed session row per thread
+- `terminal_session_thread_handle_unique_idx` (`thread_id`, `handle`), `terminal_session_thread_default_unique_idx` (one live default per thread) and `terminal_session_thread_open_request_unique_idx` (`thread_id`, `open_request_key`) - partial unique indexes behind many terminals per thread. The earlier `terminal_session_thread_active_unique_idx` (one live row per thread) was dropped in `0074`. `thread.terminal_handle_seq` is the per-thread handle counter
 - Various terminal session indexes for efficient queries
 
 `message.client_id` is now required and uniquely constrained in the schema. The historical backfill remains in the repo for staged environments that still need the Stage A -> backfill -> Stage B rollout order.
@@ -273,25 +275,33 @@ authUserTable
     │
     ├── 1:N ──► authSessionTable
     ├── 1:N ──► authAccountTable
+    ├── 1:N ──► pushEndpointTable (owned by `user_id`, not by a Bud)
     └── 1:1 ──► userProfileTable
 
-budTable
+budTable (the agent)
     │
-    ├── 1:N ──► threadTable
-    │              │
-    │              ├── 1:N ──► messageTable
-    │              ├── 1:N ──► llmCallTable ──► llmCallItemTable
-    │              │                                  │
-    │              │                                  └── N:1 ──► messageTable (optional visible-row link)
-    │              ├── 1:N ──► agentContextCheckpointTable
-    │              ├── 1:N ──► agentQuestionRequestTable
-    │              ├── 1:N ──► threadReadStateTable
-    │              ├── 1:N ──► pushNotificationOutboxTable
-    │              │
-    │              └── 1:N ──► terminalSessionTable ──► terminalSessionOutputTable
-    │                                                   terminalSessionInputLogTable
+    ├── N:M ──► machineTable through budMachineTable (grants; at most one default per Bud)
+    ├── N:1 ──► machineTable (originMachineId, set null on machine delete)
+    └── 1:N ──► threadTable (cascade: deleting a Bud deletes its threads)
+                   │
+                   ├── 1:N ──► messageTable
+                   ├── 1:N ──► llmCallTable ──► llmCallItemTable
+                   │                                  │
+                   │                                  └── N:1 ──► messageTable (optional visible-row link)
+                   ├── 1:N ──► agentContextCheckpointTable
+                   ├── 1:N ──► agentQuestionRequestTable
+                   ├── 1:N ──► threadReadStateTable
+                   ├── 1:N ──► pushNotificationOutboxTable
+                   │
+                   ├── 1:N ──► terminalCommandTable (thread FK, set null on thread delete)
+                   │
+                   └── 1:N ──► terminalSessionTable ──► terminalSessionOutputTable
+                                                        terminalSessionInputLogTable
+                                                        terminalCommandTable (session FK, cascade)
+
+machineTable (the device; deleting one never deletes a Bud or a thread)
     │
-    ├── 1:N ──► pushEndpointTable
+    ├── 1:N ──► terminalSessionTable (machineId: where the terminal runs)
     ├── 1:N ──► deviceSessionTable ──► transportSessionTable
     ├── 1:N ──► budOperationTable ──► budStreamTable
     ├── 1:N ──► proxySessionTable
@@ -300,15 +310,40 @@ budTable
     │             ├── 1:N ──► proxiedSiteViewerGrantTable
     │             └── 1:N ──► proxiedSiteViewerSessionTable
     ├── 1:N ──► fileSessionTable
+    ├── 1:N ──► browserResourceTable
     ├── 1:N ──► auditEventTable
     ├── enrollmentTokenTable (no FK)
     └── deviceAuthFlowTable
             ├── N:1 ──► authUserTable (approvedByUserId)
-            └── N:1 ──► budTable (budId)
+            └── N:1 ──► machineTable (machineId)
     └── deviceInstallClaimTable
             ├── N:1 ──► authUserTable (createdByUserId)
-            └── N:1 ──► budTable (redeemedBudId)
+            └── N:1 ──► machineTable (redeemedMachineId)
 ```
+
+### `bud_id` and `machine_id`
+
+`bud_id` always means the agent Bud; `machine_id` always means a device. The
+two are never the same value. `MachineId` and `BudId` are named types in
+`schema.ts` (`asMachineId`, `asBudId` mark a plain string as one).
+
+- `machine_id`: `terminal_session`, `terminal_command`, `device_session`,
+  `transport_session`, `bud_operation`, `bud_stream`, `proxy_session`,
+  `proxied_site` and its viewer tables, `thread_web_view`, `file_session`,
+  `audit_event`, `browser_resource`, `device_auth_flow`,
+  `device_install_claim.redeemed_machine_id`.
+- `bud_id` as part of thread identity (the composite key
+  `(thread_id, bud_id, created_by_user_id)` and the foreign keys that target
+  it): `thread`, `agent_invocation`, `data_source_request`,
+  `automation_proposal`, `automation_bootstrap_proposal`,
+  `web_retrieval_request`, `web_retrieval_artifact`, `browser_handoff`,
+  `browser_viewer_visit`.
+- Both: `data_access_request` (asking thread's Bud; the site's machine) and
+  `browser_session` (thread's Bud; the machine whose browser holds the
+  workspace).
+
+A thread reaches a machine only through a `bud_machine` grant. The check lives
+in `../machines/grants.ts`.
 
 ## Auth Bootstrap Note
 
@@ -348,7 +383,7 @@ Push-specific ownership follows the same rule:
 Install-claim ownership is rooted in the authenticated browser user:
 - `device_install_claim.created_by_user_id` scopes browser reads and is the source of truth for redeemed Bud ownership
 - `claim_token_hash` is the daemon bearer lookup key and is unique; raw claim tokens are returned only during issuance
-- `redeemed_bud_id` and `redeemed_installation_id` audit which daemon install consumed the claim
+- `redeemed_machine_id` and `redeemed_installation_id` audit which daemon install consumed the claim
 
 Network-upgrade durable rows follow the same ownership direction:
 - `device_session`, `transport_session`, `bud_operation`, `bud_stream`, and `audit_event` include nullable `tenant_id` and `created_by_user_id`
@@ -717,11 +752,76 @@ tool action (unique on invocation + call). It holds `source`, the agent's `purpo
 first showed the card; a seen request sends no push). An answered status requires `settled`
 and `answered_at`. A trigger publishes pending-request hints for the thread.
 
-## User file storage
+## Phase 2b schema (migrations `0076`, `0077`)
 
-`userFileTable` owns immutable originals by required `created_by_user_id` (auth.user
-FK), nullable tenant, opaque ULID, filename/MIME/size/hash, upload/processing state,
-legacy extracted-text column and timestamps/deletion. New extraction caches live in S3. Ready rows require a valid
-non-null SHA-256; size is 1..25MiB. Owner/created/id index supports inventory.
-Message metadata stores attachment IDs and display metadata; no binary JSON or
-thread-owned file lifetime. Apply `0073_user_files.sql` before starting the updated service.
+- `terminal_pending_close (machine_id, session_id, reason, attempts, last_sent_at, last_error,
+  created_at)`, primary key `(machine_id, session_id)`, cascade from `machine`. No reference
+  to the session, thread or Bud.
+- `bud.default_model_id`, `bud.default_reasoning_effort`, `bud.deleted_at` (soft delete).
+- `thread_web_view` primary key is `(thread_id, proxied_site_id)`.
+- `device_install_claim.grant_bud_id` (set null on Bud delete).
+
+## Phase 3a schema (migration `0078`)
+
+- `thread.forked_from_thread_id` (no cascade: a source is only ever
+  soft-deleted) with the fork boundary: `fork_message_created_at` and
+  `fork_message_id` (last model-visible message of the source),
+  `fork_llm_call_created_at` and `fork_llm_call_id` (last completed provider
+  call), `fork_source_checkpoint_id` (the source's checkpoint in effect at that
+  moment). All nullable and written once, at creation. A forked thread reads
+  its source's rows in place up to this boundary; nothing is copied.
+- `thread.fork_terminal_machine_id` (set null on machine delete) and
+  `thread.fork_terminal_cwd`: where the source's default terminal was, used for
+  the fork's own first terminal.
+- `thread.created_by_thread_id` (set null on delete) and `thread.listed`
+  (default true). `bud.cloned_from_bud_id` (set null), `bud.created_by_thread_id`
+  (no foreign key; provenance only) and `bud.listed`. These are attributes: no
+  behaviour branches on how a thread or Bud was made.
+- `thread_creation_receipt.bud_id`: the Bud a keyed creation made, so a retry
+  of a clone returns the same Bud.
+- `bud.content_commit` (text, nullable; agent architecture phase 4a): the git
+  commit that is the Bud's current content (`BUD.md` and skills). The content
+  is a packfile in the blob store keyed by this id; this column is the only
+  authority for which commit is current, and is advanced with a compare on its
+  previous value. Null means nothing has been written yet. See
+  `../bud-content/bud-content.spec.md`.
+- `thread.bud_commit` and `agent_context_checkpoint.bud_commit` (text,
+  nullable; phase 4b): the Bud content commit a thread's prompt uses. The
+  thread's is set at creation (the Bud's current commit, or the source's
+  revision for a fork); the checkpoint's is the Bud's commit when the
+  checkpoint was recorded. A thread uses its own latest completed checkpoint's
+  value, or else its own. Null means no Bud content.
+
+## Phase 3b schema (migration `0079`)
+
+- `agent_invocation.origin` is `human`, `automation` or `agent`. An `agent`
+  invocation was admitted by another thread's agent and records it in
+  `source_thread_id` and `source_invocation_id` (indexed with `thread_id` and
+  `created_at`: a wait with no invocation named resolves to the latest one a
+  thread admitted on the target).
+- `thread_wait`: replaced in migrations `0084`/`0085`; see "Delegated waits" below.
+- `thread.fork_call_id`: the `thread_start` call that made an agent's fork.
+  `thread.cancel_with_creator`: whether Stop on the creating thread stops this
+  one.
+
+## Delegated waits (migrations `0084`, `0085`)
+
+- `thread_wait (id, waiting_thread_id, waiting_invocation_id, call_id,
+  tool_client_id, until, status, delivered_invocation_id, delivered_message_id,
+  created_by_user_id, tenant_id, created_at, resolved_at)`: a request that the
+  outcomes of some invocations on other threads be delivered to the waiting
+  thread as one message. `until` is `all` or `first`; `status` is `pending`,
+  `delivered` or `canceled` (Stop on the waiting thread, or its deletion).
+  Unique per `(waiting_invocation_id, call_id)`; `(id, created_by_user_id)` is
+  the owner key its targets reference. Cascades from the registering
+  invocation. Indexed by owner, waiting thread and status.
+- `thread_wait_target (wait_id, position, target_invocation_id,
+  target_thread_id, created_by_user_id, tenant_id)`: one invocation a wait is
+  for, in the order the model named them. Composite foreign key
+  `(wait_id, created_by_user_id)` to the wait, cascading. No foreign key to the
+  target: a deleted thread counts its work as finished. Indexed by target
+  invocation (completion looks waits up by it) and target thread (deletion).
+- Delivery is written in the transaction that makes the wait's condition true
+  (a target's completion or its thread's deletion): the wait row is locked,
+  the message and its invocation are admitted, and the wait is marked
+  `delivered` with their ids.

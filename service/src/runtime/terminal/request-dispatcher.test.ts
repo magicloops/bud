@@ -33,8 +33,14 @@ function createSession(sessionId = "sess_test"): TerminalSession {
   return {
     sessionId,
     threadId: "thread-1",
-    budId: "bud-1",
+    machineId: "machine-1",
     instanceId: null,
+    handle: "t1",
+    isDefault: true,
+    label: null,
+    closedAt: null,
+    lostAt: null,
+    lostReason: null,
     state: "pending",
     cols: 200,
     rows: 50,
@@ -64,7 +70,7 @@ function createDispatcher(
     getLastOffset() {
       return options.getLastOffset?.() ?? 0;
     },
-    sendFrameToBud(_budId: string, payload: Record<string, unknown>) {
+    sendFrameToMachine(_machineId: string, payload: Record<string, unknown>) {
       sentFrames.push(payload);
       return true;
     },
@@ -104,8 +110,8 @@ test("rejectPendingRequestsForSessions aborts an in-flight send", async () => {
   );
 
   await waitForPendingRegistration();
-  assert.equal(dispatcher.rejectPendingRequestsForSessions(["sess_test"], "bud_offline"), 1);
-  await assert.rejects(sendPromise, /bud_offline/);
+  assert.equal(dispatcher.rejectPendingRequestsForSessions(["sess_test"], "machine_offline"), 1);
+  await assert.rejects(sendPromise, /machine_offline/);
 });
 
 test("resolveTerminalSendTimeout applies the one-hour awaited-send budget", () => {
@@ -388,8 +394,8 @@ test("settled send rejection logs wait state and output activity", async () => {
     outputBytes: 54,
   });
 
-  assert.equal(dispatcher.rejectPendingRequestsForSessions(["sess_test"], "bud_offline"), 1);
-  await assert.rejects(sendPromise, /bud_offline/);
+  assert.equal(dispatcher.rejectPendingRequestsForSessions(["sess_test"], "machine_offline"), 1);
+  await assert.rejects(sendPromise, /machine_offline/);
 
   const rejectionLog = logEntries.find(
     (entry) => entry.message === "Rejected pending terminal send request",
