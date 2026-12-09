@@ -72,6 +72,7 @@ services:
       # Bud content (BUD.md and skills) is kept in an S3 bucket: the service
       # disk does not survive a deploy. Without these the service runs, and
       # reading or changing Bud content fails with blob_store_not_configured.
+      # Bucket, IAM user and values: plan/deploy/bud-content-s3.md.
       - key: BLOB_STORE
         value: s3
       - key: BLOB_S3_BUCKET

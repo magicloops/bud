@@ -153,14 +153,16 @@ const dataPlaneMaxInFlightBytes = toPositiveInteger(
 /**
  * Where the service keeps blobs (Bud content packs). `local` writes files under
  * `BLOB_DIR`; `s3` uses a bucket. Production has no durable disk, so `local`
- * is refused there, and with nothing configured the store reports itself
- * unconfigured on first use instead of writing to a disk a deploy erases.
+ * is refused there, and with nothing configured (no `BLOB_STORE`, or `s3`
+ * without a bucket) the store reports itself unconfigured on first use instead
+ * of writing to a disk a deploy erases. `render.yaml` sets `BLOB_STORE=s3`, so a
+ * deploy made before the bucket variable is set lands in that second case.
  */
 export type BlobStoreKind = "local" | "s3" | "unconfigured";
-export function resolveBlobStoreKind(value: string | undefined, nodeEnv: string | undefined): BlobStoreKind {
+export function resolveBlobStoreKind(value: string | undefined, nodeEnv: string | undefined, s3Bucket?: string | null): BlobStoreKind {
   const kind = value?.trim().toLowerCase();
   const production = nodeEnv === "production";
-  if (kind === "s3") return "s3";
+  if (kind === "s3") return production && !s3Bucket?.trim() ? "unconfigured" : "s3";
   if (kind === "local") {
     if (production) throw new Error("BLOB_STORE=local is not allowed in production: the disk does not survive a deploy. Use BLOB_STORE=s3.");
     return "local";
@@ -191,7 +193,7 @@ export const config = {
   port: defaultPort,
   https: resolveHttpsListenerFiles(process.env.HTTPS_CERT_FILE, process.env.HTTPS_KEY_FILE),
   blob: {
-    kind: resolveBlobStoreKind(process.env.BLOB_STORE, process.env.NODE_ENV),
+    kind: resolveBlobStoreKind(process.env.BLOB_STORE, process.env.NODE_ENV, process.env.BLOB_S3_BUCKET),
     dir: process.env.BLOB_DIR ?? new URL("../.data/blobs", import.meta.url).pathname,
     s3: {
       bucket: toNullable(process.env.BLOB_S3_BUCKET),

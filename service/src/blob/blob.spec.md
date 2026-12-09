@@ -49,11 +49,13 @@ use. Selection (`resolveBlobStoreKind` in `../config.ts`):
 |---|---|---|
 | unset | `local` | `unconfigured`: every call fails with `blob_store_not_configured` |
 | `local` | `local` | refused at startup |
-| `s3` | `s3` (needs `BLOB_S3_BUCKET`) | `s3` |
+| `s3` | `s3`; building it fails without `BLOB_S3_BUCKET` | `s3`; `unconfigured` without `BLOB_S3_BUCKET` |
 
 Production with nothing configured does not stop the service from starting, so
-a deploy made before the bucket exists keeps everything else working. It never
-falls back to local disk.
+a deploy made before the bucket exists keeps everything else working. Since
+`render.yaml` sets `BLOB_STORE=s3`, that includes `s3` with no bucket set. It
+never falls back to local disk. Production setup (bucket, IAM user, Render
+variables): [`plan/deploy/bud-content-s3.md`](../../../plan/deploy/bud-content-s3.md).
 
 ### `blob.test.ts`
 

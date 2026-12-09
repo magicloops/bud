@@ -86,7 +86,12 @@ test("S3 blob store against an S3-compatible server", async t => {
 
 test("blob store selection", () => {
   assert.equal(resolveBlobStoreKind(undefined, "development"), "local");
-  assert.equal(resolveBlobStoreKind("s3", "production"), "s3");
+  assert.equal(resolveBlobStoreKind("s3", "production", "bud-content"), "s3");
+  // render.yaml sets BLOB_STORE=s3; before the bucket is configured the store is unconfigured, not a crash.
+  assert.equal(resolveBlobStoreKind("s3", "production"), "unconfigured");
+  assert.equal(resolveBlobStoreKind("s3", "production", " "), "unconfigured");
+  // Outside production a missing bucket stays a hard error when the store is built.
+  assert.equal(resolveBlobStoreKind("s3", "development"), "s3");
   assert.equal(resolveBlobStoreKind(undefined, "production"), "unconfigured");
   assert.throws(() => resolveBlobStoreKind("local", "production"), /not allowed in production/);
   assert.throws(() => resolveBlobStoreKind("gcs", "development"), /must be/);
