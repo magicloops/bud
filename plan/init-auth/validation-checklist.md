@@ -944,3 +944,29 @@ machine only through its Bud's grant.
 - [ ] With two Bud users signed in, try another viewer's connection ID for inventory-dependent discovery, targeted consent, service revocation and account removal. Expect owner-filtered inventory and 404 for the foreign ID.
 - [ ] Connect two Google identities under one Bud user. Cancel one consent flow while completing the other and verify that each address retains its own service permissions.
 - [ ] With both identities connected to the same service, verify the requested account in chat, then revoke it and repeat a read on the other account.
+
+## Google importance preview
+
+- [x] Injected-viewer Fastify tests: anonymous preview returns 401, missing or
+  hostile cookie Origin returns 403, and another owner's connection returns 404
+  before Google or model calls. Successful replies use no-store/no-referrer.
+- [x] Preview bodies reject supplied owner, email, content, previous event,
+  model, recipient and notify fields, plus invalid item IDs and oversized bodies.
+  The server reads the requested item through the selected account with GET only.
+- [x] PostgreSQL fixtures verify owner-filtered authorization and read-only grant
+  intersection, including narrowed provider scopes, locally revoked access,
+  another owned Google account and a different Bud owner's connection.
+- [x] Revocation after reading prevents classification; revoke, disconnect or
+  a replacement grant during classification withholds the old decision. Failed
+  or cancelled assessments release the per-owner preview admission slot.
+- [x] Missing Calendar update baselines defer without classifying; only trusted
+  internal callers can supply prior event state. Deferred results never notify.
+- [ ] Repeat preview with actual cookie/mobile bearer sessions for two Bud users,
+  including sign-out during an in-flight assessment. These fixtures inject the
+  viewer and simulate Google/model responses; they do not prove live consent or
+  semantic model accuracy.
+
+The preview reads an existing Google connection owned by the authenticated
+viewer. It creates no rows, transcript messages, notification outbox items or
+monitoring subscription. Grant epoch and effective service access are checked
+before Google dispatch, before classification and before returning evidence.
