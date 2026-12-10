@@ -10,6 +10,7 @@ import { authorizeNotificationInvocation } from "../initiative/repository.js";
 import { InvocationError } from "../agent/invocation-repository.js";
 import { DataRequestError } from "../personal-data/contracts.js";
 import { GoogleError } from "../google/config.js";
+import { loadNotificationPreferences, notificationPreferenceVersion } from "../initiative/preferences.js";
 
 type StatusEvent = Extract<SendblueWebhook, { kind: "status" }>;
 const waitingStatuses = ["waiting_for_user", "needs_review", "waiting_for_model", "waiting_for_machine", "failed"] as const;
@@ -88,6 +89,15 @@ export class MessagingWorker {
               eq(inv.createdByUserId, row.createdByUserId), eq(inv.turnId, row.turnId ?? ""))).limit(1);
             if (!origin || origin.origin !== "automation" || origin.cancelRequestedAt || !["running", "succeeded"].includes(origin.status))
               throw new MessagingError("initiative_authority_lost");
+            const [message] = await tx.select({ metadata: messageTable.metadata }).from(messageTable).where(and(
+              eq(messageTable.messageId, row.messageId), eq(messageTable.createdByUserId, row.createdByUserId),
+              eq(messageTable.threadId, row.threadId))).limit(1);
+            const snapshot = message?.metadata.initiative_source as Record<string, unknown> | undefined;
+            if (snapshot?.preference_version !== notificationPreferenceVersion(await loadNotificationPreferences(row.createdByUserId, tx))) {
+              await tx.update(deliveries).set({ status: "canceled", errorCode: "initiative_preferences_changed", updatedAt: new Date() })
+                .where(eq(deliveries.id, row.id));
+              return null;
+            }
           } catch (error) {
             if (!(error instanceof MessagingError || error instanceof InvocationError || error instanceof DataRequestError || error instanceof GoogleError)) throw error;
             await tx.update(deliveries).set({ status: "canceled", errorCode: "initiative_authority_lost", updatedAt: new Date() }).where(eq(deliveries.id, row.id));

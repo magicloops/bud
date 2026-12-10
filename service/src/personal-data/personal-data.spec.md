@@ -898,9 +898,15 @@ only after the existing human acknowledgment and immutable revision commit.
 and activation. Pause of any notification rule forces pending and active
 cancellation. `automation-admission.ts` uses the existing delivery queue, limits,
 owner lock and invocation lifecycle; initiative evidence is reauthorized through
-`../initiative/repository.ts`, and each rule reuses one owned unlisted execution
-thread. Location-only coalescing never combines phone and ordinary schedules.
-`automation-policy.ts` repeats notification/source authority checks at dispatch.
+`../initiative/repository.ts`. Every notification rule, including a schedule,
+reuses one owned unlisted execution thread through `automation.execution_thread_id`;
+the approved phone chat is only its canonical delivery destination. Existing
+schedule targets retain authoring/model-inheritance meaning but do not select the
+notification execution queue. A parked human approval cannot block these reminders. Location-only coalescing never combines phone and ordinary schedules.
+`automation-policy.ts` repeats notification/source authority checks at dispatch,
+including the exact live unlisted execution pointer rather than comparing a phone
+reminder with its saved target thread. Ordinary tool-bearing rules retain that
+target-thread check.
 `automation-contact-context.ts` excludes initiative deliveries from contact
 evidence loading; the notification executor loads their typed evidence directly.
 
@@ -911,3 +917,11 @@ expanded sources. Agent authoring defaults initiative to 100 assessments/day
 (including skips), while explicit periodic requests use existing schedules.
 Existing all-scope owner-filtered management supports preferences from any chat.
 No new browser endpoint, trigger builder or grant mechanism is introduced.
+
+Delivery history projects `notification_channel` and `notification_thread_id`
+from each delivery's exact immutable revision. The thread and its Bud must still
+be owned, live and visible; an unavailable phone destination returns a null thread
+while retaining the channel discriminator so clients cannot fall back to the
+internal invocation chat. Editing a rule or relinking Text Bud never redirects
+old delivery links. The existing authenticated history route and owner-filtered
+rule/revision SQL remain authoritative; this read stamps no rows.

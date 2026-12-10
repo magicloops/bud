@@ -197,6 +197,10 @@ Authenticated account settings route.
   optional phone verification, cancel/disconnect and the persistent Text Bud
   conversation link. Provider credentials stay on the service; its API authorizes
   the selected Bud and owns connection/thread stamping.
+- Composes owner-keyed `NotificationPreferences` for inspecting, editing and
+  forgetting explicit notification feedback and disabling further learning.
+  The service resolves the viewer and source attribution; the browser never
+  submits an owner ID or alters notification grants through these controls.
 - Settings cards use one compact section heading, without a repeated title below it.
 - The page background matches the thread panel's secondary tint; account identity has no pill, and the borderless username input retains a screen-reader label and keyboard focus ring.
 - Starts explicit provider linking through Better Auth client actions
@@ -482,8 +486,11 @@ and Data sources pages link to it.
 `settings.tsx` links to a new initiative draft and the existing Automations manager.
 `automations.tsx` edits the initiative trigger using connected-apps scope fields,
 requires the ordinary saved-revision activation review, and supports optional
-verified iMessage delivery for schedule reminders. Initiative execution does not
-ask the user to select an internal chat. The UI explains cloud-only message
+verified iMessage delivery for schedule reminders. All notification-only execution
+uses an internal chat, so the editor hides execution-chat selection and explains
+that pending Text Bud approvals do not block reminders. History links use the
+server-authorized phone destination from the exact delivery revision, never an
+internal chat fallback if that destination is unavailable. The UI explains cloud-only message
 judgment, contextual pacing and owner-selected source/history access. Pausing
 notification rules requests cancellation of queued and active work; dispatch also
 checks the rule independently. Ordinary contact/location/health/schedule tool

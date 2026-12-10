@@ -17,10 +17,14 @@ import { InitiativeExecutor } from "./executor.js";
 import { loadInitiativeContext, initiativeContextVersion, notificationContextOptions } from "./context.js";
 import { loadNotificationExecution } from "./repository.js";
 import { automationDefinitionSchema } from "../personal-data/automation-contracts.js";
+import { Automations } from "../personal-data/automations.js";
+import { AutomationAdmission } from "../personal-data/automation-admission.js";
+import { normalizeAskUserQuestionsRequest } from "../agent/user-question-contracts.js";
 import { GoogleConnections, googleConnections } from "../google/connections.js";
 import { encryptGoogleCredentials } from "../google/credentials.js";
 import { serviceScopes } from "../google/config.js";
 import type { InitiativeJudgeInput, InitiativeJudgment } from "./judge.js";
+import { NotificationPreferencesService } from "./preferences.js";
 
 const enabled = process.env.BUD_DATA_DB_TEST === "1";
 const cfg = { apiKey: "fixture", apiSecret: "fixture", fromNumber: "+15550000000", webhookSecret: "x".repeat(32), publicBaseUrl: "https://bud.example" };
@@ -72,7 +76,7 @@ async function fixture(t: TestContext) {
         : { initiative: { google: kind === "gmail" ? [{ service: "gmail", connection_id: googleId }] : [], conversation_history: true } }) });
     const ruleId = randomUUID();
     await db.insert(s.automationTable).values({ id: ruleId, draft: definition, state: "enabled", activeRevision: 1,
-      version: 1, createdByUserId: owner, updatedByUserId: owner });
+      version: 1, executionThreadId: executionThread.threadId, createdByUserId: owner, updatedByUserId: owner });
     await db.insert(s.automationRevisionTable).values({ automationId: ruleId, revision: 1, definition, publicationBoundary: 0,
       grantVersion: 0, activatedByUserId: owner, createdByUserId: owner });
     let itemId: string | null = null;
@@ -347,6 +351,80 @@ test("the real invocation worker delegates approved reminder execution without s
   assert.equal((await f.outbound()).length, 1);
 });
 
+test("scheduled phone reminders run in a reusable internal chat while a human approval still reserves Text Bud", { skip: !enabled }, async t => {
+  const f = await fixture(t), repository = new InvocationRepository(db), automations = new Automations(db);
+  const human = await repository.admit({ owner: f.owner, threadId: f.destination.thread_id, origin: "human",
+    idempotencyKey: randomUUID(), text: "Ask me before continuing", model: "gpt-5.6-luna", reasoningEffort: "low" });
+  const lease = await repository.claim("park-human", f.owner); assert.ok(lease); assert.equal(lease.id, human.invocation.id);
+  await repository.start(lease); await repository.recordAction(lease, "ask", "ask_user_questions");
+  const questionId = randomUUID();
+  await db.insert(s.agentQuestionRequestTable).values({ questionRequestId: questionId, threadId: lease.threadId,
+    turnId: lease.turnId, callId: "ask", clientId: randomUUID(), createdByUserId: f.owner,
+    request: normalizeAskUserQuestionsRequest({ questions: [{ question_id: "continue", kind: "boolean", label: "Continue?" }] }) as unknown as Record<string, unknown> });
+  await repository.parkQuestion(lease, "ask", questionId);
+  const definition = { event_type: "schedule", name: "Stretch reminder", instruction: "Remind me to stretch",
+    bud_id: f.budId, model_mode: "explicit", model: "gpt-5.6-luna", reasoning_effort: "low",
+    target: { mode: "existing_thread", thread_id: f.destination.thread_id }, origin_thread_id: f.thread.threadId,
+    latest_start_seconds: 3600, max_invocations_per_day: 10, data_access: { scopes: [], history_days: 7 },
+    schedule: { local_time: "17:00", weekdays: [1, 2, 3, 4, 5, 6, 7], timezone: "UTC" }, notification: f.destination };
+  const activate = async (value: unknown) => {
+    const draft = await automations.create(f.owner, value);
+    return automations.activate(f.owner, draft.automation_id, { expected_version: draft.version,
+      expected_grant_version: 0, acknowledge_standing_work: true });
+  };
+  const phone = await activate(definition), { notification: _notification, ...ordinary } = definition;
+  const normal = await activate(ordinary), admission = new AutomationAdmission(db);
+  const occurrence = async (rule: typeof phone, sequence: number) => {
+    const id = randomUUID();
+    await db.insert(s.automationDeliveryTable).values({ id, automationId: rule.automation_id, revision: rule.active_revision!,
+      scheduledFor: new Date(Date.now() + sequence * 1000), latestStartAt: new Date(Date.now() + 3600_000), createdByUserId: f.owner });
+    assert.equal(await admission.admitNext(f.owner), true);
+    return (await db.select().from(s.automationDeliveryTable).where(eq(s.automationDeliveryTable.id, id)))[0];
+  };
+  const blocked = await occurrence(normal, 0), first = await occurrence(phone, 0);
+  const errors: string[] = [];
+  const notification = new InitiativeExecutor(db, f.service, async () => ({ decision: "send", reason: "Approved schedule", text: "Time to stretch." }));
+  const executor = new ServiceInvocationExecutor({ getEnvironmentForBud: async () => assert.fail("Phone reminder needs no computer"),
+    startUserMessage: async () => assert.fail("Phone reminder cannot use action tools") } as never,
+  undefined, () => true, false, undefined, undefined, undefined, notification);
+  const worker = new InvocationWorker(executor, repository, code => errors.push(code), 1); t.after(() => worker.stop());
+  assert.equal(await worker.runOnce(), true);
+  const [completed] = await db.select().from(s.agentInvocationTable).where(eq(s.agentInvocationTable.id, first.invocationId!));
+  assert.equal(completed.status, "succeeded"); assert.equal(completed.outcomeCode, "initiative_sent");
+  assert.notEqual(completed.threadId, f.destination.thread_id);
+  const [internal] = await db.select().from(s.threadTable).where(eq(s.threadTable.threadId, completed.threadId));
+  assert.equal(internal.listed, false); assert.equal(internal.createdByUserId, f.owner);
+  const second = await occurrence(phone, 1); assert.equal(await worker.runOnce(), true);
+  const [again] = await db.select().from(s.agentInvocationTable).where(eq(s.agentInvocationTable.id, second.invocationId!));
+  assert.equal(again.threadId, completed.threadId); assert.equal(again.status, "succeeded");
+  const [stillWaiting] = await db.select().from(s.agentInvocationTable).where(eq(s.agentInvocationTable.id, human.invocation.id));
+  assert.equal(stillWaiting.status, "waiting_for_user"); assert.equal(stillWaiting.reservesThread, true);
+  assert.equal((await repository.pendingQuestionsForThread(f.owner, f.destination.thread_id))[0]?.request_id, questionId);
+  assert.equal((await db.select().from(s.agentInvocationTable).where(eq(s.agentInvocationTable.id, blocked.invocationId!)))[0].status, "pending");
+  assert.equal(await worker.runOnce(), false); assert.deepEqual(errors, []);
+  const delivered: string[] = [];
+  await new MessagingWorker(f.service, { sendText: async request => { delivered.push(request.text);
+    return { messageId: randomUUID(), status: "DELIVERED", service: "imessage" }; } }).drain();
+  assert.deepEqual(delivered, ["Time to stretch.", "Time to stretch."]);
+  assert.ok((await f.outbound()).every(row => row.threadId === f.destination.thread_id));
+});
+
+test("notification execution requires the rule's exact unlisted thread before evaluation and dispatch", { skip: !enabled }, async t => {
+  for (const stage of ["model", "dispatch"] as const) {
+    for (const loss of ["pointer", "listed"] as const) {
+      const f = await fixture(t), work = await f.invocation("schedule");
+      if (stage === "dispatch") await f.execute(work.running, async () => ({ decision: "send", reason: "Before change", text: "Do not send" }));
+      if (loss === "pointer") await db.update(s.automationTable).set({ executionThreadId: f.thread.threadId }).where(eq(s.automationTable.id, work.ruleId));
+      else await db.update(s.threadTable).set({ listed: true }).where(eq(s.threadTable.threadId, work.running.threadId));
+      if (stage === "model") await assert.rejects(f.execute(work.running, async () => assert.fail("Unauthorized execution thread must not reach model")));
+      else {
+        await new MessagingWorker(f.service, { sendText: async () => assert.fail("Unauthorized execution thread must not send") }).drain();
+        assert.equal((await f.outbound())[0].status, "canceled");
+      }
+    }
+  }
+});
+
 test("permanently incomplete Google evidence skips instead of creating an endless retry", { skip: !enabled }, async t => {
   const f = await fixture(t), work = await f.invocation("gmail");
   t.mock.method(googleConnections, "readAuthorization", async () => ({ connection_id: f.googleId, email: "owner@example.test", grant_epoch: 1 }));
@@ -358,4 +436,137 @@ test("permanently incomplete Google evidence skips instead of creating an endles
   assert.equal(outcome.reason, "initiative_skipped"); assert.equal(modelCalls, 0);
   assert.equal((await f.outbound()).length, 0);
   assert.equal((await db.select().from(s.automationDeliveryTable).where(eq(s.automationDeliveryTable.automationId, work.ruleId))).length, 1);
+});
+
+test("queued content is canceled when applied feedback is edited, forgotten, reset or its source disappears", { skip: !enabled }, async t => {
+  for (const change of ["edit", "remove", "reset", "source"] as const) {
+    const f = await fixture(t), work = await f.invocation(), repo = new InvocationRepository(db);
+    const source = await db.transaction(tx => insertThread(tx, { budId: f.budId, owner: f.owner, title: "Feedback", modelId: null, reasoningEffort: null }));
+    const text = "Please keep proactive notification texts short.";
+    const human = await repo.admit({ owner: f.owner, threadId: source.threadId, origin: "human", idempotencyKey: randomUUID(),
+      text, model: "gpt-5.6-luna", reasoningEffort: "low" });
+    const [running] = await db.update(s.agentInvocationTable).set({ status: "running", workerId: "feedback", fence: 1,
+      leaseExpiresAt: new Date(Date.now() + 60_000) }).where(eq(s.agentInvocationTable.id, human.invocation.id)).returning();
+    const preferences = new NotificationPreferencesService(db, async () => ({ text: "Keep proactive texts short.", quote: text }));
+    await preferences.learn(running, new AbortController().signal);
+    const learned = await preferences.inventory(f.owner); assert.equal(learned.entries.length, 1);
+    await f.execute(work.running, async input => {
+      assert.equal(input.context.notification_preferences?.[0].text, "Keep proactive texts short.");
+      return { decision: "send", reason: "Before feedback changed", text: "Confirm dinner." };
+    });
+    if (change === "source") await db.update(s.threadTable).set({ deletedAt: new Date() }).where(eq(s.threadTable.threadId, source.threadId));
+    else if (change === "reset") await preferences.mutate(f.owner, { expected_version: learned.version, action: "reset" });
+    else if (change === "remove") await preferences.mutate(f.owner, { expected_version: learned.version, action: "remove", entry_id: learned.entries[0].id });
+    else await preferences.mutate(f.owner, { expected_version: learned.version, action: "edit", entry_id: learned.entries[0].id, text: "Use two sentences." });
+    await new MessagingWorker(f.service, { sendText: async () => assert.fail("Outdated preference content cannot send") }).drain();
+    const [outbound] = await f.outbound(); assert.equal(outbound.status, "canceled", change);
+    assert.equal(outbound.errorCode, "initiative_preferences_changed", change);
+  }
+});
+
+test("graceful worker stop releases a tool-free notification and a fresh worker retries under a new fence", { skip: !enabled }, async t => {
+  const f = await fixture(t), work = await f.invocation("schedule"), repository = new InvocationRepository(db);
+  await db.update(s.agentInvocationTable).set({ status: "pending", workerId: null, leaseExpiresAt: null, fence: 0 })
+    .where(eq(s.agentInvocationTable.id, work.running.id));
+  let entered!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const notification = new InitiativeExecutor(db, f.service, async (_input, options) => {
+    entered();
+    await new Promise<void>((_resolve, reject) => options.signal!.addEventListener("abort", () => reject(new Error("stopped")), { once: true }));
+    return { decision: "send", reason: "Must not resume", text: "Stale reply" };
+  });
+  const serviceExecutor = (executor: InitiativeExecutor) => new ServiceInvocationExecutor({
+    getEnvironmentForBud: async () => assert.fail("Notifications need no computer"),
+    startUserMessage: async () => assert.fail("Notifications cannot use action tools"),
+  } as never, undefined, () => true, false, undefined, undefined, undefined, executor);
+  const errors: string[] = [];
+  const worker = new InvocationWorker(serviceExecutor(notification), repository, code => errors.push(code), 1);
+  t.after(() => worker.stop());
+  worker.start(); await started;
+  const [original] = await db.select().from(s.agentInvocationTable).where(eq(s.agentInvocationTable.id, work.running.id));
+  await worker.stop();
+  const [interrupted] = await db.select().from(s.agentInvocationTable).where(eq(s.agentInvocationTable.id, original.id));
+  assert.deepEqual([interrupted.status, interrupted.reservesThread, interrupted.outcomeCode],
+    ["retry_wait", false, "notification_execution_interrupted"]);
+  assert.ok(interrupted.fence > original.fence); assert.equal((await f.outbound()).length, 0);
+  await assert.rejects(repository.finish(original, "succeeded", "stale"), /lease_lost/);
+  await f.say("The reminder is still useful; keep it brief.");
+  await db.update(s.agentInvocationTable).set({ nextAttemptAt: new Date(0) }).where(eq(s.agentInvocationTable.id, original.id));
+  const fresh = new InitiativeExecutor(db, f.service, async input => {
+    assert.ok(input.context.conversations.some(row => row.text.includes("still useful")), "retry reloads current context");
+    return { decision: "send", reason: "Approved reminder", text: "Time to stretch." };
+  });
+  const restarted = new InvocationWorker(serviceExecutor(fresh), new InvocationRepository(db), code => errors.push(code), 1);
+  t.after(() => restarted.stop());
+  assert.equal(await restarted.runOnce(), true);
+  const [finished] = await db.select().from(s.agentInvocationTable).where(eq(s.agentInvocationTable.id, original.id));
+  assert.equal(finished.status, "succeeded"); assert.equal(finished.reservesThread, false);
+  assert.ok(finished.fence > interrupted.fence); assert.equal((await f.outbound()).length, 1);
+  assert.deepEqual(errors, []);
+});
+
+test("notification recovery settles committed decisions without replaying queued, sending or unknown texts", { skip: !enabled }, async t => {
+  for (const method of ["stop", "expired"] as const) {
+    for (const decision of ["pending", "sending", "unknown", "skip", "defer"] as const) {
+      const f = await fixture(t), work = await f.invocation(), repository = new InvocationRepository(db);
+      await f.execute(work.running, async () => decision === "skip" ? { decision: "skip", reason: "Resolved" }
+        : decision === "defer" ? { decision: "defer", reason: "Review later", defer_until: new Date(Date.now() + 60_000).toISOString() }
+          : { decision: "send", reason: "Helpful now", text: "Confirm dinner." });
+      if (decision === "sending" || decision === "unknown") await db.update(s.messagingDeliveryTable)
+        .set({ status: decision, startedAt: new Date(), attempts: 1 })
+        .where(eq(s.messagingDeliveryTable.invocationId, work.running.id));
+      const before = await f.outbound();
+      const deliveryCount = (await db.select().from(s.automationDeliveryTable).where(eq(s.automationDeliveryTable.automationId, work.ruleId))).length;
+      if (method === "stop") await repository.finish(work.running, "needs_review", "execution_interrupted");
+      else {
+        await db.update(s.agentInvocationTable).set({ leaseExpiresAt: new Date(0) }).where(eq(s.agentInvocationTable.id, work.running.id));
+        assert.equal(await repository.recoverExpired(f.owner), 1);
+      }
+      const [settled] = await db.select().from(s.agentInvocationTable).where(eq(s.agentInvocationTable.id, work.running.id));
+      assert.equal(settled.status, "succeeded", `${method}/${decision}`); assert.equal(settled.reservesThread, false);
+      assert.equal(settled.outcomeCode, decision === "skip" ? "initiative_skipped" : decision === "defer" ? "initiative_deferred" : "initiative_sent");
+      assert.deepEqual(await f.outbound(), before, "recovery does not touch provider state or create another outbox");
+      assert.equal((await db.select().from(s.automationDeliveryTable).where(eq(s.automationDeliveryTable.automationId, work.ruleId))).length,
+        deliveryCount, "defer creates only its already committed next delivery");
+      assert.equal(await repository.claim("must-not-replay", f.owner), null);
+      const sent: string[] = [];
+      await new MessagingWorker(f.service, { sendText: async request => { sent.push(request.text);
+        return { messageId: randomUUID(), status: "DELIVERED", service: "imessage" }; } }).drain();
+      assert.deepEqual(sent, decision === "pending" ? ["Confirm dinner."] : [], "uncertain or in-flight sends are never resent");
+    }
+  }
+});
+
+test("notification interruption retries are bounded and tool-bearing or ordinary work keeps review semantics", { skip: !enabled }, async t => {
+  const f = await fixture(t), work = await f.invocation("schedule"), repository = new InvocationRepository(db);
+  await db.update(s.agentInvocationTable).set({ status: "pending", workerId: null, leaseExpiresAt: null, fence: 0 })
+    .where(eq(s.agentInvocationTable.id, work.running.id));
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const leased = await repository.claim(`attempt-${attempt}`, f.owner); assert.ok(leased);
+    await repository.start(leased);
+    await db.update(s.agentInvocationTable).set({ leaseExpiresAt: new Date(0) }).where(eq(s.agentInvocationTable.id, leased.id));
+    await repository.recoverExpired(f.owner);
+    const [interrupted] = await db.select().from(s.agentInvocationTable).where(eq(s.agentInvocationTable.id, leased.id));
+    assert.equal(interrupted.status, attempt === 3 ? "failed" : "retry_wait");
+    assert.equal(interrupted.reservesThread, false, "every retry or exhausted attempt releases Bud capacity");
+    await assert.rejects(repository.recordAction(leased, "stale", "terminal.run"), /lease_lost/);
+    await db.update(s.agentInvocationTable).set({ nextAttemptAt: new Date(0) }).where(eq(s.agentInvocationTable.id, leased.id));
+  }
+  assert.equal(await repository.claim("exhausted", f.owner), null);
+  for (const kind of ["ordinary", "tool", "canceled"] as const) {
+    const target = await f.invocation("schedule");
+    if (kind === "ordinary") {
+      assert.ok(target.definition.event_type === "schedule");
+      const { notification: _notification, ...definition } = target.definition;
+      await db.update(s.automationRevisionTable).set({ definition }).where(eq(s.automationRevisionTable.automationId, target.ruleId));
+    } else if (kind === "tool") {
+      await repository.recordAction(target.running, "unexpected-tool", "terminal.run");
+      await repository.completeAction(target.running, "unexpected-tool", { ok: true });
+    } else await repository.requestCancel(f.owner, target.running.id);
+    await repository.finish(target.running, "needs_review", "execution_interrupted");
+    const [settled] = await db.select().from(s.agentInvocationTable).where(eq(s.agentInvocationTable.id, target.running.id));
+    assert.equal(settled.status, kind === "canceled" ? "canceled" : "needs_review");
+    assert.equal(settled.reservesThread, kind !== "canceled");
+  }
+  assert.equal((await f.outbound()).length, 0);
 });

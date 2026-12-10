@@ -1240,7 +1240,7 @@ aligned. Persistent agent grants still supply only the legacy field categories.
 
 ## Durable invocation foundation (not enabled)
 
-- `invocation-repository.ts`: transactional human/automation input admission with stable turn IDs and immutable idempotency matching; owner/thread/Bud checks; thread-locked, skip-locked claims with a unique active reservation; renewable fenced leases, availability deferral, action intents and bounded expired-lease recovery. Unresolved intents or expired execution become `needs_review` and retain the thread reservation. Preflight expiry may retry. Dispatch boundaries recheck current thread/Bud ownership and cancellation.
+- `invocation-repository.ts`: transactional human/automation input admission with stable turn IDs and immutable idempotency matching; owner/thread/Bud checks; thread-locked, skip-locked claims with a unique active reservation; renewable fenced leases, availability deferral, action intents and bounded expired-lease recovery. Unresolved intents or ambiguous ordinary execution become `needs_review` and retain the thread reservation. Exact notification-only work uses its atomic decision/outbox receipt for bounded recovery, described below. Preflight expiry may retry. Dispatch boundaries recheck current thread/Bud ownership and cancellation.
 - `invocation-repository.test.ts`: opt-in local PostgreSQL tests for input/admission rollback, duplicate/conflicting retries, concurrent claims, stale workers, ambiguous action recovery, separate-thread progress, completed-work non-replay, deadlines and model-wait deferral. Also executes the migration in an isolated schema to validate foreign-key creation order.
 
 This repository is intentionally not called by routes or a background worker yet. Manual chat still uses the legacy start path; durable runner fencing, cancellation/continuation recovery, worker lifecycle and controlled cutover remain required before enabling phase 5. Its database reservation does not yet serialize legacy starts. No automation scheduling is active.
@@ -2038,12 +2038,40 @@ The narrow executor has no terminal, browser, Google mutation, approval or
 delegation tools. It cannot select a recipient or manufacture human origin.
 The existing invocation cancellation/lease lifecycle remains authoritative.
 
+On graceful interruption or an expired running lease, `invocation-repository.ts`
+recognizes only one admitted notification revision bound to its owner's exact
+unlisted execution thread and having zero action rows. A committed send/skip/defer
+receipt settles without another evaluation or outbox insert; queued, sending and
+unknown provider states remain untouched. With neither a receipt nor an outbox,
+it releases the thread/Bud slot, advances the fence and retries after 15 seconds,
+up to three claimed attempts before failing without a reservation. Normal start
+and dispatch reauthorize policy and reload context. This operational retry is
+not notification pacing. Human/tool-bearing work and explicit cancellation keep
+their existing behavior. There is no automatic sweep of earlier `needs_review`
+rows: an owner can stop those through the existing review UI.
+
+After a successful human-origin reply is durably completed, the executor awaits
+`notificationPreferencesService.learn(invocation, signal)` before releasing the
+original worker lease. This optional, bounded service step learns only from
+authorized direct human feedback; its storage rechecks ownership, permission,
+settings version and lease. Failed/canceled/waiting turns, delegated agents and
+automations do not invoke it. A learning failure is nonfatal and does not expose
+source text or provider errors or change the completed reply's outcome. Unit
+tests inject the learner to verify ordering, completion gating and failure safety.
+
 `automation-tools.ts` exposes explicit initiative source selection and phone
 notification drafts through existing human-only management and review. A phone
 draft may request only `{channel:"imessage"}`; the service resolves verified IDs.
 User-requested recurring reminders use schedules, while initiative judgment
 considers new source evidence and visible cross-chat context without a fixed
-notification cooldown. Preference changes require review; requested off/pause
-cancels pending and active notification work. These capabilities do not expose
+notification cooldown. Notification wording, length and tone feedback is handled
+by the existing bounded learner after eligible successful human turns when
+learning is enabled; the agent answers the current question and preserves the
+user's qualifications without listing/editing rules or requesting approval solely
+for that feedback. The default prompt excludes this feedback from `BUD.md` writes,
+including when learning is disabled, and forbids claiming it was saved without
+confirmation. Explicit standing-rule, schedule, source, recipient and permission
+changes retain review; requested off/pause cancels pending and active notification
+work. These capabilities do not expose
 `imessage_send` to arbitrary automation or delegated turns. Tests cover schema
 authority, strict null normalization and required source/destination choices.

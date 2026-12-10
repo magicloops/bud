@@ -124,10 +124,11 @@ export class AutomationAdmission {
         group.sort((a, b) => a.trigger.at.getTime() - b.trigger.at.getTime());
       }
       const { definition, modelResolution, grantVersion } = first;
+      const notification = notificationFor(definition);
       let threadId: string;
-      if (definition.target.mode === "existing_thread") threadId = definition.target.thread_id;
+      if (!notification && definition.target.mode === "existing_thread") threadId = definition.target.thread_id;
       else {
-        const [rule] = definition.event_type === "initiative" ? await tx.select({ executionThreadId: rules.executionThreadId })
+        const [rule] = notification ? await tx.select({ executionThreadId: rules.executionThreadId })
           .from(rules).where(and(eq(rules.id, delivery.automationId), eq(rules.createdByUserId, owner))).limit(1) : [];
         const [existing] = rule?.executionThreadId ? await tx.select({ threadId: threads.threadId }).from(threads).where(and(
           eq(threads.threadId, rule.executionThreadId), eq(threads.createdByUserId, owner), eq(threads.budId, definition.bud_id),
@@ -136,9 +137,10 @@ export class AutomationAdmission {
         else {
           const thread = await insertThread(tx, { owner, budId: definition.bud_id, title: definition.name,
             modelId: modelResolution.model, reasoningEffort: modelResolution.reasoning_effort,
-            ...(definition.event_type === "initiative" ? { listed: false, cancelWithCreator: false } : {}) });
+            ...(notification ? { listed: false, cancelWithCreator: false } : {}) });
           threadId = thread.threadId;
-          if (definition.event_type === "initiative") await tx.update(rules).set({ executionThreadId: threadId }).where(eq(rules.id, delivery.automationId));
+          if (notification) await tx.update(rules).set({ executionThreadId: threadId })
+            .where(and(eq(rules.id, delivery.automationId), eq(rules.createdByUserId, owner)));
         }
       }
       const single = group.length === 1;

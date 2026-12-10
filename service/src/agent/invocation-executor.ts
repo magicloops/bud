@@ -14,6 +14,7 @@ import type { AgentExecutionHooks } from "./execution-lifecycle.js";
 import { messagingConfigured } from "../messaging/config.js";
 import { messagingService } from "../messaging/service.js";
 import { initiativeExecutor, type InitiativeExecutor } from "../initiative/executor.js";
+import { notificationPreferencesService } from "../initiative/preferences.js";
 
 /** The invocation's Bud, as its owner still holds it, with the machines it has been granted. */
 type OwnedBud = { machines: Array<Pick<GrantedMachine, "machineId" | "capabilities" | "isDefault">> };
@@ -37,6 +38,7 @@ export class ServiceInvocationExecutor implements InvocationExecutor {
     private readonly automationPolicy = checkAutomationPolicy,
     private readonly checkMessageConnection = (invocation: Invocation) => messagingService.assertInvocationConnection(invocation),
     private readonly notifications: Pick<InitiativeExecutor, "handles" | "execute"> = initiativeExecutor,
+    private readonly learnNotificationPreferences = (invocation: Invocation, signal: AbortSignal) => notificationPreferencesService.learn(invocation, signal),
   ) {}
 
   async preflight(invocation: Invocation, checkPause = true): Promise<InvocationPreflight> {
@@ -120,7 +122,13 @@ export class ServiceInvocationExecutor implements InvocationExecutor {
         imessageEnabled: invocation.origin === "human" && messagingConfigured(), checkpoint,
         beforeTool: async directive => { await checkpoint(); await hooks.beforeTool(directive); } },
     });
-      return await started.completion;
+      const outcome = await started.completion;
+      if (invocation.origin === "human" && outcome.status === "succeeded" && !signal.aborted) {
+        // The reply is already durable; bounded learning retains the original worker
+        // lease, but an optional preference failure must not turn that reply into a failure.
+        try { await this.learnNotificationPreferences(invocation, signal); } catch { /* Nonfatal; never expose source text/provider errors. */ }
+      }
+      return outcome;
     } finally {
       signal.removeEventListener("abort", interrupt);
       await interruption;

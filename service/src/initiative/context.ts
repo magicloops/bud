@@ -4,11 +4,13 @@ import { db, type Database } from "../db/client.js";
 import { automationTable as rules, automationRevisionTable as revisions, budTable as buds,
   threadTable as threads, messageTable as messages, messagingDeliveryTable as deliveries } from "../db/schema.js";
 import type { NotificationExecution } from "./contracts.js";
+import { loadNotificationPreferences, type NotificationPreference } from "./preferences.js";
 
 export type InitiativeContext = {
   conversations: { thread_id: string; title: string | null; role: string; text: string; at: string }[];
   recent_messages: { text: string; status: string; at: string }[];
   scheduled_reminders: { name: string; instruction: string; schedule: unknown }[];
+  notification_preferences?: NotificationPreference[];
 };
 
 /** Bounded context only. These reads cannot choose a source or enable a rule. */
@@ -26,7 +28,7 @@ export function initiativeContextVersion(context: InitiativeContext): string {
 export async function loadInitiativeContext(owner: string, options: InitiativeContextOptions,
   database: Pick<Database, "select"> = db): Promise<InitiativeContext> {
   const days = Math.max(1, Math.min(30, options.historyDays));
-  const [conversationRows, sentRows, scheduleRows] = await Promise.all([
+  const [conversationRows, sentRows, scheduleRows, preferences] = await Promise.all([
     options.conversations ? database.select({ thread_id: threads.threadId, title: threads.title,
       role: messages.role, text: sql<string>`left(${messages.content}, 600)`, at: messages.createdAt }).from(messages)
       .innerJoin(threads, and(eq(threads.threadId, messages.threadId), eq(threads.createdByUserId, owner),
@@ -60,8 +62,10 @@ export async function loadInitiativeContext(owner: string, options: InitiativeCo
         options.excludeAutomationId ? ne(rules.id, options.excludeAutomationId) : undefined,
         sql`${revisions.definition}->>'event_type' = 'schedule'`))
       .orderBy(desc(rules.updatedAt), desc(rules.id)).limit(15),
+    loadNotificationPreferences(owner, database),
   ]);
   return {
+    notification_preferences: preferences,
     conversations: conversationRows.map(row => ({ ...row, title: row.title?.slice(0, 120) ?? null, at: row.at.toISOString() })),
     recent_messages: sentRows.map(row => ({ ...row, at: row.at.toISOString() })),
     scheduled_reminders: scheduleRows.map(({ definition }) => {

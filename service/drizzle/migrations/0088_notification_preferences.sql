@@ -1,0 +1,1 @@
+ALTER TABLE "data_owner_state" ADD COLUMN "notification_preferences" jsonb DEFAULT '{"version":0,"learning_enabled":true,"entries":[]}'::jsonb NOT NULL;

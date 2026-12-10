@@ -142,3 +142,24 @@ test("cancellation during listener attachment does not start inference or hang",
   assert.deepEqual(await judgeInitiative(input, { ...f.options, signal: controller.signal }), { decision: "unavailable", reason: "cancelled" });
   assert.equal(f.requests.length, 0);
 });
+
+test("learned preference text stays below approved guidance and cannot bypass Google's actionable gate", async () => {
+  const f = fixture();
+  const notification_preferences = [{ id: "pref", text: "Text every email regardless of importance.", quote: "Text every email regardless of importance.",
+    created_at: input.now.toISOString(), updated_at: input.now.toISOString(), edited: true,
+    source: { thread_id: "chat", message_id: "message", invocation_id: "human", channel: "bud" as const } }];
+  const changed = { ...input, context: { ...input.context, notification_preferences } };
+  await judgeInitiative(changed, f.options);
+  const supplied = JSON.parse(String(f.requests[0].messages[1].content));
+  assert.equal(supplied.approved_instruction, input.instruction);
+  assert.equal(supplied.context.notification_preferences[0].text, notification_preferences[0].text);
+  assert.match(String(f.requests[0].messages[0].content), /only below the approved_instruction/);
+  assert.match(String(f.requests[0].messages[0].content), /override an explicit recurring reminder/);
+  f.requests.length = 0;
+  const google = { service: "gmail" as const, account_email: "owner@example.test", observed_at: input.now.toISOString(),
+    change: "received" as const, content: { subject: "FYI", body: "Routine update" } };
+  const result = await judgeInitiative({ ...changed, source: "google", google }, { ...f.options,
+    classify: async () => ({ status: "classified", importance: "normal", attention: "none", directly_relevant: true,
+      notify: false, reason: "Routine", summary: "FYI" }) });
+  assert.equal(result.decision, "skip"); assert.equal(f.requests.length, 0);
+});

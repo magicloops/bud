@@ -1553,6 +1553,9 @@ export const dataOwnerStateTable = pgTable("data_owner_state", {
   storedBytes: bigint("stored_bytes", { mode: "number" }).notNull().default(0),
   requestWindowAt: timestamp("request_window_at", { withTimezone: true }).notNull().defaultNow(),
   requestCount: integer("request_count").notNull().default(0),
+  // Bounded explicit notification feedback; this is not general conversation memory.
+  notificationPreferences: jsonb("notification_preferences").$type<Record<string, unknown>>().notNull()
+    .default(sql`'{"version":0,"learning_enabled":true,"entries":[]}'::jsonb`),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

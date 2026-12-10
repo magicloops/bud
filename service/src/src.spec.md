@@ -270,7 +270,11 @@ invocation leases. Source workers discover new Gmail/Calendar changes and comple
 human chats; the Google importance gate and tool-free context judgment select
 useful iMessages. Verified phone binding, current revision, source grant and owner
 are checked again before delivery. `server.ts` checks the initiative tables and
-new automation columns and starts its collector only when Sendblue is configured;
+new automation columns, always verifies the owner-state notification-preferences
+column, and mounts owner-authenticated preference inventory/versioned mutation
+routes. Explicit human feedback is learned through the durable completion hook;
+saved preferences remain subordinate to standing instructions and permissions.
+The server starts its collector only when Sendblue is configured;
 shutdown aborts and drains collection before admission, invocation and DB shutdown.
 See [implementation plan](../../plan/bud-initiative.md).
 

@@ -1,5 +1,36 @@
 # Auth Validation Checklist
 
+## Explicit notification preferences
+
+- [x] Injected-viewer HTTP fixtures authenticate before `GET/PATCH
+  /api/initiative/preferences`, derive owner from the viewer, ignore query-owner
+  selection, reject body-owner fields and require trusted Origin for cookie writes.
+  Anonymous requests return 401; stale edits return 409 and foreign entry IDs 404.
+- [x] Isolated PostgreSQL fixtures prove owner-separated inventory and edits,
+  restart persistence, exact source-message attribution, replay receipts and a
+  20-entry bound. Hidden/deleted/foreign sources are omitted from inventory;
+  revoked phone/history/rule authority removes them from applied context.
+- [x] Only current direct human inputs with a live approved notification rule
+  reach learning. Stale invocation leases, cancellation and authority loss cannot
+  commit; simultaneous feedback merges and manual disable/edit/reset wins over
+  inference already in flight. Reset/forget cannot be undone by input replay.
+- [x] Real database dispatch checks cancel queued generated texts when applied
+  feedback is edited, removed, reset or its source disappears. Standing rules,
+  selected recipients/sources and the Google importance gate retain precedence.
+- [x] Mounted web fixtures discard obsolete owner/read/write responses, including
+  focus/pageshow during pending edits, without rendering the old feedback again.
+- [ ] Two real cookie/mobile bearer accounts: inspect/edit/remove/reset/toggle,
+  copied foreign entry IDs, sign-out and account switch during requests. Injected
+  authentication and synthetic fixtures do not establish live account behavior.
+
+The resource belongs to the authenticated personal-data owner in the existing
+`data_owner_state` row. Viewer resolution precedes owner-filtered SQL; writes
+serialize on that owner's policy lock. Learned source IDs and quotes come from
+live owner-stamped human message/invocation rows, never model-selected identity.
+There is no new table, recipient grant or stream. Disabling learning preserves
+saved entries; source authorization remains required whenever they influence a
+notification. Provider sends already begun cannot be recalled.
+
 ## Initiative and approved phone reminders
 
 - [x] Isolated PostgreSQL activation checks require explicit acknowledgment,
@@ -15,6 +46,13 @@
   delegated and automated chats; source conversation visibility is rechecked
   before evaluation and queued delivery. Google revocation after enqueue cancels
   the text; stale lease, policy, destination and context cannot send.
+- [x] Actual admission/worker regression keeps a human Text Bud question pending
+  while two approved reminder occurrences complete in one owned internal chat;
+  ordinary schedules remain blocked by that human reservation. Pointer/visibility
+  loss rejects notification evaluation and queued provider delivery.
+- [x] Delivery history uses the exact stored revision after phone relinking and
+  rule changes. Foreign/deleted destinations return no chat link; foreign owners
+  cannot read the history. Internal execution IDs remain separate from delivery.
 - [ ] Real cookie/mobile bearer cross-account create/read/review/pause, account
   switching during selection and copied foreign Google/phone IDs return no data.
 - [ ] Real selected Google accounts, Calendar ACL loss/restoration, model judgment

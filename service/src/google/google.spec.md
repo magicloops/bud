@@ -98,7 +98,9 @@ a watcher, changing Google data or delivering notifications.
 - `importance-classifier.ts`: one tool-free model call with a fixed importance
   rubric and bounded untrusted evidence. Strict completion/schema validation,
   cancellation and a 20-second deadline yield an explicit deferred result on
-  failure. Default threshold is high; assessments must also be directly relevant
+  failure. The provider gets 2,048 output tokens so it can finish its verdict;
+  accepted text remains capped at 4,096 bytes and token exhaustion still defers.
+  Default threshold is high; assessments must also be directly relevant
   and have `attention:action_required|time_sensitive`. Passive updates with
   `attention:none` stay quiet at every threshold. No confidence score, recipient
   choice or delivery side effect.

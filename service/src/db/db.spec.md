@@ -1,5 +1,17 @@
 # db
 
+## Explicit notification preferences
+
+Migration `0088_notification_preferences.sql` adds non-null JSONB
+`data_owner_state.notification_preferences`, defaulting to version 0, learning
+enabled and an empty entry list. The existing owner/tenant row and owner policy
+lock scope all reads and edits. The application caps entries at 20 and stores
+only bounded explicit human feedback with source message/thread/invocation
+attribution. A source-message metadata receipt prevents replay from relearning
+forgotten feedback. This is a notification setting, not a general memory store.
+Apply the additive migration before the matching service; it enables no rule and
+does no historical learning. See [validation](../../../debug/notification-preferences.md).
+
 ## Initiative sources and evidence
 
 Migration `0087_bud_initiative.sql` adds `initiative_source` and `initiative_item`,

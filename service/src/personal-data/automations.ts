@@ -1,5 +1,5 @@
 import { invocationTimingTransaction } from "../agent/invocation-timing.js";
-import { and, desc, eq, inArray, isNull, lt, ne, sql } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, inArray, isNull, lt, ne, sql } from "drizzle-orm";
 import { ulid } from "ulid";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -101,7 +101,17 @@ export class Automations {
         before = cursor.before;
       } catch { throw new DataRequestError(400, "invalid_automation_cursor", "Invalid delivery cursor"); }
     }
-    const rows = await this.database.select().from(deliveries).where(and(
+    // Historical delivery belongs to its exact approved revision, even after editing/relinking.
+    const notificationChannel = sql<"imessage" | null>`case when ${revisions.definition}->'notification'->>'channel' = 'imessage' then 'imessage' else null end`;
+    const rows = await this.database.select({ ...getTableColumns(deliveries), notificationChannel,
+      notificationThreadId: sql<string | null>`case when ${buds.budId} is not null then ${threads.threadId} else null end` })
+      .from(deliveries)
+      .innerJoin(revisions, and(eq(revisions.automationId, deliveries.automationId), eq(revisions.revision, deliveries.revision), eq(revisions.createdByUserId, owner)))
+      .leftJoin(threads, and(eq(threads.createdByUserId, owner), isNull(threads.deletedAt), eq(threads.listed, true),
+        sql`${threads.threadId}::text = ${revisions.definition}->'notification'->>'thread_id'`,
+        sql`${threads.budId} = ${revisions.definition}->>'bud_id'`, sql`${notificationChannel} is not null`))
+      .leftJoin(buds, and(eq(buds.budId, threads.budId), eq(buds.createdByUserId, owner), isNull(buds.deletedAt)))
+      .where(and(
       eq(deliveries.createdByUserId, owner), eq(deliveries.automationId, id),
       before ? lt(deliveries.id, before) : undefined)).orderBy(desc(deliveries.id)).limit(limit + 1);
     const page = rows.slice(0, limit);
@@ -113,6 +123,7 @@ export class Automations {
       .where(and(eq(invocations.createdByUserId, owner), inArray(invocations.id, invocationIds))) : [];
     const byId = new Map(runs.map(run => [run.id, run]));
     return { items: page.map(row => ({ delivery_id: row.id, revision: row.revision,
+      notification_channel: row.notificationChannel, notification_thread_id: row.notificationThreadId,
       domain_event_id: row.domainEventId, scheduled_for: row.scheduledFor, invocation_id: row.invocationId, status: row.status,
       outcome_code: row.outcomeCode, latest_start_at: row.latestStartAt,
       invocation: row.invocationId ? byId.get(row.invocationId) ?? null : null,

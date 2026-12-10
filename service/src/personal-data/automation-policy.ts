@@ -76,9 +76,10 @@ export async function checkAutomationPolicy(invocation: Invocation, checkPause =
   for (const policy of policies) {
     if (!policy || policy.state === "deleted") throw new InvocationError("automation_authority_lost");
     const definition = parseAutomationInput(automationDefinitionSchema, policy.definition);
-    notification ||= Boolean(notificationFor(definition));
+    const hasNotification = Boolean(notificationFor(definition));
+    notification ||= hasNotification;
     if (definition.bud_id !== invocation.budId ||
-      (definition.target.mode === "existing_thread" && definition.target.thread_id !== invocation.threadId)) {
+      (!hasNotification && definition.target.mode === "existing_thread" && definition.target.thread_id !== invocation.threadId)) {
       throw new InvocationError("automation_target_changed");
     }
     const grant = policy.currentGrantVersion === null ? null
@@ -88,7 +89,7 @@ export async function checkAutomationPolicy(invocation: Invocation, checkPause =
     // cancel-active semantics; revocation still applies at every checkpoint.
     if (policy.state !== "enabled") paused = true;
   }
-  if (notification) await loadNotificationExecution(invocation, database);
+  if (notification && !await loadNotificationExecution(invocation, database)) throw new InvocationError("automation_authority_lost");
   return checkPause && paused ? "retry_wait" : "ready";
 }
 

@@ -6,6 +6,7 @@ import { AgentModelRunner } from "./model-runner.js";
 import { buildToolArgs, toolNameForConversation } from "./contracts.js";
 import { resolveAgentToolsForEnvironment } from "./tool-definitions.js";
 import { buildAgentEnvironmentSnapshot } from "./environment.js";
+import { resolveSystemPrompt } from "./system-prompt.js";
 
 test("automation tools expose bounded management without any agent approval primitive", () => {
   assert.deepEqual([...AUTOMATION_CANONICAL_TOOLS, EXISTING_CONTACTS_REVIEW_TOOL].map(tool => tool.name), AUTOMATION_TOOL_NAMES);
@@ -117,4 +118,27 @@ test("phone reminder shorthand does not invent destination IDs or enable arbitra
   const initiative = parseAutomationToolInput("automations_create_draft", { ...common, event_type: "initiative",
     initiative: { google: [], conversation_history: true }, schedule: null });
   assert.equal(initiative.event_type, "initiative");
+});
+
+test("ordinary prompt and management catalog route qualified notification style feedback without a review or BUD.md write", async () => {
+  const { text: prompt } = await resolveSystemPrompt({ threadId: "chat", budId: "bud" });
+  const environment = buildAgentEnvironmentSnapshot({ budId: "bud", machines: [] });
+  const tools = resolveAgentToolsForEnvironment(environment, { automations: true, budContent: true, budContentEdit: true });
+  assert.ok(tools.some(tool => tool.name === "bud_apply_patch"), "the exception must hold when file editing is available");
+  assert.match(prompt, /answer the user's current question/);
+  assert.match(prompt, /for these test notifications, keep proactive texts to one sentence.*applies to those notifications, not every message/);
+  assert.match(prompt, /after a successful human reply when learning is enabled/);
+  assert.match(prompt, /Do not list or edit automations, request review, or write BUD\.md solely for this feedback, including when learning is disabled or unavailable/);
+  assert.match(prompt, /Do not claim the preference was saved without confirmation/);
+  assert.match(prompt, /Notification style feedback is the exception described under NOTIFICATION FEEDBACK; do not copy it here/);
+  for (const tool of tools.filter(tool => isAutomationToolName(tool.name))) {
+    assert.match(tool.description, /Notification wording, length or tone feedback alone does not request a rule edit/);
+    assert.match(tool.description, /answer the user's current question and honor their qualifications/);
+    assert.match(tool.description, /after a successful human reply when learning is enabled/);
+    assert.match(tool.description, /Do not list or edit rules, request review, or write BUD\.md solely for this feedback/);
+    assert.match(tool.description, /Explicit requests to change a standing rule, schedule, sources, recipient or permissions still require review/);
+    assert.match(tool.description, /turning notifications off uses pause with cancel_pending and cancel_active true/);
+    assert.doesNotMatch(tool.description, /notification preference changes across Bud chats|More\/less guidance is a draft change requiring review/);
+  }
+  assert.match(tools.find(tool => tool.name === "automations_request_activation")!.description, /Pauses this turn for an explicit decision/);
 });

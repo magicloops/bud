@@ -143,7 +143,9 @@ export async function classifyGoogleImportance(
     const entry = getCatalogEntry(model);
     // Some models require reasoning. Use their catalog default instead of forcing unsupported "none".
     const level = entry && !(entry.reasoning.levels as readonly string[]).includes("none") ? entry.reasoning.defaultLevel : "none";
-    modelConfig = { model: providers.resolveModelAlias(model), maxOutputTokens: level === "none" ? 512 : 2_048, toolChoice: "none",
+    // Providers can exhaust a tiny token budget before emitting a short verdict,
+    // even with reasoning disabled. The accepted text remains separately bounded.
+    modelConfig = { model: providers.resolveModelAlias(model), maxOutputTokens: 2_048, toolChoice: "none",
       responseFormat: provider.getModelCapabilities(model).supportsJsonMode ? "json" : "text",
       reasoning: level === "none" ? { enabled: false } : { enabled: true, effort: level } };
   } catch { return deferred("provider_unavailable"); }

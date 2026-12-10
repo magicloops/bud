@@ -36,5 +36,7 @@ Final answers to incoming human texts queue delivery within `AgentTranscriptWrit
 
 Service composition validates configured schema on readiness, starts the delivery worker alongside durable invocations, and drains both before closing database pools. Configuration is optional; no Sendblue worker or tool is enabled without all required credentials. An external Sendblue account, test phone and valid LLM provider remain necessary for live acceptance. See [setup and migration contract](../../../docs/imessage.md).
 
+Initiative enqueue records a fingerprint of the live applied notification preferences on its canonical message. Before claiming a send, the worker reloads those owner-scoped preferences under the owner policy lock; edit/forget/reset or lost feedback-source authority cancels the pending text with `initiative_preferences_changed`. It neither regenerates nor blindly retries old content. A provider call already begun cannot be recalled.
+
 ## Dependencies
 Existing Fastify, Drizzle/PostgreSQL, Zod, Node crypto and fetch; shared thread creation for Bud defaults/content, Machine grants for default-computer authority, and canonical daemon transport router for Machine presence. No external memory or queue service.

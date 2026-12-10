@@ -20,7 +20,7 @@ function fixture() {
     name: "test", supportedModels: ["gpt-6-luna"], supportsModel: () => true,
     getModelCapabilities: () => ({ supportsVision: false, supportsTools: true, supportsStreaming: true,
       supportsJsonMode: true, supportsReasoning: true, supportsThinking: false, supportsInterleavedThinking: false,
-      maxContextTokens: 32_000, maxOutputTokens: 1_024 }),
+      maxContextTokens: 32_000, maxOutputTokens: 4_096 }),
     invoke: async function* () { yield { type: "error", error: new Error("unexpected stream") }; },
     invokeSync: async (messages, tools, config, signal) => {
       assert.deepEqual(tools, []);
@@ -40,8 +40,26 @@ test("one completed model assessment is gated by the high default", async () => 
   assert.equal(f.requests.length, 1);
   assert.equal(f.requests[0].config.toolChoice, "none");
   assert.equal(f.requests[0].config.responseFormat, "json");
-  assert.equal(f.requests[0].config.maxOutputTokens, 512);
+  assert.equal(f.requests[0].config.maxOutputTokens, 2_048);
   assert.deepEqual(f.requests[0].config.reasoning, { enabled: false });
+});
+
+test("provider token overhead leaves room for a complete verdict without retries or changing the gate", async () => {
+  const f = fixture();
+  let calls = 0;
+  f.provider.invokeSync = async (_messages, tools, modelConfig) => {
+    calls++;
+    assert.deepEqual(tools, []);
+    // Live gpt-6-luna exhausted the former 512-token budget with no final text.
+    // Model the provider spending that budget before producing its short verdict.
+    return (modelConfig.maxOutputTokens ?? 0) <= 512
+      ? { id: "classification", stopReason: "max_tokens", content: [] }
+      : response({ ...verdict, importance: "normal" });
+  };
+  assert.deepEqual(await classifyGoogleImportance(input, { ...f.options, model: "gpt-6-luna" }), {
+    status: "classified", ...verdict, importance: "normal", notify: false,
+  });
+  assert.equal(calls, 1);
 });
 
 test("action and time-sensitive assessments still need relevance and sufficient severity", async () => {

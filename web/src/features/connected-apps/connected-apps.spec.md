@@ -85,6 +85,17 @@ lucide-react, the shared Button and credential-aware transport.
 - `initiative-summary.tsx` is a transport-free immutable scope/delivery review
   shared by saved automation and agent-proposal approval. `initiative-fields.test.tsx`
   covers account separation, exact selection, stale destinations, owner changes,
-  cached restores and pure consent rendering.
+  cached restores and pure consent rendering. Review discloses learning from explicit
+  notification feedback and points to Settings controls without expanding grants.
+- `notification-preferences.tsx` shows the authenticated owner's bounded learned
+  feedback inventory, source quotes, edit/forget/reset controls and learning toggle.
+  Mutations carry the observed version; conflicts or uncertain responses require a
+  fresh read. Owner remounts and focus/cached-page restoration fence stale responses.
+  A restore during a write invalidates its response immediately and waits for it
+  to settle before refreshing, so old feedback cannot reappear between renders.
+  Disabling learning preserves saved entries; pausing delivery remains in Automations.
+  `notification-preferences.test.tsx` covers these controls, exact request bodies,
+  duplicate prevention, ownership changes and cache restoration, including every
+  committed render while a mutation settles after focus or restoration.
 
 [Google services setup and operation](../../../../docs/google-services.md)

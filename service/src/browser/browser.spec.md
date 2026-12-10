@@ -314,7 +314,11 @@ heartbeats do not renew private controllers. Idle live viewers remain eligible f
 No new web messages, tables or screenshot storage. Old peers/private groups retain
 continuous cadence. `media-idle.test.ts` covers idle liveness, fitting authority,
 refresh coalescing/delivery races, slow/new viewers and idle revocation; legacy
-coverage remains in `media.test.ts`.
+coverage remains in `media.test.ts`. The idle test controls Date and the sweep
+interval while awaiting real loopback native pongs, so host scheduling pauses
+cannot accidentally expire the liveness it is testing. It separately advances
+past the unchanged frame-ACK deadline to verify pongs do not preserve stalled
+frame credit.
 
 ## Timing at return-control parking
 

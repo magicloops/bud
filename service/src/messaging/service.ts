@@ -17,6 +17,7 @@ import { admitMessagingText, resolveMessagingBinding, resolveMessagingThread, ty
 import type { SendblueWebhook } from "./sendblue.js";
 import { authorizeNotificationInvocation, recordInitiativeDecision } from "../initiative/repository.js";
 import { initiativeContextVersion, loadInitiativeContext, notificationContextOptions } from "../initiative/context.js";
+import { notificationPreferenceVersion } from "../initiative/preferences.js";
 import { dataOwnerStateTable as owners, automationDeliveryTable, initiativeItemTable,
   initiativeSourceTable, googleConnectionTable } from "../db/schema.js";
 
@@ -236,7 +237,7 @@ export class MessagingService {
 
   async createOutgoing(tx: MessagingTransaction, connection: Connection, input: {
     text: string; sourceKey: string; kind: string; turnId?: string; invocationId?: string; messageId?: string;
-    initiative?: { automation_id: string; revision: number; execution_thread_id: string };
+    initiative?: { automation_id: string; revision: number; execution_thread_id: string; preference_version: string };
   }) {
     const [existing] = await tx.select().from(deliveries).where(eq(deliveries.sourceKey, input.sourceKey)).limit(1);
     if (existing) {
@@ -291,7 +292,8 @@ export class MessagingService {
       if (initiativeContextVersion(context) !== input.contextVersion) throw new MessagingError("initiative_context_changed");
       const delivery = await this.createOutgoing(tx, connection, { text: input.text, sourceKey, kind: "initiative",
         invocationId: invocation.id, turnId: invocation.turnId,
-        initiative: { automation_id: execution.automationId, revision: execution.revision, execution_thread_id: invocation.threadId } });
+        initiative: { automation_id: execution.automationId, revision: execution.revision, execution_thread_id: invocation.threadId,
+          preference_version: notificationPreferenceVersion(context.notification_preferences ?? []) } });
       await recordInitiativeDecision(tx, execution, { decision: "send", reason: input.reason, text: input.text });
       return delivery;
     });

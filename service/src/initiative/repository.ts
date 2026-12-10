@@ -257,9 +257,12 @@ export async function loadNotificationExecution(invocation: InvocationIdentity, 
   if (row.invocation.cancelRequestedAt || ["canceled", "failed", "expired", "needs_review"].includes(row.invocation.status)) throw lost();
   await activeDefinition(reader, invocation.createdByUserId, row.delivery.automationId, row.delivery.revision);
   await validateNotificationTarget(reader, invocation.createdByUserId, definition);
-  const [executionThread] = await reader.select({ id: threads.threadId }).from(threads).where(and(
+  const [executionThread] = await reader.select({ id: threads.threadId }).from(threads)
+    .innerJoin(rules, and(eq(rules.id, row.delivery.automationId), eq(rules.createdByUserId, invocation.createdByUserId),
+      eq(rules.executionThreadId, threads.threadId)))
+    .where(and(
     eq(threads.threadId, row.invocation.threadId), eq(threads.createdByUserId, invocation.createdByUserId),
-    eq(threads.budId, definition.bud_id), isNull(threads.deletedAt))).limit(1);
+    eq(threads.budId, definition.bud_id), eq(threads.listed, false), isNull(threads.deletedAt))).limit(1);
   if (!executionThread) throw lost();
   let item: NotificationExecution["item"] = null;
   if (definition.event_type === "initiative") {

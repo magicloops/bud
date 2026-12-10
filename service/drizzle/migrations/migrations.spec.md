@@ -1,5 +1,15 @@
 # migrations
 
+### `0088_notification_preferences.sql`
+
+Generated additive JSONB `data_owner_state.notification_preferences` with bounded
+application-managed explicit feedback, optimistic version and learning switch.
+No new table, historical backfill or automatic rule activation. The existing owner
+and tenant stamp applies. Generated snapshot/journal are unedited. Exact SQL
+applied in isolated PostgreSQL; push's unrelated historical constraint churn was
+not applied. Deploy before starting the preference-aware service. See
+[validation](../../../debug/notification-preferences.md).
+
 ### `0086_two_way_imessage.sql`
 
 Generated additive migration after main's `0085` snapshot for

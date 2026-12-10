@@ -183,3 +183,37 @@ test("Calendar resource access loss retires admitted and pending evidence before
   const [restored] = await db.select().from(s.initiativeSourceTable).where(eq(s.initiativeSourceTable.id, initial.id));
   assert.equal(restored.lastError, null); assert.equal(restored.generation, 1);
 });
+
+test("delivery history resolves each revision's owned phone chat without exposing internal or unavailable destinations", { skip: !enabled }, async t => {
+  const f = await fixture(t);
+  const { initiative: _initiative, ...base } = f.definition;
+  const definition = { ...base, event_type: "schedule", schedule: { local_time: "12:00", weekdays: [1], timezone: "UTC" } };
+  const rule = await f.activate(definition), oldId = randomUUID(), nextId = randomUUID();
+  await db.insert(s.automationDeliveryTable).values({ id: oldId, automationId: rule.automation_id, revision: rule.active_revision!,
+    scheduledFor: new Date(), latestStartAt: new Date(Date.now() + 60_000), createdByUserId: f.owner });
+  await new AutomationAdmission(db).admitNext(f.owner);
+  const nextThread = await db.transaction(tx => insertThread(tx, { owner: f.owner, budId: f.budId,
+    title: "New Text Bud", modelId: "gpt-5.6-luna", reasoningEffort: "low" }));
+  await db.update(s.messagingConnectionTable).set({ threadId: nextThread.threadId }).where(eq(s.messagingConnectionTable.id, f.connectionId));
+  const changed = await f.rules.update(f.owner, rule.automation_id, { expected_version: rule.version,
+    definition: { ...definition, notification: { ...definition.notification, thread_id: nextThread.threadId } } });
+  const active = await f.rules.activate(f.owner, rule.automation_id, { expected_version: changed.version,
+    expected_grant_version: 0, acknowledge_standing_work: true });
+  await db.insert(s.automationDeliveryTable).values({ id: nextId, automationId: rule.automation_id, revision: active.active_revision!,
+    scheduledFor: new Date(), latestStartAt: new Date(Date.now() + 60_000), createdByUserId: f.owner });
+  const history = () => f.rules.history(f.owner, rule.automation_id);
+  const rows = (await history()).items;
+  assert.equal(rows.find(row => row.delivery_id === oldId)?.notification_thread_id, f.thread.threadId);
+  assert.equal(rows.find(row => row.delivery_id === nextId)?.notification_thread_id, nextThread.threadId);
+  const old = rows.find(row => row.delivery_id === oldId)!;
+  assert.equal(old.notification_channel, "imessage"); assert.notEqual(old.invocation?.thread_id, old.notification_thread_id);
+  await db.update(s.threadTable).set({ deletedAt: new Date() }).where(eq(s.threadTable.threadId, f.thread.threadId));
+  const deleted = (await history()).items.find(row => row.delivery_id === oldId)!;
+  assert.equal(deleted.notification_thread_id, null); assert.equal(deleted.notification_channel, "imessage");
+  const foreign = await fixture(t);
+  await assert.rejects(f.rules.history(foreign.owner, rule.automation_id), { code: "automation_not_found" });
+  await db.update(s.automationRevisionTable).set({ definition: { ...definition, bud_id: foreign.budId,
+    notification: { ...definition.notification, thread_id: foreign.thread.threadId } } }).where(and(
+    eq(s.automationRevisionTable.automationId, rule.automation_id), eq(s.automationRevisionTable.revision, rule.active_revision!)));
+  assert.equal((await history()).items.find(row => row.delivery_id === oldId)?.notification_thread_id, null);
+});

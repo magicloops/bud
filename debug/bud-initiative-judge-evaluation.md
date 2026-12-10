@@ -81,3 +81,69 @@ The approved periodic reminder remained concise:
 The final synthetic report is stored at the same ignored result path; the
 initial output is retained above to explain the fix. No message was sent to a
 phone, and no private source was read during either evaluation.
+
+## Calendar output-budget failure during the real integration test
+
+The owner-authorized live test used the isolated local runtime database and a
+self-authored, guest-free Calendar fixture. Its saved before/after evidence
+normalized successfully. The first candidate was classified below threshold;
+its detailed model rationale was not persisted, so that original reasoning
+cannot be recovered from the generic skip receipt. A later revision describing
+the actual release-verification task deferred with `importance_invalid_output`.
+
+A tool-free diagnostic read the exact first candidate through a read-only SQL
+transaction and replayed its saved account/evidence/model at the original final
+decision timestamp (within five seconds of the original evaluation). No Google
+mutation, invocation admission, messaging module or provider send was involved.
+Credentials were loaded only from the ignored private runtime environment file.
+
+Command from `service/`:
+
+```sh
+DOTENV_CONFIG_PATH=../.bud-debug/initiative-live/runtime.env DATABASE_URL=postgres://sp@127.0.0.1:5432/bud_initiative_live_test_20261208_02 AGENT_DEBUG_OPENAI=false pnpm exec tsx ../.bud-debug/initiative-live/replay-calendar-importance.mts
+```
+
+Both normal-budget replays deferred. The instrumented response was exactly
+`{"stopReason":"max_tokens","toolCalls":0,"text":""}`: the 512-token provider
+budget ended before a JSON verdict. A diagnostic-only `REPLAY_OUTPUT_TOKENS=2048`
+run, with identical policy and evidence, completed in about seven seconds and
+returned a valid high/action-required verdict. This also shows the first test
+fixture has ambiguous semantics; it does not prove its original skip was wrong.
+
+The local diagnostic initially used `.ts` outside the service ESM package and
+failed with `Top-level await is currently not supported with the "cjs" output
+format`. Renaming that ignored helper to `.mts` corrected the harness.
+
+Proposed production correction: use a 2,048-token provider output allowance for
+the existing one-shot classifier, retaining the 20-second deadline, 4,096-byte
+accepted output cap, strict verdict schema, no tools and the unchanged high +
+directly relevant + actionable/time-sensitive threshold. Token exhaustion must
+still defer, never be interpreted as a low-importance verdict or retried inline.
+
+The focused regression was run before the production change with
+`DOTENV_CONFIG_PATH=/dev/null pnpm exec node --import tsx --test src/google/importance-classifier.test.ts`:
+20 passed and 2 failed. The new provider-budget regression expected a complete
+normal verdict with `notify:false` but got `deferred/invalid_output`; the existing
+request assertion also showed `512 !== 2048`. The production fix changes only
+the provider token allowance. Threshold, prompt, tools, timeout and accepted
+output limits are unchanged.
+
+After the fix, focused classifier, normalizer, importance preview and initiative
+judge tests passed **59/59**. The production-budget real-model replay (no proxy
+override) completed normally in about seven seconds with `low`, directly
+relevant, `attention:none`, and `notify:false`. It explicitly cited the
+self-authored personal test having no real pickup or consequential action.
+Thus the original skip is a reasonable interpretation, while the different
+valid verdict from the earlier replay shows the fixture's ambiguity rather than
+a deterministic policy guarantee. The test should use a truthful required
+validation task; the threshold must not be lowered to manufacture a send.
+
+The first `pnpm exec tsc --noEmit` check found
+`importance-classifier.test.ts(55,12): error TS18048: 'modelConfig.maxOutputTokens' is possibly 'undefined'`.
+The provider test now treats an omitted allowance as exhausted, matching its
+purpose of requiring explicit bounded output headroom.
+
+Final `pnpm exec tsc --noEmit` passed, and the classifier-only rerun passed
+**22/22** after that test typing correction. The code diff is confined to the
+output allowance and its regression; the broader 59-test focused run above also
+passed. No test replay sent a phone message or modified Google.

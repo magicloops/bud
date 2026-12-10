@@ -617,6 +617,13 @@
       "when": 1796790624423,
       "tag": "0087_bud_initiative",
       "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1796792294071,
+      "tag": "0088_notification_preferences",
+      "breakpoints": true
     }
   ]
 }

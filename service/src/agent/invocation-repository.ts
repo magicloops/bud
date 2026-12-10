@@ -17,6 +17,8 @@ import { dataOwnerStateTable, automationDeliveryTable, automationBootstrapGroupT
   dataAccessRequestTable as dataRequest, dataSourceRequestTable as sourceRequest, dataAppKeyTable as appKey, automationProposalTable as automationProposal, automationBootstrapProposalTable as bootstrapProposal } from "../db/schema.js";
 import { AppKeys, APP_KEY_REQUEST_TOOL, serializeAppDataRequest, serializeAppKey } from "../personal-data/app-keys.js";
 import { SourceRequests, SOURCE_REQUEST_TOOL, serializeSourceRequest, sourceRequestToolResult } from "../personal-data/source-requests.js";
+import { automationTable, automationRevisionTable, messagingDeliveryTable } from "../db/schema.js";
+import { automationDefinitionSchema } from "../personal-data/automation-contracts.js";
 
 import { AutomationProposals, AUTOMATION_PROPOSAL_TOOL, serializeAutomationProposal } from "../personal-data/automation-proposals.js";
 
@@ -480,9 +482,57 @@ export class InvocationRepository {
     });
   }
 
+  /** Notification inference has no external effects; its sole effect commits with an outbox receipt. */
+  private async recoverNotification(tx: Transaction, row: Invocation): Promise<boolean> {
+    if (row.origin !== "automation" || row.cancelRequestedAt) return false;
+    const [tool] = await tx.select({ id: action.id }).from(action).where(eq(action.invocationId, row.id)).limit(1);
+    if (tool) return false;
+    const bindings = await tx.select({ definition: automationRevisionTable.definition }).from(automationDeliveryTable)
+      .innerJoin(automationRevisionTable, and(eq(automationRevisionTable.automationId, automationDeliveryTable.automationId),
+        eq(automationRevisionTable.revision, automationDeliveryTable.revision), eq(automationRevisionTable.createdByUserId, row.createdByUserId)))
+      .innerJoin(automationTable, and(eq(automationTable.id, automationDeliveryTable.automationId),
+        eq(automationTable.createdByUserId, row.createdByUserId), eq(automationTable.executionThreadId, row.threadId)))
+      .innerJoin(threadTable, and(eq(threadTable.threadId, row.threadId), eq(threadTable.budId, row.budId),
+        eq(threadTable.createdByUserId, row.createdByUserId), eq(threadTable.listed, false), isNull(threadTable.deletedAt)))
+      .innerJoin(budTable, and(eq(budTable.budId, row.budId), eq(budTable.createdByUserId, row.createdByUserId), isNull(budTable.deletedAt)))
+      .where(and(eq(automationDeliveryTable.invocationId, row.id), eq(automationDeliveryTable.createdByUserId, row.createdByUserId),
+        eq(automationDeliveryTable.status, "admitted"))).limit(2);
+    if (bindings.length !== 1) return false;
+    const parsed = automationDefinitionSchema.safeParse(bindings[0].definition);
+    if (!parsed.success || !["initiative", "schedule"].includes(parsed.data.event_type)
+      || !("notification" in parsed.data) || !parsed.data.notification || parsed.data.data_access.scopes.length
+      || parsed.data.bud_id !== row.budId) return false;
+    const destination = parsed.data.notification;
+    const [input] = await tx.select({ metadata: messageTable.metadata }).from(messageTable).where(and(
+      eq(messageTable.messageId, row.inputMessageId), eq(messageTable.threadId, row.threadId),
+      eq(messageTable.createdByUserId, row.createdByUserId))).limit(1);
+    const receipt = input?.metadata?.initiative_decision as { decision?: unknown } | undefined;
+    const outbound = await tx.select({ sourceKey: messagingDeliveryTable.sourceKey,
+      connectionId: messagingDeliveryTable.connectionId, threadId: messagingDeliveryTable.threadId }).from(messagingDeliveryTable)
+      .where(and(eq(messagingDeliveryTable.invocationId, row.id), eq(messagingDeliveryTable.createdByUserId, row.createdByUserId))).limit(2);
+    const sent = receipt?.decision === "send" && outbound.length === 1
+      && outbound[0].sourceKey === `initiative:${row.id}` && outbound[0].connectionId === destination.connection_id
+      && outbound[0].threadId === destination.thread_id;
+    const quiet = !outbound.length && (receipt?.decision === "skip" || receipt?.decision === "defer");
+    const complete = sent || quiet;
+    const retry = !receipt && !outbound.length && row.attempt < 3;
+    const outcomeCode = complete ? sent ? "initiative_sent" : receipt?.decision === "skip" ? "initiative_skipped" : "initiative_deferred"
+      : retry ? "notification_execution_interrupted" : receipt || outbound.length ? "notification_receipt_incomplete" : "notification_retry_exhausted";
+    const [timed] = await tx.update(inv).set({ ...invalidateWorkTiming(),
+      status: complete ? "succeeded" : retry ? "retry_wait" : "failed", reservesThread: false, outcomeCode,
+      fence: sql`${inv.fence} + 1`, workerId: null, leaseExpiresAt: null,
+      nextAttemptAt: sql`clock_timestamp() + interval '15 seconds'`, updatedAt: sql`clock_timestamp()` })
+      .where(eq(inv.id, row.id)).returning();
+    recordSettledTiming(tx, timed);
+    await this.deliverWaitsFor(tx, timed);
+    return true;
+  }
+
   async finish(lease: InvocationLease, status: "succeeded" | "failed" | "needs_review", outcomeCode: string) {
     return invocationTimingTransaction(this.database, async tx => {
       const current = await this.lockedLease(tx, lease, ["leased", "running"], true);
+      if (status === "needs_review" && ["execution_interrupted", "execution_canceled"].includes(outcomeCode)
+        && await this.recoverNotification(tx, current)) return;
       const [pending] = await tx.select({ id: action.id }).from(action)
         .where(and(eq(action.invocationId, lease.id), sql`${action.status} in ('intent','waiting_for_user')`)).limit(1);
       if(!pending || current.cancelRequestedAt)await tx.update(browserHandoff).set({status:"canceled",resolvedAt:sql`clock_timestamp()`})
@@ -1026,6 +1076,7 @@ export class InvocationRepository {
         sql`${inv.leaseExpiresAt} <= clock_timestamp()`, ownerFilter ? eq(inv.createdByUserId, ownerFilter) : undefined))
         .for("update", { skipLocked: true }).limit(100);
       for (const row of rows) {
+        if (row.status === "running" && await this.recoverNotification(tx, row)) continue;
         const [continuation] = await tx.select({ id: action.id }).from(action)
           .where(and(eq(action.invocationId, row.id), eq(action.status, "waiting_for_user"))).limit(1);
         if(row.cancelRequestedAt || row.status==='running')await tx.update(browserHandoff)

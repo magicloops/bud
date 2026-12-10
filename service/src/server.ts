@@ -9,6 +9,7 @@ import { messagingConfig } from "./messaging/config.js";
 import { registerMessagingRoutes } from "./messaging/routes.js";
 import { MessagingWorker } from "./messaging/worker.js";
 import { InitiativeSourceWorker } from "./initiative/worker.js";
+import { registerNotificationPreferenceRoutes } from "./initiative/preference-routes.js";
 import { retrievalAvailable } from "./web-retrieval/config.js";
 import { BrowserBroker } from "./browser/broker.js";
 import { BrowserMedia } from "./browser/media.js";
@@ -227,6 +228,7 @@ export async function buildServer(): Promise<FastifyInstance> {
   };
   let releaseInvocationMode: (() => Promise<void>) | undefined;
   server.addHook("onReady", async () => {
+    await pool.query("select notification_preferences from data_owner_state limit 0");
     if (imessageConfig) {
       await pool.query("select id, thread_id, status, challenge_hash from messaging_connection limit 0");
       await pool.query("select id, source_key, status, callback_token_hash, provider_message_id from messaging_delivery limit 0");
@@ -346,6 +348,7 @@ export async function buildServer(): Promise<FastifyInstance> {
   await registerMeRoutes(server);
   await registerGoogleRoutes(server);
   await registerMessagingRoutes(server);
+  await registerNotificationPreferenceRoutes(server);
   ({ stop: stopPersonalData } = await registerPersonalDataRoutes(server, {
     automationActivationEnabled: invocationSettings.automationsEnabled,
     appKeysEnabled: invocationSettings.appKeysEnabled,

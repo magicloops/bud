@@ -222,6 +222,7 @@ function hooksForTest(): AgentExecutionHooks {
 
 function executorForTest(...args: ConstructorParameters<typeof ServiceInvocationExecutor>) {
   args[7] ??= { handles: async () => false, execute: async () => { throw new Error("unexpected notification"); } };
+  args[8] ??= async () => {};
   return new ServiceInvocationExecutor(...args);
 }
 
@@ -251,4 +252,40 @@ test("approved notification runs without an offline computer and never starts th
   allowed = false;
   await assert.rejects(executor.execute(invocation, new AbortController().signal, hooksForTest()), /initiative_authority_lost/);
   assert.equal(delegated, 1);
+});
+
+test("notification preference learning follows only successful human completion and is awaited within its lease", async () => {
+  const human = { ...invocation, origin: "human" as const }, controller = new AbortController();
+  let complete!: (value: { status: "succeeded" }) => void, learned!: () => void, entered!: () => void;
+  const completion = new Promise<{ status: "succeeded" }>(resolve => { complete = resolve; });
+  const learning = new Promise<void>(resolve => { learned = resolve; });
+  const learningEntered = new Promise<void>(resolve => { entered = resolve; });
+  let calls = 0, settled = false;
+  const executor = executorForTest({ getEnvironmentForBud: async () => environment(true),
+    startUserMessage: async () => ({ completion }) } as never,
+  owned(), () => true, false, undefined, async () => "ready", async () => {}, undefined,
+  async (current, signal) => { calls++; assert.equal(current, human); assert.equal(signal, controller.signal); entered(); await learning; });
+  const executing = executor.execute(human, controller.signal, hooksForTest()).then(value => { settled = true; return value; });
+  await Promise.resolve(); assert.equal(calls, 0);
+  complete({ status: "succeeded" }); await learningEntered;
+  assert.equal(settled, false, "worker cannot complete its invocation while preference persistence is pending");
+  learned(); assert.deepEqual(await executing, { status: "succeeded" }); assert.equal(calls, 1);
+});
+
+test("preference failures preserve the reply and nonhuman or unfinished outcomes never learn", async () => {
+  let status: "succeeded" | "failed" | "canceled" | "waiting_for_user" = "succeeded", calls = 0;
+  const executor = executorForTest({ getEnvironmentForBud: async () => environment(true),
+    startUserMessage: async () => ({ completion: Promise.resolve({ status }) }) } as never,
+  owned(), () => true, false, undefined, async () => "ready", async () => {}, undefined,
+  async () => { calls++; throw new Error("private provider failure"); });
+  const signal = new AbortController().signal;
+  assert.deepEqual(await executor.execute({ ...invocation, origin: "human" }, signal, hooksForTest()), { status: "succeeded" });
+  assert.equal(calls, 1);
+  for (const origin of ["automation", "agent"] as const)
+    assert.deepEqual(await executor.execute({ ...invocation, origin }, signal, hooksForTest()), { status: "succeeded" });
+  for (const outcome of ["failed", "canceled", "waiting_for_user"] as const) {
+    status = outcome;
+    assert.deepEqual(await executor.execute({ ...invocation, origin: "human" }, signal, hooksForTest()), { status });
+  }
+  assert.equal(calls, 1);
 });
