@@ -405,7 +405,7 @@ startUserMessage()
 
 ### `web-view-tool-executor.ts`
 
-Product web-view tool execution ownership extracted from `AgentService`.
+Product web-view tool execution ownership extracted from `AgentService`. `web-view-tool-executor.test.ts` covers `loopbackUrl` and the note.
 
 **Responsibilities**:
 - resolve the owning thread/Bud/user before any web-view mutation
@@ -414,6 +414,7 @@ Product web-view tool execution ownership extracted from `AgentService`.
 - detach thread web views by default and only disable proxied sites when explicitly requested
 - shape tool summaries and persisted payloads without exposing viewer grants, cookies, or daemon stream ids
 - include separate WebSocket proxy transport/capability metadata in tool payloads
+- tell the model where to test: `open` results carry `local_url` (the app's loopback address on the machine, `loopbackUrl`), and `open`/`list` results carry `note` (`WEB_VIEW_NOTE`): `view_url` is an authenticated proxy to the user's account, so the agent's browser and curl get `401 proxy_viewer_unauthorized` from it, and the agent checks the app at its local address. The built-in `frontend` and `browser` skills and the system prompt say the same (`debug/web-view-agent-tested-proxy-url.md`)
 - phrase `web_view.open` and `web_view.list` summaries as static HTTP vs WebSocket/HMR availability rather than treating all proxied sites as equivalent
 - map proxy transport failures, including Bud disconnects, into retryable structured tool results instead of failing the whole agent turn
 

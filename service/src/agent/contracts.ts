@@ -305,6 +305,10 @@ export type WebViewCallResult = {
   webView?: Record<string, unknown> | null;
   transport?: Record<string, unknown> | null;
   websocketTransport?: Record<string, unknown> | null;
+  /** The app's address on the machine, for the agent's own checks (browser_exec, curl). */
+  localUrl?: string;
+  /** What the view URL is for, so the agent does not test through it. */
+  note?: string;
   disabled?: boolean;
   detached?: boolean;
   error?: string;

@@ -23,7 +23,7 @@ import {
   type DataPlaneSessionTracker,
 } from "../transport/data-plane-router.js";
 import { websocketDaemonTransportRouter } from "../transport/websocket-daemon-router.js";
-import { registerProxiedSiteRoutes } from "./proxied-sites.js";
+import { PROXY_VIEWER_UNAUTHORIZED_MESSAGE, registerProxiedSiteRoutes } from "./proxied-sites.js";
 
 type RouteHandler = (request: Record<string, unknown>, reply: TestReply) => Promise<unknown> | unknown;
 type WebSocketRouteHandler = (socket: TestWebSocket, request: Record<string, unknown>) => Promise<void> | void;
@@ -641,7 +641,7 @@ test("proxied site HTTP gateway rejects invalid viewer sessions before daemon al
       },
       url: "/",
     }),
-    { statusCode: 401, payload: { error: "proxy_viewer_unauthorized" } },
+    { statusCode: 401, payload: { error: "proxy_viewer_unauthorized", message: PROXY_VIEWER_UNAUTHORIZED_MESSAGE } },
   );
   assert.equal(operationCreated, false);
 });
@@ -1491,7 +1491,7 @@ test("private HTTP and WebSocket gateways reject another owner's viewer session 
   const request = { headers: { host: PROXIED_SITE_ROW.endpointHost,
     cookie: `${config.proxyViewerCookieName}=foreign-session-token` }, url: "/api/contacts" };
   assert.deepEqual(await invokeRoute(http, request),
-    { statusCode: 401, payload: { error: "proxy_viewer_unauthorized" } });
+    { statusCode: 401, payload: { error: "proxy_viewer_unauthorized", message: PROXY_VIEWER_UNAUTHORIZED_MESSAGE } });
   const socket = new TestWebSocket();
   await ws(socket, request);
   assert.deepEqual(socket.closed, [{ code: 1008, reason: "proxy viewer unauthorized" }]);

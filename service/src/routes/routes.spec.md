@@ -580,6 +580,7 @@ Durable product web-proxy routes and private endpoint-host gateway.
   forwards endpoint-host local-app cookies after stripping proxy viewer and
   reserved Bud proxy cookies, and filters local-app `Set-Cookie` values before
   browser emission; redirect rewriting remains follow-up work
+- a gateway request with no valid viewer cookie is `401 { error: "proxy_viewer_unauthorized", message }`; the fixed `message` (`PROXY_VIEWER_UNAUTHORIZED_MESSAGE`) is "This web view is private. Open it from Bud while signed in." and names no site, owner or machine
 - WebSocket upgrades require the same endpoint-host viewer cookie before daemon work allocation and use the `localhost_websocket_proxy` carrier family for HMR/app-level sockets
 - proxied-site API responses include separate HTTP proxy `transport` and WebSocket/HMR `websocket_transport` readiness so clients can distinguish static preview from full dev-server fidelity
 - disabling a proxied site closes active proxied WebSocket runtime sessions in addition to blocking future HTTP and WebSocket gateway requests

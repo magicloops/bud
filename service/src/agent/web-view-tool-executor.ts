@@ -210,6 +210,8 @@ export class WebViewToolExecutor {
         webView: serializeThreadWebView(attachment, result.site),
         transport: serializeProxyTransportStatus(result.transportStatus),
         websocketTransport: serializeProxyTransportStatus(websocketTransportStatus),
+        localUrl: loopbackUrl(result.site.targetHost, result.site.targetPort, path),
+        note: WEB_VIEW_NOTE,
         ...buildWebViewTransportFailure(result.transportStatus),
       },
       summary,
@@ -300,6 +302,7 @@ export class WebViewToolExecutor {
         webView: current ? serializeThreadWebView(current.attachment, current.site) : null,
         transport: serializeProxyTransportStatus(transportStatus),
         websocketTransport: serializeProxyTransportStatus(websocketTransportStatus),
+        note: WEB_VIEW_NOTE,
         ...buildWebViewTransportFailure(transportStatus),
       },
       summarizeListedWebViews({
@@ -334,6 +337,8 @@ export class WebViewToolExecutor {
         web_view: result.webView,
         transport: result.transport,
         websocket_transport: result.websocketTransport,
+        local_url: result.localUrl,
+        note: result.note,
         capabilities: {
           websocket: result.websocketTransport?.available === true,
         },
@@ -353,6 +358,25 @@ export class WebViewToolExecutor {
     }
     this.logger.info({ ...meta, component: "agent_web_view" }, message);
   }
+}
+
+/**
+ * The view URL (`*.bud.show`) proxies the machine's loopback server to the
+ * user's account, behind the user's sign-in: it opens only in the user's Bud
+ * client, which gets a viewer grant. The agent's browser and the machine's own
+ * curl get no grant, so through it they always see `401
+ * proxy_viewer_unauthorized`. The agent checks the app at its local address.
+ */
+export const WEB_VIEW_NOTE =
+  "view_url is a proxy from the machine's localhost to the user's account, behind the user's sign-in: " +
+  "it is for the user to open in Bud. Anything else, including browser_exec and curl, gets " +
+  "401 proxy_viewer_unauthorized from it, which is expected and not a fault. To check the app yourself, " +
+  "use its local address (local_url, or http://127.0.0.1:<target_port>) in browser_exec or the terminal.";
+
+/** The app's address on the machine: `http://<loopback host>:<port><path>`. */
+export function loopbackUrl(host: string, port: number, path: string): string {
+  const authority = host.includes(":") ? `[${host}]` : host;
+  return `http://${authority}:${port}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
 function buildWebViewTransportFailure(
