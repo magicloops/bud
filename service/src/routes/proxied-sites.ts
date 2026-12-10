@@ -380,6 +380,13 @@ async function handleProxyGatewayHttpRoute(request: FastifyRequest, reply: Fasti
   return handleProxiedSiteGatewayRequest({ endpointHost, request, reply });
 }
 
+/**
+ * Says what the 401 means to whoever meets it: a browser or curl with no viewer
+ * grant, including an agent testing through the view URL instead of the app's
+ * local address. It names no site, owner or machine.
+ */
+export const PROXY_VIEWER_UNAUTHORIZED_MESSAGE = "This web view is private. Open it from Bud while signed in.";
+
 async function handleProxiedSiteGatewayRequest(args: {
   endpointHost: string;
   request: FastifyRequest;
@@ -404,7 +411,7 @@ async function handleProxiedSiteGatewayRequest(args: {
     sessionToken: readCookie(args.request.headers.cookie, config.proxyViewerCookieName),
   });
   if (!viewerSession) {
-    return args.reply.status(401).send({ error: "proxy_viewer_unauthorized" });
+    return args.reply.status(401).send({ error: "proxy_viewer_unauthorized", message: PROXY_VIEWER_UNAUTHORIZED_MESSAGE });
   }
   if (viewerSession.refreshed && viewerSession.sessionToken) {
     args.reply.header("Set-Cookie", buildViewerCookie(viewerSession.sessionToken));
