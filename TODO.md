@@ -36,6 +36,30 @@ review after the SSE crash ([debug note](debug/sse-write-after-end-crash.md)).
 - **Then enforce it:** turn on `@typescript-eslint/no-floating-promises` with `ignoreVoid: false`,
   so a new fire-and-forget call has to say how it handles failure.
 
+## Add `bud.show` to the Public Suffix List — before sharing web views
+
+`bud.show` is not on the Public Suffix List (checked 2026-12-10; only `show` is), so
+browsers treat every `*.bud.show` web view as one site:
+
+- A page on one web view can set a `Domain=bud.show` cookie from script. The gateway
+  strips `Domain` from the app's `Set-Cookie` headers, but cannot stop that. Every other
+  `*.bud.show` site, and the local app behind it, then receives the cookie.
+- Requests between two web views are same-site, so `SameSite` protections do not apply.
+- Safe Browsing and mail filters can flag all of `bud.show` for one bad page.
+
+This is harmless while every web view opens only for its owner. Sharing links with people
+outside Bud (`design/web-view-sharing.md`) lets any user serve any content to anyone under
+the shared domain, so the entry must be in place before sharing leaves development.
+
+- Open the PR to `publicsuffix/list` for `bud.show`, in its private section. It needs the
+  `_psl` DNS TXT record and a registration with enough time left on it. We have done this
+  before for an earlier product.
+- Allow weeks for review, then months for browsers to ship it. Start early.
+- Nothing in Bud sets a cookie for all of `bud.show`; viewer cookies are host-only. So
+  nothing needs to change once the entry is listed.
+- Whether shared links also need a separate domain, to keep abuse reports off private
+  previews, is still open in the design doc.
+
 ## Browser hand-offs ended by a stop or reset: record why
 
 When the owner stops or resets the agent's browser, `acknowledgeLifecycle`
