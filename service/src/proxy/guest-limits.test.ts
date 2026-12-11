@@ -139,6 +139,74 @@ test("overlapping flushes store each byte once, and midnight loses none", async 
   assert.equal(rows.get("s/2026-12-11"), 20);
 });
 
+test("a share at its cap stays capped while its bytes are being written", async () => {
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  const rows = new Map<string, number>();
+  let release: () => void = () => undefined;
+  let fail = false;
+  const store: ShareUsageStore = {
+    async load(shareId, day) { return rows.get(`${shareId}/${day}`) ?? 0; },
+    async add(shareId, _owner, day, bytes) {
+      await new Promise<void>((resolve) => { release = resolve; });
+      if (fail) throw new Error("database unavailable");
+      const total = (rows.get(`${shareId}/${day}`) ?? 0) + bytes;
+      rows.set(`${shareId}/${day}`, total);
+      return total;
+    },
+  };
+  const limits = new GuestLimits(() => now, store);
+  assert.equal(await limits.overDailyBytes("s", "owner", 1000), false);
+  assert.equal(limits.countBytes("s", "owner", 1000, 1000), false);
+  for (const failing of [true, false]) {
+    fail = failing;
+    const flushing = limits.flush();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    // The write is held open: neither a new request nor an open stream gets through.
+    assert.equal(await limits.overDailyBytes("s", "owner", 1000), true);
+    assert.equal(limits.countBytes("s", "owner", 1, 1001), false);
+    release();
+    await flushing;
+    assert.equal(await limits.overDailyBytes("s", "owner", 1000), true);
+  }
+  // The failed write's bytes and the one counted during it were stored by the next: once each.
+  await Promise.all([limits.flush(), new Promise((resolve) => setTimeout(resolve, 10)).then(() => release())]);
+  assert.equal(rows.get("s/2026-12-10"), 1002);
+});
+
+test("the first check of a day, made while a flush writes that day's bytes, counts them once", async () => {
+  let now = Date.parse("2026-12-10T23:59:59Z");
+  const rows = new Map<string, number>();
+  let committed: () => void = () => undefined;
+  let release: () => void = () => undefined;
+  const store: ShareUsageStore = {
+    async load(shareId, day) { return rows.get(`${shareId}/${day}`) ?? 0; },
+    // Commits, then answers late: a read in between sees the bytes in the store.
+    async add(shareId, _owner, day, bytes) {
+      const total = (rows.get(`${shareId}/${day}`) ?? 0) + bytes;
+      rows.set(`${shareId}/${day}`, total);
+      committed();
+      await new Promise<void>((resolve) => { release = resolve; });
+      return total;
+    },
+  };
+  const limits = new GuestLimits(() => now, store);
+  assert.equal(await limits.overDailyBytes("s", "owner", 1000), false);
+  // A stream open across midnight delivers before the new day is read from the store.
+  now = Date.parse("2026-12-11T00:00:01Z");
+  limits.countBytes("s", "owner", 600, 1000);
+  const written = new Promise<void>((resolve) => { committed = resolve; });
+  const flushing = limits.flush();
+  await written;
+  const during = limits.overDailyBytes("s", "owner", 1000);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  release();
+  await flushing;
+  assert.equal(await during, false);
+  assert.equal(await limits.overDailyBytes("s", "owner", 1000), false);
+  assert.equal(limits.countBytes("s", "owner", 399, 1000), true);
+  assert.equal(limits.countBytes("s", "owner", 1, 1000), false);
+});
+
 test("the client address comes from Cloudflare only with the edge secret", (t) => {
   const original = config.proxyEdgeSecret;
   t.after(() => { config.proxyEdgeSecret = original; });

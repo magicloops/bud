@@ -121,6 +121,16 @@ export async function openProxiedSiteWebSocketEdge(args: {
   /** Whether the machine has been asked to open the socket: before that it knows nothing of it. */
   let openSent = false;
   const pendingBrowserMessages: Array<{ data: Buffer; isBinary: boolean }> = [];
+  /** The site stops naming this socket as its active stream, if it does. */
+  const clearActiveStream = () =>
+    db
+      .update(proxiedSiteTable)
+      .set({
+        activeStreamId: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(proxiedSiteTable.activeStreamId, wsSessionId))
+      .then(() => undefined, () => undefined);
   const cleanup = () => {
     cancelExpiryTimer?.();
     cancelExpiryTimer = null;
@@ -130,14 +140,7 @@ export async function openProxiedSiteWebSocketEdge(args: {
     dataTracker.runtimeStreams.delete(wsSessionId);
     args.socket.off("close", onBrowserClose);
     args.socket.off("message", onBrowserMessage);
-    void db
-      .update(proxiedSiteTable)
-      .set({
-        activeStreamId: null,
-        updatedAt: new Date(),
-      })
-      .where(eq(proxiedSiteTable.activeStreamId, wsSessionId))
-      .catch(() => null);
+    void clearActiveStream();
   };
   // Each asks only for transitions its stored state allows (DaemonStateStore), so
   // the rows end in a terminal state whichever point of the handshake the close came at.
@@ -293,15 +296,20 @@ export async function openProxiedSiteWebSocketEdge(args: {
       transportSessionId: args.transportStatus.dataTransportSessionId,
       createdByUserId: stamp.createdByUserId,
     });
-    await db
-      .update(proxiedSiteTable)
-      .set({
-        operationId,
-        activeStreamId: wsSessionId,
-        lastAccessedAt: new Date(),
-        updatedAt: new Date(),
-      })
-      .where(eq(proxiedSiteTable.proxiedSiteId, args.site.proxiedSiteId));
+    // Not for a socket that closed while its rows were made: the site may name a
+    // newer socket by now, and writing this one over it and clearing it again
+    // would leave the site naming none.
+    if (!runtime.isComplete()) {
+      await db
+        .update(proxiedSiteTable)
+        .set({
+          operationId,
+          activeStreamId: wsSessionId,
+          lastAccessedAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(eq(proxiedSiteTable.proxiedSiteId, args.site.proxiedSiteId));
+    }
   } catch (err) {
     // The socket is already registered: do not leave it open and counted.
     runtime.closeFromService("local_error", {
@@ -323,7 +331,10 @@ export async function openProxiedSiteWebSocketEdge(args: {
   }
   if (runtime.isComplete()) {
     // Closed during setup (the browser left, or the share ended): the rows made
-    // above did not exist yet when the close tried to settle them.
+    // above did not exist yet when the close tried to settle them, and if it
+    // closed during the write above the site was named this socket's after the
+    // close had cleared it. Clears only this socket's id.
+    await clearActiveStream();
     await transitionOpenFailure("canceled", {
       code: "CLOSED_BEFORE_OPEN",
       message: "proxied WebSocket closed before it was opened on the machine",

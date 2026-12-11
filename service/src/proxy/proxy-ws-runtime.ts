@@ -164,8 +164,13 @@ export class ProxyWebSocketRuntimeSession {
       data: isBinary ? buffer.toString("base64") : buffer.toString("utf8"),
     };
     if (!this.sendDaemonFrame(frame)) {
-      this.closeBrowser(1011, "proxy transport unavailable");
-      this.finish();
+      // Through closeFromService, as every close the service makes: its hook
+      // settles the stored rows.
+      this.closeFromService("transport_lost", {
+        code: "DATA_PLANE_UNAVAILABLE",
+        message: "proxy transport unavailable",
+        retryable: true,
+      });
       return false;
     }
     this.refreshIdleTimer();

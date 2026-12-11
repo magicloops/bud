@@ -21,9 +21,15 @@ type Window = { start: number; count: number };
 /**
  * One share's bytes for one UTC day. `stored` is the stored total as last read or
  * written (every process's bytes); `pending` what was delivered here since and is
- * not stored yet; `loaded` whether `stored` has been read at all.
+ * not stored yet; `writing` the part of that a flush is storing right now;
+ * `loaded` whether `stored` has been read at all. What the share has used is the
+ * three together (`used`), at every moment of a flush.
  */
-type Usage = { shareId: string; day: string; owner: string; stored: number; pending: number; loaded: boolean };
+type Usage = { shareId: string; day: string; owner: string; stored: number; pending: number; writing: number; loaded: boolean };
+
+function used(usage: Usage): number {
+  return usage.stored + usage.writing + usage.pending;
+}
 
 const WINDOW_MS = 60_000;
 const MAX_WINDOWS = 50_000;
@@ -58,7 +64,7 @@ export class GuestLimits {
   private readonly streams = new Map<string, number>();
   /** By share and UTC day. */
   private readonly usage = new Map<string, Usage>();
-  private flushing: Promise<void> = Promise.resolve();
+  private turn: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly now: () => number = Date.now,
@@ -100,13 +106,16 @@ export class GuestLimits {
   async overDailyBytes(shareId: string, owner: string, max: number): Promise<boolean> {
     const usage = this.entry(shareId, owner, utcDay(this.now()));
     if (!usage.loaded) {
-      const stored = await this.store.load(shareId, usage.day);
-      if (!usage.loaded) {
-        usage.stored = stored;
+      // In turn with the flushes, never during one: a read that saw a write this
+      // process was still waiting on would count those bytes twice (stored and
+      // writing). A flush that wrote this entry first has loaded it.
+      await this.inTurn(async () => {
+        if (usage.loaded) return;
+        usage.stored = await this.store.load(shareId, usage.day);
         usage.loaded = true;
-      }
+      });
     }
-    return usage.stored + usage.pending >= max;
+    return used(usage) >= max;
   }
 
   /**
@@ -120,7 +129,7 @@ export class GuestLimits {
     // added to the stored row, so nothing is lost.
     const usage = this.entry(shareId, owner, utcDay(this.now()));
     usage.pending += bytes;
-    return usage.stored + usage.pending < max;
+    return used(usage) < max;
   }
 
   /** Seconds until the next UTC midnight, when the daily count starts over. */
@@ -137,27 +146,38 @@ export class GuestLimits {
    * One flush at a time: the timer's and the one at shutdown do not overlap.
    */
   flush(): Promise<void> {
-    this.flushing = this.flushing.then(() => this.flushOnce());
-    return this.flushing;
+    return this.inTurn(() => this.flushOnce());
+  }
+
+  /** One store operation at a time for this process: flushes and first reads of a day. */
+  private inTurn(run: () => Promise<void>): Promise<void> {
+    const result = this.turn.then(run);
+    this.turn = result.catch(() => undefined);
+    return result;
   }
 
   private async flushOnce(): Promise<void> {
     const today = utcDay(this.now());
     for (const [key, usage] of Array.from(this.usage)) {
-      // Taken out before the write, so bytes are stored once however flushes fall;
-      // put back if the write fails. Bytes counted meanwhile wait for the next flush.
-      const sending = usage.pending;
+      // Moved to `writing` for the write: still counted against the cap while the
+      // store is slow, and stored once. Back to pending if the write fails. Bytes
+      // counted meanwhile wait for the next flush.
+      usage.writing = usage.pending;
       usage.pending = 0;
       try {
-        if (sending > 0) {
-          usage.stored = await this.store.add(usage.shareId, usage.owner, usage.day, sending);
+        if (usage.writing > 0) {
+          const stored = await this.store.add(usage.shareId, usage.owner, usage.day, usage.writing);
+          // In one step: the stored total now includes what was being written.
+          usage.stored = stored;
+          usage.writing = 0;
           usage.loaded = true;
         } else if (usage.day === today) {
           usage.stored = await this.store.load(usage.shareId, usage.day);
           usage.loaded = true;
         }
       } catch {
-        usage.pending += sending;
+        usage.pending += usage.writing;
+        usage.writing = 0;
       }
       // A past day's entry stays until everything counted on it is stored.
       if (usage.day !== today && usage.pending === 0) this.usage.delete(key);
@@ -169,7 +189,7 @@ export class GuestLimits {
     const key = `${shareId}/${day}`;
     let usage = this.usage.get(key);
     if (!usage) {
-      usage = { shareId, day, owner, stored: 0, pending: 0, loaded: false };
+      usage = { shareId, day, owner, stored: 0, pending: 0, writing: 0, loaded: false };
       this.usage.set(key, usage);
     }
     return usage;

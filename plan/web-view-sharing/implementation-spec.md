@@ -361,7 +361,9 @@ environment variables, with these starting values:
   shutdown;
 - loaded on first use after a restart;
 - flushes run one at a time, and bytes are kept per share and UTC day until stored, so
-  an overlapping timer and shutdown flush store them once and midnight loses none;
+  an overlapping timer and shutdown flush store them once and midnight loses none; bytes
+  being written still count against the cap until the write returns, and the first read
+  of a day waits its turn behind a flush, so nothing is counted twice;
 - the stored row is the total across service processes: each flush adds what the process
   delivered and takes the stored total back, so two processes serving one share agree
   within a minute. The other limits are per process. Large files through a web view (the

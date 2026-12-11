@@ -140,7 +140,11 @@ after a restart. The stored row is the total: each flush adds what this process
 delivered and takes the stored total back, so several processes serving one
 share agree within a minute (the other limits are per process). Flushes run one
 at a time, so the timer's and the one at shutdown never store the same bytes
-twice, and a failed write keeps its bytes for the next. Bytes are kept per share
+twice, and a failed write keeps its bytes for the next. Bytes being written
+still count against the cap until the write returns, so a flush never gives a
+share at its cap room again. The first read of a day's stored total takes its
+turn with the flushes and never runs during one, so bytes a flush has just
+stored are not counted twice. Bytes are kept per share
 and UTC day: a stream open across midnight counts each day's bytes to that day,
 and a past day's entry stays until it is stored. The daily cap is checked at admission and again as each
 response chunk or WebSocket message is delivered (`countBytes`): a response ends
@@ -240,6 +244,9 @@ Browser-facing endpoint-host WebSocket bridge for durable proxied sites.
   (`failOperation`, `succeedOperation`, `closeStream` of `DaemonStateStore`), so
   a close at any point of the handshake ends the rows; a socket closed while its
   open was being recorded is not started
+- a socket closed during setup is not written as the site's `active_stream_id`
+  (a newer socket may hold it), and clears its own id again in case it closed
+  during that write
 - settles the durable operation and stream rows for every close the service
   makes, through the runtime's `onServiceClose`: its own (expiry, timeouts, a
   share ended), the runtime's (a share over its daily bytes, a message too large)
@@ -260,7 +267,8 @@ In-memory runtime for active proxied WebSocket sessions.
   (`countActiveProxyWebSocketRuntimeSessionsForShare`)
 - `countBytes`: counts each message to a guest's browser against the share's
   daily bytes; the message that takes it over is delivered and the socket closes
-- `onServiceClose` hook: called for every `closeFromService`, whoever made it
+- `onServiceClose` hook: called for every `closeFromService`, whoever made it,
+  including a browser message the machine's transport refuses
 
 ### `proxy-session.test.ts`
 
@@ -304,7 +312,9 @@ together, counted as shared), pausing and resuming, an expired site opened again
 
 Request windows, stream slots, daily bytes across a restart and midnight,
 between two processes serving one share, under overlapping flushes (stored
-once), across midnight with bytes pending on both days, and after a failed write;
+once), across midnight with bytes pending on both days, after a failed write,
+a share at its cap staying capped while a write is held open, and the first
+check of a day made between a flush's commit and its answer;
 and the client address trusting Cloudflare only with the edge secret.
 
 ### `proxy-ws-edge.test.ts`
@@ -312,8 +322,10 @@ and the client address trusting Cloudflare only with the edge secret.
 The stored operation and stream rows of a proxied WebSocket end in a terminal
 state however it closes: closed by the machine (`succeeded`/`closed`), and for a
 guest revoked after open, over its daily bytes, revoked before the machine
-answered (`rejected`), and revoked while the open is being recorded. Uses
-`durable-state-fake.ts`.
+answered (`rejected`), and revoked while the open is being recorded; a message
+the transport refuses (`failed`/`reset`); and a browser that leaves during setup,
+which is not left as the site's active stream and does not take it from a
+socket opened meanwhile. Uses `durable-state-fake.ts`.
 
 ### `durable-state-fake.ts`
 

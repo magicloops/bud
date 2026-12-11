@@ -11,7 +11,7 @@ import {
 } from "../transport/data-plane-router.js";
 import { websocketDaemonTransportRouter } from "../transport/websocket-daemon-router.js";
 import { mockDurableState } from "./durable-state-fake.js";
-import type { GuestStreamGuard } from "./proxy-accessor.js";
+import { ownerAccessor, type GuestStreamGuard } from "./proxy-accessor.js";
 import { LOCALHOST_WEBSOCKET_PROXY_STREAM_TYPE } from "./proxy-session.js";
 import { openProxiedSiteWebSocketEdge } from "./proxy-ws-edge.js";
 import {
@@ -80,6 +80,94 @@ test("a guest's WebSocket ended by its share ends failed and reset, at any point
   assert.deepEqual(h.durable.refused, []);
 });
 
+test("a WebSocket whose message the transport refuses ends failed and reset", async (t) => {
+  const h = harness(t);
+  const { operationId, streamId } = await h.open();
+  h.refuseFrames(true);
+  h.socket.emit("message", Buffer.from("hello"), false);
+  assert.deepEqual(h.socket.closes.map((close) => close.code), [1011]);
+  await waitFor(() => h.durable.operations.get(operationId) === "failed" ? true : null);
+  assert.equal(h.durable.streams.get(streamId), "reset");
+  assert.deepEqual(h.durable.refused, []);
+});
+
+test("a browser that leaves during setup is not left as the site's active stream", async (t) => {
+  const h = harness(t);
+  // Stream creation is held; the browser closes; then setup names the site's active stream.
+  let releaseStream: () => void = () => undefined;
+  const create = DaemonStateStore.prototype.createStream;
+  let streamId = "";
+  mock.method(DaemonStateStore.prototype, "createStream", async function (this: DaemonStateStore, row: { streamId: string }) {
+    streamId = row.streamId;
+    await new Promise<void>((resolve) => { releaseStream = resolve; });
+    return create.call(this, row as never);
+  });
+  const socket = new FakeSocket();
+  const done = openProxiedSiteWebSocketEdge({
+    accessor: ownerAccessor({ userId: "user-1" } as never),
+    site: SITE as never,
+    transportStatus: TRANSPORT as never,
+    request: { url: "/socket", headers: {} } as never,
+    socket: socket as never,
+  });
+  await waitFor(() => streamId || null);
+  socket.readyState = WebSocket.CLOSED;
+  socket.emit("close", 1001, Buffer.alloc(0));
+  releaseStream();
+  await done;
+  assert.equal(h.site.activeStreamId, null);
+  assert.equal(h.durable.streams.get(streamId), "reset");
+  assert.equal(h.frames.filter((frame) => frame.type === "proxy_ws_open").length, 0);
+  assert.deepEqual(h.durable.refused, []);
+});
+
+test("a socket that closed during setup does not take the site's active stream from a newer one", async (t) => {
+  const h = harness(t);
+  // The first socket's stream creation is held, and it closes; a second opens in full.
+  let releaseFirst: () => void = () => undefined;
+  const create = DaemonStateStore.prototype.createStream;
+  let firstStreamId = "";
+  mock.method(DaemonStateStore.prototype, "createStream", async function (this: DaemonStateStore, row: { streamId: string }) {
+    if (!firstStreamId) {
+      firstStreamId = row.streamId;
+      await new Promise<void>((resolve) => { releaseFirst = resolve; });
+    }
+    return create.call(this, row as never);
+  });
+  const first = new FakeSocket();
+  const firstDone = openProxiedSiteWebSocketEdge({
+    accessor: ownerAccessor({ userId: "user-1" } as never),
+    site: SITE as never,
+    transportStatus: TRANSPORT as never,
+    request: { url: "/socket", headers: {} } as never,
+    socket: first as never,
+  });
+  await waitFor(() => firstStreamId || null);
+  first.readyState = WebSocket.CLOSED;
+  first.emit("close", 1001, Buffer.alloc(0));
+  const second = await h.open();
+  assert.equal(h.site.activeStreamId, second.streamId);
+  releaseFirst();
+  await firstDone;
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(h.site.activeStreamId, second.streamId);
+  assert.equal(h.durable.streams.get(firstStreamId), "reset");
+  assert.equal(h.durable.streams.get(second.streamId), "open");
+  // Closing the newer one clears it: the site names no stream.
+  handleProxyWebSocketClose({ ...envelope("proxy_ws_close"), ws_session_id: second.streamId, code: 1000 });
+  await waitFor(() => h.site.activeStreamId === null ? true : null);
+});
+
+/** The stream ids a query condition names. */
+function streamIdsIn(condition: unknown, seen = new Set<unknown>()): string[] {
+  if (typeof condition === "string") return condition.startsWith("st_") ? [condition] : [];
+  if (!condition || typeof condition !== "object" || seen.has(condition)) return [];
+  seen.add(condition);
+  const chunks = (condition as { queryChunks?: unknown[] }).queryChunks;
+  const value = (condition as { value?: unknown }).value;
+  return [...(chunks ?? []).flatMap((chunk) => streamIdsIn(chunk, seen)), ...streamIdsIn(value, seen)];
+}
+
 type TestContext = { after(fn: () => void): void };
 
 function harness(t: TestContext) {
@@ -89,13 +177,29 @@ function harness(t: TestContext) {
     mock.restoreAll();
   });
   dataPlaneSessions.clear();
-  mock.method(db, "update", () => ({ set: () => ({ where: () => Promise.resolve([]) }) }) as never);
+  // The site row's active stream. Naming it sets `activeStreamId`; the clear is
+  // conditional on the stream id it names, as in SQL.
+  const site: { activeStreamId: string | null } = { activeStreamId: null };
+  mock.method(db, "update", () => ({
+    set: (value: { activeStreamId?: string | null }) => ({
+      where: (condition: unknown) => {
+        if (typeof value.activeStreamId === "string") {
+          site.activeStreamId = value.activeStreamId;
+        } else if (value.activeStreamId === null && site.activeStreamId !== null && streamIdsIn(condition).includes(site.activeStreamId)) {
+          site.activeStreamId = null;
+        }
+        return Promise.resolve([]);
+      },
+    }),
+  }) as never);
   const durable = mockDurableState();
   let openAudit: Promise<void> = Promise.resolve();
   mock.method(DaemonStateStore.prototype, "appendAuditEvent", (event: { eventType: string }) =>
     event.eventType === "proxy.websocket_open" ? openAudit : Promise.resolve());
   const frames: Record<string, unknown>[] = [];
+  let refuse = false;
   mock.method(websocketDaemonTransportRouter, "sendFrameToMachine", (_machineId: string, payload: Record<string, unknown>) => {
+    if (refuse) return false;
     frames.push(payload);
     return true;
   });
@@ -148,6 +252,8 @@ function harness(t: TestContext) {
   return {
     durable,
     frames,
+    site,
+    refuseFrames: (refused: boolean) => { refuse = refused; },
     get socket() { return socket; },
     cancel: (reason: string) => cancel(reason),
     allowBytes: (allowed: boolean) => { bytesAllowed = allowed; },
