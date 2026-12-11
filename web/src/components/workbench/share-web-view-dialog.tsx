@@ -141,6 +141,10 @@ export function ShareWebViewDialog({ site, onClose }: ShareWebViewDialogProps) {
   return (
     <Dialog title="Share this web view" onClose={onClose} className="max-w-lg">
       <div className="flex flex-col gap-4 text-sm">
+        {/* Which web view: the one behind the dialog may have changed since it was opened. */}
+        <p className="truncate text-xs text-muted-foreground" title={site.endpoint_host}>
+          {site.display_name} · {site.endpoint_host}
+        </p>
         {!data && !error && (
           <p className="flex items-center gap-2 text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin" /> Loading

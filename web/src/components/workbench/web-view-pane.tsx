@@ -57,7 +57,10 @@ export function WebViewPane({
   const [title, setTitle] = useState('')
   const [localError, setLocalError] = useState<string | null>(null)
   const [controlsOpen, setControlsOpen] = useState(false)
-  const [shareOpen, setShareOpen] = useState(false)
+  // The web view the share dialog was opened for. The thread's active web view can
+  // change under an open dialog (the agent opens another): the dialog stays with its
+  // own site, so a link shown or revoked there is never another site's.
+  const [shareSite, setShareSite] = useState<ApiProxiedSite | null>(null)
   const shareableSiteId = useShareableSite(activeSite)
   const syncedSiteSignatureRef = useRef<string | null>(null)
 
@@ -160,7 +163,7 @@ export function WebViewPane({
               type="button"
               size="icon-sm"
               variant="ghost"
-              onClick={() => setShareOpen(true)}
+              onClick={() => setShareSite(activeSite)}
               disabled={isLoading}
               title="Share with someone"
               aria-label="Share with someone"
@@ -205,8 +208,8 @@ export function WebViewPane({
         </div>
       </div>
 
-      {shareOpen && activeSite && (
-        <ShareWebViewDialog site={activeSite} onClose={() => setShareOpen(false)} />
+      {shareSite && (
+        <ShareWebViewDialog key={shareSite.proxied_site_id} site={shareSite} onClose={() => setShareSite(null)} />
       )}
 
       {controlsOpen && (

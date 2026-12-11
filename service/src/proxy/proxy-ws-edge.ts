@@ -139,13 +139,9 @@ export async function openProxiedSiteWebSocketEdge(args: {
       .where(eq(proxiedSiteTable.activeStreamId, wsSessionId))
       .catch(() => null);
   };
+  // Each asks only for transitions its stored state allows (DaemonStateStore), so
+  // the rows end in a terminal state whichever point of the handshake the close came at.
   const transitionOpenFailure = async (reason: string, error: ProxyWebSocketError) => {
-    const operationTo = reason === "canceled" ? "canceled" : daemonOpen ? "failed" : "rejected";
-    const operationFrom = operationTo === "rejected"
-      ? ["offered"] as const
-      : operationTo === "failed"
-        ? ["accepted", "running"] as const
-        : ["offered", "accepted", "running"] as const;
     await daemonStateStore
       .transitionStream({
         streamId: wsSessionId,
@@ -155,31 +151,17 @@ export async function openProxiedSiteWebSocketEdge(args: {
         error,
       })
       .catch(() => null);
-    await daemonStateStore
-      .transitionOperation({
-        operationId,
-        from: operationFrom,
-        to: operationTo,
-        error,
-      })
-      .catch(() => null);
+    if (reason === "canceled") {
+      await daemonStateStore
+        .transitionOperation({ operationId, from: ["offered", "accepted", "running"], to: "canceled", error })
+        .catch(() => null);
+    } else {
+      await daemonStateStore.failOperation({ operationId, error }).catch(() => null);
+    }
   };
   const transitionSuccess = async (result?: Record<string, unknown>) => {
-    await daemonStateStore
-      .transitionStream({
-        streamId: wsSessionId,
-        from: ["opening", "open", "half_closed_local", "half_closed_remote"],
-        to: "closed",
-      })
-      .catch(() => null);
-    await daemonStateStore
-      .transitionOperation({
-        operationId,
-        from: ["offered", "accepted", "running"],
-        to: "succeeded",
-        result,
-      })
-      .catch(() => null);
+    await daemonStateStore.closeStream({ streamId: wsSessionId }).catch(() => null);
+    await daemonStateStore.succeedOperation({ operationId, result }).catch(() => null);
   };
   const onDaemonClose = (frame: ProxyWebSocketCloseFrame) => {
     void transitionSuccess({
@@ -450,6 +432,10 @@ export async function openProxiedSiteWebSocketEdge(args: {
     },
   });
 
+  if (runtime.isComplete()) {
+    // Closed while the open was being recorded: already settled, nothing to start.
+    return;
+  }
   daemonOpen = true;
   for (const pending of pendingBrowserMessages.splice(0)) {
     if (!runtime.sendBrowserMessage(pending.data, pending.isBinary)) {

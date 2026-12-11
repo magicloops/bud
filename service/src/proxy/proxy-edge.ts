@@ -358,10 +358,24 @@ async function openLocalhostProxyEdgeStream(args: {
       return;
     }
     // Closed here first, in this tick and once: nothing more reaches the browser
-    // while the machine is told and the audit and stream rows are written.
+    // while the machine is told and the rows are written. The stream and operation
+    // rows are settled before the audit event, so a slow or failed audit write
+    // cannot leave a closed stream recorded as open.
     const remoteReset = openSent ? resetRemote(reason, error) : null;
     runtime.handleReset({ reason, error });
     await remoteReset;
+    await daemonStateStore
+      .transitionStream({
+        streamId,
+        from: ["opening", "open", "half_closed_local", "half_closed_remote"],
+        to: "reset",
+        resetReason: reason,
+        error,
+      })
+      .catch(() => null);
+    await daemonStateStore
+      .failOperation({ operationId, error })
+      .catch(() => null);
     await daemonStateStore
       .appendAuditEvent({
         eventType: "proxy.stream_denied",
@@ -378,23 +392,6 @@ async function openLocalhostProxyEdgeStream(args: {
           transport_kind: dataTracker.transportKind,
           data_transport_session_id: dataTracker.transportSessionId ?? null,
         },
-      })
-      .catch(() => null);
-    await daemonStateStore
-      .transitionStream({
-        streamId,
-        from: ["opening", "open", "half_closed_local", "half_closed_remote"],
-        to: "reset",
-        resetReason: reason,
-        error,
-      })
-      .catch(() => null);
-    await daemonStateStore
-      .transitionOperation({
-        operationId,
-        from: ["offered", "accepted", "running"],
-        to: "failed",
-        error,
       })
       .catch(() => null);
   };
@@ -505,12 +502,7 @@ async function openLocalhostProxyEdgeStream(args: {
           })
           .catch(() => null);
         await daemonStateStore
-          .transitionOperation({
-            operationId,
-            from: ["offered", "accepted", "running"],
-            to: "failed",
-            error,
-          })
+          .failOperation({ operationId, error })
           .catch(() => null);
         throw err;
       }
@@ -704,12 +696,7 @@ async function openLocalhostProxyEdgeStream(args: {
         })
         .catch(() => null);
       await daemonStateStore
-        .transitionOperation({
-          operationId,
-          from: ["offered", "accepted", "running"],
-          to: "failed",
-          error,
-        })
+        .failOperation({ operationId, error })
         .catch(() => null);
       return fail(424, {
         error: "proxy_request_body_send_failed",

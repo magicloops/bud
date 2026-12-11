@@ -159,14 +159,21 @@ test("share links: one browser per use, revocable, paused by new app data, and e
   assert.equal(JSON.stringify(audit.event_data).includes(guestToken), false);
 
   // Using a link takes the site's lock before it touches the share, as disabling and
-  // renewing the site do: while the site is held, the use has not been counted.
+  // renewing the site do. While the site is held here, the use waits, and the share's
+  // row is free to lock: had the use taken the share first, NOWAIT would be refused.
+  // (Reading the count would not show it: an uncommitted use is invisible to a read.)
   const ordered = await createShare({ owner: "owner", site: siteB, body: { label: "Order" } });
   let waiting: Promise<{ ok: boolean }> = Promise.resolve({ ok: false });
   await db.transaction(async (tx) => {
     await tx.execute(sql`select 1 from proxied_site where proxied_site_id = 'site_b' for update`);
     waiting = acceptShare({ site: siteB, token: ordered.token });
+    let settledEarly = false;
+    void waiting.then(() => { settledEarly = true; });
     await new Promise((resolve) => setTimeout(resolve, 200));
-    assert.equal((await one(`select session_count from @proxied_site_share where share_id = $1`, [ordered.share.shareId])).session_count, 0);
+    assert.equal(settledEarly, false, "the use waits for the site");
+    const locked = await tx.execute(sql.raw(
+      `select session_count from proxied_site_share where share_id = ${literal(ordered.share.shareId)} for update nowait`));
+    assert.equal((locked.rows[0] as { session_count: number }).session_count, 0);
   });
   assert.equal((await waiting).ok, true);
   await revokeShares({ owner: "owner", site: siteB, shareId: ordered.share.shareId });

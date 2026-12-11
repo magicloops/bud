@@ -6,6 +6,7 @@ import test, { mock } from "node:test";
 import { config, PROTO_VERSION } from "../config.js";
 import { db } from "../db/client.js";
 import { DaemonStateStore } from "../runtime/daemon-state.js";
+import { mockDurableState } from "./durable-state-fake.js";
 import {
   dataPlaneSessions,
   registerActiveDataPlaneSessionTracker,
@@ -250,7 +251,7 @@ test("a revoked share's open response stops at once, while the audit write is st
   });
   dataPlaneSessions.clear();
   mockDbUpdate();
-  mockDaemonStateStore();
+  const durable = mockDurableState();
   // The audit of the reset never finishes: closing the response must not wait for it.
   let auditsHeld = 0;
   mock.method(DaemonStateStore.prototype, "appendAuditEvent", (event: { eventType: string }) => {
@@ -293,11 +294,12 @@ test("a revoked share's open response stops at once, while the audit write is st
       operation_id: openFrame.operation_id, stream_id: openFrame.stream_id, accepted: true, status_code: 200,
       headers: { "content-type": "text/event-stream", "cache-control": "public, max-age=600" }, set_cookies: [] });
     await responsePromise;
-    return openFrame.stream_id as string;
+    return { streamId: openFrame.stream_id as string, operationId: openFrame.operation_id as string };
   };
 
-  const streamId = await accept(open(), 0);
+  const { streamId, operationId } = await accept(open(), 0);
   assert.equal(reply.headers["cache-control"], "private, no-cache");
+  assert.deepEqual([durable.operations.get(operationId), durable.streams.get(streamId)], ["running", "open"]);
   const body = reply.payload as PassThrough;
   body.on("error", () => undefined);
   const delivered: string[] = [];
@@ -319,11 +321,15 @@ test("a revoked share's open response stops at once, while the audit write is st
   assert.equal(auditsHeld, 1);
   assert.equal(dataFrames.filter((frame) => frame.type === "stream_reset").length, 1);
   assert.deepEqual(delivered, ["one"]);
+  // The stored rows end too, although the audit write never did: the reset does not wait for it.
+  await waitFor(() => durable.operations.get(operationId) === "failed" ? true : null);
+  assert.equal(durable.streams.get(streamId), "reset");
+  assert.deepEqual(durable.refused, []);
 
   // Over its daily bytes: the response ends at that chunk, and one reset is made, not one per chunk.
   Object.assign(reply, { payload: undefined, sent: false });
   allowedBytes = 4;
-  const secondId = await accept(open(), 1);
+  const { streamId: secondId, operationId: secondOperation } = await accept(open(), 1);
   const secondBody = reply.payload as PassThrough;
   secondBody.on("error", () => undefined);
   const secondDelivered: string[] = [];
@@ -337,6 +343,37 @@ test("a revoked share's open response stops at once, while the audit write is st
   assert.deepEqual(secondDelivered, ["abc"]);
   assert.equal(dataFrames.filter((frame) => frame.type === "stream_reset").length, 2);
   assert.equal(auditsHeld, 2);
+  await waitFor(() => durable.operations.get(secondOperation) === "failed" ? true : null);
+  assert.equal(durable.streams.get(secondId), "reset");
+  assert.deepEqual(durable.refused, []);
+});
+
+test("an operation and its stream settle to a terminal state from any state they were in", async (t) => {
+  t.after(() => mock.restoreAll());
+  const durable = mockDurableState();
+  const store = new DaemonStateStore();
+  const error = { code: "X", message: "x" };
+  const settle = async (state: string, run: () => Promise<void>) => {
+    durable.operations.set("op", state);
+    await run();
+    return durable.operations.get("op");
+  };
+  assert.equal(await settle("offered", () => store.failOperation({ operationId: "op", error })), "rejected");
+  assert.equal(await settle("accepted", () => store.failOperation({ operationId: "op", error })), "failed");
+  assert.equal(await settle("running", () => store.failOperation({ operationId: "op", error })), "failed");
+  assert.equal(await settle("canceled", () => store.failOperation({ operationId: "op", error })), "canceled");
+  for (const state of ["offered", "accepted", "running"]) {
+    assert.equal(await settle(state, () => store.succeedOperation({ operationId: "op" })), "succeeded");
+  }
+  for (const state of ["opening", "open", "half_closed_local", "half_closed_remote"]) {
+    durable.streams.set("st", state);
+    await store.closeStream({ streamId: "st" });
+    assert.equal(durable.streams.get("st"), "closed");
+  }
+  assert.deepEqual(durable.refused, []);
+  // What the edges asked for before: refused outright, so nothing was settled.
+  await assert.rejects(store.transitionOperation({ operationId: "op", from: ["offered", "accepted", "running"], to: "failed" }));
+  await assert.rejects(store.transitionStream({ streamId: "st", from: ["opening", "open"], to: "closed" }));
 });
 
 const TRANSPORT = {

@@ -100,6 +100,45 @@ test("processes serving one share agree on its daily bytes within a flush", asyn
   assert.equal(await one.overDailyBytes("s", "owner", 1000), true);
 });
 
+test("overlapping flushes store each byte once, and midnight loses none", async () => {
+  let now = Date.parse("2026-12-10T23:59:59Z");
+  const rows = new Map<string, number>();
+  let writes = 0;
+  // A store slow enough for a timer's flush and the one at shutdown to overlap.
+  const store: ShareUsageStore = {
+    async load(shareId, day) { return rows.get(`${shareId}/${day}`) ?? 0; },
+    async add(shareId, _owner, day, bytes) {
+      writes += 1;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      const total = (rows.get(`${shareId}/${day}`) ?? 0) + bytes;
+      rows.set(`${shareId}/${day}`, total);
+      return total;
+    },
+  };
+  const limits = new GuestLimits(() => now, store);
+  limits.countBytes("s", "owner", 600, 10_000);
+  await Promise.all([limits.flush(), limits.flush()]);
+  assert.equal(rows.get("s/2026-12-10"), 600);
+  assert.equal(writes, 1);
+
+  // A stream open across midnight: each day keeps what was delivered on it.
+  limits.countBytes("s", "owner", 10, 10_000);
+  now = Date.parse("2026-12-11T00:00:01Z");
+  limits.countBytes("s", "owner", 15, 10_000);
+  await limits.flush();
+  assert.equal(rows.get("s/2026-12-10"), 610);
+  assert.equal(rows.get("s/2026-12-11"), 15);
+
+  // A write that fails keeps its bytes for the next flush.
+  limits.countBytes("s", "owner", 5, 10_000);
+  const add = store.add;
+  store.add = async () => { throw new Error("database unavailable"); };
+  await limits.flush();
+  store.add = add;
+  await limits.flush();
+  assert.equal(rows.get("s/2026-12-11"), 20);
+});
+
 test("the client address comes from Cloudflare only with the edge secret", (t) => {
   const original = config.proxyEdgeSecret;
   t.after(() => { config.proxyEdgeSecret = original; });

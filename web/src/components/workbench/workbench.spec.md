@@ -621,7 +621,10 @@ expiry, Revoke, Resume for a paused link, and Revoke all (shown from the server'
 `data_access` refreshes the data list and clears the acknowledgement. The
 acknowledgement is of the exact keys shown when the owner ticked it, for this
 site: if the list changes after any refresh the tick no longer counts, and Make
-link and Resume send the ticked keys, never the ones now listed.
+link and Resume send the ticked keys, never the ones now listed. The dialog is
+for the web view it was opened on and names it (title and host) under its
+heading: `web-view-pane.tsx` holds that site, not the thread's active one, which
+an agent can change while the dialog is open.
 
 ### `web-view-pane.tsx`
 

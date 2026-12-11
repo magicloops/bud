@@ -138,7 +138,11 @@ written to `proxied_site_share_usage` every minute and at shutdown
 (`startGuestUsageFlush`/`stopGuestUsageFlush`, from `server.ts`), and read back
 after a restart. The stored row is the total: each flush adds what this process
 delivered and takes the stored total back, so several processes serving one
-share agree within a minute (the other limits are per process). The daily cap is checked at admission and again as each
+share agree within a minute (the other limits are per process). Flushes run one
+at a time, so the timer's and the one at shutdown never store the same bytes
+twice, and a failed write keeps its bytes for the next. Bytes are kept per share
+and UTC day: a stream open across midnight counts each day's bytes to that day,
+and a past day's entry stays until it is stored. The daily cap is checked at admission and again as each
 response chunk or WebSocket message is delivered (`countBytes`): a response ends
 at the chunk that takes the share over, and a WebSocket after the message that does. `guestClientIp` trusts `cf-connecting-ip` only with the edge
 secret. Limits come from `PROXY_GUEST_*`/`PROXY_SHARE_*` settings.
@@ -183,7 +187,9 @@ Browser-facing proxy edge implementation.
   viewer
 - a reset the service makes (idle, TTL, a share ended or over its bytes) closes
   the response in the tick it is asked for, once, and sends the machine its reset;
-  the audit and stream rows are written after. Nothing more reaches the browser
+  the stream and operation rows are settled next (`reset`; `rejected` or `failed`
+  by the state the operation was in), and the audit event last, so a slow audit
+  write cannot leave a closed stream recorded as open. Nothing more reaches the browser
   while they are
 - for a guest (the accessor's guard): tracks the response and then asks whether the guest is still let
   in, before the machine is asked to open anything (401 if not); resets the
@@ -230,6 +236,10 @@ Browser-facing endpoint-host WebSocket bridge for durable proxied sites.
 - takes a `ProxyAccessor`; a guest's socket (the accessor's guard) is tagged with
   its share, tracked in `guest-streams.ts`, and after its setup writes asks
   whether the guest is still let in before the machine is asked to open anything
+- every row change asks only for transitions the stored state allows
+  (`failOperation`, `succeedOperation`, `closeStream` of `DaemonStateStore`), so
+  a close at any point of the handshake ends the rows; a socket closed while its
+  open was being recorded is not started
 - settles the durable operation and stream rows for every close the service
   makes, through the runtime's `onServiceClose`: its own (expiry, timeouts, a
   share ended), the runtime's (a share over its daily bytes, a message too large)
@@ -274,7 +284,8 @@ response `Set-Cookie` filtering/caps, durable HTTP proxied-site stream
 cleanup when the selected data-plane carrier resets after open, and a guest's
 open response: revoked while its audit write never finishes, it closes in the
 same tick, once, and delivers nothing more; over its daily bytes, it ends at that
-chunk with one reset.
+chunk with one reset. Both assert the stored rows end `failed` and `reset`
+under the store's own transition rules.
 
 ### `proxied-site-share.test.ts`
 
@@ -283,15 +294,33 @@ Expiry, acknowledgement matching, browser families and share states; and, with
 exactly one of three racing browsers, guest sessions reach only their site,
 revoke, expiry, the list of revocable shares, the acknowledgement for an app with
 a key, a share made while a key is being approved (it waits for the owner's lock
-and is refused), a link used while the site is locked (the use waits, uncounted), a
+and is refused), a link used while the site is locked (the use waits, and the share's row can still be locked `FOR UPDATE NOWAIT`: the
+site is taken first), a
 second web view of the same app (same acknowledgement, paused
 together, counted as shared), pausing and resuming, an expired site opened again
 (its links revoked), and the end of shares with the site and the machine.
 
 ### `guest-limits.test.ts`
 
-Request windows, stream slots, daily bytes across a restart and midnight and
-between two processes serving one share, and the client address trusting Cloudflare only with the edge secret.
+Request windows, stream slots, daily bytes across a restart and midnight,
+between two processes serving one share, under overlapping flushes (stored
+once), across midnight with bytes pending on both days, and after a failed write;
+and the client address trusting Cloudflare only with the edge secret.
+
+### `proxy-ws-edge.test.ts`
+
+The stored operation and stream rows of a proxied WebSocket end in a terminal
+state however it closes: closed by the machine (`succeeded`/`closed`), and for a
+guest revoked after open, over its daily bytes, revoked before the machine
+answered (`rejected`), and revoked while the open is being recorded. Uses
+`durable-state-fake.ts`.
+
+### `durable-state-fake.ts`
+
+Test helper (`mockDurableState`): the operation and stream rows in memory under
+`DaemonStateStore`'s own transition rules. A transition the store would refuse
+throws and is recorded in `refused`, where a plain stub would hide it. Used by
+the two edge tests.
 
 ### `proxy-ws-runtime.test.ts`
 

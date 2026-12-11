@@ -18,8 +18,12 @@ import { hasTrustedProxyEdgeSecret } from "./proxied-site.js";
  */
 
 type Window = { start: number; count: number };
-/** `bytes` is the day's total; `flushed` how much of it is stored; `loaded` whether the stored row was read. */
-type Usage = { day: string; bytes: number; flushed: number; owner: string; loaded: boolean };
+/**
+ * One share's bytes for one UTC day. `stored` is the stored total as last read or
+ * written (every process's bytes); `pending` what was delivered here since and is
+ * not stored yet; `loaded` whether `stored` has been read at all.
+ */
+type Usage = { shareId: string; day: string; owner: string; stored: number; pending: number; loaded: boolean };
 
 const WINDOW_MS = 60_000;
 const MAX_WINDOWS = 50_000;
@@ -52,7 +56,9 @@ const databaseUsageStore: ShareUsageStore = {
 export class GuestLimits {
   private readonly windows = new Map<string, Window>();
   private readonly streams = new Map<string, number>();
+  /** By share and UTC day. */
   private readonly usage = new Map<string, Usage>();
+  private flushing: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly now: () => number = Date.now,
@@ -90,10 +96,17 @@ export class GuestLimits {
     };
   }
 
-  /** Whether the share has used its bytes for today (UTC). Reads the stored count once per day. */
+  /** Whether the share has used its bytes for today (UTC). Reads the stored count the first time each day. */
   async overDailyBytes(shareId: string, owner: string, max: number): Promise<boolean> {
-    const usage = await this.current(shareId, owner);
-    return usage.bytes >= max;
+    const usage = this.entry(shareId, owner, utcDay(this.now()));
+    if (!usage.loaded) {
+      const stored = await this.store.load(shareId, usage.day);
+      if (!usage.loaded) {
+        usage.stored = stored;
+        usage.loaded = true;
+      }
+    }
+    return usage.stored + usage.pending >= max;
   }
 
   /**
@@ -102,17 +115,12 @@ export class GuestLimits {
    * holds for one already open and not only for the next request.
    */
   countBytes(shareId: string, owner: string, bytes: number, max: number): boolean {
-    const day = utcDay(this.now());
-    let usage = this.usage.get(shareId);
-    if (usage && usage.day === day) {
-      usage.bytes += bytes;
-    } else {
-      // Not loaded yet (a request in flight across midnight): count from zero; the
-      // stored row is added to, not replaced, so nothing is lost.
-      usage = { day, bytes, flushed: 0, owner, loaded: false };
-      this.usage.set(shareId, usage);
-    }
-    return usage.bytes < max;
+    // Counted against the day they are delivered on. An entry not read from the
+    // store yet (a stream open across midnight) starts from zero; its bytes are
+    // added to the stored row, so nothing is lost.
+    const usage = this.entry(shareId, owner, utcDay(this.now()));
+    usage.pending += bytes;
+    return usage.stored + usage.pending < max;
   }
 
   /** Seconds until the next UTC midnight, when the daily count starts over. */
@@ -126,44 +134,44 @@ export class GuestLimits {
   /**
    * Write what each share used here since the last flush, and take the stored
    * total back: it includes what other processes delivered for the same share.
+   * One flush at a time: the timer's and the one at shutdown do not overlap.
    */
-  async flush(): Promise<void> {
+  flush(): Promise<void> {
+    this.flushing = this.flushing.then(() => this.flushOnce());
+    return this.flushing;
+  }
+
+  private async flushOnce(): Promise<void> {
     const today = utcDay(this.now());
-    for (const [shareId, usage] of this.usage) {
-      const delta = usage.bytes - usage.flushed;
+    for (const [key, usage] of Array.from(this.usage)) {
+      // Taken out before the write, so bytes are stored once however flushes fall;
+      // put back if the write fails. Bytes counted meanwhile wait for the next flush.
+      const sending = usage.pending;
+      usage.pending = 0;
       try {
-        const stored = delta > 0
-          ? await this.store.add(shareId, usage.owner, usage.day, delta)
-          : usage.day === today ? await this.store.load(shareId, usage.day) : usage.flushed;
-        // Bytes counted while the store was written are on top of the stored total.
-        const sinceFlush = usage.bytes - usage.flushed - Math.max(0, delta);
-        usage.flushed = stored;
-        usage.bytes = stored + sinceFlush;
-        usage.loaded = true;
+        if (sending > 0) {
+          usage.stored = await this.store.add(usage.shareId, usage.owner, usage.day, sending);
+          usage.loaded = true;
+        } else if (usage.day === today) {
+          usage.stored = await this.store.load(usage.shareId, usage.day);
+          usage.loaded = true;
+        }
       } catch {
-        // Kept for the next flush.
+        usage.pending += sending;
       }
-      if (usage.day !== today && usage.bytes === usage.flushed) this.usage.delete(shareId);
+      // A past day's entry stays until everything counted on it is stored.
+      if (usage.day !== today && usage.pending === 0) this.usage.delete(key);
     }
   }
 
-  private async current(shareId: string, owner: string): Promise<Usage> {
-    const day = utcDay(this.now());
-    const existing = this.usage.get(shareId);
-    if (existing && existing.day === day && existing.loaded) return existing;
-    const stored = await this.store.load(shareId, day);
-    const after = this.usage.get(shareId);
-    if (after && after.day === day) {
-      if (!after.loaded) {
-        // What was counted here and not yet stored is on top of the stored row.
-        after.bytes = stored + (after.bytes - after.flushed);
-        after.flushed = stored;
-        after.loaded = true;
-      }
-      return after;
+  /** One entry per share and UTC day: a new day never replaces a day that still has bytes to store. */
+  private entry(shareId: string, owner: string, day: string): Usage {
+    const key = `${shareId}/${day}`;
+    let usage = this.usage.get(key);
+    if (!usage) {
+      usage = { shareId, day, owner, stored: 0, pending: 0, loaded: false };
+      this.usage.set(key, usage);
     }
-    const usage = { day, bytes: stored, flushed: stored, owner, loaded: true };
-    this.usage.set(shareId, usage);
     return usage;
   }
 

@@ -324,6 +324,10 @@ the guest's open responses and WebSockets, not only the next request:
   edge functions.
 - Every close the service makes of a WebSocket settles its operation and stream rows,
   through one hook (`onServiceClose`).
+- The rows are settled by transitions their stored state allows (`failOperation`,
+  `succeedOperation`, `closeStream`): the state store refuses a call naming a state that
+  cannot reach the target, so one call covering every state settled nothing. For HTTP the
+  rows are settled before the audit event.
 - A WebSocket closes at the share's expiry or the site's, whichever is first. A response
   ends at the share's expiry if that is sooner than the stream TTL (5 minutes).
 - Guest WebSockets are still tagged with `share_id` in `proxy-ws-runtime.ts`, for the
@@ -356,6 +360,8 @@ environment variables, with these starting values:
 - flushed to a `proxied_site_share_usage (share_id, day, bytes)` row every minute and on
   shutdown;
 - loaded on first use after a restart;
+- flushes run one at a time, and bytes are kept per share and UTC day until stored, so
+  an overlapping timer and shutdown flush store them once and midnight loses none;
 - the stored row is the total across service processes: each flush adds what the process
   delivered and takes the stored total back, so two processes serving one share agree
   within a minute. The other limits are per process. Large files through a web view (the
@@ -404,6 +410,9 @@ Add `proxied_site_share_usage` to migration `0087`.
 - **Revoking a key** changes nothing on the shares: the app stays shared without the data.
 - **`confirm`** re-checks the ack against the current keys and clears `suspended_at`. It
   writes `proxied_site.share_confirmed`.
+- **The dialog belongs to the web view it was opened on.** The pane keeps that site for
+  the dialog and the dialog names it; the thread's active web view changing underneath
+  (an agent opening another) does not retarget its link, list or Revoke all.
 - **The acknowledgement is of exact keys.** The dialog remembers the site and key ids
   shown when the owner ticked the box. A refresh that shows other keys unticks it, and
   Make link and Resume send the ticked ids, so a key approved meanwhile is never

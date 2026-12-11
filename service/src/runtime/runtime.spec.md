@@ -147,7 +147,8 @@ Phase 1 durable daemon-state helper for the network upgrade.
 Owns:
 - operation and stream lifecycle state constants/transition checks
 - `DaemonStateStore` repository methods for `device_session`, `transport_session`, `bud_operation`, `bud_stream`, and `audit_event`
-- optimistic state-transition updates
+- optimistic state-transition updates. `transitionOperation`/`transitionStream` refuse a call when any named `from` state cannot reach `to`, before any SQL
+- `failOperation`, `succeedOperation`, `closeStream`: end a row from whichever state it is in, by valid steps only (`offered` → `rejected`, `accepted`/`running` → `failed`; `offered` → `accepted` → `succeeded`; `opening` → `open` → `closed`). The proxy edges use these
 - helper to mark in-flight operations/streams `unknown` when a transport session outcome is uncertain
 - heartbeat/close updates for durable device and transport sessions
 - reconnect-report reconciliation helpers that compare daemon-reported operations/streams with service rows and produce `reconciliation_decision` payload data
