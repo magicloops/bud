@@ -1,5 +1,8 @@
 # Design: Sharing a web view with someone outside Bud
 
+Implementation: [plan/web-view-sharing/implementation-spec.md](../plan/web-view-sharing/implementation-spec.md)
+(share links, approach B; built behind `PROXY_SHARING_ENABLED`).
+
 ## Context
 
 A web view (a `proxied_site`) proxies an app on one of the owner's machines to
@@ -376,8 +379,9 @@ shows, so the owner decides with that in front of them.
 
 1. **Prerequisites.**
    - The Public Suffix List entry for `bud.show` (tracked in `TODO.md`; request it
-     early, since it takes weeks to review and months to ship). Development
-     testing can go ahead without it.
+     early, since it takes weeks to review and months to ship). Needed before
+     sign-ups open beyond test users; until then sharing runs in production
+     without it, since only trusted test users can make links (2026-12-10).
    - Decide whether shared links also get a separate domain.
    - Rate limiting for gateway auth failures and grant minting (hardening H4).
    - First-party HTML error pages on endpoint hosts (hardening H2).

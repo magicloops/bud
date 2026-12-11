@@ -38,6 +38,73 @@ Product web-proxy resource helpers and route-facing contracts.
   trusting the forwarded path
 - serializes the stable product response shape consumed by the web view tab and agent web-view tools, including separate HTTP proxy and WebSocket/HMR transport readiness
 - closes active proxied WebSocket runtime sessions when a durable proxied site is disabled
+- `revokeSitesShares`: revokes the share links of the owner's sites (or of every
+  site on a machine) and their guest sessions, in the transaction that disables
+  the sites or deletes the machine. Disabling a site (`disableAuthorizedProxiedSite`,
+  or `updateAuthorizedProxiedSite` with `enabled: false`) calls it with reason `site_disabled`
+- exports `hashToken`, `randomToken`, `gatewayOrigin` and `hasTrustedProxyEdgeSecret`
+  for the share links
+
+### `proxied-site-share.ts`
+
+Share links for web views ([plan](../../../plan/web-view-sharing/implementation-spec.md)):
+someone without an account opens one web view through a link the owner made.
+
+- the site stays `private_owner`; a share (`proxied_site_share`) is an extra
+  credential on it, and a guest (`proxied_site_guest_session`) is a separate
+  session that nothing resolving a viewer can mistake for an owner
+- `createShare`: in one transaction, locks the open site (its machine not
+  deleted), enforces the per-owner cap of live shares, checks that the owner's
+  acknowledgement names exactly the app keys the site's app holds
+  (`siteDataAccess`, `sameKeys`), sets the expiry (`shareExpiry`: 24 hours, or 7
+  days when the app has a key; 1 hour to 30 days; never past the site), and
+  audits `proxied_site.share_created`. A link works once unless the owner chooses
+  more uses (`max_sessions`, null for no limit). The token is returned once, in
+  the link `https://<endpoint host>/__bud/share#<token>`
+- `listShares`, `getShare`, `serializeShare` (no token), `shareState`
+- `revokeShares` (one or all of a site's), `confirmShare` (resume a paused share
+  after re-acknowledging), `suspendSiteShares` (called when an app key is
+  approved for the site), each audited; `closeShareWebSockets` closes the guests'
+  sockets after commit
+- `peekShare` (label and state for the landing page; uses nothing up) and
+  `acceptShare`: one statement counts the use only while uses remain, so two
+  browsers racing on a link that works once cannot both get in; then a guest
+  session and `proxied_site.share_session_created`
+- `resolveGuestSession`: one query joining the guest session to its share, for
+  this site and the site's owner; writes `last_seen_at`/`last_used_at` at most
+  once a minute
+- `buildGuestCookie`: `bud_proxy_guest` (`__Host-` on https), host-only,
+  `HttpOnly`, `SameSite=Lax`, ending with the share. Covered by the reserved
+  `bud_proxy_` cookie prefix, so it never reaches the app
+- `userAgentFamily`: "Safari on iPhone" for the owner's list; the user agent itself is never stored
+- `siteHasLiveShare`: for tagging app reads "while shared"
+
+### `proxy-accessor.ts`
+
+`ProxyAccessor`: who a proxied-site request is for, the owner (through a viewer
+session) or a guest (through a share). `accessorStamp` gives the stamps: rows are
+stamped with the site's owner either way; audit events carry `user_id` only for
+the owner, and a guest's carry `actor: "guest"`, `share_id` and `guest_session_id`.
+
+### `guest-limits.ts`
+
+What a share's guests can make the owner's machine do, checked before any daemon
+work. In memory (the gateway is one service process): requests per guest session
+and per share per minute, concurrent streams per share, and link attempts per
+client address. Response bytes per share per UTC day are counted in memory,
+written to `proxied_site_share_usage` every minute and at shutdown
+(`startGuestUsageFlush`/`stopGuestUsageFlush`, from `server.ts`), and read back
+after a restart. `guestClientIp` trusts `cf-connecting-ip` only with the edge
+secret. Limits come from `PROXY_GUEST_*`/`PROXY_SHARE_*` settings.
+
+### `guest-pages.ts`
+
+The pages a guest sees from Bud itself: the share landing page (reads the token
+from the link's fragment, so a link preview can't use it; nonce CSP, no external
+resources) and the error pages ("no longer works", "not available right now",
+"too many requests"). They never name the owner or the machine, nor say why a
+link stopped working. All carry `no-store`, `no-referrer`, `noindex` and
+`frame-ancestors 'none'`. `wantsHtml` tells navigations from fetches.
 
 ### `proxy-edge.ts`
 
@@ -64,6 +131,10 @@ Browser-facing proxy edge implementation.
 - records stream-open and service/daemon denial audit events with selected carrier metadata
 - sanitizes request and response headers
 - also opens durable `proxied_site` requests by adapting the product resource into the existing daemon `proxy_open` stream contract
+- proxied-site requests take a `ProxyAccessor` (owner or guest) instead of a
+  viewer, an optional `onResponseBytes` for a guest's daily byte count, and an
+  optional `sendError` that replaces the JSON error responses (a guest's HTML
+  pages). Thread proxy sessions (`openProxyEdgeStream`) still take a viewer
 
 ### `proxy-runtime.ts`
 
@@ -74,6 +145,7 @@ In-memory bridge between daemon `proxy_open_result` / generic stream frames and 
   edge can emit multi-valued `Set-Cookie` headers without comma-joining
 - writes `stream_data` chunks to a `PassThrough`
 - enforces the configured service-side max received byte count before forwarding chunks to the browser
+- reports each chunk's size to an optional `onData` (a guest's daily byte count)
 - turns reset/close frames into HTTP stream completion or failure
 - deletes the runtime registration when the stream closes or resets
 
@@ -90,6 +162,8 @@ Browser-facing endpoint-host WebSocket bridge for durable proxied sites.
 - propagates browser, daemon, service-timeout, and transport-loss closes through typed `proxy_ws_close` / `proxy_ws_error` behavior
 - closes active browser/daemon WebSockets when the durable site expires during an open connection
 - cleans up active runtime state and durable `proxied_site.active_stream_id` on close/reset
+- takes a `ProxyAccessor`; a guest's socket is tagged with its share and counts
+  the bytes sent to the browser
 
 ### `proxy-ws-runtime.ts`
 
@@ -102,6 +176,8 @@ In-memory runtime for active proxied WebSocket sessions.
 - enforces the configured proxied WebSocket message-size ceiling
 - exposes per-site and per-Bud active counts for gateway limits
 - exposes service-side helpers to close all active sessions for a disabled/expired site or Bud-level transport loss
+- tags a guest's session with its `shareId`, and closes or counts sessions by share
+  (`closeProxyWebSocketRuntimeSessionsForShare`, `countActiveProxyWebSocketRuntimeSessionsForShare`)
 
 ### `proxy-session.test.ts`
 
@@ -124,6 +200,19 @@ handling before daemon work allocation, endpoint-host request-cookie filtering,
 response `Set-Cookie` filtering/caps, and durable HTTP proxied-site stream
 cleanup when the selected data-plane carrier resets after open.
 
+### `proxied-site-share.test.ts`
+
+Expiry, acknowledgement matching, browser families and share states; and, with
+`BUD_DATA_DB_TEST=1`, the lifecycle on PostgreSQL: a link that works once admits
+exactly one of three racing browsers, guest sessions reach only their site,
+revoke, expiry, the acknowledgement for an app with a key, pausing and resuming,
+and the end of shares with the site and the machine.
+
+### `guest-limits.test.ts`
+
+Request windows, stream slots, daily bytes across a restart and midnight, and
+the client address trusting Cloudflare only with the edge secret.
+
 ### `proxy-ws-runtime.test.ts`
 
 Focused unit coverage for proxied WebSocket text/binary forwarding, daemon
@@ -140,6 +229,9 @@ cleanup helpers used by disabled/expired sites and Bud-level transport loss.
 ## TODOs / Technical Debt
 
 <!-- SPEC:TODO -->
+- Share links are behind `PROXY_SHARING_ENABLED`, on in production while only test
+  users can sign in. `bud.show` must be on the Public Suffix List before sign-ups
+  open (`TODO.md`). Guest limits are in-memory, for the single co-located gateway.
 - Later proxy work still needs redirect rewriting, optional streaming uploads
   beyond the bounded-buffer path, WebSocket subprotocol selection parity for
   browsers that require it, and public hardening before broader external

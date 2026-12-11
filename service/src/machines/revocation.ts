@@ -11,6 +11,7 @@ import {
 import { InvocationRepository } from "../agent/invocation-repository.js";
 import { getFileRuntimeStream } from "../files/file-runtime.js";
 import { getProxyRuntimeStream } from "../proxy/proxy-runtime.js";
+import { revokeSitesShares } from "../proxy/proxied-site.js";
 import { closeTerminalRow } from "../runtime/terminal/session-store.js";
 
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -191,7 +192,8 @@ export async function deleteBud(tx: Transaction, input: { owner: string; budId: 
  * - Every Bud loses its grant, with the same effects as removing each grant.
  * - What the grants did not cover: terminals still open on it, file and proxy
  *   sessions the owner opened directly, web views served from it (sites
- *   disabled, viewer sessions revoked, unused viewer grants deleted), and its
+ *   disabled, viewer sessions revoked, unused viewer grants deleted, share
+ *   links and their guest sessions revoked), and its
  *   browser (profile retired, workspaces closed, threads parked on one of their
  *   handoffs canceled).
  * - Its credential: the device secret is cleared, so the daemon is refused at
@@ -252,6 +254,7 @@ export async function deleteMachine(tx: Transaction, input: { owner: string; mac
   await tx.delete(proxiedSiteViewerGrantTable)
     .where(and(eq(proxiedSiteViewerGrantTable.machineId, input.machineId), isNull(proxiedSiteViewerGrantTable.consumedAt)));
   await tx.delete(threadWebViewTable).where(eq(threadWebViewTable.machineId, input.machineId));
+  await revokeSitesShares(tx, { owner: input.owner, machineId: input.machineId, reason });
 
   // The browser. Threads parked on a handoff of one of its workspaces are canceled first,
   // so they do not wait for a browser that cannot come back.

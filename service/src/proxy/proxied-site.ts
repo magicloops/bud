@@ -1,12 +1,14 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, asc, desc, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { ulid } from "ulid";
 import { z } from "zod";
 import { config } from "../config.js";
-import { db } from "../db/client.js";
+import { db, type Database } from "../db/client.js";
 import {
   auditEventTable,
   authSessionTable,
+  proxiedSiteGuestSessionTable,
+  proxiedSiteShareTable,
   proxiedSiteTable,
   proxiedSiteViewerGrantTable,
   proxiedSiteViewerSessionTable,
@@ -116,11 +118,11 @@ function defaultDisplayName(targetPort: number): string {
   return `Local app ${targetPort}`;
 }
 
-function hashToken(token: string): string {
+export function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
-function randomToken(): string {
+export function randomToken(): string {
   return randomBytes(32).toString("base64url");
 }
 
@@ -132,7 +134,7 @@ function viewerSessionExpiry(now = new Date()): Date {
   return new Date(now.getTime() + config.proxyViewerCookieMaxAgeSeconds * 1000);
 }
 
-function gatewayOrigin(endpointHost: string): string {
+export function gatewayOrigin(endpointHost: string): string {
   const port = config.proxyPublicPort ? `:${config.proxyPublicPort}` : "";
   return `${config.proxyPublicScheme}://${endpointHost}${port}`;
 }
@@ -190,7 +192,7 @@ function firstHeaderValue(value: string | string[] | undefined): string | undefi
   return first || undefined;
 }
 
-function hasTrustedProxyEdgeSecret(headers: ProxyGatewayRequestHeaders): boolean {
+export function hasTrustedProxyEdgeSecret(headers: ProxyGatewayRequestHeaders): boolean {
   if (!config.proxyEdgeSecret) {
     return false;
   }
@@ -411,16 +413,22 @@ export async function updateAuthorizedProxiedSite(args: {
     }
   }
 
-  const [row] = await db
-    .update(proxiedSiteTable)
-    .set(update)
-    .where(
-      and(
-        eq(proxiedSiteTable.proxiedSiteId, args.proxiedSiteId),
-        eq(proxiedSiteTable.createdByUserId, args.viewer.userId),
-      ),
-    )
-    .returning();
+  const row = await db.transaction(async (tx) => {
+    const [updated] = await tx
+      .update(proxiedSiteTable)
+      .set(update)
+      .where(
+        and(
+          eq(proxiedSiteTable.proxiedSiteId, args.proxiedSiteId),
+          eq(proxiedSiteTable.createdByUserId, args.viewer.userId),
+        ),
+      )
+      .returning();
+    if (args.body.enabled === false) {
+      await revokeSitesShares(tx, { owner: args.viewer.userId, siteIds: [args.proxiedSiteId], reason: "site_disabled" });
+    }
+    return updated;
+  });
 
   if (args.body.enabled === false) {
     closeDisabledSiteWebSockets(args.proxiedSiteId);
@@ -444,22 +452,26 @@ export async function disableAuthorizedProxiedSite(args: {
   }
 
   const now = new Date();
-  const [row] = await db
-    .update(proxiedSiteTable)
-    .set({
-      enabled: false,
-      disabledAt: now,
-      disabledByUserId: args.viewer.userId,
-      disableReason: args.reason ?? "user_requested",
-      updatedAt: now,
-    })
-    .where(
-      and(
-        eq(proxiedSiteTable.proxiedSiteId, args.proxiedSiteId),
-        eq(proxiedSiteTable.createdByUserId, args.viewer.userId),
-      ),
-    )
-    .returning();
+  const row = await db.transaction(async (tx) => {
+    const [updated] = await tx
+      .update(proxiedSiteTable)
+      .set({
+        enabled: false,
+        disabledAt: now,
+        disabledByUserId: args.viewer.userId,
+        disableReason: args.reason ?? "user_requested",
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(proxiedSiteTable.proxiedSiteId, args.proxiedSiteId),
+          eq(proxiedSiteTable.createdByUserId, args.viewer.userId),
+        ),
+      )
+      .returning();
+    await revokeSitesShares(tx, { owner: args.viewer.userId, siteIds: [args.proxiedSiteId], reason: "site_disabled" });
+    return updated;
+  });
 
   await db.insert(auditEventTable).values({
     auditEventId: `aud_${ulid()}`,
@@ -477,6 +489,42 @@ export async function disableAuthorizedProxiedSite(args: {
   closeDisabledSiteWebSockets(args.proxiedSiteId);
 
   return row ?? existing;
+}
+
+type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
+
+/**
+ * Revoke the share links of the owner's sites, or of every site on a machine, and
+ * the guest sessions they let in (plan/web-view-sharing). Called in the transaction
+ * that disables the sites or deletes the machine. Returns the share ids; their
+ * guests' WebSockets close with the site's.
+ */
+export async function revokeSitesShares(
+  tx: Transaction,
+  args: { owner: string; siteIds?: string[]; machineId?: MachineId; shareIds?: string[]; reason: string },
+): Promise<string[]> {
+  if (!args.siteIds?.length && !args.machineId && !args.shareIds?.length) {
+    return [];
+  }
+  const shares = await tx
+    .update(proxiedSiteShareTable)
+    .set({ revokedAt: sql`now()`, revokedReason: args.reason, updatedAt: sql`now()` })
+    .where(and(
+      eq(proxiedSiteShareTable.createdByUserId, args.owner),
+      isNull(proxiedSiteShareTable.revokedAt),
+      args.siteIds?.length ? inArray(proxiedSiteShareTable.proxiedSiteId, args.siteIds) : undefined,
+      args.machineId ? eq(proxiedSiteShareTable.machineId, args.machineId) : undefined,
+      args.shareIds?.length ? inArray(proxiedSiteShareTable.shareId, args.shareIds) : undefined,
+    ))
+    .returning({ shareId: proxiedSiteShareTable.shareId });
+  const shareIds = shares.map((share) => share.shareId);
+  if (shareIds.length > 0) {
+    await tx
+      .update(proxiedSiteGuestSessionTable)
+      .set({ revokedAt: sql`now()` })
+      .where(and(inArray(proxiedSiteGuestSessionTable.shareId, shareIds), isNull(proxiedSiteGuestSessionTable.revokedAt)));
+  }
+  return shareIds;
 }
 
 function closeDisabledSiteWebSockets(proxiedSiteId: string): number {

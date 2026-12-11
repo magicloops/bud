@@ -20,6 +20,7 @@ import {
   openProxiedSiteEdgeStream,
 } from "./proxy-edge.js";
 import { LOCALHOST_PROXY_STREAM_TYPE } from "./proxy-session.js";
+import { ownerAccessor } from "./proxy-accessor.js";
 import { getProxyRuntimeStream, handleProxyOpenResult } from "./proxy-runtime.js";
 
 test("proxy request body builder preserves buffered bodies for mutation methods", () => {
@@ -177,12 +178,12 @@ test("proxied HTTP edge stream cleans up when data-plane carrier resets after op
   const reply = new TestReply();
 
   const responsePromise = openProxiedSiteEdgeStream({
-    viewer: {
+    accessor: ownerAccessor({
       userId: "user-1",
       sessionId: "session-1",
       email: "test@example.com",
       authType: "cookie",
-    },
+    }),
     site: PROXIED_SITE_ROW as never,
     transportStatus: {
       available: true,

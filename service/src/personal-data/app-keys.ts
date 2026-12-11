@@ -12,11 +12,12 @@ import { APP_KEY_LIMITS, appKeyDecisionSchema, appKeyRequestSchema, appKeyRevoke
 import { createAppQueryCredential, sealAppQueryCredential, verifyAppKeyProof, verifyAppQueryCredential,
   type AppKeyContext, type AppKeyEnvelope } from "./app-key-crypto.js";
 import { canonicalJson, DataRequestError } from "./contracts.js";
+import { closeShareWebSockets, siteHasLiveShare, suspendSiteShares } from "../proxy/proxied-site-share.js";
 
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type Request = typeof requests.$inferSelect;
 type Key = typeof keys.$inferSelect;
-export type AppKeyAuthority = { owner: string; keyId: string; version: number; policy: AppDataPolicy };
+export type AppKeyAuthority = { owner: string; keyId: string; version: number; policy: AppDataPolicy; siteId?: string };
 export type AppKeyRequestContext = { owner: string; invocationId: string; workerId: string; fence: number; callId: string };
 export const APP_KEY_REQUEST_TOOL = "data_request_api_key";
 const notFound = () => new DataRequestError(404, "app_data_not_found", "App data permission not found");
@@ -151,6 +152,7 @@ export class AppKeys {
 
   async decide(owner: string, id: string, input: unknown) {
     const value = parseAppKeyInput(appKeyDecisionSchema, input);
+    let suspended: string[] = [];
     await invocationTimingTransaction(this.database, async tx => {
       await this.lockOwner(tx, owner);
       const prior = await this.load(tx, owner, id);
@@ -183,6 +185,9 @@ export class AppKeys {
         await tx.insert(keys).values({ id: issued.key_id, requestId: id, verificationHash: issued.verification_hash,
           encryptedEnvelope: envelope, ciphertextDigest: envelope.ciphertext_sha256, setupExpiresAt: expiry,
           createdByUserId: owner, tenantId: prior.tenantId });
+        // The site's share links were made before the app could read this: pause them
+        // until the owner has seen what a guest could now read (plan/web-view-sharing).
+        suspended = await suspendSiteShares(tx, { owner, siteId: prior.proxiedSiteId, reason: "app_key_approved" });
       }
       await tx.update(requests).set({ status: value.decision === "approve" ? "approved" : "declined",
         version: prior.version + 1, decisionRequest: value, decisionIdempotencyKey: value.idempotency_key,
@@ -190,6 +195,7 @@ export class AppKeys {
       // The durable continuation polls this committed decision. No detached turn
       // is started here; integration must resume the original invocation/call.
     });
+    closeShareWebSockets(suspended, "share_suspended");
     return this.get(owner, id);
   }
 
@@ -248,7 +254,13 @@ export class AppKeys {
       .where(and(eq(keys.id, keyId), eq(keys.status, "installed"), eq(requests.status, "approved")));
     if (!row || !verifyAppQueryCredential(credential, keyId, row.key.verificationHash) ||
       !await this.validSite(this.database, row.key.createdByUserId, row.request.proxiedSiteId, row.request.budId)) throw denied();
-    return { owner: row.key.createdByUserId, keyId, version: row.key.version, policy: definition(row.request).data_access };
+    return { owner: row.key.createdByUserId, keyId, version: row.key.version, policy: definition(row.request).data_access,
+      siteId: row.request.proxiedSiteId };
+  }
+
+  /** Whether the key's site has a share link a guest could use now: its reads are logged "while shared". */
+  async whileShared(authority: AppKeyAuthority): Promise<boolean> {
+    return authority.siteId ? siteHasLiveShare(this.database, authority.owner, authority.siteId) : false;
   }
 
   /** Call after each query, immediately before release; no positive auth cache. */

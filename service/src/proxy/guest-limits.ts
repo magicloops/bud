@@ -1,0 +1,189 @@
+import { sql } from "drizzle-orm";
+import { db } from "../db/client.js";
+import { proxiedSiteShareUsageTable } from "../db/schema.js";
+import { hasTrustedProxyEdgeSecret } from "./proxied-site.js";
+
+/**
+ * Limits on what a share's guests can make the owner's machine do
+ * (plan/web-view-sharing). Checked before any daemon work.
+ *
+ * In memory: the gateway runs in one service process. The daily byte count is
+ * written to `proxied_site_share_usage` every minute and read back after a
+ * restart. Revisit all of it when the gateway is extracted.
+ */
+
+type Window = { start: number; count: number };
+/** `bytes` is the day's total; `flushed` how much of it is stored; `loaded` whether the stored row was read. */
+type Usage = { day: string; bytes: number; flushed: number; owner: string; loaded: boolean };
+
+const WINDOW_MS = 60_000;
+const MAX_WINDOWS = 50_000;
+
+export type LimitResult = { ok: true } | { ok: false; retryAfterSeconds: number };
+
+export interface ShareUsageStore {
+  load(shareId: string, day: string): Promise<number>;
+  add(shareId: string, owner: string, day: string, bytes: number): Promise<void>;
+}
+
+const databaseUsageStore: ShareUsageStore = {
+  async load(shareId, day) {
+    const [row] = await db.select({ bytes: proxiedSiteShareUsageTable.bytes }).from(proxiedSiteShareUsageTable)
+      .where(sql`${proxiedSiteShareUsageTable.shareId} = ${shareId} and ${proxiedSiteShareUsageTable.day} = ${day}`);
+    return row?.bytes ?? 0;
+  },
+  async add(shareId, owner, day, bytes) {
+    await db.insert(proxiedSiteShareUsageTable).values({ shareId, day, bytes, createdByUserId: owner })
+      .onConflictDoUpdate({
+        target: [proxiedSiteShareUsageTable.shareId, proxiedSiteShareUsageTable.day],
+        set: { bytes: sql`${proxiedSiteShareUsageTable.bytes} + ${bytes}` },
+      });
+  },
+};
+
+export class GuestLimits {
+  private readonly windows = new Map<string, Window>();
+  private readonly streams = new Map<string, number>();
+  private readonly usage = new Map<string, Usage>();
+
+  constructor(
+    private readonly now: () => number = Date.now,
+    private readonly store: ShareUsageStore = databaseUsageStore,
+  ) {}
+
+  /** Count one request against `key`, allowing `limit` a minute. */
+  hit(key: string, limit: number): LimitResult {
+    const now = this.now();
+    let window = this.windows.get(key);
+    if (!window || now - window.start >= WINDOW_MS) {
+      if (this.windows.size >= MAX_WINDOWS) this.prune(now);
+      window = { start: now, count: 0 };
+      this.windows.set(key, window);
+    }
+    if (window.count >= limit) {
+      return { ok: false, retryAfterSeconds: Math.max(1, Math.ceil((window.start + WINDOW_MS - now) / 1000)) };
+    }
+    window.count += 1;
+    return { ok: true };
+  }
+
+  /** A slot for one proxied stream of a share, or null when it has `max` open. Call the release once. */
+  acquireStream(shareId: string, max: number): (() => void) | null {
+    const open = this.streams.get(shareId) ?? 0;
+    if (open >= max) return null;
+    this.streams.set(shareId, open + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const left = (this.streams.get(shareId) ?? 1) - 1;
+      if (left <= 0) this.streams.delete(shareId);
+      else this.streams.set(shareId, left);
+    };
+  }
+
+  /** Whether the share has used its bytes for today (UTC). Reads the stored count once per day. */
+  async overDailyBytes(shareId: string, owner: string, max: number): Promise<boolean> {
+    const usage = await this.current(shareId, owner);
+    return usage.bytes >= max;
+  }
+
+  addBytes(shareId: string, owner: string, bytes: number): void {
+    const day = utcDay(this.now());
+    const usage = this.usage.get(shareId);
+    if (usage && usage.day === day) {
+      usage.bytes += bytes;
+    } else {
+      // Not loaded yet (a request in flight across midnight): count from zero; the
+      // stored row is added to, not replaced, so nothing is lost.
+      this.usage.set(shareId, { day, bytes, flushed: 0, owner, loaded: false });
+    }
+  }
+
+  /** Seconds until the next UTC midnight, when the daily count starts over. */
+  secondsUntilReset(): number {
+    const now = this.now();
+    const next = new Date(now);
+    next.setUTCHours(24, 0, 0, 0);
+    return Math.max(1, Math.ceil((next.getTime() - now) / 1000));
+  }
+
+  /** Write what each share used since the last flush. */
+  async flush(): Promise<void> {
+    const today = utcDay(this.now());
+    for (const [shareId, usage] of this.usage) {
+      const delta = usage.bytes - usage.flushed;
+      if (delta > 0) {
+        try {
+          await this.store.add(shareId, usage.owner, usage.day, delta);
+          usage.flushed += delta;
+        } catch {
+          // Kept for the next flush.
+        }
+      }
+      if (usage.day !== today && usage.bytes === usage.flushed) this.usage.delete(shareId);
+    }
+  }
+
+  private async current(shareId: string, owner: string): Promise<Usage> {
+    const day = utcDay(this.now());
+    const existing = this.usage.get(shareId);
+    if (existing && existing.day === day && existing.loaded) return existing;
+    const stored = await this.store.load(shareId, day);
+    const after = this.usage.get(shareId);
+    if (after && after.day === day) {
+      if (!after.loaded) {
+        // What was counted here and not yet stored is on top of the stored row.
+        after.bytes = stored + (after.bytes - after.flushed);
+        after.flushed = stored;
+        after.loaded = true;
+      }
+      return after;
+    }
+    const usage = { day, bytes: stored, flushed: stored, owner, loaded: true };
+    this.usage.set(shareId, usage);
+    return usage;
+  }
+
+  private prune(now: number): void {
+    for (const [key, window] of this.windows) {
+      if (now - window.start >= WINDOW_MS) this.windows.delete(key);
+    }
+  }
+}
+
+function utcDay(now: number): string {
+  return new Date(now).toISOString().slice(0, 10);
+}
+
+export const guestLimits = new GuestLimits();
+
+let flushTimer: ReturnType<typeof setInterval> | null = null;
+
+/** Flush the daily byte counts every minute. Safe to call more than once. */
+export function startGuestUsageFlush(): void {
+  if (flushTimer) return;
+  flushTimer = setInterval(() => void guestLimits.flush(), WINDOW_MS);
+  flushTimer.unref();
+}
+
+export async function stopGuestUsageFlush(): Promise<void> {
+  if (flushTimer) clearInterval(flushTimer);
+  flushTimer = null;
+  await guestLimits.flush();
+}
+
+/**
+ * The address to count a guest's link attempts by. Cloudflare's `cf-connecting-ip`
+ * only when the request came through our edge (it carries the edge secret);
+ * otherwise the socket's address.
+ */
+export function guestClientIp(request: { ip: string; headers: Record<string, string | string[] | undefined> }): string {
+  const headers = request.headers as Parameters<typeof hasTrustedProxyEdgeSecret>[0] & Record<string, string | string[] | undefined>;
+  if (hasTrustedProxyEdgeSecret(headers)) {
+    const raw = headers["cf-connecting-ip"];
+    const value = (Array.isArray(raw) ? raw[0] : raw)?.trim();
+    if (value && value.length <= 64) return value;
+  }
+  return request.ip;
+}

@@ -32,7 +32,7 @@ function requiredScopes(operation: Query): DataScope[] {
 
 /** Query-key entry point, intentionally independent from first-party/agent grants. */
 export class AppDataQueries {
-  constructor(private readonly keys: Pick<AppKeys, "authenticate" | "confirmCurrent"> = new AppKeys(),
+  constructor(private readonly keys: Pick<AppKeys, "authenticate" | "confirmCurrent"> & Partial<Pick<AppKeys, "whileShared">> = new AppKeys(),
     private readonly contacts: Pick<ContactQueries, "list" | "get" | "history"> = new ContactQueries(),
     private readonly locations: Pick<LocationQueries, "list" | "contactContext" | "visits" | "recent"> = new LocationQueries(),
     private readonly now = () => new Date(),
@@ -45,8 +45,9 @@ export class AppDataQueries {
     const authority = await this.keys.authenticate(credential);
     const parsed = schemas[operation]?.safeParse(input);
     if (!parsed?.success) throw new DataRequestError(400, "invalid_app_data_query", "Invalid app data query");
+    const whileShared = (await this.keys.whileShared?.(authority).catch(() => false)) ?? false;
     const entry = { owner: authority.owner, actor: { kind: "app" as const, ref: authority.keyId }, sources: sourcesOfScopes(requiredScopes(operation)),
-      operation, window: queryWindow(parsed.data), policyVersion: authority.version };
+      operation, window: queryWindow(parsed.data), policyVersion: authority.version, whileShared };
     try {
       const result = await this.read(authority, operation, parsed.data);
       // Written before the result is returned: a read that can't be logged isn't delivered.

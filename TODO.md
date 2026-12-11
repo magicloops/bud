@@ -36,7 +36,7 @@ review after the SSE crash ([debug note](debug/sse-write-after-end-crash.md)).
 - **Then enforce it:** turn on `@typescript-eslint/no-floating-promises` with `ignoreVoid: false`,
   so a new fire-and-forget call has to say how it handles failure.
 
-## Add `bud.show` to the Public Suffix List — before sharing web views
+## Add `bud.show` to the Public Suffix List — before sign-ups open
 
 `bud.show` is not on the Public Suffix List (checked 2026-12-10; only `show` is), so
 browsers treat every `*.bud.show` web view as one site:
@@ -49,7 +49,10 @@ browsers treat every `*.bud.show` web view as one site:
 
 This is harmless while every web view opens only for its owner. Sharing links with people
 outside Bud (`design/web-view-sharing.md`) lets any user serve any content to anyone under
-the shared domain, so the entry must be in place before sharing leaves development.
+the shared domain. Sharing is on in production (2026-12-10) because only test users can
+sign in, so only trusted people can make links. The entry must be in place before sign-ups
+open to anyone else; until then, turn sharing off (`PROXY_SHARING_ENABLED` in
+`render.yaml`) if sign-ups open first.
 
 - Open the PR to `publicsuffix/list` for `bud.show`, in its private section. It needs the
   `_psl` DNS TXT record and a registration with enough time left on it. We have done this

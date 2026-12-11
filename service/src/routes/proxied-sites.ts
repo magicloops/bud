@@ -10,6 +10,17 @@ import {
 } from "../proxy/proxy-session.js";
 import { openProxiedSiteEdgeStream } from "../proxy/proxy-edge.js";
 import { openProxiedSiteWebSocketEdge } from "../proxy/proxy-ws-edge.js";
+import { countActiveProxyWebSocketRuntimeSessionsForShare } from "../proxy/proxy-ws-runtime.js";
+import { ownerAccessor, type ProxyAccessor } from "../proxy/proxy-accessor.js";
+import { guestClientIp, guestLimits } from "../proxy/guest-limits.js";
+import { sendGuestPage, sendShareLandingPage, wantsHtml } from "../proxy/guest-pages.js";
+import {
+  ShareTokenBodySchema,
+  acceptShare,
+  buildGuestCookie,
+  peekShare,
+  resolveGuestSession,
+} from "../proxy/proxied-site-share.js";
 import {
   AttachThreadWebViewBodySchema,
   CreateProxiedSiteBodySchema,
@@ -23,6 +34,7 @@ import {
   createViewerGrant,
   detachThreadWebView,
   effectiveProxiedSiteState,
+  gatewayOrigin,
   getAuthorizedProxiedSite,
   resolveAuthorizedProxiedSiteHost,
   getProxiedSiteByEndpointHost,
@@ -36,8 +48,10 @@ import {
   serializeProxiedSite,
   updateAuthorizedProxiedSite,
   disableAuthorizedProxiedSite,
+  type ProxiedSiteRow,
 } from "../proxy/proxied-site.js";
 import { ThreadParamsSchema, requireAuthorizedThreadAccess } from "./threads/shared.js";
+import { registerProxiedSiteShareRoutes } from "./proxied-site-shares.js";
 import { asMachineId } from "../db/schema.js";
 
 const MachineProxiedSitesParamsSchema = z.object({
@@ -58,6 +72,8 @@ const BootstrapQuerySchema = z.object({
 });
 
 export async function registerProxiedSiteRoutes(server: FastifyInstance): Promise<void> {
+  await registerProxiedSiteShareRoutes(server);
+
   server.post("/api/machines/:machineId/proxied-sites", async (request, reply) => {
     const viewer = await requireViewer(request, reply);
     if (!viewer) {
@@ -358,16 +374,38 @@ async function handleProxyGatewayHttpRoute(request: FastifyRequest, reply: Fasti
   }
 
   const url = new URL(request.url, `http://${endpointHost}`);
-  if (request.method === "HEAD" && url.pathname === "/__bud/bootstrap") {
-    return reply.status(405).send();
+  if (isReservedGatewayPath(url.pathname)) {
+    return handleReservedGatewayPath({ endpointHost, pathname: url.pathname, request, reply });
   }
-  if (url.pathname === "/__bud/bootstrap") {
+
+  return handleProxiedSiteGatewayRequest({ endpointHost, request, reply });
+}
+
+/**
+ * Bud keeps every path under `/__bud/` on an endpoint host for itself: none of
+ * them reaches the app (plan/web-view-sharing).
+ */
+export function isReservedGatewayPath(pathname: string): boolean {
+  return pathname === "/__bud" || pathname.startsWith("/__bud/");
+}
+
+async function handleReservedGatewayPath(args: {
+  endpointHost: string;
+  pathname: string;
+  request: FastifyRequest;
+  reply: FastifyReply;
+}) {
+  const { request, reply } = args;
+  if (args.pathname === "/__bud/bootstrap") {
+    if (request.method === "HEAD") {
+      return reply.status(405).send();
+    }
     const queryResult = BootstrapQuerySchema.safeParse(request.query ?? {});
     if (!queryResult.success) {
       return reply.status(400).send({ error: "invalid_viewer_grant" });
     }
     const consumed = await consumeViewerGrant({
-      endpointHost,
+      endpointHost: args.endpointHost,
       grantToken: queryResult.data.grant,
     });
     if (!consumed.ok) {
@@ -377,7 +415,105 @@ async function handleProxyGatewayHttpRoute(request: FastifyRequest, reply: Fasti
     return reply.redirect(proxiedSiteViewUrl(consumed.site, consumed.redirectPath));
   }
 
-  return handleProxiedSiteGatewayRequest({ endpointHost, request, reply });
+  if (config.proxySharingEnabled) {
+    if (args.pathname === "/__bud/share" && (request.method === "GET" || request.method === "HEAD")) {
+      const site = await getProxiedSiteByEndpointHost(args.endpointHost);
+      if (!site) {
+        return sendGuestPage(reply, 404, "unavailable");
+      }
+      return sendShareLandingPage(reply);
+    }
+    if (args.pathname === "/__bud/share/peek" && request.method === "POST") {
+      return handleSharePeek(args.endpointHost, request, reply);
+    }
+    if (args.pathname === "/__bud/share/accept" && request.method === "POST") {
+      return handleShareAccept(args.endpointHost, request, reply);
+    }
+  }
+
+  return reply.status(404).send(request.method === "HEAD" ? undefined : { error: "not_found" });
+}
+
+/** The token body of `peek` and `accept`, rate-limited per client address first. */
+async function readShareTokenRequest(endpointHost: string, request: FastifyRequest, reply: FastifyReply) {
+  for (const [name, value] of Object.entries(GUEST_JSON_HEADERS)) reply.header(name, value);
+  const limited = guestLimits.hit(`ip:${guestClientIp(request)}`, config.proxyShareLinkAttemptsPerMinute);
+  if (!limited.ok) {
+    reply.header("Retry-After", String(limited.retryAfterSeconds));
+    reply.status(429).send({ state: "slow_down" });
+    return null;
+  }
+  const parsed = ShareTokenBodySchema.safeParse(parseJsonBody(request.body));
+  const site = await getProxiedSiteByEndpointHost(endpointHost);
+  if (!parsed.success || !site) {
+    reply.status(200).send({ state: "unavailable" });
+    return null;
+  }
+  return { site, token: parsed.data.token };
+}
+
+async function handleSharePeek(endpointHost: string, request: FastifyRequest, reply: FastifyReply) {
+  const input = await readShareTokenRequest(endpointHost, request, reply);
+  if (!input) {
+    return reply;
+  }
+  return reply.send(await peekShare(input));
+}
+
+async function handleShareAccept(endpointHost: string, request: FastifyRequest, reply: FastifyReply) {
+  // Only the landing page on this host may use a link up.
+  const origin = firstHeader(request.headers.origin);
+  if (!origin || origin !== gatewayOrigin(endpointHost)) {
+    for (const [name, value] of Object.entries(GUEST_JSON_HEADERS)) reply.header(name, value);
+    return reply.status(403).send({ state: "unavailable" });
+  }
+  const input = await readShareTokenRequest(endpointHost, request, reply);
+  if (!input) {
+    return reply;
+  }
+  // The owner opening their own link: say so instead of using it up.
+  const owner = await resolveViewerSession({
+    site: input.site,
+    sessionToken: readCookie(request.headers.cookie, config.proxyViewerCookieName),
+  });
+  if (owner) {
+    return reply.send({ state: "owner_link" });
+  }
+  const accepted = await acceptShare({
+    site: input.site,
+    token: input.token,
+    userAgent: firstHeader(request.headers["user-agent"]),
+  });
+  if (!accepted.ok) {
+    return reply.send({ state: "unavailable" });
+  }
+  reply.header("Set-Cookie", buildGuestCookie(accepted.guestToken, accepted.expiresAt));
+  return reply.send({ state: "accepted", redirect: accepted.redirectPath });
+}
+
+const GUEST_JSON_HEADERS: Record<string, string> = {
+  "Cache-Control": "no-store",
+  "Referrer-Policy": "no-referrer",
+  "X-Robots-Tag": "noindex, nofollow",
+};
+
+function parseJsonBody(body: unknown): unknown {
+  if (Buffer.isBuffer(body) || typeof body === "string") {
+    const text = body.toString();
+    if (text.length > 4096) {
+      return null;
+    }
+    try {
+      return JSON.parse(text);
+    } catch {
+      return null;
+    }
+  }
+  return body;
+}
+
+function firstHeader(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value;
 }
 
 /**
@@ -387,38 +523,127 @@ async function handleProxyGatewayHttpRoute(request: FastifyRequest, reply: Fasti
  */
 export const PROXY_VIEWER_UNAUTHORIZED_MESSAGE = "This web view is private. Open it from Bud while signed in.";
 
+/**
+ * Who a gateway request is for: the owner's viewer session first, then a guest's
+ * session from a share link. Null when neither lets it in.
+ */
+async function resolveGatewayAccessor(site: ProxiedSiteRow, cookieHeader: string | string[] | undefined): Promise<
+  | { accessor: ProxyAccessor; refreshedViewerToken: string | null }
+  | null
+> {
+  const viewerSession = await resolveViewerSession({
+    site,
+    sessionToken: readCookie(cookieHeader, config.proxyViewerCookieName),
+  });
+  if (viewerSession) {
+    return {
+      accessor: ownerAccessor(viewerSession.viewer),
+      refreshedViewerToken: viewerSession.refreshed ? viewerSession.sessionToken : null,
+    };
+  }
+  if (!config.proxySharingEnabled) {
+    return null;
+  }
+  const guest = await resolveGuestSession({
+    site,
+    token: readCookie(cookieHeader, config.proxyGuestCookieName),
+  });
+  if (!guest) {
+    return null;
+  }
+  return {
+    accessor: { kind: "guest", ownerUserId: guest.ownerUserId, shareId: guest.shareId, guestSessionId: guest.guestSessionId },
+    refreshedViewerToken: null,
+  };
+}
+
+function hasGuestCookie(cookieHeader: string | string[] | undefined): boolean {
+  return config.proxySharingEnabled && readCookie(cookieHeader, config.proxyGuestCookieName) !== null;
+}
+
+/** A guest over a limit: why, and when to try again. Checked before any daemon work. */
+async function checkGuestLimits(guest: Extract<ProxyAccessor, { kind: "guest" }>): Promise<
+  { ok: true } | { ok: false; reason: string; retryAfterSeconds: number }
+> {
+  const perSession = guestLimits.hit(`guest:${guest.guestSessionId}`, config.proxyGuestRequestsPerMinute);
+  if (!perSession.ok) {
+    return { ok: false, reason: "guest_rate_limit", retryAfterSeconds: perSession.retryAfterSeconds };
+  }
+  const perShare = guestLimits.hit(`share:${guest.shareId}`, config.proxyShareRequestsPerMinute);
+  if (!perShare.ok) {
+    return { ok: false, reason: "share_rate_limit", retryAfterSeconds: perShare.retryAfterSeconds };
+  }
+  if (await guestLimits.overDailyBytes(guest.shareId, guest.ownerUserId, config.proxyShareMaxBytesPerDay)) {
+    return { ok: false, reason: "share_daily_bytes", retryAfterSeconds: guestLimits.secondsUntilReset() };
+  }
+  return { ok: true };
+}
+
 async function handleProxiedSiteGatewayRequest(args: {
   endpointHost: string;
   request: FastifyRequest;
   reply: FastifyReply;
 }) {
+  const cookieHeader = args.request.headers.cookie;
+  // A guest's browser navigating gets Bud's own pages instead of JSON errors.
+  const guestPage = hasGuestCookie(cookieHeader) && wantsHtml(args.request.headers);
   const site = await getProxiedSiteByEndpointHost(args.endpointHost);
   if (!site) {
-    return args.reply.status(404).send({ error: "proxied_site_not_found" });
+    return guestPage
+      ? sendGuestPage(args.reply, 404, "unavailable")
+      : args.reply.status(404).send({ error: "proxied_site_not_found" });
   }
   const state = effectiveProxiedSiteState(site);
-  if (state !== "ready") {
-    return args.reply.status(state === "expired" ? 410 : 403).send({
-      error: state === "expired" ? "proxied_site_expired" : "proxied_site_disabled",
+  if (state !== "ready" || !isProxiedSiteOpenable(site)) {
+    if (guestPage) {
+      return sendGuestPage(args.reply, 410, "unavailable");
+    }
+    return args.reply.status(state === "disabled" ? 403 : 410).send({
+      error: state === "disabled" ? "proxied_site_disabled" : "proxied_site_expired",
     });
   }
-  if (!isProxiedSiteOpenable(site)) {
-    return args.reply.status(410).send({ error: "proxied_site_expired" });
-  }
 
-  const viewerSession = await resolveViewerSession({
-    site,
-    sessionToken: readCookie(args.request.headers.cookie, config.proxyViewerCookieName),
-  });
-  if (!viewerSession) {
+  const resolved = await resolveGatewayAccessor(site, cookieHeader);
+  if (!resolved) {
+    if (guestPage) {
+      return sendGuestPage(args.reply, 401, "unavailable");
+    }
     return args.reply.status(401).send({ error: "proxy_viewer_unauthorized", message: PROXY_VIEWER_UNAUTHORIZED_MESSAGE });
   }
-  if (viewerSession.refreshed && viewerSession.sessionToken) {
-    args.reply.header("Set-Cookie", buildViewerCookie(viewerSession.sessionToken));
+  const { accessor } = resolved;
+  if (resolved.refreshedViewerToken) {
+    args.reply.header("Set-Cookie", buildViewerCookie(resolved.refreshedViewerToken));
+  }
+
+  const asGuestPage = accessor.kind === "guest" && wantsHtml(args.request.headers);
+  let release: (() => void) | null = null;
+  if (accessor.kind === "guest") {
+    args.reply.header("X-Robots-Tag", "noindex, nofollow");
+    const limited = await checkGuestLimits(accessor);
+    if (!limited.ok) {
+      args.reply.header("Retry-After", String(limited.retryAfterSeconds));
+      return asGuestPage
+        ? sendGuestPage(args.reply, 429, "slow_down", limited.retryAfterSeconds)
+        : args.reply.status(429).send({ error: limited.reason });
+    }
+    release = guestLimits.acquireStream(accessor.shareId, config.proxyShareMaxConcurrentStreams);
+    if (!release) {
+      args.reply.header("Retry-After", "1");
+      return asGuestPage
+        ? sendGuestPage(args.reply, 429, "slow_down", 1)
+        : args.reply.status(429).send({ error: "share_concurrent_streams" });
+    }
+    args.reply.raw.once("close", release);
   }
 
   const transportStatus = resolveProxyTransportStatus(site.machineId);
   if (!transportStatus.available) {
+    release?.();
+    if (accessor.kind === "guest") {
+      return asGuestPage
+        ? sendGuestPage(args.reply, 424, "not_available_now")
+        : args.reply.status(424).send({ error: "not_available" });
+    }
     return args.reply.status(424).send({
       error: transportStatus.code ?? "PROXY_TRANSPORT_UNAVAILABLE",
       message: transportStatus.message ?? "Proxied site is not currently usable",
@@ -426,12 +651,22 @@ async function handleProxiedSiteGatewayRequest(args: {
     });
   }
 
+  const guest = accessor.kind === "guest" ? accessor : null;
   return openProxiedSiteEdgeStream({
-    viewer: viewerSession.viewer,
+    accessor,
     site,
     transportStatus,
     request: args.request,
     reply: args.reply,
+    onResponseBytes: guest
+      ? (bytes) => guestLimits.addBytes(guest.shareId, guest.ownerUserId, bytes)
+      : undefined,
+    // A guest's errors say nothing about the owner's machine.
+    sendError: guest
+      ? (status, payload) => asGuestPage
+        ? sendGuestPage(args.reply, status === 429 ? 429 : status, status === 429 ? "slow_down" : "not_available_now")
+        : args.reply.status(status).send(status >= 500 || status === 424 ? { error: "not_available" } : payload)
+      : undefined,
   });
 }
 
@@ -447,8 +682,8 @@ async function handleProxiedSiteGatewayWebSocketRequest(args: {
   }
 
   const url = new URL(args.request.url, `http://${endpointHost}`);
-  if (url.pathname === "/__bud/bootstrap") {
-    closeSocket(args.socket, 1008, "bootstrap is not a WebSocket endpoint");
+  if (isReservedGatewayPath(url.pathname)) {
+    closeSocket(args.socket, 1008, "not a WebSocket endpoint");
     return;
   }
 
@@ -463,27 +698,40 @@ async function handleProxiedSiteGatewayWebSocketRequest(args: {
     return;
   }
 
-  const viewerSession = await resolveViewerSession({
-    site,
-    sessionToken: readCookie(args.request.headers.cookie, config.proxyViewerCookieName),
-  });
-  if (!viewerSession) {
+  const resolved = await resolveGatewayAccessor(site, args.request.headers.cookie);
+  if (!resolved) {
     closeSocket(args.socket, 1008, "proxy viewer unauthorized");
     return;
+  }
+  const { accessor } = resolved;
+  if (accessor.kind === "guest") {
+    const limited = await checkGuestLimits(accessor);
+    if (!limited.ok) {
+      closeSocket(args.socket, 1013, "try again later");
+      return;
+    }
+    if (countActiveProxyWebSocketRuntimeSessionsForShare(accessor.shareId) >= config.proxyShareMaxWebSockets) {
+      closeSocket(args.socket, 1013, "try again later");
+      return;
+    }
   }
 
   const transportStatus = resolveWebSocketProxyTransportStatus(site.machineId);
   if (!transportStatus.available) {
-    closeSocket(args.socket, 1013, transportStatus.code ?? "proxy WebSocket unavailable");
+    closeSocket(args.socket, 1013, accessor.kind === "guest" ? "not available" : transportStatus.code ?? "proxy WebSocket unavailable");
     return;
   }
 
+  const guest = accessor.kind === "guest" ? accessor : null;
   await openProxiedSiteWebSocketEdge({
-    viewer: viewerSession.viewer,
+    accessor,
     site,
     transportStatus,
     request: args.request,
     socket: args.socket,
+    onBrowserBytes: guest
+      ? (bytes) => guestLimits.addBytes(guest.shareId, guest.ownerUserId, bytes)
+      : undefined,
   });
 }
 

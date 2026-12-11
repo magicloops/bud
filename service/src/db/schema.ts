@@ -1472,6 +1472,100 @@ export const proxiedSiteViewerSessionTable = pgTable(
   }),
 );
 
+// A link the owner made so someone without an account can use one web view
+// (plan/web-view-sharing). The site stays private_owner; a share is an extra
+// credential on it. The token is stored only as its hash. The composite key
+// ties the share's owner and machine to the site's.
+export const proxiedSiteShareTable = pgTable(
+  "proxied_site_share",
+  {
+    shareId: text("share_id").primaryKey(),
+    proxiedSiteId: text("proxied_site_id").notNull(),
+    machineId: text("machine_id").$type<MachineId>().notNull(),
+    createdByUserId: text("created_by_user_id").notNull(),
+    tenantId: text("tenant_id"),
+    tokenHash: text("token_hash").notNull(),
+    label: text("label").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    // Null means no limit, by the owner's choice.
+    maxSessions: integer("max_sessions").default(1),
+    sessionCount: integer("session_count").notNull().default(0),
+    // The app keys the owner confirmed the guest could read through: key ids.
+    dataAccessAck: jsonb("data_access_ack").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+    // Set when a key is approved for the site after the owner confirmed; cleared by confirming again.
+    suspendedAt: timestamp("suspended_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    revokedReason: text("revoked_reason"),
+    firstUsedAt: timestamp("first_used_at", { withTimezone: true }),
+    // A browser and OS family ("Safari on iPhone"), never the user agent itself.
+    firstUsedBy: text("first_used_by"),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).default(sql`now()`).notNull(),
+  },
+  (table) => ({
+    tokenIdx: uniqueIndex("proxied_site_share_token_idx").on(table.tokenHash),
+    siteIdx: index("proxied_site_share_site_idx").on(table.proxiedSiteId, table.revokedAt),
+    ownerIdx: index("proxied_site_share_owner_idx").on(table.createdByUserId, table.createdAt),
+    siteFk: foreignKey({
+      columns: [table.proxiedSiteId, table.machineId, table.createdByUserId],
+      foreignColumns: [proxiedSiteTable.proxiedSiteId, proxiedSiteTable.machineId, proxiedSiteTable.createdByUserId],
+      name: "proxied_site_share_site_fk",
+    }).onDelete("cascade"),
+    maxCheck: check("proxied_site_share_max_check", sql`${table.maxSessions} is null or ${table.maxSessions} between 1 and 100`),
+    countCheck: check("proxied_site_share_count_check", sql`${table.sessionCount} >= 0`),
+    labelCheck: check("proxied_site_share_label_check", sql`char_length(${table.label}) between 1 and 80`),
+  }),
+);
+
+// One browser let in by a share. Separate from the owner's viewer session: a
+// guest has no user, and nothing that resolves a viewer can mistake one for an owner.
+export const proxiedSiteGuestSessionTable = pgTable(
+  "proxied_site_guest_session",
+  {
+    guestSessionId: text("guest_session_id").primaryKey(),
+    shareId: text("share_id").notNull(),
+    // Copied from the share in the insert, for the gateway's single query.
+    proxiedSiteId: text("proxied_site_id").notNull(),
+    createdByUserId: text("created_by_user_id").notNull(),
+    tenantId: text("tenant_id"),
+    tokenHash: text("token_hash").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    userAgentFamily: text("user_agent_family"),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`).notNull(),
+  },
+  (table) => ({
+    tokenIdx: uniqueIndex("proxied_site_guest_session_token_idx").on(table.tokenHash),
+    shareIdx: index("proxied_site_guest_session_share_idx").on(table.shareId),
+    shareFk: foreignKey({
+      columns: [table.shareId],
+      foreignColumns: [proxiedSiteShareTable.shareId],
+      name: "proxied_site_guest_session_share_fk",
+    }).onDelete("cascade"),
+  }),
+);
+
+// Response bytes a share's guests used per UTC day, for the daily cap.
+export const proxiedSiteShareUsageTable = pgTable(
+  "proxied_site_share_usage",
+  {
+    shareId: text("share_id").notNull(),
+    day: text("day").notNull(),
+    bytes: bigint("bytes", { mode: "number" }).notNull().default(0),
+    createdByUserId: text("created_by_user_id").notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ name: "proxied_site_share_usage_pk", columns: [table.shareId, table.day] }),
+    shareFk: foreignKey({
+      columns: [table.shareId],
+      foreignColumns: [proxiedSiteShareTable.shareId],
+      name: "proxied_site_share_usage_share_fk",
+    }).onDelete("cascade"),
+  }),
+);
+
 export const fileSessionTable = pgTable(
   "file_session",
   {
@@ -1955,6 +2049,8 @@ export const dataAccessLogTable = pgTable("data_access_log", {
   recordCount: integer("record_count"), policyVersion: integer("policy_version"),
   // `ok`, or the code the read was refused with.
   outcome: text("outcome").notNull().default("ok"),
+  // An app read while the app's web view had an active share link (plan/web-view-sharing).
+  whileShared: boolean("while_shared").notNull().default(false),
 }, t => ({
   sourceIdx: index("data_access_log_source_idx").on(t.createdByUserId, t.source, t.at),
   actorIdx: index("data_access_log_actor_idx").on(t.createdByUserId, t.actorKind, t.actorRef, t.at),

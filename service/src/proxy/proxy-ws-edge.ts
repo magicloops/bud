@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm";
 import { ulid } from "ulid";
 import type { RawData } from "ws";
 import WebSocket from "ws";
-import type { Viewer } from "../auth/session.js";
+import { accessorStamp, type ProxyAccessor } from "./proxy-accessor.js";
 import { config, PROTO_VERSION } from "../config.js";
 import { db } from "../db/client.js";
 import { proxiedSiteTable } from "../db/schema.js";
@@ -36,7 +36,9 @@ const MAX_PENDING_BROWSER_MESSAGES_BEFORE_OPEN = 16;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 export async function openProxiedSiteWebSocketEdge(args: {
-  viewer: Viewer;
+  accessor: ProxyAccessor;
+  /** Called with each message's size on its way to the browser, for a guest's daily byte cap. */
+  onBrowserBytes?: (bytes: number) => void;
   site: ProxiedSiteRow;
   transportStatus: Extract<ProxyTransportStatus, { available: true }>;
   request: FastifyRequest;
@@ -54,15 +56,17 @@ export async function openProxiedSiteWebSocketEdge(args: {
   }
 
   const daemonStateStore = new DaemonStateStore();
+  const stamp = accessorStamp(args.accessor);
   const resourceAuditData = {
     proxied_site_id: args.site.proxiedSiteId,
     audit_correlation_id: args.site.auditCorrelationId,
+    ...stamp.auditData,
   };
   const siteActive = countActiveProxyWebSocketRuntimeSessionsForSite(args.site.proxiedSiteId);
   if (siteActive >= config.proxyWebSocketMaxConnectionsPerSite) {
     await appendWsDeniedEvent({
       daemonStateStore,
-      viewer: args.viewer,
+      accessor: args.accessor,
       site: args.site,
       reason: "site_connection_limit",
       error: {
@@ -84,7 +88,7 @@ export async function openProxiedSiteWebSocketEdge(args: {
   if (machineActive >= config.proxyWebSocketMaxConnectionsPerMachine) {
     await appendWsDeniedEvent({
       daemonStateStore,
-      viewer: args.viewer,
+      accessor: args.accessor,
       site: args.site,
       reason: "bud_connection_limit",
       error: {
@@ -123,7 +127,7 @@ export async function openProxiedSiteWebSocketEdge(args: {
       path: targetPath,
       subprotocols: protocols,
     },
-    createdByUserId: args.viewer.userId,
+    createdByUserId: stamp.createdByUserId,
   });
   await daemonStateStore.createStream({
     streamId: wsSessionId,
@@ -134,7 +138,7 @@ export async function openProxiedSiteWebSocketEdge(args: {
     state: "opening",
     deviceSessionId: args.transportStatus.deviceSessionId,
     transportSessionId: args.transportStatus.dataTransportSessionId,
-    createdByUserId: args.viewer.userId,
+    createdByUserId: stamp.createdByUserId,
   });
   await db
     .update(proxiedSiteTable)
@@ -228,6 +232,10 @@ export async function openProxiedSiteWebSocketEdge(args: {
     cleanup,
     { onDaemonClose, onDaemonError },
   );
+  if (args.accessor.kind === "guest") {
+    runtime.shareId = args.accessor.shareId;
+  }
+  runtime.onBrowserBytes = args.onBrowserBytes ?? null;
 
   const closeFromService = async (reason: string, error: ProxyWebSocketError, closeCode = 1011) => {
     runtime.closeFromService(reason, error, closeCode);
@@ -367,10 +375,10 @@ export async function openProxiedSiteWebSocketEdge(args: {
   await daemonStateStore.appendAuditEvent({
     eventType: "proxy.websocket_open",
     machineId: args.site.machineId,
-    userId: args.viewer.userId,
+    userId: stamp.userId,
     operationId,
     streamId: wsSessionId,
-    createdByUserId: args.viewer.userId,
+    createdByUserId: stamp.createdByUserId,
     eventData: {
       ...resourceAuditData,
       path: targetPath,
@@ -473,7 +481,7 @@ function scheduleSiteExpiryTimer(expiresAt: Date, onExpire: () => void): () => v
 
 async function appendWsDeniedEvent(args: {
   daemonStateStore: DaemonStateStore;
-  viewer: Viewer;
+  accessor: ProxyAccessor;
   site: ProxiedSiteRow;
   reason: string;
   error: ProxyWebSocketError;
@@ -483,8 +491,8 @@ async function appendWsDeniedEvent(args: {
     .appendAuditEvent({
       eventType: "proxy.websocket_denied",
       machineId: args.site.machineId,
-      userId: args.viewer.userId,
-      createdByUserId: args.viewer.userId,
+      userId: accessorStamp(args.accessor).userId,
+      createdByUserId: args.accessor.ownerUserId,
       eventData: {
         denied_by: "service",
         reason: args.reason,

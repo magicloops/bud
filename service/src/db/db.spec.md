@@ -395,6 +395,7 @@ Network-upgrade durable rows follow the same ownership direction:
 - `proxied_site.created_by_user_id` scopes browser-visible product web-proxy inventory, lifecycle mutations, viewer-grant creation, and gateway host resolution before daemon streams open
 - `thread_web_view.created_by_user_id` scopes thread web-view attachment reads/detaches and points at an owned `proxied_site`
 - `proxied_site_viewer_grant` and `proxied_site_viewer_session` are stamped with the owner user and only bootstrap private-owner access for the matching endpoint host
+- `proxied_site_share` and `proxied_site_guest_session` are stamped with the site's owner; a share's owner is tied to its site's by a composite foreign key, and a guest session reaches only its share's site
 
 `tenantId` columns remain nullable and unused in this tranche.
 
@@ -834,3 +835,31 @@ and `answered_at`. A trigger publishes pending-request hints for the thread.
   (a target's completion or its thread's deletion): the wait row is locked,
   the message and its invocation are admitted, and the wait is marked
   `delivered` with their ids.
+
+## Web view share links (migration `0087_web_view_share_links`)
+
+[Plan](../../../plan/web-view-sharing/implementation-spec.md). Behind `PROXY_SHARING_ENABLED`.
+
+- `proxied_site_share (share_id, proxied_site_id, machine_id, created_by_user_id, tenant_id,
+  token_hash, label, expires_at, max_sessions, session_count, data_access_ack, suspended_at,
+  revoked_at, revoked_reason, first_used_at, first_used_by, last_used_at, created_at,
+  updated_at)`: a link the owner made for one web view. Composite foreign key
+  `(proxied_site_id, machine_id, created_by_user_id)` to `proxied_site_app_data_owner_key`,
+  cascading, so a share's owner and machine are always its site's. `token_hash` is unique (the
+  token itself is never stored). `max_sessions` defaults to 1 (a link works once); null means
+  no limit; checked 1–100. `data_access_ack` is the app key ids the owner acknowledged.
+  `revoked_reason`: `owner_revoked`, `site_disabled`, `machine_deleted`. `first_used_by` is a
+  browser family, never a user agent. Indexed by site + revoked and owner + created.
+- `proxied_site_guest_session (guest_session_id, share_id, proxied_site_id, created_by_user_id,
+  tenant_id, token_hash, expires_at, revoked_at, user_agent_family, last_seen_at, created_at)`:
+  one browser a share let in. Not a viewer session: a guest has no user. `proxied_site_id` and
+  `created_by_user_id` are copied from the share for the gateway's single query. Foreign key
+  `proxied_site_guest_session_share_fk`, cascading; unique `token_hash`.
+- `proxied_site_share_usage (share_id, day, bytes, created_by_user_id)`: guest response bytes
+  per share per UTC day, for the daily cap. Primary key `(share_id, day)`; foreign key
+  `proxied_site_share_usage_share_fk`, cascading.
+- `data_access_log.while_shared` (boolean, default false): an app's read while its web view had
+  a live share link.
+- Ownership: share rows are stamped with the site's owner; guest sessions and guest-made
+  operation, stream and audit rows with the owner too (a guest's audit events have
+  `user_id` null and name the share).

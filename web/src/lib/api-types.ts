@@ -862,6 +862,48 @@ export type ApiViewerGrantResponse = {
   expires_at: string
 }
 
+/** A link the owner made so someone without an account can use a web view. */
+export type ApiProxiedSiteShare = {
+  share_id: string
+  proxied_site_id: string
+  label: string
+  state: 'active' | 'used_up' | 'suspended' | 'expired' | 'revoked'
+  expires_at: string
+  /** Null: no limit. */
+  max_sessions: number | null
+  session_count: number
+  data_access_ack: string[]
+  suspended_at: string | null
+  revoked_at: string | null
+  revoked_reason: string | null
+  first_used_at: string | null
+  first_used_by: string | null
+  last_used_at: string | null
+  created_at: string
+}
+
+/** An app key the site's app holds: what a guest could read through the app. */
+export type ApiShareDataAccess = {
+  key_id: string
+  app_label: string | null
+  scopes: string[]
+  contact_fields: string[]
+  health_types: string[]
+  location_precision: string
+  history_days: number
+}
+
+export type ApiProxiedSiteSharesResponse = {
+  shares: ApiProxiedSiteShare[]
+  data_access: ApiShareDataAccess[]
+}
+
+/** The link is returned only here, once. */
+export type ApiCreateShareResponse = {
+  share: ApiProxiedSiteShare
+  link: string
+}
+
 export function normalizeCapabilities(caps: unknown): {
   sessions: boolean
   terminal: boolean

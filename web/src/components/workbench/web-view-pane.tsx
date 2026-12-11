@@ -6,13 +6,16 @@ import {
   Play,
   RefreshCw,
   Settings2,
+  Share2,
   ShieldAlert,
   Unplug,
   WifiOff,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import type { ApiProxiedSite, ApiProxyTransport } from '@/lib/api-types'
+import type { ApiProxiedSite, ApiProxiedSiteSharesResponse, ApiProxyTransport } from '@/lib/api-types'
+import { apiFetchJson } from '@/lib/transport'
 import { cn } from '@/lib/utils'
+import { ShareWebViewDialog } from './share-web-view-dialog'
 import type { WebViewOpenInput, WebViewStatus } from '@/features/threads/use-web-view'
 
 type WebViewPaneProps = {
@@ -54,6 +57,8 @@ export function WebViewPane({
   const [title, setTitle] = useState('')
   const [localError, setLocalError] = useState<string | null>(null)
   const [controlsOpen, setControlsOpen] = useState(false)
+  const [shareOpen, setShareOpen] = useState(false)
+  const shareableSiteId = useShareableSite(activeSite)
   const syncedSiteSignatureRef = useRef<string | null>(null)
 
   const isLoading = loadingStatuses.has(status)
@@ -150,6 +155,20 @@ export function WebViewPane({
           >
             <Settings2 className="h-4 w-4" />
           </Button>
+          {activeSite && shareableSiteId === activeSite.proxied_site_id && (
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              onClick={() => setShareOpen(true)}
+              disabled={isLoading}
+              title="Share with someone"
+              aria-label="Share with someone"
+              className="h-8 w-8 cursor-pointer rounded-md bg-transparent text-foreground hover:bg-black/10 dark:hover:bg-white/10"
+            >
+              <Share2 className="h-4 w-4" />
+            </Button>
+          )}
           <Button
             type="button"
             size="icon-sm"
@@ -185,6 +204,10 @@ export function WebViewPane({
           </Button>
         </div>
       </div>
+
+      {shareOpen && activeSite && (
+        <ShareWebViewDialog site={activeSite} onClose={() => setShareOpen(false)} />
+      )}
 
       {controlsOpen && (
         <div
@@ -342,6 +365,27 @@ export function WebViewPane({
       </div>
     </div>
   )
+}
+
+/**
+ * The site's id when it can be shared: it is open and the service answers its
+ * share list. The service answers 404 while sharing is off, which hides the action.
+ */
+function useShareableSite(site: ApiProxiedSite | null): string | null {
+  const [shareable, setShareable] = useState<string | null>(null)
+  const siteId = site && site.enabled && site.state === 'ready' ? site.proxied_site_id : null
+  useEffect(() => {
+    if (!siteId) {
+      setShareable(null)
+      return
+    }
+    let current = true
+    apiFetchJson<ApiProxiedSiteSharesResponse>(`/api/proxied-sites/${siteId}/shares`, { redirectOnUnauthorized: false })
+      .then(() => { if (current) setShareable(siteId) })
+      .catch(() => { if (current) setShareable(null) })
+    return () => { current = false }
+  }, [siteId])
+  return shareable
 }
 
 function WebViewStateMessage({

@@ -566,6 +566,9 @@ Durable product web-proxy routes and private endpoint-host gateway.
 | `POST` | `/api/proxied-sites/:proxiedSiteId/viewer-grants` | Mint a short-lived one-time bootstrap URL for the owner |
 | `GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS` | `/*` on configured proxy endpoint hosts | Bootstrap private viewer cookies and proxy authorized HTTP traffic through daemon `proxy_open` |
 | `GET WebSocket upgrade` | `/*` on configured proxy endpoint hosts | Authorize the endpoint-host viewer cookie and bridge browser WebSocket traffic through daemon `proxy_ws_*` frames |
+| `GET/HEAD` | `/__bud/share` on endpoint hosts | Share link landing page (sharing on only) |
+| `POST` | `/__bud/share/peek` on endpoint hosts | `{ token }` → the link's label and state; uses nothing up |
+| `POST` | `/__bud/share/accept` on endpoint hosts | `{ token }` → uses the link, sets the guest cookie, `{ state: "accepted", redirect }` |
 
 **Security Notes**:
 - product routes call `requireViewer(...)`
@@ -584,6 +587,41 @@ Durable product web-proxy routes and private endpoint-host gateway.
 - WebSocket upgrades require the same endpoint-host viewer cookie before daemon work allocation and use the `localhost_websocket_proxy` carrier family for HMR/app-level sockets
 - proxied-site API responses include separate HTTP proxy `transport` and WebSocket/HMR `websocket_transport` readiness so clients can distinguish static preview from full dev-server fidelity
 - disabling a proxied site closes active proxied WebSocket runtime sessions in addition to blocking future HTTP and WebSocket gateway requests
+- every path under `/__bud/` on an endpoint host is Bud's (`isReservedGatewayPath`): none reaches the app, and unknown ones are `404`
+- share links (plan/web-view-sharing, behind `PROXY_SHARING_ENABLED`): the gateway
+  tries the owner's viewer session, then a guest session from `bud_proxy_guest`
+  (`resolveGatewayAccessor`). Guest requests are checked against the guest limits
+  before any daemon work, never renew the site, and on a navigation get Bud's own
+  HTML pages instead of JSON errors; their other errors name nothing about the
+  machine (`{ error: "not_available" }`). `accept` requires the endpoint host's
+  `Origin`, is rate-limited per client address, and answers `owner_link`
+  without using the link when the owner's own viewer cookie is present. Turning
+  sharing off refuses existing guest sessions too
+
+### `proxied-site-shares.ts`
+
+The owner's share links for one web view. Registered by `registerProxiedSiteRoutes`.
+Every route resolves `requireViewer` and the site with `getAuthorizedProxiedSite`
+(`404` for anyone else's); all are `404` while `PROXY_SHARING_ENABLED` is off.
+Responses are `no-store`.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/proxied-sites/:proxiedSiteId/shares` | The site's shares (no tokens) and `data_access`: the app keys a guest could read through |
+| `POST` | `/api/proxied-sites/:proxiedSiteId/shares` | `{ label, expires_in_seconds?, max_sessions?, data_access_ack? }` → `{ share, link }`. The only response with the link. `409 share_data_access_changed` (with `data_access`) when the acknowledgement isn't exactly the app's current keys; `409 proxied_site_unavailable`; `429 share_limit` |
+| `POST` | `/api/proxied-sites/:proxiedSiteId/shares/:shareId/confirm` | `{ data_access_ack }`: resume a share paused by a newly approved key |
+| `DELETE` | `/api/proxied-sites/:proxiedSiteId/shares/:shareId` | Revoke one share and its guest sessions; closes their WebSockets |
+| `DELETE` | `/api/proxied-sites/:proxiedSiteId/shares` | Revoke all of the site's shares |
+
+### `proxied-site-shares.test.ts`
+
+The reserved `/__bud/` prefix; closing a share's WebSockets only; and, with
+`BUD_DATA_DB_TEST=1`, the routes and gateway on PostgreSQL: `404`s while off,
+`401`/`404` ownership, the link returned once, the landing page's headers and
+that it names nobody, `peek`/`accept` (origin check, the owner's own link, used
+up), guest pages with the machine offline, a guest refused on another site and
+over its limit, the WebSocket upgrade, revoke, the off switch refusing existing
+guests, and no daemon work on any refusal.
 
 ### `proxied-sites.test.ts`
 

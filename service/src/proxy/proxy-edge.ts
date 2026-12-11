@@ -3,6 +3,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { eq } from "drizzle-orm";
 import { ulid } from "ulid";
 import type { Viewer } from "../auth/session.js";
+import { accessorStamp, ownerAccessor, type ProxyAccessor } from "./proxy-accessor.js";
 import { config, PROTO_VERSION } from "../config.js";
 import { db } from "../db/client.js";
 import { proxiedSiteTable, proxySessionTable } from "../db/schema.js";
@@ -61,18 +62,25 @@ export async function openProxyEdgeStream(args: {
   request: FastifyRequest;
   reply: FastifyReply;
 }): Promise<FastifyReply> {
-  return openLocalhostProxyEdgeStream(args);
+  const { viewer, ...rest } = args;
+  return openLocalhostProxyEdgeStream({ ...rest, accessor: ownerAccessor(viewer) });
 }
 
 export async function openProxiedSiteEdgeStream(args: {
-  viewer: Viewer;
+  accessor: ProxyAccessor;
   site: ProxiedSiteRow;
   transportStatus: Extract<ProxyTransportStatus, { available: true }>;
   request: FastifyRequest;
   reply: FastifyReply;
+  /** Called with each chunk's size as the response arrives, for a guest's daily byte cap. */
+  onResponseBytes?: (bytes: number) => void;
+  /** Sends the service's own error responses in place of the JSON default (a guest's HTML pages). */
+  sendError?: ProxyEdgeErrorSender;
 }): Promise<FastifyReply> {
   return openLocalhostProxyEdgeStream({
-    viewer: args.viewer,
+    accessor: args.accessor,
+    onResponseBytes: args.onResponseBytes,
+    sendError: args.sendError,
     session: {
       proxySessionId: args.site.proxiedSiteId,
       machineId: args.site.machineId,
@@ -102,8 +110,12 @@ export async function openProxiedSiteEdgeStream(args: {
   });
 }
 
+export type ProxyEdgeErrorSender = (status: number, payload: Record<string, unknown>) => FastifyReply;
+
 async function openLocalhostProxyEdgeStream(args: {
-  viewer: Viewer;
+  accessor: ProxyAccessor;
+  onResponseBytes?: (bytes: number) => void;
+  sendError?: ProxyEdgeErrorSender;
   session: ProxySessionRow;
   proxiedSite?: ProxiedSiteRow;
   transportStatus: Extract<ProxyTransportStatus, { available: true }>;
@@ -111,9 +123,11 @@ async function openLocalhostProxyEdgeStream(args: {
   reply: FastifyReply;
   targetPath?: string;
 }): Promise<FastifyReply> {
+  const fail: ProxyEdgeErrorSender = args.sendError
+    ?? ((status, payload) => args.reply.status(status).send(payload));
   const method = args.request.method.toUpperCase();
   if (!methodAllowedForProxySession(args.session, method)) {
-    return args.reply.status(405).send({
+    return fail(405, {
       error: "proxy_method_not_allowed",
       message: `Proxy method ${method} is not allowed for this session`,
       allowed_methods: args.session.allowedMethods,
@@ -121,14 +135,14 @@ async function openLocalhostProxyEdgeStream(args: {
   }
   const requestBodyResult = buildProxyRequestBody(args.request, method);
   if (!requestBodyResult.ok) {
-    return args.reply.status(requestBodyResult.statusCode).send(requestBodyResult.payload);
+    return fail(requestBodyResult.statusCode, requestBodyResult.payload);
   }
   const requestBody = requestBodyResult.body;
   const requestHeadersResult = buildProxyRequestHeaders(args.request.headers, {
     allowLocalAppCookies: Boolean(args.proxiedSite),
   });
   if (!requestHeadersResult.ok) {
-    return args.reply.status(requestHeadersResult.statusCode).send(requestHeadersResult.payload);
+    return fail(requestHeadersResult.statusCode, requestHeadersResult.payload);
   }
   const requestHeaders = requestHeadersResult.headers;
 
@@ -139,19 +153,22 @@ async function openLocalhostProxyEdgeStream(args: {
     transportKind: args.transportStatus.transportKind,
   });
   if (!dataTracker) {
-    return args.reply.status(424).send({
+    return fail(424, {
       error: "DATA_PLANE_UNAVAILABLE",
       message: "Bud data-plane carrier detached before proxy request could start",
     });
   }
+  const stamp = accessorStamp(args.accessor);
   const resourceAuditData = args.proxiedSite
     ? {
         proxied_site_id: args.proxiedSite.proxiedSiteId,
         audit_correlation_id: args.proxiedSite.auditCorrelationId,
+        ...stamp.auditData,
       }
     : {
         proxy_session_id: args.session.proxySessionId,
         audit_correlation_id: args.session.auditCorrelationId,
+        ...stamp.auditData,
       };
 
   const daemonStateStore = new DaemonStateStore();
@@ -164,8 +181,8 @@ async function openLocalhostProxyEdgeStream(args: {
     await daemonStateStore.appendAuditEvent({
       eventType: "proxy.stream_denied",
       machineId: args.session.machineId,
-      userId: args.viewer.userId,
-      createdByUserId: args.viewer.userId,
+      userId: stamp.userId,
+      createdByUserId: stamp.createdByUserId,
       eventData: {
         denied_by: "service",
         reason: "concurrent_stream_limit",
@@ -176,7 +193,7 @@ async function openLocalhostProxyEdgeStream(args: {
         data_transport_session_id: dataTracker.transportSessionId ?? null,
       },
     });
-    return args.reply.status(429).send({
+    return fail(429, {
       error: capacity.code,
       message: capacity.message,
       max_concurrent_streams: config.dataPlaneMaxConcurrentProxyStreamsPerMachine,
@@ -202,7 +219,7 @@ async function openLocalhostProxyEdgeStream(args: {
       target_port: args.session.targetPort,
       path: targetPath,
     },
-    createdByUserId: args.viewer.userId,
+    createdByUserId: stamp.createdByUserId,
   });
   await daemonStateStore.createStream({
     streamId,
@@ -213,7 +230,7 @@ async function openLocalhostProxyEdgeStream(args: {
     state: "opening",
     deviceSessionId: args.transportStatus.deviceSessionId,
     transportSessionId: args.transportStatus.dataTransportSessionId,
-    createdByUserId: args.viewer.userId,
+    createdByUserId: stamp.createdByUserId,
   });
   if (args.proxiedSite) {
     await db
@@ -238,10 +255,10 @@ async function openLocalhostProxyEdgeStream(args: {
   await daemonStateStore.appendAuditEvent({
     eventType: "proxy.stream_open",
     machineId: args.session.machineId,
-    userId: args.viewer.userId,
+    userId: stamp.userId,
     operationId,
     streamId,
-    createdByUserId: args.viewer.userId,
+    createdByUserId: stamp.createdByUserId,
     eventData: {
       ...resourceAuditData,
       method,
@@ -303,6 +320,7 @@ async function openLocalhostProxyEdgeStream(args: {
   };
   runtime = new ProxyRuntimeStream(streamId, operationId, cleanup, {
     maxReceivedBytes: config.proxySessionMaxResponseBytes,
+    onData: args.onResponseBytes,
   });
   const resetRemote = async (reason: string, error: ProxyOpenError) => {
     try {
@@ -329,10 +347,10 @@ async function openLocalhostProxyEdgeStream(args: {
       .appendAuditEvent({
         eventType: "proxy.stream_denied",
         machineId: args.session.machineId,
-        userId: args.viewer.userId,
+        userId: stamp.userId,
         operationId,
         streamId,
-        createdByUserId: args.viewer.userId,
+        createdByUserId: stamp.createdByUserId,
         eventData: {
           denied_by: "service",
           reason,
@@ -447,10 +465,10 @@ async function openLocalhostProxyEdgeStream(args: {
           .appendAuditEvent({
             eventType: "proxy.stream_denied",
             machineId: args.session.machineId,
-            userId: args.viewer.userId,
+            userId: stamp.userId,
             operationId,
             streamId,
-            createdByUserId: args.viewer.userId,
+            createdByUserId: stamp.createdByUserId,
             eventData: {
               denied_by: "service",
               reason: "response_consumer_failed",
@@ -578,10 +596,10 @@ async function openLocalhostProxyEdgeStream(args: {
     await daemonStateStore.appendAuditEvent({
       eventType: "proxy.stream_denied",
       machineId: args.session.machineId,
-      userId: args.viewer.userId,
+      userId: stamp.userId,
       operationId,
       streamId,
-      createdByUserId: args.viewer.userId,
+      createdByUserId: stamp.createdByUserId,
       eventData: {
         denied_by: "service",
         reason: openSendError ? "carrier_send_failed" : "carrier_refused_open",
@@ -604,7 +622,7 @@ async function openLocalhostProxyEdgeStream(args: {
       to: "rejected",
       error,
     });
-    return args.reply.status(424).send({
+    return fail(424, {
       error: "DATA_PLANE_UNAVAILABLE",
       message: error.message,
     });
@@ -641,7 +659,7 @@ async function openLocalhostProxyEdgeStream(args: {
           error,
         })
         .catch(() => null);
-      return args.reply.status(424).send({
+      return fail(424, {
         error: "proxy_request_body_send_failed",
         message: error.message,
       });
@@ -683,7 +701,7 @@ async function openLocalhostProxyEdgeStream(args: {
         },
       })
       .catch(() => null);
-    return args.reply.status(504).send({
+    return fail(504, {
       error: "proxy_open_timeout",
       message: "Bud did not accept the proxy stream before the timeout",
     });
@@ -699,10 +717,10 @@ async function openLocalhostProxyEdgeStream(args: {
     await daemonStateStore.appendAuditEvent({
       eventType: "proxy.stream_denied",
       machineId: args.session.machineId,
-      userId: args.viewer.userId,
+      userId: stamp.userId,
       operationId,
       streamId,
-      createdByUserId: args.viewer.userId,
+      createdByUserId: stamp.createdByUserId,
       eventData: {
         denied_by: "daemon",
         reason: "open_rejected",
@@ -726,7 +744,7 @@ async function openLocalhostProxyEdgeStream(args: {
       error,
     });
     const statusCode = statusForProxyOpenError(openResult.error);
-    return args.reply.status(statusCode).send({
+    return fail(statusCode, {
       error: (openResult.error?.code ?? "proxy_open_rejected").toLowerCase(),
       message: openResult.error?.message ?? "Bud rejected the proxy stream",
     });
@@ -745,10 +763,10 @@ async function openLocalhostProxyEdgeStream(args: {
       .appendAuditEvent({
         eventType: "proxy.stream_denied",
         machineId: args.session.machineId,
-        userId: args.viewer.userId,
+        userId: stamp.userId,
         operationId,
         streamId,
-        createdByUserId: args.viewer.userId,
+        createdByUserId: stamp.createdByUserId,
         eventData: {
           denied_by: "daemon",
           reason: "invalid_open_result",
@@ -784,7 +802,7 @@ async function openLocalhostProxyEdgeStream(args: {
         error,
       })
       .catch(() => null);
-    return args.reply.status(502).send({
+    return fail(502, {
       error: "invalid_proxy_open_result",
       message: "Bud accepted the proxy stream without an HTTP status code",
     });

@@ -223,6 +223,15 @@ Environment-based configuration with defaults.
 | `proxyViewerCookieRefreshSeconds` | `PROXY_VIEWER_COOKIE_REFRESH_SECONDS` | 1 day | Minimum interval before refreshing viewer sessions against Better Auth |
 | `proxyBootstrapGrantTtlSeconds` | `PROXY_BOOTSTRAP_GRANT_TTL_SECONDS` | 5 minutes | One-time proxy-domain bootstrap grant lifetime |
 | `proxiedSiteTtlSeconds` | `PROXIED_SITE_TTL_SECONDS` | 90 days | Long soft TTL renewed while a Bud/proxied site remains active |
+| `proxySharingEnabled` | `PROXY_SHARING_ENABLED` | off | Share links for web views (plan/web-view-sharing). Off also refuses existing guest sessions. On in production through `render.yaml` while only test users can sign in; `bud.show` must be on the Public Suffix List before sign-ups open |
+| `proxyGuestCookieName` | (derived) | `__Host-bud_proxy_guest` on https, else `bud_proxy_guest` | A share guest's cookie |
+| `proxyShareMaxActivePerOwner` | `PROXY_SHARE_MAX_ACTIVE_PER_OWNER` | 50 | Live share links per owner |
+| `proxyGuestRequestsPerMinute` | `PROXY_GUEST_REQUESTS_PER_MINUTE` | 600 | Requests per guest session per minute |
+| `proxyShareRequestsPerMinute` | `PROXY_SHARE_REQUESTS_PER_MINUTE` | 1200 | Requests per share (all its guests) per minute |
+| `proxyShareMaxConcurrentStreams` | `PROXY_SHARE_MAX_CONCURRENT_STREAMS` | 16 | Concurrent proxied HTTP streams per share |
+| `proxyShareMaxWebSockets` | `PROXY_SHARE_MAX_WEBSOCKETS` | 8 | Concurrent proxied WebSockets per share |
+| `proxyShareMaxBytesPerDay` | `PROXY_SHARE_MAX_BYTES_PER_DAY` | 1 GiB | Guest response bytes per share per UTC day |
+| `proxyShareLinkAttemptsPerMinute` | `PROXY_SHARE_LINK_ATTEMPTS_PER_MINUTE` | 30 | `peek`/`accept` calls per client address per minute |
 | `betterAuthUrl` | `BETTER_AUTH_URL` | http://localhost:3000 | Public auth base URL |
 | `appBaseUrl` | `APP_BASE_URL` | `BETTER_AUTH_URL` or http://localhost:3000 | Browser origin used when generating Bud claim URLs |
 | `betterAuthBasePath` | fixed | `/api/auth` | Better Auth mount path and OAuth issuer path |

@@ -944,3 +944,16 @@ machine only through its Bud's grant.
 - [ ] With two Bud users signed in, try another viewer's connection ID for inventory-dependent discovery, targeted consent, service revocation and account removal. Expect owner-filtered inventory and 404 for the foreign ID.
 - [ ] Connect two Google identities under one Bud user. Cancel one consent flow while completing the other and verify that each address retains its own service permissions.
 - [ ] With both identities connected to the same service, verify the requested account in chat, then revoke it and repeat a read on the other account.
+
+## Web view share links
+
+[Plan](../web-view-sharing/implementation-spec.md). With `PROXY_SHARING_ENABLED=true`.
+
+- [ ] With two Bud users, call `GET/POST/DELETE /api/proxied-sites/:id/shares`, `DELETE …/shares/:share_id` and `POST …/shares/:share_id/confirm` with the other user's site id and share id. Expect 404; signed out, expect 401.
+- [ ] With sharing off, expect 404 from every share route and from `/__bud/share`, and a guest cookie made while it was on to get 401.
+- [ ] Open a link in a fresh browser: the landing page names the label only (no owner, machine or site name), and the app loads after Continue. Open it in a second browser: "no longer works". Paste it into a chat app first: the preview does not use it up.
+- [ ] Copy the guest cookie to another web view's host: 401, and no request reaches either machine.
+- [ ] Revoke while the guest has the app open: the next navigation shows "no longer works" and the app's WebSocket (HMR) closes.
+- [ ] Disable the site, then remove the machine with another link live: both links show as revoked and their guests are refused.
+- [ ] Share an app with an app key: the dialog lists its data and requires the acknowledgement; the guest sees the data; the access log shows "while shared". Approve another key for it: the guest gets "isn't available right now" until Resume.
+- [ ] Check that no token or guest cookie appears in service logs, audit rows or the share list response.

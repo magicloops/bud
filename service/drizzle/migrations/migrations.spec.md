@@ -508,13 +508,25 @@ changes. Apply after `0085`, before the service that reads the column.
 
 Applied locally as exact SQL.
 
+### `0087_web_view_share_links.sql`
+
+Generated and additive (plan `web-view-sharing`): the `proxied_site_share`,
+`proxied_site_guest_session` and `proxied_site_share_usage` tables, and
+`data_access_log.while_shared` (default false, so existing rows need no
+backfill). The foreign keys on `share_id` are named explicitly: drizzle's
+default names are over PostgreSQL's 63-byte limit. Apply before the service
+that reads them; the feature stays off until `PROXY_SHARING_ENABLED` is set.
+
+Applied locally as exact SQL (`db:push` stops at an unrelated prompt about
+`thread_creation_receipt` in the local database).
+
 ## Subfolder
 
 ### `meta/`
 
 Drizzle Kit metadata tracking migration state. Contains:
 - `_journal.json` - Migration history
-- Snapshot files, one per generated migration; the latest is `0085_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
+- Snapshot files, one per generated migration; the latest is `0087_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
 
 `meta/` is operationally important, not disposable. `drizzle-kit generate` uses the latest snapshot chain as its diff baseline; if `_journal.json` entries exist without matching `*_snapshot.json` files, future migration generation can drift into bogus rename prompts instead of clean SQL diffs.
 

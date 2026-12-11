@@ -606,11 +606,27 @@ Presentation component for the thread file viewer right-pane mode.
 - in the existing-thread route, renders as an overlay above the still-mounted terminal pane so xterm is preserved while files are open
 - stays presentation-only: session creation and file fetch flow live in `web/src/features/threads/use-file-viewer.ts`
 
+### `share-web-view-dialog.tsx`
+
+`ShareWebViewDialog`: makes and manages share links for one web view
+([plan](../../../../plan/web-view-sharing/implementation-spec.md)). The form has who
+it's for, an expiry (1 hour to 30 days; 7 days preselected when the app can read
+personal data, else 24 hours; each option shows its end time, capped at the site's),
+"Works once" on by default (off: up to N people or devices, or no limit, with a
+forwarding warning), the app's data access in plain words with a required
+acknowledgement, and the exposure notice. A new link is shown once with Copy. The
+list shows each link's state, "Not opened yet" or "Opened <time> · <browser>", uses,
+expiry, Revoke, Resume for a paused link, and Revoke all. A `409` with
+`data_access` refreshes the data list and clears the acknowledgement.
+
 ### `web-view-pane.tsx`
 
 Presentation component for the thread Web view right-pane mode.
 
 **Purpose**:
+- shows a Share action (`Share2`) for an open site when the service answers its
+  share list (`useShareableSite`; a 404 while sharing is off hides it), opening
+  `ShareWebViewDialog`
 - renders create/load/ready/error states from `useWebView(...)`
 - lets users enter a loopback port, optional host/path, and display title for
   an owned proxied site, defaulting the manual host picker to `localhost`

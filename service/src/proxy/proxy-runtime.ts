@@ -39,7 +39,7 @@ export class ProxyRuntimeStream {
     readonly streamId: string,
     readonly operationId: string,
     private readonly cleanup: () => void,
-    private readonly options: { maxReceivedBytes?: number } = {},
+    private readonly options: { maxReceivedBytes?: number; onData?: (bytes: number) => void } = {},
   ) {
     this.body.on("error", () => {
       // Stream errors are surfaced through the open promise or Fastify response.
@@ -106,6 +106,7 @@ export class ProxyRuntimeStream {
       throw err;
     }
     this.receivedBytes = nextReceivedBytes;
+    this.options.onData?.(chunk.byteLength);
     if (this.body.write(chunk)) {
       return;
     }

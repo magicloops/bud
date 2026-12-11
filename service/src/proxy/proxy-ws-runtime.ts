@@ -60,6 +60,10 @@ export class ProxyWebSocketRuntimeSession {
   private completed = false;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private idleTimeoutHandler: (() => void) | null = null;
+  /** The share whose guest opened this WebSocket, null for the owner (plan/web-view-sharing). */
+  shareId: string | null = null;
+  /** Called with each message's size on its way to the browser, for a guest's daily byte cap. */
+  onBrowserBytes: ((bytes: number) => void) | null = null;
 
   constructor(
     readonly wsSessionId: string,
@@ -179,6 +183,7 @@ export class ProxyWebSocketRuntimeSession {
       });
       return;
     }
+    this.onBrowserBytes?.(byteLength);
     this.browserSocket.send(payload, { binary: frame.message_type === "binary" });
     this.refreshIdleTimer();
   }
@@ -313,6 +318,31 @@ export function closeProxyWebSocketRuntimeSessionsForMachine(
     (session) => session.machineId === machineId,
     args,
   );
+}
+
+/** Close the WebSockets a share's guests opened, when the share is revoked or paused. */
+export function closeProxyWebSocketRuntimeSessionsForShare(
+  shareId: string,
+  args: {
+    reason: string;
+    error: ProxyWebSocketError;
+    closeCode?: number;
+  },
+): number {
+  return closeMatchingProxyWebSocketRuntimeSessions(
+    (session) => session.shareId === shareId,
+    args,
+  );
+}
+
+export function countActiveProxyWebSocketRuntimeSessionsForShare(shareId: string): number {
+  let count = 0;
+  for (const session of proxyWebSocketRuntimeSessions.values()) {
+    if (session.shareId === shareId && !session.isComplete()) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 export function countActiveProxyWebSocketRuntimeSessionsForMachine(machineId: MachineId): number {
