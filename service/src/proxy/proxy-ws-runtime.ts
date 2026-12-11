@@ -79,6 +79,8 @@ export class ProxyWebSocketRuntimeSession {
     private readonly hooks: {
       onDaemonClose?: (frame: ProxyWebSocketCloseFrame) => void;
       onDaemonError?: (frame: ProxyWebSocketErrorFrame) => void;
+      /** Every close the service makes, whoever asked for it: where the durable rows are settled. */
+      onServiceClose?: (reason: string, error: ProxyWebSocketError) => void;
     } = {},
   ) {}
 
@@ -251,6 +253,7 @@ export class ProxyWebSocketRuntimeSession {
     this.closeBrowser(closeCode, error.message);
     this.rejectOpen(new Error(error.message));
     this.finish();
+    this.hooks.onServiceClose?.(reason, error);
   }
 
   abortFromBrowser(code?: number, reason?: Buffer): void {

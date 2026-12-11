@@ -107,6 +107,10 @@ export class ProxyRuntimeStream {
     }
     this.receivedBytes = nextReceivedBytes;
     this.options.onData?.(chunk.byteLength);
+    if (this.completed) {
+      // Counting it ended the stream (a guest's daily bytes): it is not delivered.
+      return;
+    }
     if (this.body.write(chunk)) {
       return;
     }

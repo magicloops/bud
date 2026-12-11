@@ -7,7 +7,11 @@ function memoryStore(initial: Record<string, number> = {}) {
   const rows = new Map(Object.entries(initial));
   const store: ShareUsageStore = {
     async load(shareId, day) { return rows.get(`${shareId}/${day}`) ?? 0; },
-    async add(shareId, _owner, day, bytes) { rows.set(`${shareId}/${day}`, (rows.get(`${shareId}/${day}`) ?? 0) + bytes); },
+    async add(shareId, _owner, day, bytes) {
+      const total = (rows.get(`${shareId}/${day}`) ?? 0) + bytes;
+      rows.set(`${shareId}/${day}`, total);
+      return total;
+    },
   };
   return { store, rows };
 }
@@ -72,6 +76,28 @@ test("bytes counted before the stored count is read are added to it, not lost", 
   limits.countBytes("s", "owner", 50, 1000);
   assert.equal(await limits.overDailyBytes("s", "owner", 651), false);
   assert.equal(await limits.overDailyBytes("s", "owner", 650), true);
+});
+
+test("processes serving one share agree on its daily bytes within a flush", async () => {
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  const { store, rows } = memoryStore();
+  const one = new GuestLimits(() => now, store);
+  const two = new GuestLimits(() => now, store);
+  assert.equal(await one.overDailyBytes("s", "owner", 1000), false);
+  assert.equal(await two.overDailyBytes("s", "owner", 1000), false);
+  one.countBytes("s", "owner", 600, 1000);
+  two.countBytes("s", "owner", 300, 1000);
+  await one.flush();
+  await two.flush(); // Adds its 300 and learns of the other's 600.
+  assert.equal(rows.get("s/2026-12-10"), 900);
+  assert.equal(two.countBytes("s", "owner", 50, 1000), true);
+  assert.equal(two.countBytes("s", "owner", 50, 1000), false);
+  // One delivered nothing since its flush; it still learns the total on its next.
+  assert.equal(await one.overDailyBytes("s", "owner", 1000), false);
+  await two.flush();
+  await one.flush();
+  assert.equal(rows.get("s/2026-12-10"), 1000);
+  assert.equal(await one.overDailyBytes("s", "owner", 1000), true);
 });
 
 test("the client address comes from Cloudflare only with the edge secret", (t) => {

@@ -618,7 +618,10 @@ acknowledgement, and the exposure notice. A new link is shown once with Copy. Th
 list shows each link's state, "Not opened yet" or "Opened <time> · <browser>", uses,
 expiry, Revoke, Resume for a paused link, and Revoke all (shown from the server's
 `live_count`, not from the rows listed). A `409` with
-`data_access` refreshes the data list and clears the acknowledgement.
+`data_access` refreshes the data list and clears the acknowledgement. The
+acknowledgement is of the exact keys shown when the owner ticked it, for this
+site: if the list changes after any refresh the tick no longer counts, and Make
+link and Resume send the ticked keys, never the ones now listed.
 
 ### `web-view-pane.tsx`
 

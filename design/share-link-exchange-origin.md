@@ -1,7 +1,9 @@
 # Design: Where a share link is exchanged
 
-Status: proposal, not scheduled. Recommendation: keep the exchange where it is for
-now, and decide this together with the domain for shared links.
+Status: proposal, not scheduled. Recommendation: keep the exchange where it is
+while only trusted test users can make links, and decide the origin together with
+the domain for shared links. Moving it is required before sharing opens to
+people who are not trusted to write the apps they share.
 
 Related: [design/web-view-sharing.md](./web-view-sharing.md) (open question 3, the
 domain), [plan/web-view-sharing/implementation-spec.md](../plan/web-view-sharing/implementation-spec.md),
@@ -161,8 +163,9 @@ Keep A for now.
   advantage, recognising the owner from the Bud session, can be had in C at the
   hand-off.
 
-Build it sooner if guests need service workers, or before sign-ups open to
-people who are not trusted to write the apps they share.
+It is a requirement before sign-ups open to people who are not trusted to write
+the apps they share: A only protects a browser that has no worker yet. Build it
+sooner if guests need service workers.
 
 ## Open questions
 

@@ -71,7 +71,12 @@ open to anyone else; until then, turn sharing off (`PROXY_SHARING_ENABLED` in
 A share link opens `/__bud/share` on the web view's own host, the origin of the app it
 lets the guest in to. A service worker the app installed would run on that page for a
 returning browser, and could read the link's token. Today the gateway refuses a guest's
-service worker script, so a guest's browser never has one; the owner's may.
+service worker script, so a fresh guest browser never gets one. A worker already in a
+browser, including one installed during an owner session, still controls the page.
+
+**Required before sharing opens to people who are not trusted to write the apps they
+share**, with the Public Suffix List entry above; until then, turn sharing off if
+sign-ups open first.
 
 Moving the exchange to a Bud origin removes the dependence on that: the Bud page takes the
 token and hands the web view's host a single-use grant, as the owner's bootstrap does. It

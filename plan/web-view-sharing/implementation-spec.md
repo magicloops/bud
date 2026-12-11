@@ -317,6 +317,13 @@ the guest's open responses and WebSockets, not only the next request:
 - A WebSocket's runtime session is registered before its setup writes, in the same tick as
   the per-site, per-machine and per-share counts, so upgrades arriving together cannot all
   pass a limit.
+- Ending a stream closes it locally first, in the same tick and once; telling the machine
+  and writing the audit and stream rows follow. A revoke never returns while the response
+  is still delivering. Site disable ends streams before its own audit write.
+- `GuestStreamGuard` is a required field of the guest accessor, not an option of the
+  edge functions.
+- Every close the service makes of a WebSocket settles its operation and stream rows,
+  through one hook (`onServiceClose`).
 - A WebSocket closes at the share's expiry or the site's, whichever is first. A response
   ends at the share's expiry if that is sooner than the stream TTL (5 minutes).
 - Guest WebSockets are still tagged with `share_id` in `proxy-ws-runtime.ts`, for the
@@ -334,7 +341,7 @@ environment variables, with these starting values:
 | Requests per share (all its sessions) | 1200 per minute | 429 |
 | Concurrent proxied streams per share | 16 | 429 |
 | Concurrent WebSockets per share | 8 | Close 1013 |
-| Response bytes per share per day | 1 GiB | 429 until UTC midnight; an open response or WebSocket ends with the chunk or message that goes over |
+| Response bytes per share per day | 1 GiB | 429 until UTC midnight; an open response ends at the chunk that goes over, a WebSocket after the message that does |
 | `peek` and `accept` per client IP | 30 per minute | 429 |
 
 **Client IP:**
@@ -348,7 +355,12 @@ environment variables, with these starting values:
 - counted in memory per share;
 - flushed to a `proxied_site_share_usage (share_id, day, bytes)` row every minute and on
   shutdown;
-- loaded on first use after a restart.
+- loaded on first use after a restart;
+- the stored row is the total across service processes: each flush adds what the process
+  delivered and takes the stored total back, so two processes serving one share agree
+  within a minute. The other limits are per process. Large files through a web view (the
+  16 MiB response and 5-minute stream limits, a speed limit in place of a daily cap) are
+  to be revisited separately.
 
 Add `proxied_site_share_usage` to migration `0087`.
 
@@ -362,6 +374,9 @@ Add `proxied_site_share_usage` to migration `0087`.
   their WebSockets after commit; site disable already does.
 - **Site expiry** needs no write: the gateway refuses an expired site before it resolves
   sessions. The owner's list shows such shares as `expired`.
+- **Lock order:** the owner's lock, then the site, then its shares. `acceptShare` locks
+  the site before it counts the use, as disable and renewal lock it before revoking, so
+  using a link cannot deadlock with either and leave the owner's disable aborted.
 - **Renewing an expired site** (`createOrReuseProxiedSite` reusing it, which an agent
   opening the port again does, or re-enabling it) first revokes its shares with reason
   `site_expired`, with the site row locked. The port may serve another project by then,
@@ -389,6 +404,10 @@ Add `proxied_site_share_usage` to migration `0087`.
 - **Revoking a key** changes nothing on the shares: the app stays shared without the data.
 - **`confirm`** re-checks the ack against the current keys and clears `suspended_at`. It
   writes `proxied_site.share_confirmed`.
+- **The acknowledgement is of exact keys.** The dialog remembers the site and key ids
+  shown when the owner ticked the box. A refresh that shows other keys unticks it, and
+  Make link and Resume send the ticked ids, so a key approved meanwhile is never
+  acknowledged on the owner's behalf.
 - **The share dialog lists the site's active keys,** from `GET /shares` → `data_access`.
   For each key it shows the app label, the scopes, the location precision and the history
   window, in plain words, e.g. "Health: workouts, last 90 days". It requires a checkbox:
@@ -518,6 +537,9 @@ Each phase is a reviewable slice. Don't merge one without its tests.
   - a guest over its limit;
   - a guest of another site.
 - A guest's tracked streams end on revoke; another share's do not.
+- A guest's open response, revoked while the audit write never finishes: closed in the
+  same tick, once, nothing more delivered. Over its daily bytes: one reset, not one per chunk.
+- A link used while its site is locked waits with the use uncounted.
 - A WebSocket closes after the message that takes its share over the daily bytes.
 - Another origin's request and WebSocket are refused, for a guest and for the owner; the
   web view's own origin, and no `Origin`, are let through.
@@ -604,8 +626,12 @@ being set up, and expiry during traffic, are covered by their parts (the stream 
   need an IP lookup.
 - An `X-Bud-Viewer` hint to the app. The design defers it.
 - Exchange the share link on a Bud origin, and hand the web view's host a single-use
-  grant. Today the exchange page is on the web view's own host, kept clear of the app's
-  code by refusing guests a service worker. Moving it removes that dependence, and
-  changes the link's URL (`TODO.md`).
+  grant. Today the exchange page is on the web view's own host. Refusing guests a
+  service worker keeps a fresh browser clear of the app's code there; a worker already
+  in the browser still controls the page. Required before sharing opens to people who
+  are not trusted to write the apps they share (`TODO.md`,
+  `design/share-link-exchange-origin.md`).
+- The dialog's acknowledgement has no automated test: the web package has none for this
+  component. Manual step 5 covers it.
 - Machine removal ends guests' WebSockets with the site's; their open HTTP responses end
   when the machine's connection drops, not through `endGuestStreams`.

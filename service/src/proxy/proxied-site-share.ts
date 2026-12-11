@@ -505,6 +505,10 @@ class Unavailable extends Error {}
  * Use a link: one guest session, if the link has uses left. The count is taken
  * in the same statement that checks it, so two browsers racing on a link that
  * works once cannot both get in.
+ *
+ * The site is locked before the share is touched, the order disabling and
+ * renewing a site take them in: taken the other way round, the two could deadlock
+ * and the owner's disable be the one PostgreSQL aborts.
  */
 export async function acceptShare(args: {
   site: ProxiedSiteRow;
@@ -518,6 +522,12 @@ export async function acceptShare(args: {
   const guestToken = randomToken();
   try {
     return await db.transaction(async (tx) => {
+      const site = args.site.createdByUserId
+        ? await lockOpenSite(tx, args.site.createdByUserId, args.site.proxiedSiteId)
+        : null;
+      if (!site) {
+        throw new Unavailable();
+      }
       const [share] = await tx
         .update(proxiedSiteShareTable)
         .set({
@@ -536,11 +546,7 @@ export async function acceptShare(args: {
           sql`(${proxiedSiteShareTable.maxSessions} is null or ${proxiedSiteShareTable.sessionCount} < ${proxiedSiteShareTable.maxSessions})`,
         ))
         .returning();
-      if (!share || share.createdByUserId !== args.site.createdByUserId) {
-        throw new Unavailable();
-      }
-      const site = await lockOpenSite(tx, share.createdByUserId, share.proxiedSiteId);
-      if (!site) {
+      if (!share || share.createdByUserId !== site.createdByUserId) {
         throw new Unavailable();
       }
       const guestSessionId = `psg_${ulid()}`;

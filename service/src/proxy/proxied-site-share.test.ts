@@ -158,6 +158,19 @@ test("share links: one browser per use, revocable, paused by new app data, and e
   assert.equal(audit.created_by_user_id, "owner");
   assert.equal(JSON.stringify(audit.event_data).includes(guestToken), false);
 
+  // Using a link takes the site's lock before it touches the share, as disabling and
+  // renewing the site do: while the site is held, the use has not been counted.
+  const ordered = await createShare({ owner: "owner", site: siteB, body: { label: "Order" } });
+  let waiting: Promise<{ ok: boolean }> = Promise.resolve({ ok: false });
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`select 1 from proxied_site where proxied_site_id = 'site_b' for update`);
+    waiting = acceptShare({ site: siteB, token: ordered.token });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal((await one(`select session_count from @proxied_site_share where share_id = $1`, [ordered.share.shareId])).session_count, 0);
+  });
+  assert.equal((await waiting).ok, true);
+  await revokeShares({ owner: "owner", site: siteB, shareId: ordered.share.shareId });
+
   // More uses when the owner chooses them.
   const three = await createShare({ owner: "owner", site: siteA, body: { label: "Family", max_sessions: 3 } });
   const results = [];

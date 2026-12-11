@@ -962,4 +962,6 @@ machine only through its Bud's grant.
 - [ ] Open a second web view of an app that has an app key (same machine and port): its share dialog lists the same data and requires the acknowledgement, and approving another key pauses the links of both.
 - [ ] Let a shared web view expire, then open the same port again: the old link and the old guest's cookie are refused, and the list shows the link as revoked.
 - [ ] As a guest, check that the app's responses arrive with `Cache-Control: private, no-cache` (or `private, no-store`), and that an app's service worker does not install.
+- [ ] In the share dialog of an app with an app key, tick the acknowledgement and make a link. With the dialog still open, approve another key for the app, then make or revoke a link so the list refreshes: the new key is listed, the box is unticked, and Make link and Resume are disabled until it is ticked again.
+- [ ] Disable a web view while a guest uses its link in another browser, repeatedly: the disable never fails, and the guest is refused.
 - [ ] Make a link with no expiry: the dialog warns first, the list says "Never expires", and the guest's cookie lasts 400 days. Revoking it still ends the guest's access at once.

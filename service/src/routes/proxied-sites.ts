@@ -530,7 +530,7 @@ export const PROXY_VIEWER_UNAUTHORIZED_MESSAGE = "This web view is private. Open
  * session from a share link. Null when neither lets it in.
  */
 async function resolveGatewayAccessor(site: ProxiedSiteRow, cookieHeader: string | string[] | undefined): Promise<
-  | { accessor: ProxyAccessor; refreshedViewerToken: string | null; guestExpiresAt: Date | null }
+  | { accessor: ProxyAccessor; refreshedViewerToken: string | null }
   | null
 > {
   const viewerSession = await resolveViewerSession({
@@ -541,7 +541,6 @@ async function resolveGatewayAccessor(site: ProxiedSiteRow, cookieHeader: string
     return {
       accessor: ownerAccessor(viewerSession.viewer),
       refreshedViewerToken: viewerSession.refreshed ? viewerSession.sessionToken : null,
-      guestExpiresAt: null,
     };
   }
   if (!config.proxySharingEnabled) {
@@ -555,16 +554,24 @@ async function resolveGatewayAccessor(site: ProxiedSiteRow, cookieHeader: string
     return null;
   }
   return {
-    accessor: { kind: "guest", ownerUserId: guest.ownerUserId, shareId: guest.shareId, guestSessionId: guest.guestSessionId },
+    accessor: {
+      kind: "guest",
+      ownerUserId: guest.ownerUserId,
+      shareId: guest.shareId,
+      guestSessionId: guest.guestSessionId,
+      guard: guestStreamGuard(site, guest),
+    },
     refreshedViewerToken: null,
-    guestExpiresAt: guest.expiresAt,
   };
 }
 
 /** What ends this guest's open response or WebSocket early: see GuestStreamGuard. */
-function guestStreamGuard(site: ProxiedSiteRow, guest: Extract<ProxyAccessor, { kind: "guest" }>, expiresAt: Date | null): GuestStreamGuard {
+function guestStreamGuard(
+  site: ProxiedSiteRow,
+  guest: { shareId: string; guestSessionId: string; ownerUserId: string; expiresAt: Date | null },
+): GuestStreamGuard {
   return {
-    expiresAt,
+    expiresAt: guest.expiresAt,
     track: (cancel) => trackGuestStream(guest.shareId, cancel as (reason: GuestStreamEnd) => void),
     stillAllowed: () => guestSessionLive({ siteId: site.proxiedSiteId, guestSessionId: guest.guestSessionId }),
     countBytes: (bytes) => guestLimits.countBytes(guest.shareId, guest.ownerUserId, bytes, config.proxyShareMaxBytesPerDay),
@@ -697,7 +704,6 @@ async function handleProxiedSiteGatewayRequest(args: {
     transportStatus,
     request: args.request,
     reply: args.reply,
-    guard: guest ? guestStreamGuard(site, guest, resolved.guestExpiresAt) : undefined,
     // A guest's errors say nothing about the owner's machine.
     sendError: guest
       ? (status, payload) => asGuestPage
@@ -765,14 +771,12 @@ async function handleProxiedSiteGatewayWebSocketRequest(args: {
     return;
   }
 
-  const guest = accessor.kind === "guest" ? accessor : null;
   await openProxiedSiteWebSocketEdge({
     accessor,
     site,
     transportStatus,
     request: args.request,
     socket: args.socket,
-    guard: guest ? guestStreamGuard(site, guest, resolved.guestExpiresAt) : undefined,
   });
 }
 

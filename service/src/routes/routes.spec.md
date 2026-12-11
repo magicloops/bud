@@ -597,7 +597,7 @@ Durable product web-proxy routes and private endpoint-host gateway.
   the endpoint host's `Origin`, is rate-limited per client address, and answers
   `owner_link` without using the link when the owner's own viewer cookie is
   present. Turning sharing off refuses existing guest sessions too
-- a guest's response or WebSocket gets a `GuestStreamGuard` (`guestStreamGuard`):
+- a guest's accessor carries a `GuestStreamGuard` (`guestStreamGuard`), so its response or WebSocket always has one:
   it ends when the share is revoked, paused or expired, or over its daily bytes,
   and it is not opened on the machine if the share ended while it was being set up
 - origin (`fromAnotherOrigin`), for the owner and for guests: a WebSocket upgrade,
@@ -629,7 +629,8 @@ Responses are `no-store`.
 ### `proxied-site-shares.test.ts`
 
 The reserved `/__bud/` prefix; ending one share's streams only; a WebSocket
-closing when its share goes over its daily bytes; the private cache policy; and,
+closing when its share goes over its daily bytes, through the hook that settles
+its rows; the private cache policy; and,
 with `BUD_DATA_DB_TEST=1`, the routes and gateway on PostgreSQL: `404`s while off,
 `401`/`404` ownership, the link returned once, the live count, the landing page's
 headers and that it names nobody, `peek`/`accept` (origin check, the owner's own

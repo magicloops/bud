@@ -10,12 +10,13 @@ import type { Viewer } from "../auth/session.js";
  */
 export type ProxyAccessor =
   | { kind: "owner"; ownerUserId: string; viewer: Viewer }
-  | { kind: "guest"; ownerUserId: string; shareId: string; guestSessionId: string };
+  | { kind: "guest"; ownerUserId: string; shareId: string; guestSessionId: string; guard: GuestStreamGuard };
 
 /**
  * What ends a guest's open response or WebSocket before the guest closes it: the
  * share is revoked or paused, it expires, or it has used its bytes for the day.
- * The owner's streams have none.
+ * Part of the guest accessor, so nothing can proxy for a guest without it. The
+ * owner's streams have none.
  */
 export type GuestStreamGuard = {
   /** When the share expires. Null: it does not. */

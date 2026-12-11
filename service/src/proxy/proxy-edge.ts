@@ -3,7 +3,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { eq } from "drizzle-orm";
 import { ulid } from "ulid";
 import type { Viewer } from "../auth/session.js";
-import { accessorStamp, ownerAccessor, type GuestStreamGuard, type ProxyAccessor } from "./proxy-accessor.js";
+import { accessorStamp, ownerAccessor, type ProxyAccessor } from "./proxy-accessor.js";
 import { config, PROTO_VERSION } from "../config.js";
 import { db } from "../db/client.js";
 import { proxiedSiteTable, proxySessionTable } from "../db/schema.js";
@@ -72,14 +72,11 @@ export async function openProxiedSiteEdgeStream(args: {
   transportStatus: Extract<ProxyTransportStatus, { available: true }>;
   request: FastifyRequest;
   reply: FastifyReply;
-  /** For a guest: what ends the response early (the share revoked, paused, expired or over its daily bytes). */
-  guard?: GuestStreamGuard;
   /** Sends the service's own error responses in place of the JSON default (a guest's HTML pages). */
   sendError?: ProxyEdgeErrorSender;
 }): Promise<FastifyReply> {
   return openLocalhostProxyEdgeStream({
     accessor: args.accessor,
-    guard: args.guard,
     sendError: args.sendError,
     session: {
       proxySessionId: args.site.proxiedSiteId,
@@ -114,7 +111,6 @@ export type ProxyEdgeErrorSender = (status: number, payload: Record<string, unkn
 
 async function openLocalhostProxyEdgeStream(args: {
   accessor: ProxyAccessor;
-  guard?: GuestStreamGuard;
   sendError?: ProxyEdgeErrorSender;
   session: ProxySessionRow;
   proxiedSite?: ProxiedSiteRow;
@@ -123,6 +119,8 @@ async function openLocalhostProxyEdgeStream(args: {
   reply: FastifyReply;
   targetPath?: string;
 }): Promise<FastifyReply> {
+  // A guest's response ends early with its share: revoked, paused, expired or over its daily bytes.
+  const guard = args.accessor.kind === "guest" ? args.accessor.guard : null;
   const fail: ProxyEdgeErrorSender = args.sendError
     ?? ((status, payload) => args.reply.status(status).send(payload));
   const method = args.request.method.toUpperCase();
@@ -325,10 +323,10 @@ async function openLocalhostProxyEdgeStream(args: {
   };
   runtime = new ProxyRuntimeStream(streamId, operationId, cleanup, {
     maxReceivedBytes: config.proxySessionMaxResponseBytes,
-    // The chunk that takes a share over its daily bytes is delivered; the response ends there.
-    onData: args.guard
+    // The response ends at the chunk that takes a share over its daily bytes.
+    onData: guard
       ? (bytes) => {
-        if (!args.guard?.countBytes(bytes)) {
+        if (!guard.countBytes(bytes)) {
           void resetFromServiceLimit("share_daily_bytes", {
             code: "PROXY_SHARE_BYTES_EXCEEDED",
             message: "share link used its bytes for today",
@@ -359,6 +357,11 @@ async function openLocalhostProxyEdgeStream(args: {
     if (runtime.isComplete() || responseCompleted) {
       return;
     }
+    // Closed here first, in this tick and once: nothing more reaches the browser
+    // while the machine is told and the audit and stream rows are written.
+    const remoteReset = openSent ? resetRemote(reason, error) : null;
+    runtime.handleReset({ reason, error });
+    await remoteReset;
     await daemonStateStore
       .appendAuditEvent({
         eventType: "proxy.stream_denied",
@@ -377,10 +380,6 @@ async function openLocalhostProxyEdgeStream(args: {
         },
       })
       .catch(() => null);
-    if (openSent) {
-      await resetRemote(reason, error);
-    }
-    runtime.handleReset({ reason, error });
     await daemonStateStore
       .transitionStream({
         streamId,
@@ -402,6 +401,11 @@ async function openLocalhostProxyEdgeStream(args: {
   const refreshIdleTimer = () => {
     if (idleTimer) {
       clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+    if (runtime.isComplete()) {
+      // Ended while a chunk was being handled: nothing left to time out.
+      return;
     }
     idleTimer = setTimeout(() => {
       void resetFromServiceLimit("idle_timeout", {
@@ -414,8 +418,8 @@ async function openLocalhostProxyEdgeStream(args: {
   const startLimitTimers = () => {
     refreshIdleTimer();
     // A guest's response also ends when the share expires, if that comes first.
-    const untilShareExpires = args.guard?.expiresAt
-      ? Math.max(0, args.guard.expiresAt.getTime() - Date.now())
+    const untilShareExpires = guard?.expiresAt
+      ? Math.max(0, guard.expiresAt.getTime() - Date.now())
       : Number.POSITIVE_INFINITY;
     const shareExpiresFirst = untilShareExpires < config.dataPlaneStreamTtlMs;
     ttlTimer = setTimeout(() => {
@@ -579,17 +583,17 @@ async function openLocalhostProxyEdgeStream(args: {
     },
   });
 
-  if (args.guard) {
+  if (guard) {
     // Tracked first, then asked: a share revoked or paused while this request was
     // being set up is seen by the read; one ended after it is ended through the track.
-    untrackGuard = args.guard.track((reason) => {
+    untrackGuard = guard.track((reason) => {
       void resetFromServiceLimit(reason, {
         code: "PROXY_SHARE_ENDED",
         message: "share link no longer allows this response",
         retryable: false,
       });
     });
-    const allowed = await args.guard.stillAllowed().catch(() => false);
+    const allowed = await guard.stillAllowed().catch(() => false);
     if (!allowed || runtime.isComplete()) {
       const error = { code: "PROXY_SHARE_ENDED", message: "share link no longer allows this request", retryable: false };
       if (!runtime.isComplete()) {

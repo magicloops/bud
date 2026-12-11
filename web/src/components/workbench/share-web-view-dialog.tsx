@@ -41,7 +41,9 @@ export function ShareWebViewDialog({ site, onClose }: ShareWebViewDialogProps) {
   const [worksOnce, setWorksOnce] = useState(true)
   const [people, setPeople] = useState('5')
   const [noLimit, setNoLimit] = useState(false)
-  const [acknowledged, setAcknowledged] = useState(false)
+  // The exact keys the owner ticked the box for, on this site. Not a yes/no: if the
+  // app is given another key while the dialog is open, the tick no longer covers it.
+  const [ack, setAck] = useState<{ siteId: string; keyIds: string[] } | null>(null)
   const [link, setLink] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -62,10 +64,23 @@ export function ShareWebViewDialog({ site, onClose }: ShareWebViewDialogProps) {
 
   const dataAccess = data?.data_access ?? []
   const hasData = dataAccess.length > 0
+  const keyIds = dataAccess.map((item) => item.key_id)
+  const acknowledged = ack !== null && ack.siteId === site.proxied_site_id &&
+    ack.keyIds.length === keyIds.length && keyIds.every((id) => ack.keyIds.includes(id))
+  // What is sent is what was ticked, never what the list shows now.
+  const acknowledgedKeys = acknowledged && ack ? ack.keyIds : []
   const peopleCount = Number(people)
   const peopleValid = Number.isInteger(peopleCount) && peopleCount >= 1 && peopleCount <= 100
   const canCreate = Boolean(data) && label.trim().length > 0 && (!hasData || acknowledged) &&
     (worksOnce || noLimit || peopleValid) && !busy
+
+  /** The server refused because what the app can read changed: show it, and ask again. */
+  const dataAccessChanged = (err: unknown) => {
+    if (isApiError(err, 409) && isDataAccessBody(err.body)) {
+      setData((current) => current && { ...current, data_access: (err.body as { data_access: ApiShareDataAccess[] }).data_access })
+      setAck(null)
+    }
+  }
 
   const create = async () => {
     setBusy(true)
@@ -79,7 +94,7 @@ export function ShareWebViewDialog({ site, onClose }: ShareWebViewDialogProps) {
           label: label.trim(),
           expires_in_seconds: expiry === NEVER ? null : Number(expiry),
           max_sessions: worksOnce ? 1 : noLimit ? null : peopleCount,
-          data_access_ack: dataAccess.map((item) => item.key_id),
+          data_access_ack: acknowledgedKeys,
         }),
       })
       setLink(created.link)
@@ -87,11 +102,7 @@ export function ShareWebViewDialog({ site, onClose }: ShareWebViewDialogProps) {
       setLabel('')
       await load()
     } catch (err) {
-      if (isApiError(err, 409) && isDataAccessBody(err.body)) {
-        // What the app can read changed while the dialog was open.
-        setData((current) => current && { ...current, data_access: (err.body as { data_access: ApiShareDataAccess[] }).data_access })
-        setAcknowledged(false)
-      }
+      dataAccessChanged(err)
       setError(describeError(err))
     } finally {
       setBusy(false)
@@ -105,6 +116,7 @@ export function ShareWebViewDialog({ site, onClose }: ShareWebViewDialogProps) {
       await apiFetchJson(path, { ...init, redirectOnUnauthorized: false })
       await load()
     } catch (err) {
+      dataAccessChanged(err)
       setError(describeError(err))
     } finally {
       setBusy(false)
@@ -235,7 +247,7 @@ export function ShareWebViewDialog({ site, onClose }: ShareWebViewDialogProps) {
                     id={ids.ack}
                     type="checkbox"
                     checked={acknowledged}
-                    onChange={(event) => setAcknowledged(event.target.checked)}
+                    onChange={(event) => setAck(event.target.checked ? { siteId: site.proxied_site_id, keyIds } : null)}
                     className="mt-1"
                   />
                   <span>Anyone with this link can see this data through the app.</span>
@@ -285,7 +297,7 @@ export function ShareWebViewDialog({ site, onClose }: ShareWebViewDialogProps) {
                     void act(`${base}/${share.share_id}/confirm`, {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ data_access_ack: dataAccess.map((item) => item.key_id) }),
+                      body: JSON.stringify({ data_access_ack: acknowledgedKeys }),
                     })}
                 />
               ))}

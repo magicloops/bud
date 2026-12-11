@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm";
 import { ulid } from "ulid";
 import type { RawData } from "ws";
 import WebSocket from "ws";
-import { accessorStamp, type GuestStreamGuard, type ProxyAccessor } from "./proxy-accessor.js";
+import { accessorStamp, type ProxyAccessor } from "./proxy-accessor.js";
 import { config, PROTO_VERSION } from "../config.js";
 import { db } from "../db/client.js";
 import { proxiedSiteTable } from "../db/schema.js";
@@ -37,8 +37,6 @@ const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 export async function openProxiedSiteWebSocketEdge(args: {
   accessor: ProxyAccessor;
-  /** For a guest: what ends the socket early (the share revoked, paused, expired or over its daily bytes). */
-  guard?: GuestStreamGuard;
   site: ProxiedSiteRow;
   transportStatus: Extract<ProxyTransportStatus, { available: true }>;
   request: FastifyRequest;
@@ -56,6 +54,8 @@ export async function openProxiedSiteWebSocketEdge(args: {
   }
 
   const daemonStateStore = new DaemonStateStore();
+  // A guest's socket ends early with its share: revoked, paused, expired or over its daily bytes.
+  const guard = args.accessor.kind === "guest" ? args.accessor.guard : null;
   const stamp = accessorStamp(args.accessor);
   const resourceAuditData = {
     proxied_site_id: args.site.proxiedSiteId,
@@ -116,6 +116,8 @@ export async function openProxiedSiteWebSocketEdge(args: {
   let daemonOpen = false;
   let cancelExpiryTimer: (() => void) | null = null;
   let untrackGuard: (() => void) | null = null;
+  /** The durable rows being settled after a close the service made. */
+  let settled: Promise<void> = Promise.resolve();
   /** Whether the machine has been asked to open the socket: before that it knows nothing of it. */
   let openSent = false;
   const pendingBrowserMessages: Array<{ data: Buffer; isBinary: boolean }> = [];
@@ -196,16 +198,25 @@ export async function openProxiedSiteWebSocketEdge(args: {
     args.socket,
     (frame) => openSent && sendDataPlaneControlFrame(dataTracker, frame),
     cleanup,
-    { onDaemonClose, onDaemonError },
+    {
+      onDaemonClose,
+      onDaemonError,
+      // Every close the service makes settles the rows here: the ones asked for
+      // below, and the ones the runtime makes itself (a share over its daily
+      // bytes, a message too large) or is told to from outside (the site disabled).
+      onServiceClose: (reason, error) => {
+        settled = transitionOpenFailure(reason, error);
+      },
+    },
   );
   if (args.accessor.kind === "guest") {
     runtime.shareId = args.accessor.shareId;
   }
-  runtime.countBytes = args.guard ? (bytes) => args.guard?.countBytes(bytes) ?? true : null;
+  runtime.countBytes = guard ? (bytes) => guard.countBytes(bytes) : null;
 
   const closeFromService = async (reason: string, error: ProxyWebSocketError, closeCode = 1011) => {
     runtime.closeFromService(reason, error, closeCode);
-    await transitionOpenFailure(reason, error);
+    await settled;
   };
   const onBrowserMessage = (data: RawData, isBinary: boolean) => {
     if (!daemonOpen) {
@@ -251,7 +262,7 @@ export async function openProxiedSiteWebSocketEdge(args: {
   // per-share count: upgrades arriving together cannot all pass a limit, and the
   // socket can be found and closed from here on, before any of the setup below.
   registerProxyWebSocketRuntimeSession(runtime);
-  untrackGuard = args.guard?.track((reason) => {
+  untrackGuard = guard?.track((reason) => {
     void closeFromService(reason, {
       code: reason === "share_suspended" ? "PROXY_SHARE_SUSPENDED" : "PROXY_SHARE_REVOKED",
       message: reason === "share_suspended" ? "share link is paused" : "share link was revoked",
@@ -259,8 +270,8 @@ export async function openProxiedSiteWebSocketEdge(args: {
     }, 1008);
   }) ?? null;
   // The site's expiry, or the guest's share's when that comes first.
-  const shareExpiresFirst = Boolean(args.guard?.expiresAt && args.guard.expiresAt.getTime() < args.site.expiresAt.getTime());
-  cancelExpiryTimer = scheduleExpiryTimer(shareExpiresFirst && args.guard?.expiresAt ? args.guard.expiresAt : args.site.expiresAt, () => {
+  const shareExpiresFirst = Boolean(guard?.expiresAt && guard.expiresAt.getTime() < args.site.expiresAt.getTime());
+  cancelExpiryTimer = scheduleExpiryTimer(shareExpiresFirst && guard?.expiresAt ? guard.expiresAt : args.site.expiresAt, () => {
     void closeFromService(
       shareExpiresFirst ? "share_expired" : "site_expired",
       shareExpiresFirst
@@ -321,7 +332,7 @@ export async function openProxiedSiteWebSocketEdge(args: {
 
   // Asked only now that the socket is tracked: a share revoked or paused during
   // the setup above is seen by this read; one ended later is closed through the track.
-  if (args.guard && !runtime.isComplete() && !(await args.guard.stillAllowed().catch(() => false))) {
+  if (guard && !runtime.isComplete() && !(await guard.stillAllowed().catch(() => false))) {
     await closeFromService("share_ended", {
       code: "PROXY_SHARE_ENDED",
       message: "share link no longer allows this WebSocket",

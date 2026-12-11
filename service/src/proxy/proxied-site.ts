@@ -484,6 +484,10 @@ export async function disableAuthorizedProxiedSite(args: {
     return updated;
   });
 
+  // Before anything else that can wait or fail: what is open closes as soon as the site is disabled.
+  closeDisabledSiteWebSockets(args.proxiedSiteId);
+  endGuestStreams(revoked, "share_revoked");
+
   await db.insert(auditEventTable).values({
     auditEventId: `aud_${ulid()}`,
     eventType: "proxied_site.disable",
@@ -496,9 +500,6 @@ export async function disableAuthorizedProxiedSite(args: {
       reason: args.reason ?? "user_requested",
     },
   });
-
-  closeDisabledSiteWebSockets(args.proxiedSiteId);
-  endGuestStreams(revoked, "share_revoked");
 
   return row ?? existing;
 }

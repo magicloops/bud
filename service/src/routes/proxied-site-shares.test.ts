@@ -99,8 +99,11 @@ test("ending a share's streams leaves other shares' open, and a WebSocket over i
   // The message that takes the share over its cap is delivered; then the socket closes.
   const socket = new Socket();
   const frames: string[] = [];
+  // Where the edge settles the operation and stream rows: every close the service makes, this one included.
+  const settledFor: string[] = [];
   const session = new ProxyWebSocketRuntimeSession("ws_1", "op_1", "m1" as never, "site", socket as never,
-    (frame) => { frames.push(String(frame.type)); return true; }, () => undefined);
+    (frame) => { frames.push(String(frame.type)); return true; }, () => undefined,
+    { onServiceClose: (reason) => settledFor.push(reason) });
   registerProxyWebSocketRuntimeSession(session);
   let left = 2;
   session.countBytes = () => (left -= 1) > 0;
@@ -112,6 +115,7 @@ test("ending a share's streams leaves other shares' open, and a WebSocket over i
   assert.equal(socket.closed[0]?.code, 1013);
   assert.equal(session.isComplete(), true);
   assert.ok(frames.includes("proxy_ws_close"));
+  assert.deepEqual(settledFor, ["share_daily_bytes"]);
 });
 
 test("a proxied response is cached privately and checked before reuse, whatever the app sent", () => {

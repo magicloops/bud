@@ -8,9 +8,13 @@ import { hasTrustedProxyEdgeSecret } from "./proxied-site.js";
  * (plan/web-view-sharing). Checked before any daemon work; the daily byte cap
  * also as each chunk or message is delivered.
  *
- * In memory: the gateway runs in one service process. The daily byte count is
- * written to `proxied_site_share_usage` every minute and read back after a
- * restart. Revisit all of it when the gateway is extracted.
+ * In memory: the gateway runs in one service process. Revisit when the gateway
+ * is extracted.
+ *
+ * The daily byte count is the one limit that holds across processes: the stored
+ * row in `proxied_site_share_usage` is the total. Each process adds what it
+ * delivered every minute and takes the stored total back, so several processes
+ * serving one share agree within a minute, and a restart loses nothing.
  */
 
 type Window = { start: number; count: number };
@@ -24,7 +28,8 @@ export type LimitResult = { ok: true } | { ok: false; retryAfterSeconds: number 
 
 export interface ShareUsageStore {
   load(shareId: string, day: string): Promise<number>;
-  add(shareId: string, owner: string, day: string, bytes: number): Promise<void>;
+  /** Add to the day's stored total. Returns the total after, every process's bytes included. */
+  add(shareId: string, owner: string, day: string, bytes: number): Promise<number>;
 }
 
 const databaseUsageStore: ShareUsageStore = {
@@ -34,11 +39,13 @@ const databaseUsageStore: ShareUsageStore = {
     return row?.bytes ?? 0;
   },
   async add(shareId, owner, day, bytes) {
-    await db.insert(proxiedSiteShareUsageTable).values({ shareId, day, bytes, createdByUserId: owner })
+    const [row] = await db.insert(proxiedSiteShareUsageTable).values({ shareId, day, bytes, createdByUserId: owner })
       .onConflictDoUpdate({
         target: [proxiedSiteShareUsageTable.shareId, proxiedSiteShareUsageTable.day],
         set: { bytes: sql`${proxiedSiteShareUsageTable.bytes} + ${bytes}` },
-      });
+      })
+      .returning({ bytes: proxiedSiteShareUsageTable.bytes });
+    return row?.bytes ?? bytes;
   },
 };
 
@@ -116,18 +123,25 @@ export class GuestLimits {
     return Math.max(1, Math.ceil((next.getTime() - now) / 1000));
   }
 
-  /** Write what each share used since the last flush. */
+  /**
+   * Write what each share used here since the last flush, and take the stored
+   * total back: it includes what other processes delivered for the same share.
+   */
   async flush(): Promise<void> {
     const today = utcDay(this.now());
     for (const [shareId, usage] of this.usage) {
       const delta = usage.bytes - usage.flushed;
-      if (delta > 0) {
-        try {
-          await this.store.add(shareId, usage.owner, usage.day, delta);
-          usage.flushed += delta;
-        } catch {
-          // Kept for the next flush.
-        }
+      try {
+        const stored = delta > 0
+          ? await this.store.add(shareId, usage.owner, usage.day, delta)
+          : usage.day === today ? await this.store.load(shareId, usage.day) : usage.flushed;
+        // Bytes counted while the store was written are on top of the stored total.
+        const sinceFlush = usage.bytes - usage.flushed - Math.max(0, delta);
+        usage.flushed = stored;
+        usage.bytes = stored + sinceFlush;
+        usage.loaded = true;
+      } catch {
+        // Kept for the next flush.
       }
       if (usage.day !== today && usage.bytes === usage.flushed) this.usage.delete(shareId);
     }
