@@ -957,4 +957,9 @@ machine only through its Bud's grant.
 - [ ] Disable the site, then remove the machine with another link live: both links show as revoked and their guests are refused.
 - [ ] Share an app with an app key: the dialog lists its data and requires the acknowledgement; the guest sees the data; the access log shows "while shared". Approve another key for it: the guest gets "isn't available right now" until Resume.
 - [ ] Check that no token or guest cookie appears in service logs, audit rows or the share list response.
+- [ ] Make a 1-hour link and leave the guest's app open with its WebSocket (HMR) and a streaming response: both end when the link expires. Revoke another link while its guest has a streaming response open: the response ends.
+- [ ] From a page on another web view's host, open a WebSocket to a web view and `POST` to it with credentials, once with the owner's cookie and once with a guest's: both are refused (`1008`, `403 cross_origin_request`), and nothing reaches the machine.
+- [ ] Open a second web view of an app that has an app key (same machine and port): its share dialog lists the same data and requires the acknowledgement, and approving another key pauses the links of both.
+- [ ] Let a shared web view expire, then open the same port again: the old link and the old guest's cookie are refused, and the list shows the link as revoked.
+- [ ] As a guest, check that the app's responses arrive with `Cache-Control: private, no-cache` (or `private, no-store`), and that an app's service worker does not install.
 - [ ] Make a link with no expiry: the dialog warns first, the list says "Never expires", and the guest's cookie lasts 400 days. Revoking it still ends the guest's access at once.

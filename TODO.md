@@ -62,6 +62,23 @@ open to anyone else; until then, turn sharing off (`PROXY_SHARING_ENABLED` in
   nothing needs to change once the entry is listed.
 - Whether shared links also need a separate domain, to keep abuse reports off private
   previews, is still open in the design doc.
+- Until the entry is listed, the gateway refuses another origin's WebSocket upgrades and
+  changing requests on a web view, so a sibling web view cannot act with a viewer's or
+  guest's cookie. Keep that after it is listed: the owner's cookie is `SameSite=None`.
+
+### Exchange share links on a Bud origin
+
+A share link opens `/__bud/share` on the web view's own host, the origin of the app it
+lets the guest in to. A service worker the app installed would run on that page for a
+returning browser, and could read the link's token. Today the gateway refuses a guest's
+service worker script, so a guest's browser never has one; the owner's may.
+
+Moving the exchange to a Bud origin removes the dependence on that: the Bud page takes the
+token and hands the web view's host a single-use grant, as the owner's bootstrap does. It
+changes the link's URL, needs a public page on a Bud origin and a grant table, and the
+owner's-own-link check would read the Bud session instead of the viewer cookie. Decide
+with the separate-domain question above. Options and a recommendation:
+[design/share-link-exchange-origin.md](./design/share-link-exchange-origin.md).
 
 ## Browser hand-offs ended by a stop or reset: record why
 

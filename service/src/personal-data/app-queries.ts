@@ -45,7 +45,9 @@ export class AppDataQueries {
     const authority = await this.keys.authenticate(credential);
     const parsed = schemas[operation]?.safeParse(input);
     if (!parsed?.success) throw new DataRequestError(400, "invalid_app_data_query", "Invalid app data query");
-    const whileShared = (await this.keys.whileShared?.(authority).catch(() => false)) ?? false;
+    // Not guessed: if this cannot be read the query fails, so the log never says
+    // "not shared" of a read made while a guest could reach the app.
+    const whileShared = (await this.keys.whileShared?.(authority)) ?? false;
     const entry = { owner: authority.owner, actor: { kind: "app" as const, ref: authority.keyId }, sources: sourcesOfScopes(requiredScopes(operation)),
       operation, window: queryWindow(parsed.data), policyVersion: authority.version, whileShared };
     try {

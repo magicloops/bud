@@ -591,12 +591,25 @@ Durable product web-proxy routes and private endpoint-host gateway.
 - share links (plan/web-view-sharing, behind `PROXY_SHARING_ENABLED`): the gateway
   tries the owner's viewer session, then a guest session from `bud_proxy_guest`
   (`resolveGatewayAccessor`). Guest requests are checked against the guest limits
-  before any daemon work, never renew the site, and on a navigation get Bud's own
-  HTML pages instead of JSON errors; their other errors name nothing about the
-  machine (`{ error: "not_available" }`). `accept` requires the endpoint host's
-  `Origin`, is rate-limited per client address, and answers `owner_link`
-  without using the link when the owner's own viewer cookie is present. Turning
-  sharing off refuses existing guest sessions too
+  before any daemon work, keep the site open as the owner's use does, and on a
+  navigation get Bud's own HTML pages instead of JSON errors; their other errors
+  name nothing about the machine (`{ error: "not_available" }`). `accept` requires
+  the endpoint host's `Origin`, is rate-limited per client address, and answers
+  `owner_link` without using the link when the owner's own viewer cookie is
+  present. Turning sharing off refuses existing guest sessions too
+- a guest's response or WebSocket gets a `GuestStreamGuard` (`guestStreamGuard`):
+  it ends when the share is revoked, paused or expired, or over its daily bytes,
+  and it is not opened on the machine if the share ended while it was being set up
+- origin (`fromAnotherOrigin`), for the owner and for guests: a WebSocket upgrade,
+  or a request that is not `GET`/`HEAD`/`OPTIONS`, whose `Origin` is not the
+  endpoint host's own is refused (`1008 origin not allowed`;
+  `403 cross_origin_request`) before the site is read. Web views are sibling
+  hosts, one site to a browser, and the owner's cookie is `SameSite=None`, so the
+  cookie alone does not show a request came from the web view's own pages. A
+  request with no `Origin` (curl, a server) is let through on its cookie
+- a guest's request for a service worker script (`Service-Worker: script`) is
+  `403 service_worker_not_available`: a worker would outlive the visit and run
+  on Bud's own share page on that host, where it could read the next link's token
 
 ### `proxied-site-shares.ts`
 
@@ -607,21 +620,24 @@ Responses are `no-store`.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/proxied-sites/:proxiedSiteId/shares` | The site's shares (no tokens) and `data_access`: the app keys a guest could read through |
+| `GET` | `/api/proxied-sites/:proxiedSiteId/shares` | `shares` (no tokens): every share that can still be revoked, then the newest 50 that have ended. `live_count`: how many can still be revoked. `data_access`: the app keys a guest could read through, given through any web view of the same app |
 | `POST` | `/api/proxied-sites/:proxiedSiteId/shares` | `{ label, expires_in_seconds?, max_sessions?, data_access_ack? }` → `{ share, link }`. `expires_in_seconds`: 3600–2592000, default 86400, null for never. The only response with the link. `409 share_data_access_changed` (with `data_access`) when the acknowledgement isn't exactly the app's current keys; `409 proxied_site_unavailable`; `429 share_limit` |
 | `POST` | `/api/proxied-sites/:proxiedSiteId/shares/:shareId/confirm` | `{ data_access_ack }`: resume a share paused by a newly approved key |
-| `DELETE` | `/api/proxied-sites/:proxiedSiteId/shares/:shareId` | Revoke one share and its guest sessions; closes their WebSockets |
+| `DELETE` | `/api/proxied-sites/:proxiedSiteId/shares/:shareId` | Revoke one share and its guest sessions; ends their open responses and WebSockets |
 | `DELETE` | `/api/proxied-sites/:proxiedSiteId/shares` | Revoke all of the site's shares |
 
 ### `proxied-site-shares.test.ts`
 
-The reserved `/__bud/` prefix; closing a share's WebSockets only; and, with
-`BUD_DATA_DB_TEST=1`, the routes and gateway on PostgreSQL: `404`s while off,
-`401`/`404` ownership, the link returned once, the landing page's headers and
-that it names nobody, `peek`/`accept` (origin check, the owner's own link, used
-up), guest pages with the machine offline, a guest refused on another site and
-over its limit, the WebSocket upgrade, revoke, the off switch refusing existing
-guests, and no daemon work on any refusal.
+The reserved `/__bud/` prefix; ending one share's streams only; a WebSocket
+closing when its share goes over its daily bytes; the private cache policy; and,
+with `BUD_DATA_DB_TEST=1`, the routes and gateway on PostgreSQL: `404`s while off,
+`401`/`404` ownership, the link returned once, the live count, the landing page's
+headers and that it names nobody, `peek`/`accept` (origin check, the owner's own
+link, used up), guest pages with the machine offline, another origin's request
+and WebSocket refused for a guest and for the owner, a guest's service worker
+refused, a guest refused on another site and over its limit, the WebSocket
+upgrade, revoke, the off switch refusing existing guests, and no daemon work on
+any refusal.
 
 ### `proxied-sites.test.ts`
 

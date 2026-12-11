@@ -23,6 +23,7 @@ import {
   type ProxyTransportStatus,
 } from "./proxy-session.js";
 import { closeProxyWebSocketRuntimeSessionsForSite } from "./proxy-ws-runtime.js";
+import { endGuestStreams } from "./guest-streams.js";
 import type { MachineId } from "../db/schema.js";
 import { threadMayUseMachine } from "../machines/grants.js";
 
@@ -257,15 +258,19 @@ export async function createOrReuseProxiedSite(args: {
       .limit(1);
 
     if (existing) {
-      const [renewed] = await db
-        .update(proxiedSiteTable)
-        .set({
-          expiresAt: renewExpiry(now),
-          lastRenewedAt: now,
-          updatedAt: now,
-        })
-        .where(eq(proxiedSiteTable.proxiedSiteId, existing.proxiedSiteId))
-        .returning();
+      const renewed = await db.transaction(async (tx) => {
+        await retireSharesOfExpiredSite(tx, args.viewer.userId, existing.proxiedSiteId, now);
+        const [row] = await tx
+          .update(proxiedSiteTable)
+          .set({
+            expiresAt: renewExpiry(now),
+            lastRenewedAt: now,
+            updatedAt: now,
+          })
+          .where(eq(proxiedSiteTable.proxiedSiteId, existing.proxiedSiteId))
+          .returning();
+        return row;
+      });
       return { site: renewed ?? existing, transportStatus, reused: true };
     }
   }
@@ -413,7 +418,11 @@ export async function updateAuthorizedProxiedSite(args: {
     }
   }
 
+  let revoked: string[] = [];
   const row = await db.transaction(async (tx) => {
+    if (args.body.enabled === true) {
+      await retireSharesOfExpiredSite(tx, args.viewer.userId, args.proxiedSiteId, now);
+    }
     const [updated] = await tx
       .update(proxiedSiteTable)
       .set(update)
@@ -425,13 +434,14 @@ export async function updateAuthorizedProxiedSite(args: {
       )
       .returning();
     if (args.body.enabled === false) {
-      await revokeSitesShares(tx, { owner: args.viewer.userId, siteIds: [args.proxiedSiteId], reason: "site_disabled" });
+      revoked = await revokeSitesShares(tx, { owner: args.viewer.userId, siteIds: [args.proxiedSiteId], reason: "site_disabled" });
     }
     return updated;
   });
 
   if (args.body.enabled === false) {
     closeDisabledSiteWebSockets(args.proxiedSiteId);
+    endGuestStreams(revoked, "share_revoked");
   }
 
   return row ?? existing;
@@ -452,6 +462,7 @@ export async function disableAuthorizedProxiedSite(args: {
   }
 
   const now = new Date();
+  let revoked: string[] = [];
   const row = await db.transaction(async (tx) => {
     const [updated] = await tx
       .update(proxiedSiteTable)
@@ -469,7 +480,7 @@ export async function disableAuthorizedProxiedSite(args: {
         ),
       )
       .returning();
-    await revokeSitesShares(tx, { owner: args.viewer.userId, siteIds: [args.proxiedSiteId], reason: "site_disabled" });
+    revoked = await revokeSitesShares(tx, { owner: args.viewer.userId, siteIds: [args.proxiedSiteId], reason: "site_disabled" });
     return updated;
   });
 
@@ -487,6 +498,7 @@ export async function disableAuthorizedProxiedSite(args: {
   });
 
   closeDisabledSiteWebSockets(args.proxiedSiteId);
+  endGuestStreams(revoked, "share_revoked");
 
   return row ?? existing;
 }
@@ -525,6 +537,23 @@ export async function revokeSitesShares(
       .where(and(inArray(proxiedSiteGuestSessionTable.shareId, shareIds), isNull(proxiedSiteGuestSessionTable.revokedAt)));
   }
   return shareIds;
+}
+
+/**
+ * Before an expired site is renewed: revoke the share links it had. An expired
+ * site's links do not work, and renewing it must not bring them back: the port
+ * may serve something else by now, and whoever held a link never expected to see
+ * that. The site row is locked, so the check and the renewal are one step.
+ */
+async function retireSharesOfExpiredSite(tx: Transaction, owner: string, proxiedSiteId: string, now: Date): Promise<void> {
+  const [site] = await tx
+    .select({ expiresAt: proxiedSiteTable.expiresAt })
+    .from(proxiedSiteTable)
+    .where(and(eq(proxiedSiteTable.proxiedSiteId, proxiedSiteId), eq(proxiedSiteTable.createdByUserId, owner)))
+    .for("update");
+  if (site && site.expiresAt.getTime() <= now.getTime()) {
+    await revokeSitesShares(tx, { owner, siteIds: [proxiedSiteId], reason: "site_expired" });
+  }
 }
 
 function closeDisabledSiteWebSockets(proxiedSiteId: string): number {

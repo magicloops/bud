@@ -895,7 +895,10 @@ export type ApiShareDataAccess = {
 }
 
 export type ApiProxiedSiteSharesResponse = {
+  /** Every link that can still be revoked, then the newest that have ended. */
   shares: ApiProxiedSiteShare[]
+  /** How many links can still be revoked. */
+  live_count: number
   data_access: ApiShareDataAccess[]
 }
 

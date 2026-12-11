@@ -275,6 +275,28 @@ In `handleProxiedSiteGatewayRequest` and `handleProxiedSiteGatewayWebSocketReque
 7. `last_seen_at` and the share's `last_used_at` are written at most once a minute per
    session (an in-memory throttle), not on every request.
 
+**Origin**, for the owner and for guests. Web views are sibling hosts, one site to a
+browser until `bud.show` is on the Public Suffix List, and the owner's cookie is
+`SameSite=None` for the workbench frame. So the cookie alone does not show that a
+request came from the web view's own pages:
+- a WebSocket upgrade whose `Origin` is not the endpoint host's own closes with 1008,
+  before the site is read;
+- a request that is not `GET`, `HEAD` or `OPTIONS` whose `Origin` is another origin is
+  `403 cross_origin_request`;
+- a request with no `Origin` (curl, a server) is let through on its cookie.
+
+**Caching.** The gateway sets `Cache-Control` on every proxied response
+(`privateCacheControl` in `proxy-edge.ts`): `private, no-cache`, or `private, no-store`
+when the app sent `no-store`. The app's `public, max-age=…` is not passed on. Nothing
+between the gateway and the browser stores a web view's responses, and a browser asks
+the gateway before reusing one.
+
+**Service workers.** A guest's request with `Service-Worker: script` is
+`403 service_worker_not_available`. The share page is on the web view's host, so a
+worker installed during a guest's visit would run on that page the next time the browser
+opened a link there. Browsers set that header on the script request; a page cannot.
+The owner's browser may still install one.
+
 **Error pages** for guests on navigation requests are first-party HTML. They never name
 the owner or the machine, and never say why beyond these messages:
 - "not available right now": the machine is offline (424), the app didn't answer, or the
@@ -283,11 +305,22 @@ the owner or the machine, and never say why beyond these messages:
 
 Owners keep today's responses.
 
-**WebSockets:**
-- Register guest WebSockets by `share_id`, in the runtime that already tracks them by site
-  (`proxy-ws-runtime.ts`).
-- Add `closeShareWebSockets(shareId, reason)`, used by revoke and suspend. Site disable and
-  expiry already close every WebSocket for the site.
+**What a guest has open** (`proxy/guest-streams.ts`, and `GuestStreamGuard` in
+`proxy-accessor.ts`). Revoking or pausing a share, its expiry and its daily byte cap end
+the guest's open responses and WebSockets, not only the next request:
+- Each open response or socket is tracked by `share_id` with the way to end it.
+  `endGuestStreams(shareIds, reason)` is called after commit by revoke, suspend and site
+  disable.
+- A stream is tracked first and only then reads `guestSessionLive`. A share ended before
+  that read is seen by it; one ended after is ended through the track. If the guest is no
+  longer let in, nothing is opened on the machine.
+- A WebSocket's runtime session is registered before its setup writes, in the same tick as
+  the per-site, per-machine and per-share counts, so upgrades arriving together cannot all
+  pass a limit.
+- A WebSocket closes at the share's expiry or the site's, whichever is first. A response
+  ends at the share's expiry if that is sooner than the stream TTL (5 minutes).
+- Guest WebSockets are still tagged with `share_id` in `proxy-ws-runtime.ts`, for the
+  per-share count.
 
 ### Limits (`proxy/guest-limits.ts`, new)
 
@@ -301,7 +334,7 @@ environment variables, with these starting values:
 | Requests per share (all its sessions) | 1200 per minute | 429 |
 | Concurrent proxied streams per share | 16 | 429 |
 | Concurrent WebSockets per share | 8 | Close 1013 |
-| Response bytes per share per day | 1 GiB | 429 until UTC midnight |
+| Response bytes per share per day | 1 GiB | 429 until UTC midnight; an open response or WebSocket ends with the chunk or message that goes over |
 | `peek` and `accept` per client IP | 30 per minute | 429 |
 
 **Client IP:**
@@ -329,8 +362,24 @@ Add `proxied_site_share_usage` to migration `0087`.
   their WebSockets after commit; site disable already does.
 - **Site expiry** needs no write: the gateway refuses an expired site before it resolves
   sessions. The owner's list shows such shares as `expired`.
+- **Renewing an expired site** (`createOrReuseProxiedSite` reusing it, which an agent
+  opening the port again does, or re-enabling it) first revokes its shares with reason
+  `site_expired`, with the site row locked. The port may serve another project by then,
+  and its old guests do not come back with it.
 
 ### Apps with app keys (`personal-data/app-keys.ts`, `app-queries.ts`, `access-log.ts`)
+
+- **The app, not the web view.** A machine can have more than one `proxied_site` row for
+  the same local app: `reuse_existing: false`, or another loopback name for the same
+  port. A guest of any of them reaches the same backend. So the keys shown and
+  acknowledged, the suspension, and `while_shared` are all asked of the app: every site
+  of the owner with the same `machine_id` and `target_port` (`inSameApp` in
+  `proxied-site-share.ts`).
+- **One lock for approval, creation and confirmation.** `AppKeys.decide` holds the owner's
+  `data_owner_state` row lock while it adds the key and suspends shares. `createShare`
+  and `confirmShare` take the same lock before they read the app's keys. Without it, a
+  share and an approval overlapping could both commit: a new key, and an active share
+  whose acknowledgement omits it.
 
 - **`AppKeys.decide`, when it approves a request,** suspends the active shares of the
   request's site (`suspended_at = now()`) in the same transaction. That covers both a new
@@ -347,7 +396,7 @@ Add `proxied_site_share_usage` to migration `0087`.
 - **App reads while shared are tagged:**
   - `AppDataQueries.execute` logs with `while_shared = true` when the key's site has an
     active, unsuspended share at the time of the read. That is one indexed `exists`
-    query.
+    query. If it fails, the read fails: the log never says "not shared" as a guess.
   - The access list and `recent` show "while shared" on those rows.
   - Update `personal-data.spec.md`.
 
@@ -453,7 +502,14 @@ Each phase is a reviewable slice. Don't merge one without its tests.
 - revoked, expired and suspended shares are refused;
 - the site disabled, or the machine deleted, revokes its shares;
 - `AppKeys.decide` suspends shares, and `confirm` resumes them;
-- `while_shared` is logged.
+- `while_shared` is logged;
+- a share made while the owner's lock is held by an approval waits, then is refused for
+  the key it did not acknowledge;
+- a second web view of the same app needs the same acknowledgement, is suspended with the
+  first, and makes the app count as shared;
+- an expired site opened again has its shares revoked, and its old guest cookie and link
+  are refused; one renewed while still open keeps them;
+- the list returns every revocable share first, with their count.
 
 **Gateway** (fake daemon, as in the existing proxy tests):
 - A guest request reaches the daemon with `bud_proxy_guest` stripped.
@@ -461,7 +517,11 @@ Each phase is a reviewable slice. Don't merge one without its tests.
   - an invalid or revoked guest cookie;
   - a guest over its limit;
   - a guest of another site.
-- A guest WebSocket closes on revoke.
+- A guest's tracked streams end on revoke; another share's do not.
+- A WebSocket closes after the message that takes its share over the daily bytes.
+- Another origin's request and WebSocket are refused, for a guest and for the owner; the
+  web view's own origin, and no `Origin`, are let through.
+- A guest's service worker script request is refused.
 - An owner request with both cookies is an owner accessor.
 - `accept` with an owner session does not use the link up.
 - `GET /__bud/share` changes nothing.
@@ -471,7 +531,12 @@ Each phase is a reviewable slice. Don't merge one without its tests.
 - the flag off: 404s, and existing guest sessions refused.
 
 **Regression:** all existing `proxy`, `proxied-sites` and `proxy-edge` tests pass with no
-expected-value changes. That proves the owner path is unchanged.
+expected-value changes. The owner path changes in two ways only: another origin's
+WebSocket upgrades and changing requests are refused, and responses are cached privately.
+
+**Not covered by a test:** a live browser-to-daemon flow. Revocation while a WebSocket is
+being set up, and expiry during traffic, are covered by their parts (the stream registry,
+`guestSessionLive`, the runtime), not end to end. Manual steps 4, 7 and 8 below check them.
 
 **Manual** (validation phase):
 1. Share a Vite app with HMR. Open it in a fresh browser profile and in Safari on an iPhone.
@@ -487,6 +552,12 @@ expected-value changes. That proves the owner path is unchanged.
    - Approve a new key: the guest gets "not available right now"; confirm, and it works
      again.
 6. Remove the machine. The share shows as revoked, and the guest's page fails.
+7. Make a 1-hour link and leave the guest's app open with its HMR socket and a streaming
+   response: both end at the hour.
+8. From a page on another web view's host, open a WebSocket to the first and `POST` to it
+   with `credentials: "include"`: both are refused.
+9. As a returning guest of an app that registers a service worker, open a second link:
+   the share page loads from Bud, and DevTools shows no worker for the host.
 
 ## Rollout
 
@@ -532,3 +603,9 @@ expected-value changes. That proves the owner path is unchanged.
 - Whether `first_used_by` should also show a coarse location. Not in this phase: it would
   need an IP lookup.
 - An `X-Bud-Viewer` hint to the app. The design defers it.
+- Exchange the share link on a Bud origin, and hand the web view's host a single-use
+  grant. Today the exchange page is on the web view's own host, kept clear of the app's
+  code by refusing guests a service worker. Moving it removes that dependence, and
+  changes the link's URL (`TODO.md`).
+- Machine removal ends guests' WebSockets with the site's; their open HTTP responses end
+  when the machine's connection drops, not through `endGuestStreams`.

@@ -11,9 +11,10 @@ import { gatewayOrigin, hashToken } from "../proxy/proxied-site.js";
 import {
   ProxyWebSocketRuntimeSession,
   clearProxyWebSocketRuntimeSessionsForTests,
-  closeProxyWebSocketRuntimeSessionsForShare,
   registerProxyWebSocketRuntimeSession,
 } from "../proxy/proxy-ws-runtime.js";
+import { endGuestStreams, openGuestStreamCount, trackGuestStream } from "../proxy/guest-streams.js";
+import { privateCacheControl } from "../proxy/proxy-edge.js";
 import { DaemonStateStore } from "../runtime/daemon-state.js";
 import { isReservedGatewayPath, registerProxiedSiteRoutes } from "./proxied-sites.js";
 
@@ -42,7 +43,8 @@ class Socket {
   on() { return this; }
   once() { return this; }
   off() { return this; }
-  send() {}
+  sent = 0;
+  send() { this.sent += 1; }
   close(code: number, reason: string) { this.closed.push({ code, reason }); this.readyState = 3; }
 }
 
@@ -81,24 +83,42 @@ test("reserved gateway paths are all of /__bud/", () => {
   assert.equal(isReservedGatewayPath("/app/__bud/x"), false);
 });
 
-test("closing a share's WebSockets leaves the owner's and other shares' open", (t) => {
+test("ending a share's streams leaves other shares' open, and a WebSocket over its daily bytes closes", (t) => {
   t.after(() => clearProxyWebSocketRuntimeSessionsForTests());
-  const open = (id: string, shareId: string | null) => {
-    const socket = new Socket();
-    const session = new ProxyWebSocketRuntimeSession(id, `op_${id}`, "m1" as never, "site", socket as never, () => true, () => undefined);
-    session.shareId = shareId;
-    registerProxyWebSocketRuntimeSession(session);
-    return socket;
-  };
-  const guest = open("ws_guest", "pss_1");
-  const owner = open("ws_owner", null);
-  const other = open("ws_other", "pss_2");
-  assert.equal(closeProxyWebSocketRuntimeSessionsForShare("pss_1", {
-    reason: "share_revoked", closeCode: 1008, error: { code: "PROXY_SHARE_REVOKED", message: "revoked", retryable: false },
-  }), 1);
-  assert.equal(guest.closed[0]?.code, 1008);
-  assert.deepEqual(owner.closed, []);
-  assert.deepEqual(other.closed, []);
+  const ended: string[] = [];
+  const forget = trackGuestStream("pss_1", (reason) => ended.push(`one:${reason}`));
+  trackGuestStream("pss_1", () => { throw new Error("already closed"); });
+  trackGuestStream("pss_1", (reason) => ended.push(`two:${reason}`));
+  trackGuestStream("pss_2", (reason) => ended.push(`other:${reason}`));
+  assert.equal(openGuestStreamCount("pss_1"), 3);
+  forget();
+  forget();
+  assert.equal(endGuestStreams(["pss_1", "pss_missing"], "share_revoked"), 2);
+  assert.deepEqual(ended, ["two:share_revoked"]);
+
+  // The message that takes the share over its cap is delivered; then the socket closes.
+  const socket = new Socket();
+  const frames: string[] = [];
+  const session = new ProxyWebSocketRuntimeSession("ws_1", "op_1", "m1" as never, "site", socket as never,
+    (frame) => { frames.push(String(frame.type)); return true; }, () => undefined);
+  registerProxyWebSocketRuntimeSession(session);
+  let left = 2;
+  session.countBytes = () => (left -= 1) > 0;
+  const message = { proto: "0.3", type: "proxy_ws_message" as const, id: "m", ts: 0, ext: {}, ws_session_id: "ws_1", message_type: "text" as const, data: "hello" };
+  session.handleDaemonMessage(message as never);
+  assert.equal(socket.closed.length, 0);
+  session.handleDaemonMessage(message as never);
+  assert.equal(socket.sent, 2);
+  assert.equal(socket.closed[0]?.code, 1013);
+  assert.equal(session.isComplete(), true);
+  assert.ok(frames.includes("proxy_ws_close"));
+});
+
+test("a proxied response is cached privately and checked before reuse, whatever the app sent", () => {
+  assert.equal(privateCacheControl(undefined), "private, no-cache");
+  assert.equal(privateCacheControl("public, max-age=31536000, immutable"), "private, no-cache");
+  assert.equal(privateCacheControl("no-store"), "private, no-store");
+  assert.equal(privateCacheControl("max-age=0, No-Store"), "private, no-store");
 });
 
 const local = () => ["localhost", "127.0.0.1", "::1"].includes(new URL(config.databaseUrl).hostname);
@@ -172,6 +192,7 @@ test("guests reach only their site, get Bud's own pages, and never cause daemon 
   const listed = await call(handlers.get("GET /api/proxied-sites/:proxiedSiteId/shares"), siteParams("site_a"));
   assert.equal(JSON.stringify(listed.body).includes(token), false);
   assert.equal((listed.body as { shares: unknown[] }).shares.length, 1);
+  assert.equal((listed.body as { live_count: number }).live_count, 1);
 
   // The landing page changes nothing, sets no cookie, and names nobody.
   const landing = await call(gatewayGet, { headers: { host: host("site_a") }, url: "/__bud/share" });
@@ -217,13 +238,27 @@ test("guests reach only their site, get Bud's own pages, and never cause daemon 
   const json = await call(gatewayGet, { headers: { host: host("site_a"), cookie: guestCookie }, url: "/api/data" });
   assert.deepEqual({ status: json.status, body: json.body }, { status: 424, body: { error: "not_available" } });
 
+  // Another origin's page cannot change anything with the guest's or the owner's
+  // cookie: web views are sibling hosts, one site to a browser. Its own pages can.
+  const sibling = gatewayOrigin(host("site_b"));
+  for (const cookieHeader of [guestCookie, `${config.proxyViewerCookieName}=owner-cookie-token`]) {
+    const forged = await call(gatewayPost, { method: "POST", headers: { host: host("site_a"), cookie: cookieHeader, origin: sibling }, url: "/api/delete" });
+    assert.deepEqual({ status: forged.status, body: forged.body }, { status: 403, body: { error: "cross_origin_request" } });
+  }
+  assert.equal((await call(gatewayPost, { method: "POST", headers: { host: host("site_a"), cookie: guestCookie, origin }, url: "/api/save" })).status, 424);
+  assert.equal((await call(gatewayPost, { method: "POST", headers: { host: host("site_a"), cookie: guestCookie }, url: "/api/save" })).status, 424);
+
+  // A guest's browser installs no service worker: one would outlive the visit and run on Bud's share page.
+  const worker = await call(gatewayGet, { headers: { host: host("site_a"), cookie: guestCookie, "service-worker": "script" }, url: "/sw.js" });
+  assert.deepEqual({ status: worker.status, body: worker.body }, { status: 403, body: { error: "service_worker_not_available" } });
+
   // A guest of one site is nobody on another.
   const elsewhere = await call(gatewayGet, { headers: { host: host("site_b"), cookie: guestCookie, accept: "text/html" }, url: "/" });
   assert.equal(elsewhere.status, 401);
   assert.match(String(elsewhere.body), /no longer works/);
 
   // Over its limit, refused before any daemon work.
-  config.proxyGuestRequestsPerMinute = 2; // The guest has made two requests this minute.
+  config.proxyGuestRequestsPerMinute = 4; // The guest has made four requests this minute.
   const limited = await call(gatewayGet, { headers: { host: host("site_a"), cookie: guestCookie }, url: "/" });
   assert.equal(limited.status, 429);
   assert.ok(Number(limited.headers["Retry-After"]) > 0);
@@ -233,6 +268,15 @@ test("guests reach only their site, get Bud's own pages, and never cause daemon 
   const socket = new Socket();
   await ws()(socket, { headers: { host: host("site_b"), cookie: guestCookie }, url: "/@vite/client" });
   assert.deepEqual(socket.closed, [{ code: 1008, reason: "proxy viewer unauthorized" }]);
+  // And only from the web view's own pages, for a guest and for the owner.
+  for (const cookieHeader of [guestCookie, `${config.proxyViewerCookieName}=owner-cookie-token`]) {
+    const crossOrigin = new Socket();
+    await ws()(crossOrigin, { headers: { host: host("site_a"), cookie: cookieHeader, origin: sibling }, url: "/@vite/client" });
+    assert.deepEqual(crossOrigin.closed, [{ code: 1008, reason: "origin not allowed" }]);
+  }
+  const sameOrigin = new Socket();
+  await ws()(sameOrigin, { headers: { host: host("site_a"), cookie: `${config.proxyViewerCookieName}=owner-cookie-token`, origin }, url: "/@vite/client" });
+  assert.equal(sameOrigin.closed[0]?.code, 1013); // Let in; the machine is offline.
 
   // Revoked: the next navigation gets the page.
   const revoked = await call(handlers.get("DELETE /api/proxied-sites/:proxiedSiteId/shares/:shareId"),

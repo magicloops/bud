@@ -41,7 +41,13 @@ Product web-proxy resource helpers and route-facing contracts.
 - `revokeSitesShares`: revokes the share links of the owner's sites (or of every
   site on a machine) and their guest sessions, in the transaction that disables
   the sites or deletes the machine. Disabling a site (`disableAuthorizedProxiedSite`,
-  or `updateAuthorizedProxiedSite` with `enabled: false`) calls it with reason `site_disabled`
+  or `updateAuthorizedProxiedSite` with `enabled: false`) calls it with reason
+  `site_disabled`, and ends the guests' open responses after commit
+- renewing a site that has expired (`createOrReuseProxiedSite` reusing it, or
+  `updateAuthorizedProxiedSite` with `enabled: true`) first revokes its share
+  links with reason `site_expired`, with the site row locked: an expired site's
+  links do not work, and opening the port again, perhaps for another project,
+  does not bring its old guests back
 - exports `hashToken`, `randomToken`, `gatewayOrigin` and `hasTrustedProxyEdgeSecret`
   for the share links
 
@@ -53,31 +59,56 @@ someone without an account opens one web view through a link the owner made.
 - the site stays `private_owner`; a share (`proxied_site_share`) is an extra
   credential on it, and a guest (`proxied_site_guest_session`) is a separate
   session that nothing resolving a viewer can mistake for an owner
-- `createShare`: in one transaction, locks the open site (its machine not
-  deleted), enforces the per-owner cap of live shares, checks that the owner's
-  acknowledgement names exactly the app keys the site's app holds
+- `createShare`: in one transaction, takes the owner's personal-data lock (the
+  `data_owner_state` row that approving an app key takes), locks the open site
+  (its machine not deleted), enforces the per-owner cap of live shares, checks
+  that the owner's acknowledgement names exactly the app keys the site's app holds
   (`siteDataAccess`, `sameKeys`), sets the expiry (`shareExpiry`: 24 hours by
   default, 1 hour to 30 days, or null for a link that never expires), and
   audits `proxied_site.share_created`. A link works once unless the owner chooses
   more uses (`max_sessions`, null for no limit). The token is returned once, in
   the link `https://<endpoint host>/__bud/share#<token>`
-- `listShares`, `getShare`, `serializeShare` (no token), `shareState`
+- the app, not the web view, is what has personal data and is shared: a machine
+  can have several web views of one local app (the same machine and port, under
+  any loopback name), and a guest of any of them reaches the same backend. So
+  `siteDataAccess`, `suspendSiteShares` and `siteHasLiveShare` cover every web
+  view of the site's app (`inSameApp`)
+- the owner's lock orders a share against a key approval: `createShare` and
+  `confirmShare` take it before reading the app's keys, and `AppKeys.decide`
+  holds it while it adds the key and pauses shares. A key approved at the same
+  moment is either in what the owner acknowledged or pauses the share
+- `listShares`: every share that can still be revoked (not revoked, not past its
+  expiry), then the newest 50 that have ended, with the count of the first; a
+  link that still works is never pushed out of the list by newer history.
+  `getShare`, `serializeShare` (no token), `shareState`
 - `revokeShares` (one or all of a site's), `confirmShare` (resume a paused share
   after re-acknowledging), `suspendSiteShares` (called when an app key is
-  approved for the site), each audited; `closeShareWebSockets` closes the guests'
-  sockets after commit
+  approved for the app), each audited; the guests' open responses and WebSockets
+  are ended after commit (`endGuestStreams`)
 - `peekShare` (label and state for the landing page; uses nothing up) and
   `acceptShare`: one statement counts the use only while uses remain, so two
   browsers racing on a link that works once cannot both get in; then a guest
   session and `proxied_site.share_session_created`
 - `resolveGuestSession`: one query joining the guest session to its share, for
-  this site and the site's owner; writes `last_seen_at`/`last_used_at` at most
-  once a minute
+  this site and the site's owner; returns the share's expiry; writes
+  `last_seen_at`/`last_used_at` at most once a minute
+- `guestSessionLive`: whether a session resolved a moment ago is still let in
+  (its share not revoked, paused or expired, the site open). Read by a response
+  or WebSocket once it is tracked in `guest-streams.ts`
 - `buildGuestCookie`: `bud_proxy_guest` (`__Host-` on https), host-only,
   `HttpOnly`, `SameSite=Lax`, ending with the share. Covered by the reserved
   `bud_proxy_` cookie prefix, so it never reaches the app
 - `userAgentFamily`: "Safari on iPhone" for the owner's list; the user agent itself is never stored
 - `siteHasLiveShare`: for tagging app reads "while shared"
+
+### `guest-streams.ts`
+
+What guests have open through a share right now, in memory: proxied HTTP
+responses and WebSockets, each with the way to end it. `endGuestStreams` ends
+them when the share is revoked or paused, or its site disabled, after the change
+is committed. Whoever opens a stream tracks it here first and only then reads
+`guestSessionLive`: a share ended before that read is seen by it, and one ended
+after is ended here, so a stream being set up cannot slip past a revocation.
 
 ### `proxy-accessor.ts`
 
@@ -85,6 +116,12 @@ someone without an account opens one web view through a link the owner made.
 session) or a guest (through a share). `accessorStamp` gives the stamps: rows are
 stamped with the site's owner either way; audit events carry `user_id` only for
 the owner, and a guest's carry `actor: "guest"`, `share_id` and `guest_session_id`.
+
+`GuestStreamGuard`: what ends a guest's open response or WebSocket before the
+guest closes it. It carries the share's expiry, tracks the stream in
+`guest-streams.ts`, asks whether the guest is still let in, and counts delivered
+bytes against the share's daily cap. The gateway route builds it; the owner's
+streams have none.
 
 ### `guest-limits.ts`
 
@@ -94,7 +131,9 @@ and per share per minute, concurrent streams per share, and link attempts per
 client address. Response bytes per share per UTC day are counted in memory,
 written to `proxied_site_share_usage` every minute and at shutdown
 (`startGuestUsageFlush`/`stopGuestUsageFlush`, from `server.ts`), and read back
-after a restart. `guestClientIp` trusts `cf-connecting-ip` only with the edge
+after a restart. The daily cap is checked at admission and again as each
+response chunk or WebSocket message is delivered (`countBytes`): the one that
+takes the share over is delivered, and the response or socket ends there. `guestClientIp` trusts `cf-connecting-ip` only with the edge
 secret. Limits come from `PROXY_GUEST_*`/`PROXY_SHARE_*` settings.
 
 ### `guest-pages.ts`
@@ -132,9 +171,19 @@ Browser-facing proxy edge implementation.
 - sanitizes request and response headers
 - also opens durable `proxied_site` requests by adapting the product resource into the existing daemon `proxy_open` stream contract
 - proxied-site requests take a `ProxyAccessor` (owner or guest) instead of a
-  viewer, an optional `onResponseBytes` for a guest's daily byte count, and an
-  optional `sendError` that replaces the JSON error responses (a guest's HTML
-  pages). Thread proxy sessions (`openProxyEdgeStream`) still take a viewer
+  viewer, an optional `GuestStreamGuard`, and an optional `sendError` that
+  replaces the JSON error responses (a guest's HTML pages). Thread proxy sessions
+  (`openProxyEdgeStream`) still take a viewer
+- with a guard: tracks the response and then asks whether the guest is still let
+  in, before the machine is asked to open anything (401 if not); resets the
+  response when the share is revoked or paused, when it expires (the stream TTL
+  timer fires at the share's expiry if that is sooner), or when it goes over its
+  daily bytes
+- sets the cache policy of every proxied response itself
+  (`privateCacheControl`): `private, no-cache`, or `private, no-store` when the
+  app said `no-store`. What a web view serves is for whoever holds its cookie, so
+  nothing between the gateway and the browser may store it, and the browser asks
+  the gateway before reusing a copy. An app's `public, max-age=…` is not passed on
 
 ### `proxy-runtime.ts`
 
@@ -145,7 +194,7 @@ In-memory bridge between daemon `proxy_open_result` / generic stream frames and 
   edge can emit multi-valued `Set-Cookie` headers without comma-joining
 - writes `stream_data` chunks to a `PassThrough`
 - enforces the configured service-side max received byte count before forwarding chunks to the browser
-- reports each chunk's size to an optional `onData` (a guest's daily byte count)
+- reports each chunk's size to an optional `onData` (the edge counts a guest's daily bytes there)
 - turns reset/close frames into HTTP stream completion or failure
 - deletes the runtime registration when the stream closes or resets
 
@@ -160,10 +209,17 @@ Browser-facing endpoint-host WebSocket bridge for durable proxied sites.
 - sends `proxy_ws_open` to Bud and bridges browser text/binary frames through `proxy_ws_message`
 - buffers a small bounded set of browser messages that arrive after browser upgrade but before Bud accepts the local WebSocket open
 - propagates browser, daemon, service-timeout, and transport-loss closes through typed `proxy_ws_close` / `proxy_ws_error` behavior
-- closes active browser/daemon WebSockets when the durable site expires during an open connection
+- closes active browser/daemon WebSockets when the durable site expires during an
+  open connection, or a guest's share does, whichever comes first
 - cleans up active runtime state and durable `proxied_site.active_stream_id` on close/reset
-- takes a `ProxyAccessor`; a guest's socket is tagged with its share and counts
-  the bytes sent to the browser
+- registers the socket's runtime session before any of its setup writes, in the
+  same tick as the per-site, per-machine and per-share connection counts: upgrades
+  arriving together cannot all pass a limit, and the socket can be closed from
+  then on. Nothing is sent to the machine about a socket it was never asked to open
+- takes a `ProxyAccessor` and an optional `GuestStreamGuard`; a guest's socket is
+  tagged with its share, tracked in `guest-streams.ts`, and after its setup
+  writes asks whether the guest is still let in before the machine is asked to
+  open anything
 
 ### `proxy-ws-runtime.ts`
 
@@ -176,8 +232,10 @@ In-memory runtime for active proxied WebSocket sessions.
 - enforces the configured proxied WebSocket message-size ceiling
 - exposes per-site and per-Bud active counts for gateway limits
 - exposes service-side helpers to close all active sessions for a disabled/expired site or Bud-level transport loss
-- tags a guest's session with its `shareId`, and closes or counts sessions by share
-  (`closeProxyWebSocketRuntimeSessionsForShare`, `countActiveProxyWebSocketRuntimeSessionsForShare`)
+- tags a guest's session with its `shareId` and counts sessions by share
+  (`countActiveProxyWebSocketRuntimeSessionsForShare`)
+- `countBytes`: counts each message to a guest's browser against the share's
+  daily bytes; the message that takes it over is delivered and the socket closes
 
 ### `proxy-session.test.ts`
 
@@ -205,8 +263,11 @@ cleanup when the selected data-plane carrier resets after open.
 Expiry, acknowledgement matching, browser families and share states; and, with
 `BUD_DATA_DB_TEST=1`, the lifecycle on PostgreSQL: a link that works once admits
 exactly one of three racing browsers, guest sessions reach only their site,
-revoke, expiry, the acknowledgement for an app with a key, pausing and resuming,
-and the end of shares with the site and the machine.
+revoke, expiry, the list of revocable shares, the acknowledgement for an app with
+a key, a share made while a key is being approved (it waits for the owner's lock
+and is refused), a second web view of the same app (same acknowledgement, paused
+together, counted as shared), pausing and resuming, an expired site opened again
+(its links revoked), and the end of shares with the site and the machine.
 
 ### `guest-limits.test.ts`
 
@@ -231,7 +292,15 @@ cleanup helpers used by disabled/expired sites and Bud-level transport loss.
 <!-- SPEC:TODO -->
 - Share links are behind `PROXY_SHARING_ENABLED`, on in production while only test
   users can sign in. `bud.show` must be on the Public Suffix List before sign-ups
-  open (`TODO.md`). Guest limits are in-memory, for the single co-located gateway.
+  open (`TODO.md`). Guest limits and the registry of guests' open streams are
+  in-memory, for the single co-located gateway.
+- The share link is exchanged on the web view's own host (`/__bud/share`). A
+  guest's browser cannot install a service worker there, which keeps the app's
+  code off that page; moving the exchange to a Bud origin would remove the
+  dependence on that (`TODO.md`).
+- No test drives a live browser-to-daemon flow: revocation while a WebSocket is
+  being set up and expiry during traffic are covered by their parts
+  (`guest-streams`, `guestSessionLive`, the runtime), not end to end.
 - Later proxy work still needs redirect rewriting, optional streaming uploads
   beyond the bounded-buffer path, WebSocket subprotocol selection parity for
   browsers that require it, and public hardening before broader external

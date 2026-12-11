@@ -5,7 +5,8 @@ import { hasTrustedProxyEdgeSecret } from "./proxied-site.js";
 
 /**
  * Limits on what a share's guests can make the owner's machine do
- * (plan/web-view-sharing). Checked before any daemon work.
+ * (plan/web-view-sharing). Checked before any daemon work; the daily byte cap
+ * also as each chunk or message is delivered.
  *
  * In memory: the gateway runs in one service process. The daily byte count is
  * written to `proxied_site_share_usage` every minute and read back after a
@@ -88,16 +89,23 @@ export class GuestLimits {
     return usage.bytes >= max;
   }
 
-  addBytes(shareId: string, owner: string, bytes: number): void {
+  /**
+   * Count bytes on their way to a guest. False once the share has used its bytes
+   * for today: the response or WebSocket delivering them ends there, so the cap
+   * holds for one already open and not only for the next request.
+   */
+  countBytes(shareId: string, owner: string, bytes: number, max: number): boolean {
     const day = utcDay(this.now());
-    const usage = this.usage.get(shareId);
+    let usage = this.usage.get(shareId);
     if (usage && usage.day === day) {
       usage.bytes += bytes;
     } else {
       // Not loaded yet (a request in flight across midnight): count from zero; the
       // stored row is added to, not replaced, so nothing is lost.
-      this.usage.set(shareId, { day, bytes, flushed: 0, owner, loaded: false });
+      usage = { day, bytes, flushed: 0, owner, loaded: false };
+      this.usage.set(shareId, usage);
     }
+    return usage.bytes < max;
   }
 
   /** Seconds until the next UTC midnight, when the daily count starts over. */

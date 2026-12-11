@@ -59,12 +59,14 @@ export async function registerProxiedSiteShareRoutes(server: FastifyInstance): P
       return reply;
     }
     const now = new Date();
-    const [shares, dataAccess] = await Promise.all([
-      listShares(access.viewer.userId, access.site),
+    const [listed, dataAccess] = await Promise.all([
+      listShares(access.viewer.userId, access.site, now),
       siteDataAccess(db, access.viewer.userId, access.site.proxiedSiteId, now),
     ]);
     return {
-      shares: shares.map((share) => serializeShare(share, access.site, now)),
+      // Every share that can still be revoked, then the newest that have ended.
+      shares: listed.shares.map((share) => serializeShare(share, access.site, now)),
+      live_count: listed.liveCount,
       data_access: dataAccess,
     };
   });

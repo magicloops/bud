@@ -616,7 +616,8 @@ preselected; never shows a warning that a forwarded link works until revoked),
 forwarding warning), the app's data access in plain words with a required
 acknowledgement, and the exposure notice. A new link is shown once with Copy. The
 list shows each link's state, "Not opened yet" or "Opened <time> · <browser>", uses,
-expiry, Revoke, Resume for a paused link, and Revoke all. A `409` with
+expiry, Revoke, Resume for a paused link, and Revoke all (shown from the server's
+`live_count`, not from the rows listed). A `409` with
 `data_access` refreshes the data list and clears the acknowledgement.
 
 ### `web-view-pane.tsx`

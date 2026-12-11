@@ -44,7 +44,9 @@ test("daily bytes survive a restart and start over at UTC midnight", async () =>
   const { store, rows } = memoryStore({ "s/2026-12-10": 900 });
   const limits = new GuestLimits(() => now, store);
   assert.equal(await limits.overDailyBytes("s", "owner", 1000), false);
-  limits.addBytes("s", "owner", 150);
+  // Counted as they are delivered: under the cap, then over it, when whatever is open ends.
+  assert.equal(limits.countBytes("s", "owner", 50, 1000), true);
+  assert.equal(limits.countBytes("s", "owner", 100, 1000), false);
   assert.equal(await limits.overDailyBytes("s", "owner", 1000), true);
   await limits.flush();
   assert.equal(rows.get("s/2026-12-10"), 1050);
@@ -64,10 +66,10 @@ test("bytes counted before the stored count is read are added to it, not lost", 
   const now = Date.parse("2026-12-10T12:00:00Z");
   const { store, rows } = memoryStore({ "s/2026-12-10": 500 });
   const limits = new GuestLimits(() => now, store);
-  limits.addBytes("s", "owner", 100);
+  limits.countBytes("s", "owner", 100, 1000);
   await limits.flush();
   assert.equal(rows.get("s/2026-12-10"), 600);
-  limits.addBytes("s", "owner", 50);
+  limits.countBytes("s", "owner", 50, 1000);
   assert.equal(await limits.overDailyBytes("s", "owner", 651), false);
   assert.equal(await limits.overDailyBytes("s", "owner", 650), true);
 });

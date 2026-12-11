@@ -11,13 +11,15 @@ import {
 import { openProxiedSiteEdgeStream } from "../proxy/proxy-edge.js";
 import { openProxiedSiteWebSocketEdge } from "../proxy/proxy-ws-edge.js";
 import { countActiveProxyWebSocketRuntimeSessionsForShare } from "../proxy/proxy-ws-runtime.js";
-import { ownerAccessor, type ProxyAccessor } from "../proxy/proxy-accessor.js";
+import { ownerAccessor, type GuestStreamGuard, type ProxyAccessor } from "../proxy/proxy-accessor.js";
+import { trackGuestStream, type GuestStreamEnd } from "../proxy/guest-streams.js";
 import { guestClientIp, guestLimits } from "../proxy/guest-limits.js";
 import { sendGuestPage, sendShareLandingPage, wantsHtml } from "../proxy/guest-pages.js";
 import {
   ShareTokenBodySchema,
   acceptShare,
   buildGuestCookie,
+  guestSessionLive,
   peekShare,
   resolveGuestSession,
 } from "../proxy/proxied-site-share.js";
@@ -528,7 +530,7 @@ export const PROXY_VIEWER_UNAUTHORIZED_MESSAGE = "This web view is private. Open
  * session from a share link. Null when neither lets it in.
  */
 async function resolveGatewayAccessor(site: ProxiedSiteRow, cookieHeader: string | string[] | undefined): Promise<
-  | { accessor: ProxyAccessor; refreshedViewerToken: string | null }
+  | { accessor: ProxyAccessor; refreshedViewerToken: string | null; guestExpiresAt: Date | null }
   | null
 > {
   const viewerSession = await resolveViewerSession({
@@ -539,6 +541,7 @@ async function resolveGatewayAccessor(site: ProxiedSiteRow, cookieHeader: string
     return {
       accessor: ownerAccessor(viewerSession.viewer),
       refreshedViewerToken: viewerSession.refreshed ? viewerSession.sessionToken : null,
+      guestExpiresAt: null,
     };
   }
   if (!config.proxySharingEnabled) {
@@ -554,8 +557,33 @@ async function resolveGatewayAccessor(site: ProxiedSiteRow, cookieHeader: string
   return {
     accessor: { kind: "guest", ownerUserId: guest.ownerUserId, shareId: guest.shareId, guestSessionId: guest.guestSessionId },
     refreshedViewerToken: null,
+    guestExpiresAt: guest.expiresAt,
   };
 }
+
+/** What ends this guest's open response or WebSocket early: see GuestStreamGuard. */
+function guestStreamGuard(site: ProxiedSiteRow, guest: Extract<ProxyAccessor, { kind: "guest" }>, expiresAt: Date | null): GuestStreamGuard {
+  return {
+    expiresAt,
+    track: (cancel) => trackGuestStream(guest.shareId, cancel as (reason: GuestStreamEnd) => void),
+    stillAllowed: () => guestSessionLive({ siteId: site.proxiedSiteId, guestSessionId: guest.guestSessionId }),
+    countBytes: (bytes) => guestLimits.countBytes(guest.shareId, guest.ownerUserId, bytes, config.proxyShareMaxBytesPerDay),
+  };
+}
+
+/**
+ * Whether a browser sent this request from a page on another origin. Web views
+ * are sibling hosts, which a browser treats as one site, and the owner's cookie is
+ * sent cross-site in the workbench frame: so a cookie alone does not show the
+ * request came from this web view's own pages. A request with no Origin is not
+ * from a page (curl, a server); it has only the cookie it was given.
+ */
+function fromAnotherOrigin(request: FastifyRequest, endpointHost: string): boolean {
+  const origin = firstHeader(request.headers.origin);
+  return origin !== undefined && origin !== gatewayOrigin(endpointHost);
+}
+
+const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 function hasGuestCookie(cookieHeader: string | string[] | undefined): boolean {
   return config.proxySharingEnabled && readCookie(cookieHeader, config.proxyGuestCookieName) !== null;
@@ -585,6 +613,10 @@ async function handleProxiedSiteGatewayRequest(args: {
   reply: FastifyReply;
 }) {
   const cookieHeader = args.request.headers.cookie;
+  // Another origin's page may read nothing here (no CORS), and may not change anything either.
+  if (!READ_METHODS.has(args.request.method) && fromAnotherOrigin(args.request, args.endpointHost)) {
+    return args.reply.status(403).send({ error: "cross_origin_request" });
+  }
   // A guest's browser navigating gets Bud's own pages instead of JSON errors.
   const guestPage = hasGuestCookie(cookieHeader) && wantsHtml(args.request.headers);
   const site = await getProxiedSiteByEndpointHost(args.endpointHost);
@@ -619,6 +651,13 @@ async function handleProxiedSiteGatewayRequest(args: {
   let release: (() => void) | null = null;
   if (accessor.kind === "guest") {
     args.reply.header("X-Robots-Tag", "noindex, nofollow");
+    // A guest's browser installs no service worker from a web view. One would
+    // stay after the visit and run on every later page of this host, Bud's own
+    // share page (/__bud/share) included, where it could read the next link's
+    // token. Browsers mark the script request with this header; pages cannot.
+    if (firstHeader(args.request.headers["service-worker"]) === "script") {
+      return args.reply.status(403).send({ error: "service_worker_not_available" });
+    }
     const limited = await checkGuestLimits(accessor);
     if (!limited.ok) {
       args.reply.header("Retry-After", String(limited.retryAfterSeconds));
@@ -658,13 +697,11 @@ async function handleProxiedSiteGatewayRequest(args: {
     transportStatus,
     request: args.request,
     reply: args.reply,
-    onResponseBytes: guest
-      ? (bytes) => guestLimits.addBytes(guest.shareId, guest.ownerUserId, bytes)
-      : undefined,
+    guard: guest ? guestStreamGuard(site, guest, resolved.guestExpiresAt) : undefined,
     // A guest's errors say nothing about the owner's machine.
     sendError: guest
       ? (status, payload) => asGuestPage
-        ? sendGuestPage(args.reply, status === 429 ? 429 : status, status === 429 ? "slow_down" : "not_available_now")
+        ? sendGuestPage(args.reply, status, status === 429 ? "slow_down" : status === 401 ? "unavailable" : "not_available_now")
         : args.reply.status(status).send(status >= 500 || status === 424 ? { error: "not_available" } : payload)
       : undefined,
   });
@@ -684,6 +721,12 @@ async function handleProxiedSiteGatewayWebSocketRequest(args: {
   const url = new URL(args.request.url, `http://${endpointHost}`);
   if (isReservedGatewayPath(url.pathname)) {
     closeSocket(args.socket, 1008, "not a WebSocket endpoint");
+    return;
+  }
+  // A WebSocket is not held to the same-origin policy: without this, any page
+  // could open one here with the viewer's or guest's cookie. Before any other work.
+  if (fromAnotherOrigin(args.request, endpointHost)) {
+    closeSocket(args.socket, 1008, "origin not allowed");
     return;
   }
 
@@ -729,9 +772,7 @@ async function handleProxiedSiteGatewayWebSocketRequest(args: {
     transportStatus,
     request: args.request,
     socket: args.socket,
-    onBrowserBytes: guest
-      ? (bytes) => guestLimits.addBytes(guest.shareId, guest.ownerUserId, bytes)
-      : undefined,
+    guard: guest ? guestStreamGuard(site, guest, resolved.guestExpiresAt) : undefined,
   });
 }
 

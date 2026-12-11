@@ -247,7 +247,9 @@ connection to the machine.
     running on <machine>, including its forms and actions, until <time>."
 - `POST /api/proxied-sites/:id/shares` authorizes with `getAuthorizedProxiedSite`
   (404 for anyone else). It returns the link once and keeps only the hash.
-- `GET` lists the site's shares with their usage. A single-use link shows as
+- `GET` lists the site's shares with their usage: every one that can still be
+  revoked, then recent ended ones, with a count of the first that drives
+  "Revoke all". A single-use link shows as
   "Not opened yet" or "Opened <time> (<browser family>)". If it shows as opened
   before the recipient says they opened it, someone else got there first. The
   owner revokes that share and makes a new link. `DELETE` revokes one, which also
@@ -300,6 +302,34 @@ connection to the machine.
 - Error pages for guests are first-party HTML that reveals nothing about the
   owner, the machine or why it failed, beyond "not available right now"
   (offline or expired) and "this link no longer works" (revoked).
+- **What is already open ends too.** Revoking or pausing a share, its expiry, and
+  the daily byte cap each end the guest's open responses and WebSockets, not only
+  refuse the next request:
+  - each open response or socket is tracked by share, and ended after the change
+    is committed;
+  - one being set up is tracked first and only then asks whether the guest is
+    still let in, so it cannot slip past a revocation made meanwhile;
+  - a socket closes at the share's expiry or the site's, whichever is first;
+  - the byte cap is counted as each chunk or message is delivered.
+- **Only the web view's own pages may use its cookies.** Web views are sibling
+  hosts, which a browser treats as one site until `bud.show` is on the Public
+  Suffix List, and the owner's cookie is sent cross-site for the workbench frame.
+  So a WebSocket upgrade, or a request that changes something, whose `Origin` is
+  another origin is refused, for the owner and for guests.
+- **Responses are cached privately.** The gateway sets `Cache-Control` itself:
+  `private, no-cache`, or `private, no-store` when the app said so. Nothing
+  between the gateway and the browser stores a web view's responses, and a
+  browser asks the gateway before reusing one, so someone no longer let in is not
+  shown a stored copy.
+- **A guest's browser installs no service worker.** The share page is on the
+  web view's own host, so a worker the app installed would run on that page the
+  next time the browser opened a link there, and could read the token. The
+  gateway refuses a guest's service worker script request. Moving the exchange to
+  a Bud origin is weighed in
+  [share-link-exchange-origin.md](./share-link-exchange-origin.md).
+- **An expired site that is opened again has no shares.** Its links stopped
+  working when it expired; renewing it revokes them, since the port may serve
+  another project by then.
 
 **Personal data:** sharing an app that holds an app key shares the data it
 shows, so the owner decides with that in front of them.
@@ -319,6 +349,15 @@ shows, so the owner decides with that in front of them.
   requests cannot be tied to a specific viewer, so while a site has active
   shares, its key reads are also tagged with that fact, and the owner's access
   view says "while shared".
+- **The app is what is shared, not the web view.** A machine can have more than
+  one web view of the same local app (the same port). A guest of any of them
+  reaches the same backend, so the data access shown, the acknowledgement, the
+  suspension and "while shared" all cover every web view of the app.
+- **A share and a key approval cannot pass each other.** Both take the owner's
+  personal-data lock before reading, so a share made while a key is being
+  approved either names that key in its acknowledgement or is suspended.
+- **"While shared" is never a guess.** If it cannot be read, the app's query
+  fails instead of being logged as not shared.
 - **Revoking the key or the share** each end the guest's access to the data.
   Revoking the key leaves the app shared, but without data.
 - The agent cannot share a data-bearing app any more than another app.
@@ -357,7 +396,8 @@ shows, so the owner decides with that in front of them.
    A name helps the guest trust the page and limits phishing, but it discloses
    the owner. Proposal: the label only, plus "via Bud".
 3. **The domain:** the Public Suffix List for `bud.show`, a separate guest
-   domain, or both.
+   domain, or both. Where the link is exchanged depends on it
+   ([share-link-exchange-origin.md](./share-link-exchange-origin.md)).
 4. **Limits:** the numbers for rate, bandwidth and concurrency per share, and the
    number of active shares per owner.
 5. **What the app sees.**

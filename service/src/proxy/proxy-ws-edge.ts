@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm";
 import { ulid } from "ulid";
 import type { RawData } from "ws";
 import WebSocket from "ws";
-import { accessorStamp, type ProxyAccessor } from "./proxy-accessor.js";
+import { accessorStamp, type GuestStreamGuard, type ProxyAccessor } from "./proxy-accessor.js";
 import { config, PROTO_VERSION } from "../config.js";
 import { db } from "../db/client.js";
 import { proxiedSiteTable } from "../db/schema.js";
@@ -37,8 +37,8 @@ const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 export async function openProxiedSiteWebSocketEdge(args: {
   accessor: ProxyAccessor;
-  /** Called with each message's size on its way to the browser, for a guest's daily byte cap. */
-  onBrowserBytes?: (bytes: number) => void;
+  /** For a guest: what ends the socket early (the share revoked, paused, expired or over its daily bytes). */
+  guard?: GuestStreamGuard;
   site: ProxiedSiteRow;
   transportStatus: Extract<ProxyTransportStatus, { available: true }>;
   request: FastifyRequest;
@@ -111,53 +111,19 @@ export async function openProxiedSiteWebSocketEdge(args: {
   const targetPath = proxiedSiteTargetPath(args.request.url);
   const protocols = sanitizeSubprotocols(args.request.headers["sec-websocket-protocol"]);
 
-  await daemonStateStore.createOperation({
-    operationId,
-    machineId: args.site.machineId,
-    operationType: LOCALHOST_WEBSOCKET_PROXY_STREAM_TYPE,
-    trafficClass: "proxy_active",
-    state: "offered",
-    threadId: null,
-    deviceSessionId: args.transportStatus.deviceSessionId,
-    transportSessionId: args.transportStatus.controlTransportSessionId,
-    request: {
-      ...resourceAuditData,
-      target_host: args.site.targetHost,
-      target_port: args.site.targetPort,
-      path: targetPath,
-      subprotocols: protocols,
-    },
-    createdByUserId: stamp.createdByUserId,
-  });
-  await daemonStateStore.createStream({
-    streamId: wsSessionId,
-    operationId,
-    machineId: args.site.machineId,
-    streamType: LOCALHOST_WEBSOCKET_PROXY_STREAM_TYPE,
-    trafficClass: "proxy_active",
-    state: "opening",
-    deviceSessionId: args.transportStatus.deviceSessionId,
-    transportSessionId: args.transportStatus.dataTransportSessionId,
-    createdByUserId: stamp.createdByUserId,
-  });
-  await db
-    .update(proxiedSiteTable)
-    .set({
-      operationId,
-      activeStreamId: wsSessionId,
-      lastAccessedAt: new Date(),
-      updatedAt: new Date(),
-    })
-    .where(eq(proxiedSiteTable.proxiedSiteId, args.site.proxiedSiteId));
-
   let runtime: ProxyWebSocketRuntimeSession;
   let browserClosed = false;
   let daemonOpen = false;
   let cancelExpiryTimer: (() => void) | null = null;
+  let untrackGuard: (() => void) | null = null;
+  /** Whether the machine has been asked to open the socket: before that it knows nothing of it. */
+  let openSent = false;
   const pendingBrowserMessages: Array<{ data: Buffer; isBinary: boolean }> = [];
   const cleanup = () => {
     cancelExpiryTimer?.();
     cancelExpiryTimer = null;
+    untrackGuard?.();
+    untrackGuard = null;
     deleteProxyWebSocketRuntimeSession(wsSessionId);
     dataTracker.runtimeStreams.delete(wsSessionId);
     args.socket.off("close", onBrowserClose);
@@ -228,30 +194,19 @@ export async function openProxiedSiteWebSocketEdge(args: {
     args.site.machineId,
     args.site.proxiedSiteId,
     args.socket,
-    (frame) => sendDataPlaneControlFrame(dataTracker, frame),
+    (frame) => openSent && sendDataPlaneControlFrame(dataTracker, frame),
     cleanup,
     { onDaemonClose, onDaemonError },
   );
   if (args.accessor.kind === "guest") {
     runtime.shareId = args.accessor.shareId;
   }
-  runtime.onBrowserBytes = args.onBrowserBytes ?? null;
+  runtime.countBytes = args.guard ? (bytes) => args.guard?.countBytes(bytes) ?? true : null;
 
   const closeFromService = async (reason: string, error: ProxyWebSocketError, closeCode = 1011) => {
     runtime.closeFromService(reason, error, closeCode);
     await transitionOpenFailure(reason, error);
   };
-  cancelExpiryTimer = scheduleSiteExpiryTimer(args.site.expiresAt, () => {
-    void closeFromService(
-      "site_expired",
-      {
-        code: "PROXIED_SITE_EXPIRED",
-        message: "proxied site expired while WebSocket proxy was open",
-        retryable: false,
-      },
-      1008,
-    );
-  });
   const onBrowserMessage = (data: RawData, isBinary: boolean) => {
     if (!daemonOpen) {
       const buffer = cloneRawData(data);
@@ -292,7 +247,98 @@ export async function openProxiedSiteWebSocketEdge(args: {
   args.socket.once("close", onBrowserClose);
   args.socket.on("message", onBrowserMessage);
 
+  // Registered in the same tick as the connection counts above and the caller's
+  // per-share count: upgrades arriving together cannot all pass a limit, and the
+  // socket can be found and closed from here on, before any of the setup below.
   registerProxyWebSocketRuntimeSession(runtime);
+  untrackGuard = args.guard?.track((reason) => {
+    void closeFromService(reason, {
+      code: reason === "share_suspended" ? "PROXY_SHARE_SUSPENDED" : "PROXY_SHARE_REVOKED",
+      message: reason === "share_suspended" ? "share link is paused" : "share link was revoked",
+      retryable: false,
+    }, 1008);
+  }) ?? null;
+  // The site's expiry, or the guest's share's when that comes first.
+  const shareExpiresFirst = Boolean(args.guard?.expiresAt && args.guard.expiresAt.getTime() < args.site.expiresAt.getTime());
+  cancelExpiryTimer = scheduleExpiryTimer(shareExpiresFirst && args.guard?.expiresAt ? args.guard.expiresAt : args.site.expiresAt, () => {
+    void closeFromService(
+      shareExpiresFirst ? "share_expired" : "site_expired",
+      shareExpiresFirst
+        ? { code: "PROXY_SHARE_EXPIRED", message: "share link expired while WebSocket proxy was open", retryable: false }
+        : { code: "PROXIED_SITE_EXPIRED", message: "proxied site expired while WebSocket proxy was open", retryable: false },
+      1008,
+    );
+  });
+
+  try {
+    await daemonStateStore.createOperation({
+      operationId,
+      machineId: args.site.machineId,
+      operationType: LOCALHOST_WEBSOCKET_PROXY_STREAM_TYPE,
+      trafficClass: "proxy_active",
+      state: "offered",
+      threadId: null,
+      deviceSessionId: args.transportStatus.deviceSessionId,
+      transportSessionId: args.transportStatus.controlTransportSessionId,
+      request: {
+        ...resourceAuditData,
+        target_host: args.site.targetHost,
+        target_port: args.site.targetPort,
+        path: targetPath,
+        subprotocols: protocols,
+      },
+      createdByUserId: stamp.createdByUserId,
+    });
+    await daemonStateStore.createStream({
+      streamId: wsSessionId,
+      operationId,
+      machineId: args.site.machineId,
+      streamType: LOCALHOST_WEBSOCKET_PROXY_STREAM_TYPE,
+      trafficClass: "proxy_active",
+      state: "opening",
+      deviceSessionId: args.transportStatus.deviceSessionId,
+      transportSessionId: args.transportStatus.dataTransportSessionId,
+      createdByUserId: stamp.createdByUserId,
+    });
+    await db
+      .update(proxiedSiteTable)
+      .set({
+        operationId,
+        activeStreamId: wsSessionId,
+        lastAccessedAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .where(eq(proxiedSiteTable.proxiedSiteId, args.site.proxiedSiteId));
+  } catch (err) {
+    // The socket is already registered: do not leave it open and counted.
+    runtime.closeFromService("local_error", {
+      code: "PROXY_WS_SETUP_FAILED",
+      message: "proxied WebSocket could not be set up",
+      retryable: true,
+    });
+    throw err;
+  }
+
+  // Asked only now that the socket is tracked: a share revoked or paused during
+  // the setup above is seen by this read; one ended later is closed through the track.
+  if (args.guard && !runtime.isComplete() && !(await args.guard.stillAllowed().catch(() => false))) {
+    await closeFromService("share_ended", {
+      code: "PROXY_SHARE_ENDED",
+      message: "share link no longer allows this WebSocket",
+      retryable: false,
+    }, 1008);
+  }
+  if (runtime.isComplete()) {
+    // Closed during setup (the browser left, or the share ended): the rows made
+    // above did not exist yet when the close tried to settle them.
+    await transitionOpenFailure("canceled", {
+      code: "CLOSED_BEFORE_OPEN",
+      message: "proxied WebSocket closed before it was opened on the machine",
+      retryable: false,
+    });
+    return;
+  }
+
   registerDataPlaneRuntimeStream(dataTracker, {
     streamId: wsSessionId,
     streamType: LOCALHOST_WEBSOCKET_PROXY_STREAM_TYPE,
@@ -308,6 +354,7 @@ export async function openProxiedSiteWebSocketEdge(args: {
     },
   });
 
+  openSent = true;
   const sent = sendDataPlaneControlFrame(dataTracker, {
     proto: PROTO_VERSION,
     type: "proxy_ws_open",
@@ -452,7 +499,7 @@ function truncateCloseReason(reason: string): string {
     : sanitized.slice(0, 80);
 }
 
-function scheduleSiteExpiryTimer(expiresAt: Date, onExpire: () => void): () => void {
+function scheduleExpiryTimer(expiresAt: Date, onExpire: () => void): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let canceled = false;
 

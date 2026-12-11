@@ -7,6 +7,7 @@ import {
   auditEventTable,
   dataAccessRequestTable,
   dataAppKeyTable,
+  dataOwnerStateTable,
   machineTable,
   proxiedSiteGuestSessionTable,
   proxiedSiteShareTable,
@@ -22,7 +23,7 @@ import {
   revokeSitesShares,
   type ProxiedSiteRow,
 } from "./proxied-site.js";
-import { closeProxyWebSocketRuntimeSessionsForShare } from "./proxy-ws-runtime.js";
+import { endGuestStreams } from "./guest-streams.js";
 
 /**
  * Share links for web views (plan/web-view-sharing): the owner makes a link, and
@@ -99,8 +100,34 @@ export type DataAccessItem = {
 };
 
 /**
+ * The owner's lock for personal-data permissions, the one approving an app key
+ * takes (AppKeys). Making or resuming a share takes it before reading the app's
+ * keys, so a key approved at the same moment either is in what the owner
+ * acknowledged or pauses the share: never neither.
+ */
+async function lockOwner(tx: Transaction, owner: string): Promise<void> {
+  await tx.insert(dataOwnerStateTable).values({ createdByUserId: owner }).onConflictDoNothing();
+  await tx.select().from(dataOwnerStateTable).where(eq(dataOwnerStateTable.createdByUserId, owner)).for("update");
+}
+
+/**
+ * `column` names one of the owner's web views of the same local app as `siteId`:
+ * the same machine and port. A machine can have several web views of one app, and
+ * a guest of any of them reaches the same backend, so what the app can read, and
+ * whether it is shared, are asked of the app and not of one web view.
+ */
+function inSameApp(column: typeof dataAccessRequestTable.proxiedSiteId | typeof proxiedSiteShareTable.proxiedSiteId, owner: string, siteId: string) {
+  return sql`${column} in (
+    select peer.proxied_site_id from ${proxiedSiteTable} peer
+    join ${proxiedSiteTable} self on self.machine_id = peer.machine_id and self.target_port = peer.target_port
+      and self.created_by_user_id = peer.created_by_user_id
+    where self.proxied_site_id = ${siteId} and self.created_by_user_id = ${owner})`;
+}
+
+/**
  * The app keys the site's app holds now: approved, and installed or still being
- * set up. What a guest could read through the app.
+ * set up. What a guest could read through the app. Keys given through another
+ * web view of the same app count (inSameApp).
  */
 export async function siteDataAccess(reader: Reader, owner: string, siteId: string, now = new Date()): Promise<DataAccessItem[]> {
   const rows = await reader
@@ -112,7 +139,7 @@ export async function siteDataAccess(reader: Reader, owner: string, siteId: stri
     ))
     .where(and(
       eq(dataAppKeyTable.createdByUserId, owner),
-      eq(dataAccessRequestTable.proxiedSiteId, siteId),
+      inSameApp(dataAccessRequestTable.proxiedSiteId, owner, siteId),
       eq(dataAccessRequestTable.status, "approved"),
       or(
         eq(dataAppKeyTable.status, "installed"),
@@ -226,6 +253,7 @@ export async function createShare(args: {
   const now = args.now ?? new Date();
   const token = randomToken();
   const share = await db.transaction(async (tx) => {
+    await lockOwner(tx, args.owner);
     const site = await lockOpenSite(tx, args.owner, args.site.proxiedSiteId);
     if (!site) {
       throw new ShareError(409, "proxied_site_unavailable", "This web view is closed or expired. Open it again to share it.");
@@ -284,16 +312,25 @@ export async function createShare(args: {
   return { share, token, link: shareLink(args.site, token) };
 }
 
-export async function listShares(owner: string, site: ProxiedSiteRow): Promise<ShareRow[]> {
-  return db
-    .select()
-    .from(proxiedSiteShareTable)
-    .where(and(
-      eq(proxiedSiteShareTable.proxiedSiteId, site.proxiedSiteId),
-      eq(proxiedSiteShareTable.createdByUserId, owner),
-    ))
-    .orderBy(desc(proxiedSiteShareTable.createdAt))
-    .limit(100);
+const ENDED_SHARES_LISTED = 50;
+
+/**
+ * The site's shares: every one the owner can still revoke, then the newest of
+ * those that have ended. A link that still works is never pushed out of the list
+ * by newer history.
+ */
+export async function listShares(owner: string, site: ProxiedSiteRow, now = new Date()): Promise<{ shares: ShareRow[]; liveCount: number }> {
+  const ofSite = and(
+    eq(proxiedSiteShareTable.proxiedSiteId, site.proxiedSiteId),
+    eq(proxiedSiteShareTable.createdByUserId, owner),
+  );
+  const live = and(isNull(proxiedSiteShareTable.revokedAt), notExpired(proxiedSiteShareTable.expiresAt, now));
+  const [revocable, ended] = await Promise.all([
+    db.select().from(proxiedSiteShareTable).where(and(ofSite, live)).orderBy(desc(proxiedSiteShareTable.createdAt)),
+    db.select().from(proxiedSiteShareTable).where(and(ofSite, sql`not (${live})`))
+      .orderBy(desc(proxiedSiteShareTable.createdAt)).limit(ENDED_SHARES_LISTED),
+  ]);
+  return { shares: [...revocable, ...ended], liveCount: revocable.length };
 }
 
 /** Revoke one of the site's shares, or all of them. Returns the shares revoked now. */
@@ -321,7 +358,7 @@ export async function revokeShares(args: {
     }
     return ids;
   });
-  closeShareWebSockets(revoked, "share_revoked");
+  endGuestStreams(revoked, "share_revoked");
   return revoked;
 }
 
@@ -347,6 +384,7 @@ export async function confirmShare(args: {
 }): Promise<ShareRow | null> {
   const now = args.now ?? new Date();
   return db.transaction(async (tx) => {
+    await lockOwner(tx, args.owner);
     const [share] = await tx
       .select()
       .from(proxiedSiteShareTable)
@@ -386,9 +424,11 @@ export async function confirmShare(args: {
 }
 
 /**
- * Pause the site's live shares: the app was just given (more) personal data, which
- * the owner did not confirm for these links. Called in the transaction that
- * approves the key. Close the returned shares' WebSockets after commit.
+ * Pause the live shares of the site's app: it was just given (more) personal
+ * data, which the owner did not confirm for these links. Covers every web view of
+ * the same app (inSameApp). Called in the transaction that approves the key,
+ * which holds the owner's lock. End the returned shares' streams after commit
+ * (endGuestStreams).
  */
 export async function suspendSiteShares(tx: Transaction, args: {
   owner: string;
@@ -399,13 +439,17 @@ export async function suspendSiteShares(tx: Transaction, args: {
     .update(proxiedSiteShareTable)
     .set({ suspendedAt: sql`now()`, updatedAt: sql`now()` })
     .where(and(
-      eq(proxiedSiteShareTable.proxiedSiteId, args.siteId),
+      inSameApp(proxiedSiteShareTable.proxiedSiteId, args.owner, args.siteId),
       eq(proxiedSiteShareTable.createdByUserId, args.owner),
       isNull(proxiedSiteShareTable.revokedAt),
       isNull(proxiedSiteShareTable.suspendedAt),
       notExpired(proxiedSiteShareTable.expiresAt, sql`now()`),
     ))
-    .returning({ shareId: proxiedSiteShareTable.shareId, machineId: proxiedSiteShareTable.machineId });
+    .returning({
+      shareId: proxiedSiteShareTable.shareId,
+      machineId: proxiedSiteShareTable.machineId,
+      proxiedSiteId: proxiedSiteShareTable.proxiedSiteId,
+    });
   for (const row of rows) {
     await tx.insert(auditEventTable).values({
       auditEventId: `aud_${ulid()}`,
@@ -413,33 +457,19 @@ export async function suspendSiteShares(tx: Transaction, args: {
       machineId: row.machineId,
       userId: args.owner,
       createdByUserId: args.owner,
-      eventData: { proxied_site_id: args.siteId, share_id: row.shareId, reason: args.reason },
+      eventData: { proxied_site_id: row.proxiedSiteId, share_id: row.shareId, reason: args.reason },
     });
   }
   return rows.map((row) => row.shareId);
 }
 
-export function closeShareWebSockets(shareIds: readonly string[], reason: "share_revoked" | "share_suspended"): void {
-  for (const shareId of shareIds) {
-    closeProxyWebSocketRuntimeSessionsForShare(shareId, {
-      reason,
-      closeCode: 1008,
-      error: {
-        code: reason === "share_revoked" ? "PROXY_SHARE_REVOKED" : "PROXY_SHARE_SUSPENDED",
-        message: reason === "share_revoked" ? "share link was revoked" : "share link is paused",
-        retryable: false,
-      },
-    });
-  }
-}
-
-/** Whether the site has a share a guest could use now. For tagging app reads "while shared". */
+/** Whether the site's app has a share a guest could use now, through any of its web views. For tagging app reads "while shared". */
 export async function siteHasLiveShare(reader: Reader, owner: string, siteId: string): Promise<boolean> {
   const [row] = await reader
     .select({ shareId: proxiedSiteShareTable.shareId })
     .from(proxiedSiteShareTable)
     .where(and(
-      eq(proxiedSiteShareTable.proxiedSiteId, siteId),
+      inSameApp(proxiedSiteShareTable.proxiedSiteId, owner, siteId),
       eq(proxiedSiteShareTable.createdByUserId, owner),
       isNull(proxiedSiteShareTable.revokedAt),
       isNull(proxiedSiteShareTable.suspendedAt),
@@ -580,7 +610,7 @@ export async function resolveGuestSession(args: {
   site: ProxiedSiteRow;
   token: string | null;
   now?: Date;
-}): Promise<{ shareId: string; guestSessionId: string; ownerUserId: string } | null> {
+}): Promise<{ shareId: string; guestSessionId: string; ownerUserId: string; expiresAt: Date | null } | null> {
   if (!args.token || !args.site.createdByUserId) return null;
   const now = args.now ?? new Date();
   const [row] = await db
@@ -588,6 +618,7 @@ export async function resolveGuestSession(args: {
       guestSessionId: proxiedSiteGuestSessionTable.guestSessionId,
       shareId: proxiedSiteShareTable.shareId,
       owner: proxiedSiteShareTable.createdByUserId,
+      expiresAt: proxiedSiteShareTable.expiresAt,
     })
     .from(proxiedSiteGuestSessionTable)
     .innerJoin(proxiedSiteShareTable, eq(proxiedSiteShareTable.shareId, proxiedSiteGuestSessionTable.shareId))
@@ -618,7 +649,34 @@ export async function resolveGuestSession(args: {
       renewSiteForGuest(args.site, row.owner, now),
     ]).catch(() => null);
   }
-  return { shareId: row.shareId, guestSessionId: row.guestSessionId, ownerUserId: row.owner };
+  return { shareId: row.shareId, guestSessionId: row.guestSessionId, ownerUserId: row.owner, expiresAt: row.expiresAt };
+}
+
+/**
+ * Whether a guest session resolved a moment ago is still let in. Read once the
+ * guest's stream is tracked (guest-streams), so a share revoked or paused while
+ * the stream was being set up does not leave it open.
+ */
+export async function guestSessionLive(args: { siteId: string; guestSessionId: string; now?: Date }): Promise<boolean> {
+  const now = args.now ?? new Date();
+  const [row] = await db
+    .select({ guestSessionId: proxiedSiteGuestSessionTable.guestSessionId })
+    .from(proxiedSiteGuestSessionTable)
+    .innerJoin(proxiedSiteShareTable, eq(proxiedSiteShareTable.shareId, proxiedSiteGuestSessionTable.shareId))
+    .innerJoin(proxiedSiteTable, eq(proxiedSiteTable.proxiedSiteId, proxiedSiteGuestSessionTable.proxiedSiteId))
+    .where(and(
+      eq(proxiedSiteGuestSessionTable.guestSessionId, args.guestSessionId),
+      eq(proxiedSiteGuestSessionTable.proxiedSiteId, args.siteId),
+      isNull(proxiedSiteGuestSessionTable.revokedAt),
+      notExpired(proxiedSiteGuestSessionTable.expiresAt, now),
+      isNull(proxiedSiteShareTable.revokedAt),
+      isNull(proxiedSiteShareTable.suspendedAt),
+      notExpired(proxiedSiteShareTable.expiresAt, now),
+      eq(proxiedSiteTable.enabled, true),
+      gt(proxiedSiteTable.expiresAt, now),
+    ))
+    .limit(1);
+  return Boolean(row);
 }
 
 /** The guest's cookie: host-only, HttpOnly, and gone when the share expires (or after 400 days, for one that does not). */

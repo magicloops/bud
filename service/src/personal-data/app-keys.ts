@@ -12,7 +12,8 @@ import { APP_KEY_LIMITS, appKeyDecisionSchema, appKeyRequestSchema, appKeyRevoke
 import { createAppQueryCredential, sealAppQueryCredential, verifyAppKeyProof, verifyAppQueryCredential,
   type AppKeyContext, type AppKeyEnvelope } from "./app-key-crypto.js";
 import { canonicalJson, DataRequestError } from "./contracts.js";
-import { closeShareWebSockets, siteHasLiveShare, suspendSiteShares } from "../proxy/proxied-site-share.js";
+import { siteHasLiveShare, suspendSiteShares } from "../proxy/proxied-site-share.js";
+import { endGuestStreams } from "../proxy/guest-streams.js";
 
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type Request = typeof requests.$inferSelect;
@@ -185,8 +186,10 @@ export class AppKeys {
         await tx.insert(keys).values({ id: issued.key_id, requestId: id, verificationHash: issued.verification_hash,
           encryptedEnvelope: envelope, ciphertextDigest: envelope.ciphertext_sha256, setupExpiresAt: expiry,
           createdByUserId: owner, tenantId: prior.tenantId });
-        // The site's share links were made before the app could read this: pause them
-        // until the owner has seen what a guest could now read (plan/web-view-sharing).
+        // The app's share links were made before it could read this: pause them, on
+        // every web view of the app, until the owner has seen what a guest could now
+        // read (plan/web-view-sharing). Making a share takes the owner's lock held
+        // here, so one made at this moment either names this key or is paused.
         suspended = await suspendSiteShares(tx, { owner, siteId: prior.proxiedSiteId, reason: "app_key_approved" });
       }
       await tx.update(requests).set({ status: value.decision === "approve" ? "approved" : "declined",
@@ -195,7 +198,7 @@ export class AppKeys {
       // The durable continuation polls this committed decision. No detached turn
       // is started here; integration must resume the original invocation/call.
     });
-    closeShareWebSockets(suspended, "share_suspended");
+    endGuestStreams(suspended, "share_suspended");
     return this.get(owner, id);
   }
 
@@ -258,7 +261,7 @@ export class AppKeys {
       siteId: row.request.proxiedSiteId };
   }
 
-  /** Whether the key's site has a share link a guest could use now: its reads are logged "while shared". */
+  /** Whether the key's app has a share link a guest could use now, on any of its web views: its reads are logged "while shared". */
   async whileShared(authority: AppKeyAuthority): Promise<boolean> {
     return authority.siteId ? siteHasLiveShare(this.database, authority.owner, authority.siteId) : false;
   }

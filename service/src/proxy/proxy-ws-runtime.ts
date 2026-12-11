@@ -62,8 +62,11 @@ export class ProxyWebSocketRuntimeSession {
   private idleTimeoutHandler: (() => void) | null = null;
   /** The share whose guest opened this WebSocket, null for the owner (plan/web-view-sharing). */
   shareId: string | null = null;
-  /** Called with each message's size on its way to the browser, for a guest's daily byte cap. */
-  onBrowserBytes: ((bytes: number) => void) | null = null;
+  /**
+   * Counts each message on its way to a guest's browser against the share's daily
+   * bytes. False once the share is over: the message is delivered and the socket closes.
+   */
+  countBytes: ((bytes: number) => boolean) | null = null;
 
   constructor(
     readonly wsSessionId: string,
@@ -183,8 +186,16 @@ export class ProxyWebSocketRuntimeSession {
       });
       return;
     }
-    this.onBrowserBytes?.(byteLength);
+    const withinDailyBytes = this.countBytes?.(byteLength) ?? true;
     this.browserSocket.send(payload, { binary: frame.message_type === "binary" });
+    if (!withinDailyBytes) {
+      this.closeFromService("share_daily_bytes", {
+        code: "PROXY_SHARE_BYTES_EXCEEDED",
+        message: "share link used its bytes for today",
+        retryable: true,
+      }, 1013);
+      return;
+    }
     this.refreshIdleTimer();
   }
 
@@ -316,21 +327,6 @@ export function closeProxyWebSocketRuntimeSessionsForMachine(
 ): number {
   return closeMatchingProxyWebSocketRuntimeSessions(
     (session) => session.machineId === machineId,
-    args,
-  );
-}
-
-/** Close the WebSockets a share's guests opened, when the share is revoked or paused. */
-export function closeProxyWebSocketRuntimeSessionsForShare(
-  shareId: string,
-  args: {
-    reason: string;
-    error: ProxyWebSocketError;
-    closeCode?: number;
-  },
-): number {
-  return closeMatchingProxyWebSocketRuntimeSessions(
-    (session) => session.shareId === shareId,
     args,
   );
 }

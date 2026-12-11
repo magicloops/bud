@@ -122,7 +122,8 @@ export function ShareWebViewDialog({ site, onClose }: ShareWebViewDialogProps) {
   }
 
   const shares = data?.shares ?? []
-  const liveShares = shares.filter((share) => share.state !== 'revoked' && share.state !== 'expired')
+  // The server's count of links that can still be revoked, not what this list happens to show.
+  const liveCount = data?.live_count ?? 0
   const neverExpires = expiry === NEVER
 
   return (
@@ -261,7 +262,7 @@ export function ShareWebViewDialog({ site, onClose }: ShareWebViewDialogProps) {
           <div className="flex flex-col gap-2 border-t-2 border-black pt-3">
             <div className="flex items-center justify-between">
               <p className={FIELD_LABEL}>Links</p>
-              {liveShares.length > 1 && (
+              {liveCount > 1 && (
                 <button
                   type="button"
                   disabled={busy}
