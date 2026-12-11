@@ -238,8 +238,8 @@ connection to the machine.
 
 - A Share action on the web view opens a dialog with:
   - a label;
-  - an expiry, defaulting to 24 hours, or 7 days for an app with an app key. It
-    can be at most 30 days and never past the site's own `expires_at`;
+  - an expiry, defaulting to 24 hours. It can be up to 30 days, or never (until
+    revoked), with a warning;
   - "Works once" by default: one person on one browser. An option allows more
     people or devices, with a number or no limit, and the dialog says that the
     link can then be forwarded;
@@ -370,8 +370,9 @@ shows, so the owner decides with that in front of them.
 8. **Static publish (E):** scope it in its own document if B goes ahead.
 9. **Decided (2026-12-10):**
    - A link works once by default. More uses are an owner choice when making it.
-   - Shares of an app with an app key default to 7 days, with plain links and the
-     acknowledgement.
+   - Every link defaults to 24 hours, including for an app with an app key (which
+     needs the acknowledgement). Owners may pick up to 30 days, or no expiry with a
+     warning. (Revised 2026-12-10; the first decision was 7 days for app-key apps.)
    - A password (C) and email verification (D) are future modes, not
      requirements.
 

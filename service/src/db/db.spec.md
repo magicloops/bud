@@ -847,12 +847,13 @@ and `answered_at`. A trigger publishes pending-request hints for the thread.
   `(proxied_site_id, machine_id, created_by_user_id)` to `proxied_site_app_data_owner_key`,
   cascading, so a share's owner and machine are always its site's. `token_hash` is unique (the
   token itself is never stored). `max_sessions` defaults to 1 (a link works once); null means
-  no limit; checked 1–100. `data_access_ack` is the app key ids the owner acknowledged.
+  no limit; checked 1–100. `expires_at` null means the link never expires (`0088`).
+  `data_access_ack` is the app key ids the owner acknowledged.
   `revoked_reason`: `owner_revoked`, `site_disabled`, `machine_deleted`. `first_used_by` is a
   browser family, never a user agent. Indexed by site + revoked and owner + created.
 - `proxied_site_guest_session (guest_session_id, share_id, proxied_site_id, created_by_user_id,
   tenant_id, token_hash, expires_at, revoked_at, user_agent_family, last_seen_at, created_at)`:
-  one browser a share let in. Not a viewer session: a guest has no user. `proxied_site_id` and
+  one browser a share let in; `expires_at` is the share's, null when it has none. Not a viewer session: a guest has no user. `proxied_site_id` and
   `created_by_user_id` are copied from the share for the gateway's single query. Foreign key
   `proxied_site_guest_session_share_fk`, cascading; unique `token_hash`.
 - `proxied_site_share_usage (share_id, day, bytes, created_by_user_id)`: guest response bytes

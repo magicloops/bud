@@ -608,7 +608,7 @@ Responses are `no-store`.
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/proxied-sites/:proxiedSiteId/shares` | The site's shares (no tokens) and `data_access`: the app keys a guest could read through |
-| `POST` | `/api/proxied-sites/:proxiedSiteId/shares` | `{ label, expires_in_seconds?, max_sessions?, data_access_ack? }` → `{ share, link }`. The only response with the link. `409 share_data_access_changed` (with `data_access`) when the acknowledgement isn't exactly the app's current keys; `409 proxied_site_unavailable`; `429 share_limit` |
+| `POST` | `/api/proxied-sites/:proxiedSiteId/shares` | `{ label, expires_in_seconds?, max_sessions?, data_access_ack? }` → `{ share, link }`. `expires_in_seconds`: 3600–2592000, default 86400, null for never. The only response with the link. `409 share_data_access_changed` (with `data_access`) when the acknowledgement isn't exactly the app's current keys; `409 proxied_site_unavailable`; `429 share_limit` |
 | `POST` | `/api/proxied-sites/:proxiedSiteId/shares/:shareId/confirm` | `{ data_access_ack }`: resume a share paused by a newly approved key |
 | `DELETE` | `/api/proxied-sites/:proxiedSiteId/shares/:shareId` | Revoke one share and its guest sessions; closes their WebSockets |
 | `DELETE` | `/api/proxied-sites/:proxiedSiteId/shares` | Revoke all of the site's shares |

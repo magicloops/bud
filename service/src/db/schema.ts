@@ -1486,7 +1486,8 @@ export const proxiedSiteShareTable = pgTable(
     tenantId: text("tenant_id"),
     tokenHash: text("token_hash").notNull(),
     label: text("label").notNull(),
-    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    // Null: the link does not expire; it works until revoked.
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
     // Null means no limit, by the owner's choice.
     maxSessions: integer("max_sessions").default(1),
     sessionCount: integer("session_count").notNull().default(0),
@@ -1530,7 +1531,8 @@ export const proxiedSiteGuestSessionTable = pgTable(
     createdByUserId: text("created_by_user_id").notNull(),
     tenantId: text("tenant_id"),
     tokenHash: text("token_hash").notNull(),
-    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    // The share's expiry, copied; null when the share has none.
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
     userAgentFamily: text("user_agent_family"),
     lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),

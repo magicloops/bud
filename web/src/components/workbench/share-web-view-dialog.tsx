@@ -13,11 +13,14 @@ import { apiFetchJson, isApiError } from '@/lib/transport'
 import { cn } from '@/lib/utils'
 
 const HOUR = 60 * 60
+const NEVER = 'never'
+const DEFAULT_EXPIRY = String(24 * HOUR)
 const EXPIRY_OPTIONS = [
-  { seconds: HOUR, label: '1 hour' },
-  { seconds: 24 * HOUR, label: '24 hours' },
-  { seconds: 7 * 24 * HOUR, label: '7 days' },
-  { seconds: 30 * 24 * HOUR, label: '30 days' },
+  { value: String(HOUR), label: '1 hour' },
+  { value: DEFAULT_EXPIRY, label: '24 hours' },
+  { value: String(7 * 24 * HOUR), label: '7 days' },
+  { value: String(30 * 24 * HOUR), label: '30 days' },
+  { value: NEVER, label: 'Never: until you revoke it' },
 ]
 
 type ShareWebViewDialogProps = {
@@ -34,7 +37,7 @@ export function ShareWebViewDialog({ site, onClose }: ShareWebViewDialogProps) {
   const base = `/api/proxied-sites/${site.proxied_site_id}/shares`
   const [data, setData] = useState<ApiProxiedSiteSharesResponse | null>(null)
   const [label, setLabel] = useState('')
-  const [expiry, setExpiry] = useState<number | null>(null)
+  const [expiry, setExpiry] = useState(DEFAULT_EXPIRY)
   const [worksOnce, setWorksOnce] = useState(true)
   const [people, setPeople] = useState('5')
   const [noLimit, setNoLimit] = useState(false)
@@ -48,7 +51,6 @@ export function ShareWebViewDialog({ site, onClose }: ShareWebViewDialogProps) {
     try {
       const next = await apiFetchJson<ApiProxiedSiteSharesResponse>(base, { redirectOnUnauthorized: false })
       setData(next)
-      setExpiry((current) => current ?? (next.data_access.length > 0 ? 7 * 24 * HOUR : 24 * HOUR))
     } catch (err) {
       setError(describeError(err))
     }
@@ -75,7 +77,7 @@ export function ShareWebViewDialog({ site, onClose }: ShareWebViewDialogProps) {
         redirectOnUnauthorized: false,
         body: JSON.stringify({
           label: label.trim(),
-          expires_in_seconds: expiry ?? undefined,
+          expires_in_seconds: expiry === NEVER ? null : Number(expiry),
           max_sessions: worksOnce ? 1 : noLimit ? null : peopleCount,
           data_access_ack: dataAccess.map((item) => item.key_id),
         }),
@@ -121,10 +123,7 @@ export function ShareWebViewDialog({ site, onClose }: ShareWebViewDialogProps) {
 
   const shares = data?.shares ?? []
   const liveShares = shares.filter((share) => share.state !== 'revoked' && share.state !== 'expired')
-  const expiryLabel = (seconds: number) => {
-    const at = new Date(Math.min(Date.now() + seconds * 1000, Date.parse(site.expires_at)))
-    return formatDateTime(at)
-  }
+  const neverExpires = expiry === NEVER
 
   return (
     <Dialog title="Share this web view" onClose={onClose} className="max-w-lg">
@@ -173,17 +172,26 @@ export function ShareWebViewDialog({ site, onClose }: ShareWebViewDialogProps) {
               Works until
               <select
                 id={ids.expiry}
-                value={expiry ?? 24 * HOUR}
-                onChange={(event) => setExpiry(Number(event.target.value))}
+                value={expiry}
+                onChange={(event) => setExpiry(event.target.value)}
                 className={FIELD_INPUT}
               >
                 {EXPIRY_OPTIONS.map((option) => (
-                  <option key={option.seconds} value={option.seconds}>
-                    {option.label} ({expiryLabel(option.seconds)})
+                  <option key={option.value} value={option.value}>
+                    {option.value === NEVER
+                      ? option.label
+                      : `${option.label} (${formatDateTime(new Date(Date.now() + Number(option.value) * 1000))})`}
                   </option>
                 ))}
               </select>
             </label>
+            {neverExpires && (
+              <p className="rounded-lg border-2 border-black bg-amber-100 p-3 text-amber-950 dark:bg-amber-500/20 dark:text-amber-50">
+                <span className="font-semibold">This link never expires.</span> If it is forwarded or leaks, whoever has it
+                can keep using this app on your computer{hasData ? ', and the personal data below,' : ''} until you revoke it.
+                Prefer a date when you can.
+              </p>
+            )}
 
             <label className="flex items-center gap-2">
               <input type="checkbox" checked={worksOnce} onChange={(event) => setWorksOnce(event.target.checked)} />
@@ -235,8 +243,8 @@ export function ShareWebViewDialog({ site, onClose }: ShareWebViewDialogProps) {
             )}
 
             <p className="text-xs text-muted-foreground">
-              Anyone with the link can use this app on your computer, including its forms and actions, until the link expires
-              or you revoke it.
+              Anyone with the link can use this app on your computer, including its forms and actions,
+              {neverExpires ? ' until you revoke it.' : ' until the link expires or you revoke it.'}
             </p>
 
             <div className="flex justify-end">
@@ -323,7 +331,7 @@ function ShareRow({
       <p className="text-xs text-muted-foreground">
         {ended
           ? share.state === 'revoked' ? 'Revoked' : 'Expired'
-          : `Works until ${formatDateTime(new Date(share.expires_at))}`}
+          : share.expires_at ? `Works until ${formatDateTime(new Date(share.expires_at))}` : 'Never expires'}
       </p>
       {share.state === 'suspended' && (
         <p className="mt-1 text-xs">

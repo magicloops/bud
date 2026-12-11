@@ -520,13 +520,19 @@ that reads them; the feature stays off until `PROXY_SHARING_ENABLED` is set.
 Applied locally as exact SQL (`db:push` stops at an unrelated prompt about
 `thread_creation_receipt` in the local database).
 
+### `0088_share_links_no_expiry.sql`
+
+Generated (plan `web-view-sharing`): drops `NOT NULL` from `expires_at` on
+`proxied_site_share` and `proxied_site_guest_session`, so a link can have no
+expiry. Existing rows keep their dates. Deploys with `0087`.
+
 ## Subfolder
 
 ### `meta/`
 
 Drizzle Kit metadata tracking migration state. Contains:
 - `_journal.json` - Migration history
-- Snapshot files, one per generated migration; the latest is `0087_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
+- Snapshot files, one per generated migration; the latest is `0088_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
 
 `meta/` is operationally important, not disposable. `drizzle-kit generate` uses the latest snapshot chain as its diff baseline; if `_journal.json` entries exist without matching `*_snapshot.json` files, future migration generation can drift into bogus rename prompts instead of clean SQL diffs.
 

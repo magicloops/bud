@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, lt, or, sql } from "drizzle-orm";
 import { ulid } from "ulid";
 import { z } from "zod";
 import { config } from "../config.js";
@@ -40,10 +40,10 @@ export type ShareRow = typeof proxiedSiteShareTable.$inferSelect;
 export const SHARE_EXPIRY_SECONDS = {
   min: 60 * 60,
   default: 24 * 60 * 60,
-  /** For an app with an app key: long enough to be useful, short enough to notice. */
-  withData: 7 * 24 * 60 * 60,
   max: 30 * 24 * 60 * 60,
 } as const;
+/** Browsers keep a cookie at most 400 days; a guest of a link that never expires signs in again after that. */
+const GUEST_COOKIE_MAX_AGE_SECONDS = 400 * 24 * 60 * 60;
 const MAX_SESSIONS = 100;
 const SEEN_WRITE_INTERVAL_MS = 60_000;
 
@@ -51,7 +51,8 @@ const keyIds = z.array(z.string().min(1).max(64)).max(20);
 
 export const CreateShareBodySchema = z.object({
   label: z.string().trim().min(1).max(80),
-  expires_in_seconds: z.number().int().min(SHARE_EXPIRY_SECONDS.min).max(SHARE_EXPIRY_SECONDS.max).optional(),
+  /** Null means the link does not expire. Omitted means 24 hours. */
+  expires_in_seconds: z.number().int().min(SHARE_EXPIRY_SECONDS.min).max(SHARE_EXPIRY_SECONDS.max).nullable().optional(),
   /** Null means no limit. Omitted means the link works once. */
   max_sessions: z.number().int().min(1).max(MAX_SESSIONS).nullable().optional(),
   data_access_ack: keyIds.optional(),
@@ -81,7 +82,7 @@ export type ShareState = "active" | "used_up" | "suspended" | "expired" | "revok
 
 export function shareState(share: ShareRow, site: ProxiedSiteRow, now = new Date()): ShareState {
   if (share.revokedAt) return "revoked";
-  if (share.expiresAt <= now || !isProxiedSiteOpenable(site)) return "expired";
+  if ((share.expiresAt && share.expiresAt <= now) || !isProxiedSiteOpenable(site)) return "expired";
   if (share.suspendedAt) return "suspended";
   if (share.maxSessions !== null && share.sessionCount >= share.maxSessions) return "used_up";
   return "active";
@@ -141,15 +142,21 @@ export function sameKeys(ack: readonly string[], current: readonly DataAccessIte
     current.every((item) => acknowledged.has(item.key_id));
 }
 
-export function shareExpiry(args: {
-  requestedSeconds?: number;
-  hasData: boolean;
-  siteExpiresAt: Date;
-  now: Date;
-}): Date {
-  const seconds = args.requestedSeconds ?? (args.hasData ? SHARE_EXPIRY_SECONDS.withData : SHARE_EXPIRY_SECONDS.default);
+/**
+ * When a new link stops working: 24 hours unless the owner chose otherwise, and
+ * never when the owner chose null. Not capped by the site's expiry: guest use
+ * renews the site (resolveGuestSession), and a closed site ends its links anyway.
+ */
+export function shareExpiry(args: { requestedSeconds?: number | null; now: Date }): Date | null {
+  if (args.requestedSeconds === null) return null;
+  const seconds = args.requestedSeconds ?? SHARE_EXPIRY_SECONDS.default;
   const bounded = Math.min(SHARE_EXPIRY_SECONDS.max, Math.max(SHARE_EXPIRY_SECONDS.min, seconds));
-  return new Date(Math.min(args.now.getTime() + bounded * 1000, args.siteExpiresAt.getTime()));
+  return new Date(args.now.getTime() + bounded * 1000);
+}
+
+/** Live: no expiry, or one still ahead. */
+function notExpired(column: typeof proxiedSiteShareTable.expiresAt | typeof proxiedSiteGuestSessionTable.expiresAt, at: Date | ReturnType<typeof sql>) {
+  return or(isNull(column), gt(column, at));
 }
 
 /** "Safari on iPhone": enough for the owner to recognise who opened a link. Never the user agent itself. */
@@ -185,7 +192,7 @@ export function serializeShare(share: ShareRow, site: ProxiedSiteRow, now = new 
     proxied_site_id: share.proxiedSiteId,
     label: share.label,
     state: shareState(share, site, now),
-    expires_at: share.expiresAt.toISOString(),
+    expires_at: share.expiresAt?.toISOString() ?? null,
     max_sessions: share.maxSessions,
     session_count: share.sessionCount,
     data_access_ack: share.dataAccessAck,
@@ -229,7 +236,7 @@ export async function createShare(args: {
       .where(and(
         eq(proxiedSiteShareTable.createdByUserId, args.owner),
         isNull(proxiedSiteShareTable.revokedAt),
-        gt(proxiedSiteShareTable.expiresAt, now),
+        notExpired(proxiedSiteShareTable.expiresAt, now),
       ));
     if ((active?.n ?? 0) >= config.proxyShareMaxActivePerOwner) {
       throw new ShareError(429, "share_limit", "Revoke a link you no longer need before making another.");
@@ -251,12 +258,7 @@ export async function createShare(args: {
         tenantId: site.tenantId,
         tokenHash: hashToken(token),
         label: args.body.label,
-        expiresAt: shareExpiry({
-          requestedSeconds: args.body.expires_in_seconds,
-          hasData: dataAccess.length > 0,
-          siteExpiresAt: site.expiresAt,
-          now,
-        }),
+        expiresAt: shareExpiry({ requestedSeconds: args.body.expires_in_seconds, now }),
         maxSessions: args.body.max_sessions === undefined ? 1 : args.body.max_sessions,
         dataAccessAck: dataAccess.map((item) => item.key_id),
       })
@@ -272,7 +274,7 @@ export async function createShare(args: {
         audit_correlation_id: site.auditCorrelationId,
         share_id: row.shareId,
         label_length: row.label.length,
-        expires_at: row.expiresAt.toISOString(),
+        expires_at: row.expiresAt?.toISOString() ?? null,
         max_sessions: row.maxSessions,
         data_access_keys: row.dataAccessAck,
       },
@@ -355,7 +357,7 @@ export async function confirmShare(args: {
       ))
       .for("update");
     if (!share) return null;
-    if (share.revokedAt || share.expiresAt <= now) {
+    if (share.revokedAt || (share.expiresAt && share.expiresAt <= now)) {
       throw new ShareError(409, "share_unavailable", "This link no longer works. Make a new one.");
     }
     const dataAccess = await siteDataAccess(tx, args.owner, args.site.proxiedSiteId, now);
@@ -401,7 +403,7 @@ export async function suspendSiteShares(tx: Transaction, args: {
       eq(proxiedSiteShareTable.createdByUserId, args.owner),
       isNull(proxiedSiteShareTable.revokedAt),
       isNull(proxiedSiteShareTable.suspendedAt),
-      gt(proxiedSiteShareTable.expiresAt, sql`now()`),
+      notExpired(proxiedSiteShareTable.expiresAt, sql`now()`),
     ))
     .returning({ shareId: proxiedSiteShareTable.shareId, machineId: proxiedSiteShareTable.machineId });
   for (const row of rows) {
@@ -441,7 +443,7 @@ export async function siteHasLiveShare(reader: Reader, owner: string, siteId: st
       eq(proxiedSiteShareTable.createdByUserId, owner),
       isNull(proxiedSiteShareTable.revokedAt),
       isNull(proxiedSiteShareTable.suspendedAt),
-      gt(proxiedSiteShareTable.expiresAt, sql`now()`),
+      notExpired(proxiedSiteShareTable.expiresAt, sql`now()`),
     ))
     .limit(1);
   return Boolean(row);
@@ -479,7 +481,7 @@ export async function acceptShare(args: {
   token: string;
   userAgent?: string;
 }): Promise<
-  | { ok: true; guestToken: string; expiresAt: Date; redirectPath: string; shareId: string }
+  | { ok: true; guestToken: string; expiresAt: Date | null; redirectPath: string; shareId: string }
   | { ok: false }
 > {
   const family = userAgentFamily(args.userAgent);
@@ -500,7 +502,7 @@ export async function acceptShare(args: {
           eq(proxiedSiteShareTable.proxiedSiteId, args.site.proxiedSiteId),
           isNull(proxiedSiteShareTable.revokedAt),
           isNull(proxiedSiteShareTable.suspendedAt),
-          gt(proxiedSiteShareTable.expiresAt, sql`now()`),
+          notExpired(proxiedSiteShareTable.expiresAt, sql`now()`),
           sql`(${proxiedSiteShareTable.maxSessions} is null or ${proxiedSiteShareTable.sessionCount} < ${proxiedSiteShareTable.maxSessions})`,
         ))
         .returning();
@@ -552,6 +554,26 @@ export async function acceptShare(args: {
 }
 
 const lastSeenWrites = new Map<string, number>();
+const SITE_RENEW_SLACK_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Guest use keeps the web view open, as the owner's use does: otherwise a link
+ * that never expires would stop when the site's TTL ran out. Writes at most once
+ * a day per site, and never reopens a site that is closed.
+ */
+async function renewSiteForGuest(site: ProxiedSiteRow, owner: string, now: Date): Promise<void> {
+  const ttlMs = config.proxiedSiteTtlSeconds * 1000;
+  if (site.expiresAt.getTime() > now.getTime() + ttlMs - SITE_RENEW_SLACK_MS) return;
+  await db.update(proxiedSiteTable)
+    .set({ expiresAt: new Date(now.getTime() + ttlMs) })
+    .where(and(
+      eq(proxiedSiteTable.proxiedSiteId, site.proxiedSiteId),
+      eq(proxiedSiteTable.createdByUserId, owner),
+      eq(proxiedSiteTable.enabled, true),
+      gt(proxiedSiteTable.expiresAt, now),
+      lt(proxiedSiteTable.expiresAt, new Date(now.getTime() + ttlMs - SITE_RENEW_SLACK_MS)),
+    ));
+}
 
 /** The guest a cookie belongs to, when its session and its share both still let it in to this site. */
 export async function resolveGuestSession(args: {
@@ -574,10 +596,10 @@ export async function resolveGuestSession(args: {
       eq(proxiedSiteGuestSessionTable.proxiedSiteId, args.site.proxiedSiteId),
       eq(proxiedSiteShareTable.proxiedSiteId, args.site.proxiedSiteId),
       isNull(proxiedSiteGuestSessionTable.revokedAt),
-      gt(proxiedSiteGuestSessionTable.expiresAt, now),
+      notExpired(proxiedSiteGuestSessionTable.expiresAt, now),
       isNull(proxiedSiteShareTable.revokedAt),
       isNull(proxiedSiteShareTable.suspendedAt),
-      gt(proxiedSiteShareTable.expiresAt, now),
+      notExpired(proxiedSiteShareTable.expiresAt, now),
     ))
     .limit(1);
   if (!row || row.owner !== args.site.createdByUserId) return null;
@@ -593,14 +615,17 @@ export async function resolveGuestSession(args: {
         .where(eq(proxiedSiteGuestSessionTable.guestSessionId, row.guestSessionId)),
       db.update(proxiedSiteShareTable).set({ lastUsedAt: now })
         .where(eq(proxiedSiteShareTable.shareId, row.shareId)),
+      renewSiteForGuest(args.site, row.owner, now),
     ]).catch(() => null);
   }
   return { shareId: row.shareId, guestSessionId: row.guestSessionId, ownerUserId: row.owner };
 }
 
-/** The guest's cookie: host-only, HttpOnly, and gone when the share expires. */
-export function buildGuestCookie(token: string, expiresAt: Date, now = new Date()): string {
-  const maxAge = Math.max(0, Math.floor((expiresAt.getTime() - now.getTime()) / 1000));
+/** The guest's cookie: host-only, HttpOnly, and gone when the share expires (or after 400 days, for one that does not). */
+export function buildGuestCookie(token: string, expiresAt: Date | null, now = new Date()): string {
+  const maxAge = expiresAt
+    ? Math.max(0, Math.floor((expiresAt.getTime() - now.getTime()) / 1000))
+    : GUEST_COOKIE_MAX_AGE_SECONDS;
   const parts = [`${config.proxyGuestCookieName}=${token}`, "Path=/", "HttpOnly", `Max-Age=${maxAge}`, "SameSite=Lax"];
   if (config.proxyPublicScheme === "https") parts.push("Secure");
   return parts.join("; ");

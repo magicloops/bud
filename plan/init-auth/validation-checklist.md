@@ -957,3 +957,4 @@ machine only through its Bud's grant.
 - [ ] Disable the site, then remove the machine with another link live: both links show as revoked and their guests are refused.
 - [ ] Share an app with an app key: the dialog lists its data and requires the acknowledgement; the guest sees the data; the access log shows "while shared". Approve another key for it: the guest gets "isn't available right now" until Resume.
 - [ ] Check that no token or guest cookie appears in service logs, audit rows or the share list response.
+- [ ] Make a link with no expiry: the dialog warns first, the list says "Never expires", and the guest's cookie lasts 400 days. Revoking it still ends the guest's access at once.

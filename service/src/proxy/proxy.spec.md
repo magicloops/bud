@@ -56,8 +56,8 @@ someone without an account opens one web view through a link the owner made.
 - `createShare`: in one transaction, locks the open site (its machine not
   deleted), enforces the per-owner cap of live shares, checks that the owner's
   acknowledgement names exactly the app keys the site's app holds
-  (`siteDataAccess`, `sameKeys`), sets the expiry (`shareExpiry`: 24 hours, or 7
-  days when the app has a key; 1 hour to 30 days; never past the site), and
+  (`siteDataAccess`, `sameKeys`), sets the expiry (`shareExpiry`: 24 hours by
+  default, 1 hour to 30 days, or null for a link that never expires), and
   audits `proxied_site.share_created`. A link works once unless the owner chooses
   more uses (`max_sessions`, null for no limit). The token is returned once, in
   the link `https://<endpoint host>/__bud/share#<token>`

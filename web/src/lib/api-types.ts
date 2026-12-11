@@ -868,7 +868,8 @@ export type ApiProxiedSiteShare = {
   proxied_site_id: string
   label: string
   state: 'active' | 'used_up' | 'suspended' | 'expired' | 'revoked'
-  expires_at: string
+  /** Null: the link never expires; it works until revoked. */
+  expires_at: string | null
   /** Null: no limit. */
   max_sessions: number | null
   session_count: number

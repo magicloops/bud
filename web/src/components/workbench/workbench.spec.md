@@ -610,8 +610,8 @@ Presentation component for the thread file viewer right-pane mode.
 
 `ShareWebViewDialog`: makes and manages share links for one web view
 ([plan](../../../../plan/web-view-sharing/implementation-spec.md)). The form has who
-it's for, an expiry (1 hour to 30 days; 7 days preselected when the app can read
-personal data, else 24 hours; each option shows its end time, capped at the site's),
+it's for, an expiry (1 hour to 30 days, each with its end time, or never; 24 hours
+preselected; never shows a warning that a forwarded link works until revoked),
 "Works once" on by default (off: up to N people or devices, or no limit, with a
 forwarding warning), the app's data access in plain words with a required
 acknowledgement, and the exposure notice. A new link is shown once with Copy. The

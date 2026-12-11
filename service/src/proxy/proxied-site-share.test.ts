@@ -7,6 +7,7 @@ import { db, pool as servicePool } from "../db/client.js";
 import { deleteMachine } from "../machines/revocation.js";
 import {
   ShareError,
+  buildGuestCookie,
   acceptShare,
   confirmShare,
   createShare,
@@ -26,15 +27,19 @@ import { disableAuthorizedProxiedSite, getAuthorizedProxiedSite, type ProxiedSit
 
 const HOUR = 3600_000;
 
-test("share expiry defaults by data, stays within bounds and never outlives the site", () => {
+test("share expiry defaults to 24 hours, stays within bounds, and can be never", () => {
   const now = new Date("2026-12-10T00:00:00Z");
-  const far = new Date(now.getTime() + 365 * 24 * HOUR);
-  assert.equal(shareExpiry({ hasData: false, siteExpiresAt: far, now }).getTime(), now.getTime() + 24 * HOUR);
-  assert.equal(shareExpiry({ hasData: true, siteExpiresAt: far, now }).getTime(), now.getTime() + 7 * 24 * HOUR);
-  assert.equal(shareExpiry({ requestedSeconds: 60, hasData: false, siteExpiresAt: far, now }).getTime(), now.getTime() + HOUR);
-  assert.equal(shareExpiry({ requestedSeconds: 90 * 86400, hasData: false, siteExpiresAt: far, now }).getTime(), now.getTime() + 30 * 24 * HOUR);
-  const soon = new Date(now.getTime() + 2 * HOUR);
-  assert.equal(shareExpiry({ requestedSeconds: 86400, hasData: false, siteExpiresAt: soon, now }).getTime(), soon.getTime());
+  assert.equal(shareExpiry({ now })?.getTime(), now.getTime() + 24 * HOUR);
+  assert.equal(shareExpiry({ requestedSeconds: 60, now })?.getTime(), now.getTime() + HOUR);
+  assert.equal(shareExpiry({ requestedSeconds: 30 * 86400, now })?.getTime(), now.getTime() + 30 * 24 * HOUR);
+  assert.equal(shareExpiry({ requestedSeconds: 90 * 86400, now })?.getTime(), now.getTime() + 30 * 24 * HOUR);
+  assert.equal(shareExpiry({ requestedSeconds: null, now }), null);
+});
+
+test("a guest cookie lasts until the share expires, or 400 days for one that never does", () => {
+  const now = new Date("2026-12-10T00:00:00Z");
+  assert.match(buildGuestCookie("t", new Date(now.getTime() + HOUR), now), /Max-Age=3600(;|$)/);
+  assert.match(buildGuestCookie("t", null, now), /Max-Age=34560000(;|$)/);
 });
 
 test("the data acknowledgement must name exactly the app's current keys", () => {
@@ -147,6 +152,22 @@ test("share links: one browser per use, revocable, paused by new app data, and e
   await q(`update @proxied_site_share set expires_at = now() - interval '1 second' where share_id = $1`, [late.share.shareId]);
   assert.deepEqual(await acceptShare({ site: siteA, token: late.token }), { ok: false });
 
+  // A link that never expires, and whose guest keeps the web view open.
+  await q(`update @proxied_site set expires_at = now() + interval '10 days' where proxied_site_id = 'site_a'`);
+  const fading = await site("site_a");
+  const never = await createShare({ owner: "owner", site: fading, body: { label: "Studio", expires_in_seconds: null } });
+  assert.equal(never.share.expiresAt, null);
+  assert.equal((await listShares("owner", fading)).find((row) => row.shareId === never.share.shareId)?.expiresAt, null);
+  const neverGuest = await acceptShare({ site: fading, token: never.token });
+  assert.ok(neverGuest.ok && neverGuest.expiresAt === null);
+  assert.equal((await resolveGuestSession({ site: fading, token: neverGuest.ok ? neverGuest.guestToken : "" }))?.shareId, never.share.shareId);
+  let renewedDays = 0;
+  for (let i = 0; i < 50 && renewedDays < 80; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    renewedDays = (await one(`select extract(epoch from expires_at - now()) / 86400 as d from @proxied_site where proxied_site_id = 'site_a'`)).d;
+  }
+  assert.ok(renewedDays > 80, `site renewed by guest use (${renewedDays} days left)`);
+
   // An app with personal data: the owner must acknowledge exactly what it can read.
   await q(`insert into @data_access_request (id, invocation_id, thread_id, bud_id, machine_id, call_id, proxied_site_id, definition,
     definition_hash, status, version, decision_request, decision_idempotency_key, decided_by_user_id, decided_at, expires_at, created_by_user_id)
@@ -159,7 +180,8 @@ test("share links: one browser per use, revocable, paused by new app data, and e
     (error: unknown) => error instanceof ShareError && error.code === "share_data_access_changed"
       && (error.details.data_access as Array<{ key_id: string }>)[0].key_id === "dak_1");
   const data = await createShare({ owner: "owner", site: siteB, body: { label: "Partner", data_access_ack: ["dak_1"] } });
-  assert.equal(data.share.expiresAt.getTime() - data.share.createdAt.getTime() > 6 * 24 * HOUR, true);
+  // Personal data does not change the default: 24 hours.
+  assert.equal(Math.round((data.share.expiresAt!.getTime() - data.share.createdAt.getTime()) / HOUR), 24);
   const partner = await acceptShare({ site: siteB, token: data.token });
   assert.ok(partner.ok);
   assert.equal(await siteHasLiveShare(db, "owner", "site_b"), true);
@@ -180,7 +202,7 @@ test("share links: one browser per use, revocable, paused by new app data, and e
   const afterDisable = await one(`select count(*) filter (where revoked_reason = 'site_disabled')::int as n,
     count(*) filter (where revoked_at is null)::int as live from @proxied_site_share where proxied_site_id = 'site_a'`);
   assert.equal(afterDisable.live, 0);
-  assert.equal(afterDisable.n, 2);
+  assert.equal(afterDisable.n, 3); // Family, Late and Studio: a link that never expires ends too.
   await assert.rejects(createShare({ owner: "owner", site: siteA, body: { label: "Too late" } }),
     (error: unknown) => error instanceof ShareError && error.code === "proxied_site_unavailable");
 

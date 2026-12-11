@@ -41,10 +41,11 @@ before the link is made.
   extra credentials on a private site, so app keys keep working.
 - **A link works once by default** (`max_sessions = 1`). More uses are an explicit owner
   choice.
-- **Expiry:**
-  - 24 hours by default, or 7 days for an app with an app key;
-  - at most 30 days;
-  - never past the site's own `expires_at`.
+- **Expiry** (changed 2026-12-10, after review):
+  - 24 hours by default, for every link;
+  - 1 hour to 30 days, or never (until revoked), which the dialog warns about;
+  - not capped by the site's `expires_at`: guest use renews the site, and a closed or
+    expired site still ends its links.
 - **Apps with app keys can be shared,** with a stored data-access acknowledgement. Approving
   or widening a key on a shared site pauses its shares until the owner confirms again.
 - **The agent cannot create, list or widen shares.**
@@ -100,7 +101,7 @@ before the link is made.
 | `tenant_id` | text | |
 | `token_hash` | text, unique | sha256 of a 32-byte random token (`randomToken`, base64url) |
 | `label` | text, not null | 1–80 chars, who it's for. Shown on the guest page |
-| `expires_at` | timestamptz, not null | |
+| `expires_at` | timestamptz, null | Null: the link never expires (migration `0088`) |
 | `max_sessions` | integer | Default 1. Null means no limit (owner choice only) |
 | `session_count` | integer, not null | Default 0 |
 | `data_access_ack` | jsonb | The key ids the owner confirmed, `[]` when the site had no key. Not versions: a key's `version` changes when the app installs it, while a wider policy is always a new key |
@@ -125,7 +126,7 @@ Indexes: `(proxied_site_id, revoked_at)` and `(created_by_user_id, created_at)`.
 | `share_id` | text, not null | FK to the share, cascade |
 | `proxied_site_id`, `created_by_user_id` | text, not null | Denormalized for the gateway's single query. Must equal the share's (enforced in the insert) |
 | `token_hash` | text, unique | |
-| `expires_at` | timestamptz, not null | Equal to the share's `expires_at` at creation |
+| `expires_at` | timestamptz, null | Equal to the share's `expires_at` at creation |
 | `revoked_at` | timestamptz | |
 | `user_agent_family` | text | |
 | `last_seen_at`, `created_at` | timestamptz | |
@@ -164,7 +165,7 @@ Every route:
 | Route | Body / result |
 |---|---|
 | `GET /api/proxied-sites/:id/shares` | `{ shares: [...], data_access: [...] }`. Shares without tokens: `share_id`, `label`, `state` (`active`, `used_up`, `suspended`, `expired`, `revoked`), `expires_at`, `max_sessions`, `session_count`, `first_used_at`, `first_used_by`, `last_used_at`. `data_access` is the site's active app keys with their policy summary, for the dialog |
-| `POST /api/proxied-sites/:id/shares` | `{ label, expires_in_seconds?, max_sessions?, data_access_ack? }` → `{ share, link }`. `link` is returned only here |
+| `POST /api/proxied-sites/:id/shares` | `{ label, expires_in_seconds?, max_sessions?, data_access_ack? }` → `{ share, link }`. `expires_in_seconds: null` means the link never expires. `link` is returned only here |
 | `POST /api/proxied-sites/:id/shares/:share_id/confirm` | `{ data_access_ack }`: resumes a suspended share |
 | `DELETE /api/proxied-sites/:id/shares/:share_id` | Revokes one share |
 | `DELETE /api/proxied-sites/:id/shares` | Revokes all of the site's shares |
@@ -172,8 +173,7 @@ Every route:
 **Create** runs in one transaction:
 - It refuses a site that isn't openable (409 `proxied_site_disabled` or `_expired`), or an
   owner with 50 active shares (`PROXY_SHARE_MAX_ACTIVE_PER_OWNER`; 429 `share_limit`).
-- It defaults the expiry and clamps it: 1 hour to 30 days, and never past the site's
-  `expires_at`.
+- It defaults the expiry to 24 hours and clamps it to 1 hour–30 days; null means none.
 - `data_access_ack` must name exactly the site's current active keys, by `key_id`.
   Otherwise it fails with 409 `share_data_access_changed` and the current list.
   When the site has no key, the ack is `[]` or omitted.
@@ -230,7 +230,7 @@ changes behavior pre-launch, and should be noted in the PR.
            last_used_at = now()
      where token_hash = $hash and proxied_site_id = $site
        and revoked_at is null and suspended_at is null
-       and expires_at > now()
+       and (expires_at is null or expires_at > now())
        and (max_sessions is null or session_count < max_sessions)
     returning *
     ```
@@ -267,7 +267,11 @@ In `handleProxiedSiteGatewayRequest` and `handleProxiedSiteGatewayWebSocketReque
    with a guest cookie present, serve the "This link no longer works" HTML page instead of
    JSON.
 5. Guest limits are checked before any daemon work (see Limits).
-6. Guest requests do not renew the site's expiry. Only owner actions renew it, as today.
+6. Guest use renews the site's expiry, as owner use does, so a link that never expires
+   does not stop when the site's 90-day TTL runs out. It is written in the
+   `last_seen_at` throttle, only when less than TTL − 1 day remains, and never reopens a
+   disabled or expired site. A guest of a link that never expires has a 400-day cookie,
+   the most browsers keep.
 7. `last_seen_at` and the share's `last_used_at` are written at most once a minute per
    session (an in-memory throttle), not on every request.
 
@@ -358,8 +362,8 @@ and API types in `web/src/lib/api-types.ts`:
   only `features` object is personal data's `/api/data/status`.
 - **The dialog** has:
   - a label;
-  - an expiry select: 1 hour, 24 hours, 7 days, 30 days, with the decided default
-    preselected;
+  - an expiry select: 1 hour, 24 hours (preselected), 7 days, 30 days, or never, which
+    shows a warning that a forwarded link keeps working until revoked;
   - "Works once" on by default; off reveals "Up to [n] people or devices" or "No limit",
     with the warning "The link can be forwarded";
   - the data-access block when the site has keys;
