@@ -66,21 +66,17 @@ open to anyone else; until then, turn sharing off (`PROXY_SHARING_ENABLED` in
   changing requests on a web view, so a sibling web view cannot act with a viewer's or
   guest's cookie. Keep that after it is listed: the owner's cookie is `SameSite=None`.
 
-### Bind a share to the app, not the port
+### Port sharing and verified apps
 
-A share lets guests in to whatever listens on the site's host and port. When the shared
-app stops and another program takes the port, existing links open that program, without
-the owner opening anything, and guest use keeps the web view from expiring. Renewing an
-expired site already revokes its links; a site that never expires is not covered. Today
-the share dialog warns of this, and again for a link that never expires.
+Both [sharing modes](plan/web-view-apps/implementation-spec.md#access-modes)
+allow links with no expiry. A port share can reach a replacement service.
+Make that risk explicit to the owner. Keep the current trusted owner restriction
+until the [port sharing checks](plan/web-view-apps/phase-5-port-sharing.md#validation-and-rollout)
+pass. Preserve connection verification for enrolled apps through reconnects
+and never downgrade a failed binding to port access.
 
-**Required before sharing opens beyond the trusted cohort.** The daemon reports an
-identity for the listener when it opens a proxied target (the listening process and its
-start time, or a value the app serves). The service stores it with the share, and
-suspends the app's shares when it changes or cannot be read, until the owner confirms, as
-it does when the app is given more personal data. Cross-tier: a daemon release, a frame
-field, and a suspended reason in the dialog. A dev server that restarts changes its
-process: decide whether a restart in the same working directory counts as the same app.
+Future work can use local socket and process observations to warn or pause on
+changes. These observations cannot prove which backend will receive traffic.
 
 ### Before more than one gateway process
 

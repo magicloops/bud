@@ -1303,10 +1303,34 @@ export const proxySessionTable = pgTable(
   }),
 );
 
+export const machineAppTable = pgTable("machine_app", {
+  appId: text("app_id").primaryKey(),
+  machineId: text("machine_id").$type<MachineId>().notNull(),
+  createdByUserId: text("created_by_user_id").notNull(),
+  tenantId: text("tenant_id"),
+  targetHost: text("target_host").notNull(),
+  targetPort: integer("target_port").notNull(),
+  registration: text("registration").notNull(),
+  generation: integer("generation").notNull().default(1),
+  state: text("state").$type<"verified" | "retired">().notNull().default("verified"),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, t => ({
+  machine: foreignKey({ name: "machine_app_owner_fk", columns: [t.machineId, t.createdByUserId],
+    foreignColumns: [machineTable.machineId, machineTable.createdByUserId] }).onDelete("cascade"),
+  binding: unique("machine_app_binding").on(t.appId, t.machineId, t.createdByUserId, t.targetHost, t.targetPort, t.registration),
+  endpoint: uniqueIndex("machine_app_current").on(t.machineId, t.createdByUserId, t.targetHost, t.targetPort)
+    .where(sql`${t.state} = 'verified'`),
+  valid: check("machine_app_valid", sql`${t.generation} > 0 and ${t.state} in ('verified','retired') and ${t.registration} ~ '^[a-f0-9]{64}$'`),
+}));
+
 export const proxiedSiteTable = pgTable(
   "proxied_site",
   {
     proxiedSiteId: text("proxied_site_id").primaryKey(),
+    appId: text("app_id"),
+    appGeneration: integer("app_generation"),
+    registration: text("registration"),
     machineId: text("machine_id").$type<MachineId>()
       .notNull()
       .references(() => machineTable.machineId, { onDelete: "cascade" }),
@@ -1344,6 +1368,14 @@ export const proxiedSiteTable = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).default(sql`now()`).notNull(),
   },
   (table) => ({
+    binding: foreignKey({ name: "proxied_site_binding_fk",
+      columns: [table.appId, table.machineId, table.createdByUserId, table.targetHost, table.targetPort, table.registration],
+      foreignColumns: [machineAppTable.appId, machineAppTable.machineId, machineAppTable.createdByUserId,
+        machineAppTable.targetHost, machineAppTable.targetPort, machineAppTable.registration] }).onDelete("cascade"),
+    bindingCheck: check("proxied_site_binding", sql`(${table.appId} is null and ${table.registration} is null and ${table.appGeneration} is null and ${table.targetScheme} = 'http')
+      or (${table.appId} is not null and ${table.createdByUserId} is not null and ${table.registration} is not null and ${table.appGeneration} is not null and ${table.appGeneration} > 0 and ${table.targetScheme} = 'https')`),
+    canonical: uniqueIndex("proxied_site_canonical").on(table.createdByUserId, table.machineId, table.appId)
+      .where(sql`${table.enabled} and ${table.appId} is not null`),
     endpointHostIdx: uniqueIndex("proxied_site_endpoint_host_idx").on(table.endpointHost),
     appDataOwnerKey: unique("proxied_site_app_data_owner_key").on(table.proxiedSiteId, table.machineId, table.createdByUserId),
     ownerIdx: index("proxied_site_owner_idx").on(table.createdByUserId, table.machineId),
@@ -1426,6 +1458,7 @@ export const proxiedSiteViewerGrantTable = pgTable(
   "proxied_site_viewer_grant",
   {
     viewerGrantId: text("viewer_grant_id").primaryKey(),
+    appId: text("app_id"), appGeneration: integer("app_generation"),
     proxiedSiteId: text("proxied_site_id").notNull(),
     machineId: text("machine_id").$type<MachineId>()
       .notNull()
@@ -1463,6 +1496,7 @@ export const proxiedSiteViewerSessionTable = pgTable(
   "proxied_site_viewer_session",
   {
     viewerSessionId: text("viewer_session_id").primaryKey(),
+    appId: text("app_id"), appGeneration: integer("app_generation"),
     proxiedSiteId: text("proxied_site_id").notNull(),
     machineId: text("machine_id").$type<MachineId>()
       .notNull()
@@ -1509,6 +1543,7 @@ export const proxiedSiteShareTable = pgTable(
   "proxied_site_share",
   {
     shareId: text("share_id").primaryKey(),
+    appId: text("app_id"), appGeneration: integer("app_generation"),
     proxiedSiteId: text("proxied_site_id").notNull(),
     machineId: text("machine_id").$type<MachineId>().notNull(),
     createdByUserId: text("created_by_user_id").notNull(),
@@ -1559,6 +1594,7 @@ export const proxiedSiteGuestSessionTable = pgTable(
     guestSessionId: text("guest_session_id").primaryKey(),
     shareId: text("share_id").notNull(),
     // Copied from the share in the insert, for the gateway's single query.
+    appId: text("app_id"), appGeneration: integer("app_generation"),
     proxiedSiteId: text("proxied_site_id").notNull(),
     createdByUserId: text("created_by_user_id").notNull(),
     tenantId: text("tenant_id"),
@@ -2379,6 +2415,7 @@ export const dataAccessRequestTable = pgTable("data_access_request", {
   threadId: uuid("thread_id").notNull(), budId: text("bud_id").$type<BudId>().notNull(), callId: text("call_id").notNull(),
   // The machine the site runs on. `bud_id` is the asking thread's Bud.
   machineId: text("machine_id").$type<MachineId>().notNull(),
+  appId: text("app_id"), appGeneration: integer("app_generation"),
   proxiedSiteId: text("proxied_site_id").notNull(),
   definition: jsonb("definition").$type<Record<string, unknown>>().notNull(),
   definitionHash: text("definition_hash").notNull(),

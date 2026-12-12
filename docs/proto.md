@@ -4801,3 +4801,58 @@ site `state`. A thread listing a machine's sites supplies `thread_id` to
 check. Web polls while visible. There is no new SSE event. A known stopped
 site refuses a guest before stream admission or consuming a link. Its ordinary
 site expiry remains in force. See [the phase plan](../plan/web-view-apps/phase-1-availability.md).
+
+### Enrolled loopback applications
+
+`hello.capabilities.app_identity: true` is independent of `listeners`. Both
+are required for protected forwarding. The additional fields travel inside
+the existing typed frame JSON on both control carriers. No SSE changes.
+
+A watch endpoint for an approved registration also includes `app_id` and a
+positive integer `generation`. In `listener_status`, an enrolled endpoint
+reports `registration` (64 lowercase hex characters, SHA-256 of the dedicated
+public leaf DER) and `verified` (boolean). Only a running listener that
+completed pinned TLS can report true. Invalid registration can report false
+without a digest. Plain TCP observations omit both fields. Process details,
+certificate bytes, private keys and TLS session material never travel here.
+
+For an approved endpoint, `verified: false` with the unchanged registration
+withholds proof until the next successful probe. Timeouts and unavailable
+listeners alone do not retire the app. A confirmed leaf mismatch on either
+a probe or a forwarding connection invalidates the app generation. Report
+`verified: false` without the digest in this case. A changed or missing
+registration also suspends the binding. Keep a rejection across watch
+replacement while the same app generation is watched. The service blocks the
+endpoint while recording the change, including across control reconnects.
+
+```json
+{"type":"listener_watch","proto":"0.1","id":"msg_3","ts":1797033610000,"ext":{},"watch_id":"w2","endpoints":[{"target_host":"127.0.0.1","target_port":3000,"app_id":"app_A","generation":1}]}
+{"type":"listener_status","proto":"0.1","id":"msg_4","ts":1797033610100,"ext":{},"watch_id":"w2","sequence":1,"snapshot":true,"listeners":[{"target_host":"127.0.0.1","target_port":3000,"state":"running","ipv4":"running","ipv6":null,"registration":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","verified":true}]}
+```
+
+Registered `proxy_open` and `proxy_ws_open` require both of these fields
+alongside the existing target, operation and stream fields.
+
+```json
+{"app_binding_required":true,"app_binding":{"watch_id":"w2","app_id":"app_A","generation":1,"registration":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+```
+
+The opaque watch ID scopes the reference to the authenticated machine
+connection. Look it up with the exact host, port, app, generation and
+registration. The daemon refreshes its concrete loopback proof on each
+successful watch round. Local proofs expire after 15 seconds. Service
+observations expire after 45 seconds. A watch reset or disconnect invalidates
+the old references. The daemon reloads local enrollment on every open and
+authenticates the actual receiving socket before releasing HTTP or upgrade
+data. No plaintext retry. Private unregistered proxy requests omit both
+fields. A registered destination refuses unbound requests.
+
+Inconsistent markers are policy failures. Proof loss can reject an open or
+terminate the stream with `APP_IDENTITY_UNAVAILABLE`. A confirmed certificate
+mismatch wakes the watcher and invalidates that binding. Only owner review
+can approve a new origin. The owner submits the serialized proposal to
+`POST /api/proxied-sites/:proxiedSiteId/confirm-app` with `action` of
+`enroll` or `reopen`, `registration`, `watch_id`, prior `app_id` and
+`generation` (both null on initial enrollment), and `thread_id` for workbench
+use. Recheck machine grants and reject stale reviews with 409. A successful
+response is a site, never a guest credential.

@@ -1110,3 +1110,7 @@ null)` (in-app navigation to `/$budId/content`).
 ## Web view listener availability
 
 `use-web-view.ts` polls the owner and thread scoped machine list every five seconds while the Web pane and document are visible. It discards superseded responses, stops on access loss and updates metadata without replaying a bootstrap grant.
+
+## Web view app identity
+
+`use-web-view.ts` submits the displayed proposal with thread_id, waits for fresh generation evidence and attaches a confirmed app at the root with a fresh viewer grant. Unavailable sites cannot reuse the previous iframe. Ordinary opens retain per-thread paths.

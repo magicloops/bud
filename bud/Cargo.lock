@@ -291,6 +291,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls 0.25.0",
+ "tokio-rustls 0.26.4",
  "tokio-stream",
  "tokio-tungstenite",
  "tonic",

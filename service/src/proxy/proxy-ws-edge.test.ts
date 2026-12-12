@@ -206,6 +206,9 @@ function harness(t: TestContext) {
   // The site row's active stream. Naming it sets `activeStreamId`; the clear is
   // conditional on the stream id it names, as in SQL.
   const site: { activeStreamId: string | null } = { activeStreamId: null };
+  mock.method(db, "select", () => ({
+    from: () => ({ innerJoin: () => ({ where: async () => [{ site: SITE }] }) }),
+  }) as never);
   mock.method(db, "update", () => ({
     set: (value: { activeStreamId?: string | null }) => ({
       where: (condition: unknown) => {
@@ -332,6 +335,7 @@ const TRANSPORT = {
 
 const SITE = {
   proxiedSiteId: "site_ws_test",
+  targetScheme: "http",
   machineId: "machine-ws-1",
   auditCorrelationId: "psc_ws_test",
   targetHost: "127.0.0.1",

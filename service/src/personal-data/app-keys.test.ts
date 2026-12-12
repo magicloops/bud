@@ -5,6 +5,7 @@ import { eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { config } from "../config.js";
+import { verifyFixtureSite } from "../proxy/web-view-fixtures.js";
 import { pool as defaultPool } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import { AppKeys, APP_KEY_REQUEST_TOOL } from "./app-keys.js";
@@ -93,6 +94,9 @@ test("app data approval, encrypted recovery, scoped proof and revocation are dur
   await assert.rejects(repo.request({ ...context, fence: 0 }, request), expectCode("invocation_unavailable"));
   await assert.rejects(repo.request({ ...context, owner: owners[1] }, request), expectCode("app_data_not_found"));
   await assert.rejects(repo.request(context, { ...request, destination: { ...request.destination, proxied_site_id: sites[1] } }), expectCode("app_data_not_found"));
+  await assert.rejects(repo.request(context, request), expectCode("app_data_not_found"));
+  let proofAvailable = true;
+  t.after(await verifyFixtureSite(database, owners[0], sites[0], () => proofAvailable));
   const pending = await Promise.all([repo.request(context, request), repo.request(context, request)]);
   assert.equal(pending[0].request_id, pending[1].request_id);
   await assert.rejects(repo.request(context, { ...request, purpose: "Changed" }), expectCode("app_data_conflict"));
@@ -111,6 +115,9 @@ test("app data approval, encrypted recovery, scoped proof and revocation are dur
     recipient_fingerprint: pending[0].destination.recipient_fingerprint, expires_at: key.setup_expires_at.toISOString() };
   await assert.rejects(repo.handoff(key.key_id, "retrieve", { signature: "A".repeat(512) }), expectCode("app_data_not_found"));
   const retrieval = proof("retrieve", info);
+  proofAvailable = false;
+  await assert.rejects(repo.handoff(key.key_id, "retrieve", retrieval), expectCode("app_data_not_found"));
+  proofAvailable = true;
   const firstDelivery = await repo.handoff(key.key_id, "retrieve", retrieval);
   const restarted = new AppKeys(database);
   assert.deepEqual(await restarted.handoff(key.key_id, "retrieve", retrieval), firstDelivery, "restart retrieves the original ciphertext without minting");

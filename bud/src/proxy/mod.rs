@@ -1,3 +1,4 @@
+mod identity;
 mod listeners;
 
 use std::collections::HashMap;
@@ -13,7 +14,7 @@ use serde_json::{json, Value};
 use tokio::net::lookup_host;
 use tokio::sync::{mpsc, Mutex};
 use tokio::task;
-use tokio_tungstenite::connect_async;
+use tokio_tungstenite::client_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::handshake::client::Request as WebSocketRequest;
 use tokio_tungstenite::tungstenite::Message;
@@ -58,6 +59,9 @@ const RESPONSE_HEADER_ALLOWLIST: &[&str] = &[
 
 #[derive(Clone, Default)]
 pub struct ProxyManager {
+    registrations: Option<std::path::PathBuf>,
+    rejected: Arc<identity::Rejected>,
+    proofs: tokio::sync::watch::Sender<Vec<identity::Proof>>,
     listener_task: Arc<Mutex<Option<task::JoinHandle<()>>>>,
     streams: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<ProxyStreamEvent>>>>,
     ws_sessions: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<ProxyWebSocketEvent>>>>,
@@ -246,9 +250,13 @@ impl ProxyManager {
             return Ok(());
         }
 
-        let result = self
-            .run_validated_proxy(frame.clone(), sender.clone(), client, &mut event_rx)
-            .await;
+        let result = tokio::select! {
+            biased;
+            _=self.invalidated(&frame.target_host,frame.target_port,frame.app_binding.as_ref())=>{
+                send_stream_reset(&sender,&frame.stream_id,"identity_lost","APP_IDENTITY_UNAVAILABLE","App verification unavailable",false)
+            }
+            result=self.run_validated_proxy(frame.clone(), sender.clone(), client, &mut event_rx)=>result,
+        };
 
         if let Err(err) = result {
             warn!(
@@ -275,9 +283,13 @@ impl ProxyManager {
         self.register_ws_session(frame.ws_session_id.clone(), event_tx)
             .await;
 
-        let result = self
-            .run_validated_ws_proxy(frame.clone(), sender.clone(), &mut event_rx)
-            .await;
+        let result = tokio::select! {
+            biased;
+            _=self.invalidated(&frame.target_host,frame.target_port,frame.app_binding.as_ref())=>{
+                send_proxy_ws_error(&sender,&frame.ws_session_id,"APP_IDENTITY_UNAVAILABLE","App verification unavailable",false)
+            }
+            result=self.run_validated_ws_proxy(frame.clone(),sender.clone(),&mut event_rx)=>result,
+        };
         self.unregister_ws_session(&frame.ws_session_id).await;
 
         if let Err(err) = result {
@@ -305,10 +317,7 @@ impl ProxyManager {
             return Ok(());
         }
         let method = method_for_proxy_open(&frame)?;
-        let mut request = client.request(method.clone(), url);
-        for (name, value) in sanitize_request_headers(frame.headers.as_ref()) {
-            request = request.header(name, value);
-        }
+
         let request_body = match read_request_body(&frame, credit_rx).await {
             Ok(body) => body,
             Err(err) => {
@@ -322,6 +331,35 @@ impl ProxyManager {
                 return Ok(());
             }
         };
+        let authorized = async {
+            Ok::<_, anyhow::Error>(
+                match self
+                    .authorize(
+                        &frame.target_host,
+                        frame.target_port,
+                        frame.app_binding.as_ref(),
+                    )
+                    .await?
+                {
+                    Some((app, address)) => app.client(&frame.target_host, address)?,
+                    None => client,
+                },
+            )
+        }
+        .await;
+        let Ok(client) = authorized else {
+            return send_proxy_open_rejected(
+                &sender,
+                &frame,
+                "APP_IDENTITY_UNAVAILABLE",
+                "App verification unavailable",
+                false,
+            );
+        };
+        let mut request = client.request(method.clone(), url);
+        for (name, value) in sanitize_request_headers(frame.headers.as_ref()) {
+            request = request.header(name, value);
+        }
         if let Some(body) = request_body {
             request = request.body(body);
         }
@@ -333,6 +371,9 @@ impl ProxyManager {
                     match result {
                         Ok(response) => break response,
                         Err(err) => {
+                            if frame.app_binding.is_some(){
+                                return send_proxy_open_rejected(&sender,&frame,"APP_IDENTITY_UNAVAILABLE","App verification unavailable",false);
+                            }
                             send_proxy_open_rejected(
                                 &sender,
                                 &frame,
@@ -475,17 +516,47 @@ impl ProxyManager {
             return Ok(());
         }
 
-        let (ws_stream, response) = match connect_async(request).await {
+        let connect = async {
+            let socket: Box<dyn identity::Socket> = match self
+                .authorize(
+                    &frame.target_host,
+                    frame.target_port,
+                    frame.app_binding.as_ref(),
+                )
+                .await?
+            {
+                Some((app, address)) => app.connect(&frame.target_host, address).await?,
+                None => Box::new(
+                    tokio::net::TcpStream::connect((frame.target_host.as_str(), frame.target_port))
+                        .await?,
+                ),
+            };
+            Ok::<_, anyhow::Error>(client_async(request, socket).await?)
+        };
+        let connected = tokio::select! {
+            biased;
+            _=event_rx.recv()=>return Ok(()),
+            result=connect=>result,
+        };
+        let (ws_stream, response) = match connected {
             Ok(result) => result,
             Err(err) => {
-                send_proxy_ws_open_rejected(
+                if frame.app_binding.is_some() {
+                    return send_proxy_ws_open_rejected(
+                        &sender,
+                        &frame,
+                        "APP_IDENTITY_UNAVAILABLE",
+                        "App verification unavailable",
+                        false,
+                    );
+                }
+                return send_proxy_ws_open_rejected(
                     &sender,
                     &frame,
                     "LOCAL_CONNECT_FAILED",
                     &err.to_string(),
                     true,
-                )?;
-                return Ok(());
+                );
             }
         };
         let selected_protocol = response
@@ -598,6 +669,9 @@ impl ProxyManager {
 }
 
 pub fn validate_proxy_open_frame(frame: &ProxyOpenFrame) -> Result<()> {
+    if frame.app_binding_required != frame.app_binding.is_some() {
+        bail!("invalid app binding");
+    }
     if frame.stream_type != LOCALHOST_PROXY_STREAM_TYPE {
         bail!("unsupported proxy stream type: {}", frame.stream_type);
     }
@@ -615,6 +689,9 @@ pub fn validate_proxy_open_frame(frame: &ProxyOpenFrame) -> Result<()> {
 }
 
 pub fn validate_proxy_ws_open_frame(frame: &ProxyWebSocketOpenFrame) -> Result<()> {
+    if frame.app_binding_required != frame.app_binding.is_some() {
+        bail!("invalid app binding");
+    }
     if frame.stream_type != LOCALHOST_WEBSOCKET_PROXY_STREAM_TYPE {
         bail!(
             "unsupported proxy WebSocket stream type: {}",
@@ -655,8 +732,15 @@ fn proxy_url(frame: &ProxyOpenFrame) -> Result<Url> {
         other => other,
     };
     Url::parse(&format!(
-        "http://{}:{}{}",
-        host, frame.target_port, frame.path
+        "{}://{}:{}{}",
+        if frame.app_binding.is_some() {
+            "https"
+        } else {
+            "http"
+        },
+        host,
+        frame.target_port,
+        frame.path
     ))
     .map_err(|err| err.into())
 }
@@ -667,8 +751,15 @@ fn proxy_ws_url(frame: &ProxyWebSocketOpenFrame) -> Result<Url> {
         other => other,
     };
     Url::parse(&format!(
-        "ws://{}:{}{}",
-        host, frame.target_port, frame.path
+        "{}://{}:{}{}",
+        if frame.app_binding.is_some() {
+            "wss"
+        } else {
+            "ws"
+        },
+        host,
+        frame.target_port,
+        frame.path
     ))
     .map_err(|err| err.into())
 }
@@ -1179,6 +1270,8 @@ mod tests {
             operation_id: "op_test".into(),
             stream_id: "st_test".into(),
             proxy_session_id: "ps_test".into(),
+            app_binding_required: false,
+            app_binding: None,
             stream_type: LOCALHOST_PROXY_STREAM_TYPE.into(),
             target_host: "127.0.0.1".into(),
             target_port: 3000,
@@ -1203,6 +1296,8 @@ mod tests {
             operation_id: "op_test".into(),
             ws_session_id: "st_ws_test".into(),
             proxied_site_id: Some("site_test".into()),
+            app_binding_required: false,
+            app_binding: None,
             stream_type: LOCALHOST_WEBSOCKET_PROXY_STREAM_TYPE.into(),
             target_host: "localhost".into(),
             target_port: 5173,
@@ -1210,6 +1305,48 @@ mod tests {
             protocols: None,
             max_message_bytes: Some(1024 * 1024),
         }
+    }
+
+    #[test]
+    fn protected_opens_require_binding_on_both_paths() {
+        let mut http = frame();
+        http.app_binding_required = true;
+        assert!(validate_proxy_open_frame(&http).is_err());
+        let mut ws = ws_frame();
+        ws.app_binding_required = true;
+        assert!(validate_proxy_ws_open_frame(&ws).is_err());
+    }
+
+    #[tokio::test]
+    async fn proof_is_scoped_to_endpoint_generation_and_watch() {
+        let manager = ProxyManager::default();
+        let proof = identity::Proof {
+            host: "localhost".into(),
+            address: "127.0.0.1:3000".parse().unwrap(),
+            app_id: Some("a".into()),
+            generation: Some(3),
+            registration: "r".into(),
+            watch_id: "w".into(),
+            at: std::time::Instant::now(),
+        };
+        manager.proofs.send_replace(vec![proof]);
+        let b = crate::protocol::AppBinding {
+            app_id: "a".into(),
+            generation: 3,
+            registration: "r".into(),
+            watch_id: "w".into(),
+        };
+        assert!(manager.current_proof("localhost", 3000, &b).is_some());
+        assert!(manager.current_proof("127.0.0.1", 3000, &b).is_none());
+        assert!(manager.current_proof("localhost", 3001, &b).is_none());
+        let mut old = b.clone();
+        old.generation = 2;
+        assert!(manager.current_proof("localhost", 3000, &old).is_none());
+        old = b.clone();
+        old.watch_id = "old".into();
+        assert!(manager.current_proof("localhost", 3000, &old).is_none());
+        manager.stop_listener_watch().await;
+        assert!(manager.current_proof("localhost", 3000, &b).is_none());
     }
 
     #[test]

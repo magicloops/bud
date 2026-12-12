@@ -9,9 +9,7 @@ import { DaemonStateStore } from "../runtime/daemon-state.js";
 import { mockDurableState } from "./durable-state-fake.js";
 import {
   dataPlaneSessions,
-  registerActiveDataPlaneSessionTracker,
   resetRuntimeStreamsForDataPlaneTracker,
-  type DataPlaneSessionTracker,
 } from "../transport/data-plane-router.js";
 import { websocketDaemonTransportRouter } from "../transport/websocket-daemon-router.js";
 import {
@@ -20,7 +18,7 @@ import {
   filterProxyResponseSetCookies,
   openProxiedSiteEdgeStream,
 } from "./proxy-edge.js";
-import { LOCALHOST_PROXY_STREAM_TYPE } from "./proxy-session.js";
+import { registerHttpDataPlaneForTest } from "./web-view-fixtures.js";
 import { ownerAccessor } from "./proxy-accessor.js";
 import { getProxyRuntimeStream, handleProxyOpenResult } from "./proxy-runtime.js";
 
@@ -168,7 +166,7 @@ test("proxied HTTP edge stream cleans up when data-plane carrier resets after op
     controlFrames.push(payload);
     return true;
   });
-  const tracker = registerHttpDataPlaneForTest(dataFrames);
+  const tracker = registerHttpDataPlaneForTest(PROXIED_SITE_ROW.machineId, dataFrames);
   const request = {
     method: "GET",
     url: "/",
@@ -266,7 +264,7 @@ test("a revoked share's open response stops at once, while the audit write is st
     controlFrames.push(payload);
     return true;
   });
-  const tracker = registerHttpDataPlaneForTest(dataFrames);
+  const tracker = registerHttpDataPlaneForTest(PROXIED_SITE_ROW.machineId, dataFrames);
   const reply = new TestReply();
   let cancel: (reason: string) => void = () => undefined;
   let forgotten = 0;
@@ -371,7 +369,7 @@ test("a browser that left before the machine was asked opens nothing there", asy
     controlFrames.push(payload);
     return true;
   });
-  registerHttpDataPlaneForTest([]);
+  registerHttpDataPlaneForTest(PROXIED_SITE_ROW.machineId);
   const reply = new TestReply();
   // Gone before the edge listens: its close has been emitted and will not be again.
   Object.assign(reply.raw, { destroyed: true });
@@ -496,33 +494,10 @@ const PROXIED_SITE_ROW = {
   updatedAt: new Date("2026-05-01T00:00:00Z"),
 };
 
-function registerHttpDataPlaneForTest(sentFrames: Record<string, unknown>[]): DataPlaneSessionTracker {
-  const tracker: DataPlaneSessionTracker = {
-    machineId: PROXIED_SITE_ROW.machineId,
-    deviceSessionId: "ds_test",
-    controlTransportSessionId: "ts_control_data",
-    transportSessionId: "ts_control_data",
-    transportKind: "websocket",
-    role: "control_data",
-    drainState: "active",
-    lastSeenAt: Date.now(),
-    streams: new Set([LOCALHOST_PROXY_STREAM_TYPE]),
-    framesReceived: 0,
-    bytesReceived: 0,
-    runtimeStreams: new Map(),
-    maxChunkBytes: 16 * 1024,
-    initialCreditBytes: 1024 * 1024,
-    maxInFlightBytes: 1024 * 1024,
-    sendFrame: async (frame) => {
-      sentFrames.push(frame);
-    },
-    isActive: () => true,
-  };
-  registerActiveDataPlaneSessionTracker(tracker);
-  return tracker;
-}
-
 function mockDbUpdate(updates?: unknown[]): void {
+  mock.method(db, "select", () => ({
+    from: () => ({ innerJoin: () => ({ where: async () => [{ site: PROXIED_SITE_ROW }] }) }),
+  }) as never);
   mock.method(db, "update", () => ({
     set(value: unknown) {
       updates?.push(value);

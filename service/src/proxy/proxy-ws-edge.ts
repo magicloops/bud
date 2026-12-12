@@ -20,6 +20,7 @@ import {
   subprotocolsForRecords,
   type ProxyTransportStatus,
 } from "./proxy-session.js";
+import { authorizeOpen } from "./app-identity.js";
 import type { ProxiedSiteRow } from "./proxied-site.js";
 import {
   ProxyWebSocketRuntimeSession,
@@ -336,7 +337,15 @@ export async function openProxiedSiteWebSocketEdge(args: {
       retryable: false,
     }, 1008);
   }
-  if (runtime.isComplete()) {
+  const proof = await authorizeOpen(args.site).catch(() => null);
+  if (!proof && !runtime.isComplete()) {
+    await closeFromService(
+      "site_disabled",
+      { code: "APP_IDENTITY_UNAVAILABLE", message: "Web view unavailable", retryable: false },
+      1008,
+    );
+  }
+  if (runtime.isComplete() || !proof) {
     // Closed during setup (the browser left, or the share ended): the rows made
     // above did not exist yet when the close tried to settle them, and if it
     // closed during the write above the site was named this socket's after the
@@ -369,6 +378,7 @@ export async function openProxiedSiteWebSocketEdge(args: {
   const sent = sendDataPlaneControlFrame(dataTracker, {
     proto: PROTO_VERSION,
     type: "proxy_ws_open",
+    ...proof,
     id: `msg_${ulid()}`,
     ts: Date.now(),
     ext: {},

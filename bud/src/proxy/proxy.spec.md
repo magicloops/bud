@@ -69,3 +69,13 @@ product web-proxy gateway.
 ## Web view listener availability
 
 `listeners.rs` replaces or cancels one bounded observation task per control connection. It checks only requested loopback endpoints, sends no application bytes and reports family-specific states and periodic snapshots. Tests exercise zero-byte TCP probes, host validation, watch bounds and cancellation. See [the protocol](../../../docs/proto.md#web-view-listener-availability).
+
+## Web view app identity
+
+`identity.rs` reads exact-host public DER registrations and combines an exact leaf pin with rustls WebPKI time, SAN, purpose and signature checks. `listeners.rs` probes registered endpoints with TLS and keeps short-lived concrete address proofs. Unregistered availability checks still send zero bytes. `mod.rs` reauthorizes HTTP after buffering the body, uses a fresh HTTPS-only client without redirects, environment proxies or pooling, and runs WebSocket upgrade only after TLS on the selected socket. Watch reset, proof expiry and certificate mismatch interrupt protected work. A failed leaf comparison wakes the watcher. See [registration limits](../../../plan/web-view-apps/implementation-spec.md#enrollment-and-cutover).
+
+`identity.rs` and `listeners.rs` check pinned leaves on probes and
+forwarding connections. A mismatch rejects that app generation across
+replacement watches. A timeout while the registration stays intact withholds
+proof until a successful probe. Plain port links need no enrollment or
+daemon-managed process. See the [port share plan](../../../plan/web-view-apps/phase-5-port-sharing.md).

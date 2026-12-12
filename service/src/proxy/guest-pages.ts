@@ -131,6 +131,7 @@ export function sendShareLandingPage(reply: FastifyReply): FastifyReply {
     headers: { "content-type": "application/json" }, body: JSON.stringify({ token }) })
     .then((r) => r.status === 429 ? { state: "slow_down" } : r.json());
   const slow = ${JSON.stringify([PAGES.slow_down.title, PAGES.slow_down.body])};
+  const offline = ${JSON.stringify([PAGES.not_available_now.title, PAGES.not_available_now.body])};
   if (!/^[A-Za-z0-9_-]{16,128}$/.test(token)) { fail(); return; }
   post("/__bud/share/peek").then((result) => {
     if (result.state === "slow_down") { fail(...slow); return; }
@@ -149,6 +150,8 @@ export function sendShareLandingPage(reply: FastifyReply): FastifyReply {
         show("owner");
       } else if (result.state === "slow_down") {
         fail(...slow);
+      } else if (result.state === "not_available_now") {
+        fail(...offline);
       } else {
         fail();
       }

@@ -884,3 +884,13 @@ and marked pending bootstrap proposals stale. A machine-local model in a definit
 valid when its machine is granted to the definition's Bud. An app data request stores the
 site's `machine_id` and stays valid only while that machine is granted to the request's
 Bud (`AppKeys.siteMachine`), so removing a grant also stops the keys issued through it.
+
+## Web view app identity
+
+`app-keys.ts` stamps data requests with site app and generation and checks fresh evidence at approval, signed handoff, installation, authentication and release. The proxy retires installed and pending authority under the same owner lock as approval. Historical requests retain their original definitions and decision hashes.
+
+Only enrolled apps with fresh listener proof can request or use Bud app
+keys. Signed delivery fails closed during a temporary loss of proof and can
+retry until setup expires. The shared owner lock orders key approval against
+link creation and confirmation. An unverified alias cannot resume while a key
+is active. `app-keys.test.ts` covers unverified refusal and handoff retry.

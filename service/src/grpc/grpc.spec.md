@@ -115,3 +115,7 @@ The capability `terminal_close_confirmed` is parsed and stored with the machine.
 ## Web view listener availability
 
 `control-gateway.ts` owns the authenticated listener watch for capable gRPC machines. `envelope-codec.ts` maps `listener_watch` and `listener_status` on the control stream. Superseded trackers cannot update or cancel a newer watch.
+
+## Web view app identity
+
+`control-gateway.ts` passes the independently negotiated app_identity capability to the listener watcher. Protected HTTP uses the existing proxy frame JSON. WebSocket upgrades still require the WebSocket carrier.

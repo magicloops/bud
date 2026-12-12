@@ -46,7 +46,7 @@ test('the share dialog stays with the web view it was opened on when the active 
     if (request.method === 'DELETE') return Promise.resolve(Response.json({ revoked: 2 }))
     return Promise.resolve(Response.json({
       shares: [share(`pss_1_${siteId}`, siteId, `First of ${siteId}`), share(`pss_2_${siteId}`, siteId, `Second of ${siteId}`)],
-      live_count: 2, data_access: [], other_web_views: [],
+      machine_name: 'Studio Mac', live_count: 2, data_access: [], other_web_views: [],
     }))
   }) as typeof fetch
   console.error = () => {}
@@ -73,6 +73,11 @@ test('the share dialog stays with the web view it was opened on when the active 
     assert.equal(landing.length, 1)
     assert.match(textOf(dialog()), /Anything after \? or # is left out/)
     assert.match(textOf(dialog()), /whatever is running on port 3000/)
+    assert.match(textOf(dialog()), /Studio Mac · localhost:3000/)
+    const expiry = dialog().findByType('select')
+    assert.equal(expiry.props.value, '86400')
+    await act(async () => { expiry.props.onChange({ target: { value: 'never' } }) })
+    assert.match(textOf(dialog()), /If another service takes localhost:3000/)
 
     await act(async () => { dialog().findByProps({ placeholder: 'Sam' }).props.onChange({ target: { value: 'Sam' } }) })
     await act(async () => { button('Make link').props.onClick?.(); dialog().findByType('form').props.onSubmit({ preventDefault: () => {} }) })
@@ -80,6 +85,11 @@ test('the share dialog stays with the web view it was opened on when the active 
     const made = requests.find((request) => request.method === 'POST')
     assert.match(made?.url ?? '', /proxied-sites\/site_a\/shares$/)
     assert.equal(made?.body?.landing_path, '/reports')
+    assert.equal(made?.body?.expires_in_seconds, null)
+    assert.equal(made?.body?.max_sessions, 1)
+    assert.deepEqual(made?.body?.expected_target, {
+      machine_id: 'm1', target_host: 'localhost', target_port: 3000, app_id: null, generation: null,
+    })
     assert.equal(JSON.stringify(made?.body).includes('secret-code'), false)
 
     // The agent opens another web view in the thread: the pane now shows B.
@@ -146,6 +156,57 @@ test('links on another web view of the same app are shown, with a revoke for the
   }
 })
 
+test('only the verified app can share a port with data access, including until revoked', async () => {
+  const { ShareWebViewDialog } = await import('./share-web-view-dialog')
+  const original = globalThis.fetch
+  let submitted: Record<string, unknown> | undefined
+  globalThis.fetch = async (_, init) => {
+    if (init?.method === 'POST') {
+      submitted = JSON.parse(String(init.body))
+      return Response.json({ link: 'https://app.proxy.test/__bud/share#fixture' })
+    }
+    return Response.json({
+      machine_name: 'Laptop', shares: [share('one', 'port', 'Sam')], live_count: 1,
+      data_access: [{ key_id: 'key', scopes: ['contacts.read'], contact_fields: ['names'], history_days: 7 }],
+      other_web_views: [],
+    })
+  }
+  const plain = { ...site('port', 'Preview', 3000), target_host: '::1' }
+  const verified: ApiProxiedSite = {
+    ...site('app', 'Preview', 3000),
+    app_identity: { state: 'verified', app_id: 'app1', generation: 3, registration: 'a'.repeat(64), proposal: null, reason: null },
+  }
+  let view!: ReactTestRenderer
+  const dialog = (item: ApiProxiedSite) =>
+    createElement(ShareWebViewDialog, { key: item.proxied_site_id, site: item, onClose: () => {} })
+  try {
+    await act(async () => { view = create(dialog(plain)) })
+    assert.match(textOf(view.root), /Laptop · \[::1\]:3000/)
+    assert.match(textOf(view.root), /Open the verified app/)
+    assert.equal(view.root.findAllByType('form').length, 0)
+    assert.match(textOf(view.root), /Revoke/)
+    await act(async () => { view.update(dialog(verified)) })
+    assert.match(textOf(view.root), /registered certificate/)
+    await act(async () => {
+      view.root.findByProps({ placeholder: 'Sam' }).props.onChange({ target: { value: 'Sam' } })
+      view.root.findByType('select').props.onChange({ target: { value: 'never' } })
+    })
+    assert.equal(view.root.findByProps({ type: 'submit' }).props.disabled, true)
+    await act(async () => {
+      view.root.findAllByProps({ type: 'checkbox' }).find((n) => !n.props.checked)!.props.onChange({ target: { checked: true } })
+    })
+    await act(async () => { view.root.findByType('form').props.onSubmit({ preventDefault: () => {} }) })
+    assert.equal(submitted?.expires_in_seconds, null)
+    assert.deepEqual(submitted?.data_access_ack, ['key'])
+    assert.deepEqual(submitted?.expected_target, {
+      machine_id: 'm1', target_host: 'localhost', target_port: 3000, app_id: 'app1', generation: 3,
+    })
+  } finally {
+    await act(async () => { view?.unmount() })
+    globalThis.fetch = original
+  }
+})
+
 test('stopped sites are collapsed except the selection, and Retry is explicit', async () => {
   const original = globalThis.fetch
   globalThis.fetch = async () => Response.json({ shares: [] })
@@ -177,4 +238,51 @@ test('stopped sites are collapsed except the selection, and Retry is explicit', 
     await act(async () => { view?.unmount() })
     globalThis.fetch = original
   }
+})
+
+test('replacement review hides the old iframe and names the exact proposed certificate', async () => {
+  const previous = site('old', 'Dashboard', 3000)
+  const review: ApiProxiedSite = {
+    ...previous,
+    enabled: false,
+    state: 'disabled',
+    app_identity: {
+      state: 'review',
+      app_id: 'app',
+      generation: 1,
+      reason: 'identity_changed',
+      registration: 'a'.repeat(64),
+      proposal: { action: 'enroll', registration: 'b'.repeat(64), generation: 1, app_id: 'app', watch_id: 'watch' },
+    },
+  }
+  let confirmed: ApiProxiedSite | undefined
+  let tree!: ReactTestRenderer
+  await act(async () => {
+    tree = create(
+      createElement(WebViewPane, {
+        activeSite: review,
+        activePath: '/',
+        sites: [review],
+        iframeSrc: previous.view_url,
+        errorMessage: null,
+        status: 'idle',
+        transport: null,
+        websocketTransport: null,
+        onDetach() {},
+        onOpenLocalApp() {},
+        onReload() {},
+        onOpenStandalone() {},
+        onSelectSite() {},
+        onConfirmApp: (item) => {
+          confirmed = item
+        },
+      }),
+    )
+  })
+  assert.equal(tree.root.findAllByType('iframe').length, 0)
+  const section = tree.root.findByProps({ 'aria-label': 'Review app' })
+  assert.ok(textOf(section).includes('a'.repeat(64)) && textOf(section).includes('b'.repeat(64)))
+  await act(async () => section.findByType('button').props.onClick())
+  assert.equal(confirmed, review)
+  await act(async () => tree.unmount())
 })

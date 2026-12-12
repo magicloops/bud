@@ -43,11 +43,13 @@ availability and identity as independent facts.
 | Unknown, stale or disconnected | Show unknown and offer recheck | Block protected forwarding until fresh verification |
 | Different app or continuity cannot be established after replacement | Stop the view and require explicit confirmation on a fresh origin | Suspend existing links, end streams and invalidate old sessions |
 | Previously verified, now unverifiable or downgraded | Block the old origin and require review | Suspend immediately. No downgrade to the cohort exception |
-| Never verifiable | Warn the owner on a separate unverified view | Only the trusted cohort may opt into port sharing with a warning |
+| Ordinary unregistered service | Show the exact machine and endpoint | [Port sharing](phase-5-port-sharing.md) with explicit owner consent, including no expiry. Restricted to trusted owners today |
 
-Temporary absence of an observation grants no access. If rechecking fails
-to establish the previous binding, apply suspension. Reconnecting or restoring
-capabilities alone cannot clear a suspension.
+For verified apps, block access while proof is missing. Retry inconclusive
+probes with bounded timeouts. A confirmed mismatch or removed registration
+requires suspension. Record that decision even if the watch is superseded
+while the database write is pending. Reconnecting or restoring capabilities
+alone cannot clear it. See the [Phase 5 validation record](phase-5-port-sharing.md#implementation-record).
 
 ## Atomic transitions and consent
 
@@ -69,10 +71,9 @@ capabilities alone cannot clear a suspension.
   storage, service workers, paths or grants into the new app. Mint a fresh
   viewer grant after confirmation. Keep old tabs and bookmarks unavailable.
 - Confirming an owner view never authorizes guests. For a different app create
-  new links after separate consent. An old link can resume only on its original
-  origin for a reverified same app after explicit review. Require both the
-  current generation and the current data-access acknowledgement. An app-key
-  acknowledgement alone cannot clear an identity suspension or revive sessions.
+  new links after separate consent. After identity loss old links stay
+  suspended. A data-only suspension can be cleared on the current generation
+  with the current data-access acknowledgement.
 
 ## Personal data
 
@@ -103,8 +104,9 @@ renewal on adoption. Losing a capability cannot restore renewal or re-enable
 a disabled site. Remove the legacy renewal path once no sites depend on it.
 Keep absolute share and session expiries independent of site retirement.
 
-Keep any warned, unverified sharing explicitly limited to the existing trusted
-cohort. Disable that exception before wider release. Enforce the same policy
+Keep port sharing limited to the existing trusted cohort until the
+[port sharing checks](phase-5-port-sharing.md#validation-and-rollout) pass.
+Enforce the same policy
 on create, accept, resume, session resolution and stream setup. Verify rollback
 with sharing disabled and old credentials still unusable.
 
@@ -127,3 +129,16 @@ with sharing disabled and old credentials still unusable.
       links. Update the [sharing spec](../web-view-sharing/implementation-spec.md)
       and record evidence against the [app binding requirement](../../TODO.md)
       before marking it complete.
+
+## Implementation evidence
+
+See [enrollment and cutover](implementation-spec.md#enrollment-and-cutover).
+The two live smoke scripts exercise a temporary dedicated leaf and a different
+leaf on the same socket address. HTTP ran on both carriers and the WebSocket
+upgrade ran on the carrier that supports it. The mismatched server received
+no application requests. The original socket closed. The PostgreSQL tests
+exercise competing opens, stale approvals, another owner, invalidated grants,
+guest sessions, disable and explicit reopen. Protected authority is bound to
+one site, app and generation. Old links stay suspended permanently after
+identity loss. Create a new link after reapproval. Browser storage, Linux
+and cross-process revocation remain release checks.

@@ -6,6 +6,8 @@ import { config } from "../config.js";
 import { db, type Database } from "../db/client.js";
 import {
   auditEventTable,
+  machineAppTable,
+  machineTable,
   authSessionTable,
   proxiedSiteGuestSessionTable,
   proxiedSiteShareTable,
@@ -24,7 +26,8 @@ import {
   type ProxyTransportStatus,
 } from "./proxy-session.js";
 import { closeProxyWebSocketRuntimeSessionsForSite } from "./proxy-ws-runtime.js";
-import { listenerState } from "./listener-state.js";
+import { advanceGeneration, endSiteAuthority, endSiteResponses, lockAppOwner } from "./app-identity.js";
+import { evidence, listenerState, permitsIdentity, sameBinding } from "./listener-state.js";
 import { endGuestStreams } from "./guest-streams.js";
 import type { MachineId } from "../db/schema.js";
 import { threadMayUseMachine } from "../machines/grants.js";
@@ -208,13 +211,13 @@ export function hasTrustedProxyEdgeSecret(headers: ProxyGatewayRequestHeaders): 
   return expectedBytes.length === actualBytes.length && timingSafeEqual(expectedBytes, actualBytes);
 }
 
-async function allocateEndpointHost(title: string): Promise<{ slug: string; endpointHost: string }> {
+async function allocateEndpointHost(tx: Transaction, title: string) {
   const base = slugify(title);
   for (let attempt = 0; attempt < 10; attempt += 1) {
     const suffix = ulid().slice(-6).toLowerCase();
     const slug = `${base}-${suffix}`;
     const endpointHost = endpointHostForSlug(slug);
-    const existing = await db.query.proxiedSiteTable.findFirst({
+    const existing = await tx.query.proxiedSiteTable.findFirst({
       where: eq(proxiedSiteTable.endpointHost, endpointHost),
     });
     if (!existing) {
@@ -237,10 +240,12 @@ export async function createOrReuseProxiedSite(args: {
   const defaultPath = normalizeProxiedSitePath(args.body.path);
   const displayName = args.body.title?.trim() || defaultDisplayName(args.body.target_port);
   const transportStatus = args.transportStatus ?? resolveProxyTransportStatus(args.machineId);
-  const now = new Date();
-
-  if (args.body.reuse_existing) {
-    const [existing] = await db
+  const retired: string[] = [];
+  const result = await db.transaction(async (tx) => {
+    await lockAppOwner(tx, args.viewer.userId);
+    const now = new Date();
+    // Even reuse_existing=false cannot bypass a protected endpoint.
+    const [protectedSite] = await tx
       .select()
       .from(proxiedSiteTable)
       .where(
@@ -249,19 +254,61 @@ export async function createOrReuseProxiedSite(args: {
           eq(proxiedSiteTable.createdByUserId, args.viewer.userId),
           eq(proxiedSiteTable.targetHost, targetHost),
           eq(proxiedSiteTable.targetPort, args.body.target_port),
-          eq(proxiedSiteTable.accessPolicy, PROXIED_SITE_PRIVATE_OWNER),
-          eq(proxiedSiteTable.enabled, true),
-          // A site made under another proxy base domain has a host this
-          // service does not serve; reusing it hands out a dead link.
-          sql`${proxiedSiteTable.endpointHost} = ${proxiedSiteTable.slug} || '.' || ${config.proxyBaseDomain.trim().toLowerCase()}`,
+          sql`(${proxiedSiteTable.appId} is not null or ${proxiedSiteTable.disableReason} = 'registration_detected')`,
         ),
       )
-      .orderBy(asc(proxiedSiteTable.createdAt), asc(proxiedSiteTable.proxiedSiteId))
+      .orderBy(desc(proxiedSiteTable.enabled), desc(proxiedSiteTable.createdAt), asc(proxiedSiteTable.proxiedSiteId))
       .limit(1);
+    if (protectedSite) {
+      if (protectedSite.endpointHost !== endpointHostForSlug(protectedSite.slug))
+        throw new ProxiedSiteValidationError(
+          "app_domain_changed",
+          "The registered web view belongs to another base domain",
+        );
+      return { site: protectedSite, transportStatus, reused: true };
+    }
+    // A port can outlive its app. Never renew an expired browser origin,
+    // even for a new path or when the caller asks for another alias.
+    const expired = await tx.update(proxiedSiteTable)
+      .set({ enabled: false, disabledAt: now, disableReason: "site_expired", updatedAt: now })
+      .where(and(
+        eq(proxiedSiteTable.createdByUserId, args.viewer.userId),
+        eq(proxiedSiteTable.machineId, args.machineId),
+        eq(proxiedSiteTable.targetHost, targetHost),
+        eq(proxiedSiteTable.targetPort, args.body.target_port),
+        isNull(proxiedSiteTable.appId),
+        eq(proxiedSiteTable.enabled, true),
+        sql`${proxiedSiteTable.expiresAt} <= clock_timestamp()`,
+      ))
+      .returning({ id: proxiedSiteTable.proxiedSiteId });
+    for (const { id } of expired) {
+      retired.push(id);
+      await endSiteAuthority(tx, args.viewer.userId, id, now);
+    }
+    if (retired.length) {
+      await revokeSitesShares(tx, { owner: args.viewer.userId, siteIds: retired, reason: "site_expired" });
+    }
+    if (args.body.reuse_existing) {
+      const [existing] = await tx
+        .select()
+        .from(proxiedSiteTable)
+        .where(
+          and(
+            eq(proxiedSiteTable.machineId, args.machineId),
+            eq(proxiedSiteTable.createdByUserId, args.viewer.userId),
+            eq(proxiedSiteTable.targetHost, targetHost),
+            eq(proxiedSiteTable.targetPort, args.body.target_port),
+            eq(proxiedSiteTable.accessPolicy, PROXIED_SITE_PRIVATE_OWNER),
+            eq(proxiedSiteTable.enabled, true),
+            // A site made under another proxy base domain has a host this
+            // service does not serve; reusing it hands out a dead link.
+            sql`${proxiedSiteTable.endpointHost} = ${proxiedSiteTable.slug} || '.' || ${config.proxyBaseDomain.trim().toLowerCase()}`,
+          ),
+        )
+        .orderBy(asc(proxiedSiteTable.createdAt), asc(proxiedSiteTable.proxiedSiteId))
+        .limit(1);
 
-    if (existing) {
-      const renewed = await db.transaction(async (tx) => {
-        await retireSharesOfExpiredSite(tx, args.viewer.userId, existing.proxiedSiteId, now);
+      if (existing) {
         const [row] = await tx
           .update(proxiedSiteTable)
           .set({
@@ -269,19 +316,20 @@ export async function createOrReuseProxiedSite(args: {
             lastRenewedAt: now,
             updatedAt: now,
           })
-          .where(eq(proxiedSiteTable.proxiedSiteId, existing.proxiedSiteId))
+          .where(and(
+            eq(proxiedSiteTable.proxiedSiteId, existing.proxiedSiteId),
+            eq(proxiedSiteTable.createdByUserId, args.viewer.userId),
+            eq(proxiedSiteTable.enabled, true),
+            sql`${proxiedSiteTable.expiresAt} > clock_timestamp()`,
+          ))
           .returning();
-        return row;
-      });
-      return { site: renewed ?? existing, transportStatus, reused: true };
+        if (row) return { site: row, transportStatus, reused: true };
+      }
     }
-  }
 
-  const proxiedSiteId = `site_${ulid()}`;
-  const auditCorrelationId = `psc_${ulid()}`;
-  const endpoint = await allocateEndpointHost(displayName);
-
-  const site = await db.transaction(async (tx) => {
+    const proxiedSiteId = `site_${ulid()}`;
+    const auditCorrelationId = `psc_${ulid()}`;
+    const endpoint = await allocateEndpointHost(tx, displayName);
     const [row] = await tx
       .insert(proxiedSiteTable)
       .values({
@@ -324,10 +372,10 @@ export async function createOrReuseProxiedSite(args: {
       },
     });
 
-    return row;
+    return { site: row, transportStatus, reused: false };
   });
-
-  return { site, transportStatus, reused: false };
+  for (const id of retired) closeDisabledSiteWebSockets(id);
+  return result;
 }
 
 export async function getAuthorizedProxiedSite(
@@ -409,21 +457,22 @@ export async function updateAuthorizedProxiedSite(args: {
   if (args.body.path !== undefined) {
     update.defaultPath = normalizeProxiedSitePath(args.body.path);
   }
-  if (args.body.enabled !== undefined) {
+  if (args.body.enabled === true && !existing.enabled) {
+    throw new ProxiedSiteValidationError("app_review_required", "Reopen a verified app through owner review");
+  }
+  if (args.body.enabled !== undefined && args.body.enabled !== existing.enabled) {
     update.enabled = args.body.enabled;
     update.disabledAt = args.body.enabled ? null : now;
     update.disabledByUserId = args.body.enabled ? null : args.viewer.userId;
     update.disableReason = args.body.enabled ? null : "user_requested";
-    if (args.body.enabled) {
-      update.expiresAt = renewExpiry(now);
-      update.lastRenewedAt = now;
-    }
   }
 
   let revoked: string[] = [];
   const row = await db.transaction(async (tx) => {
-    if (args.body.enabled === true) {
-      await retireSharesOfExpiredSite(tx, args.viewer.userId, args.proxiedSiteId, now);
+    await lockAppOwner(tx, args.viewer.userId);
+    if (args.body.enabled === false && existing.enabled) {
+      if (existing.appId) update.appGeneration = await advanceGeneration(tx, args.viewer.userId, existing.appId, now);
+      await endSiteAuthority(tx, args.viewer.userId, args.proxiedSiteId, now);
     }
     const [updated] = await tx
       .update(proxiedSiteTable)
@@ -432,11 +481,17 @@ export async function updateAuthorizedProxiedSite(args: {
         and(
           eq(proxiedSiteTable.proxiedSiteId, args.proxiedSiteId),
           eq(proxiedSiteTable.createdByUserId, args.viewer.userId),
+          eq(proxiedSiteTable.enabled, existing.enabled),
         ),
       )
       .returning();
+    if (!updated) throw new ProxiedSiteValidationError("site_changed", "Refresh this web view");
     if (args.body.enabled === false) {
-      revoked = await revokeSitesShares(tx, { owner: args.viewer.userId, siteIds: [args.proxiedSiteId], reason: "site_disabled" });
+      revoked = await revokeSitesShares(tx, {
+        owner: args.viewer.userId,
+        siteIds: [args.proxiedSiteId],
+        reason: "site_disabled",
+      });
     }
     return updated;
   });
@@ -463,32 +518,7 @@ export async function disableAuthorizedProxiedSite(args: {
     return existing;
   }
 
-  const now = new Date();
-  let revoked: string[] = [];
-  const row = await db.transaction(async (tx) => {
-    const [updated] = await tx
-      .update(proxiedSiteTable)
-      .set({
-        enabled: false,
-        disabledAt: now,
-        disabledByUserId: args.viewer.userId,
-        disableReason: args.reason ?? "user_requested",
-        updatedAt: now,
-      })
-      .where(
-        and(
-          eq(proxiedSiteTable.proxiedSiteId, args.proxiedSiteId),
-          eq(proxiedSiteTable.createdByUserId, args.viewer.userId),
-        ),
-      )
-      .returning();
-    revoked = await revokeSitesShares(tx, { owner: args.viewer.userId, siteIds: [args.proxiedSiteId], reason: "site_disabled" });
-    return updated;
-  });
-
-  // Before anything else that can wait or fail: what is open closes as soon as the site is disabled.
-  closeDisabledSiteWebSockets(args.proxiedSiteId);
-  endGuestStreams(revoked, "share_revoked");
+  const row = await updateAuthorizedProxiedSite({ ...args, body: { enabled: false } });
 
   await db.insert(auditEventTable).values({
     auditEventId: `aud_${ulid()}`,
@@ -542,24 +572,8 @@ export async function revokeSitesShares(
   return shareIds;
 }
 
-/**
- * Before an expired site is renewed: revoke the share links it had. An expired
- * site's links do not work, and renewing it must not bring them back: the port
- * may serve something else by now, and whoever held a link never expected to see
- * that. The site row is locked, so the check and the renewal are one step.
- */
-async function retireSharesOfExpiredSite(tx: Transaction, owner: string, proxiedSiteId: string, now: Date): Promise<void> {
-  const [site] = await tx
-    .select({ expiresAt: proxiedSiteTable.expiresAt })
-    .from(proxiedSiteTable)
-    .where(and(eq(proxiedSiteTable.proxiedSiteId, proxiedSiteId), eq(proxiedSiteTable.createdByUserId, owner)))
-    .for("update");
-  if (site && site.expiresAt.getTime() <= now.getTime()) {
-    await revokeSitesShares(tx, { owner, siteIds: [proxiedSiteId], reason: "site_expired" });
-  }
-}
-
 export function closeDisabledSiteWebSockets(proxiedSiteId: string): number {
+  endSiteResponses(proxiedSiteId);
   return closeProxyWebSocketRuntimeSessionsForSite(proxiedSiteId, {
     reason: "site_disabled",
     closeCode: 1008,
@@ -659,7 +673,7 @@ export async function detachThreadWebView(args: {
 }
 
 export function isProxiedSiteOpenable(site: ProxiedSiteRow): boolean {
-  return site.enabled && site.expiresAt.getTime() > Date.now();
+  return site.enabled && site.expiresAt.getTime() > Date.now() && permitsIdentity(site);
 }
 
 export function effectiveProxiedSiteState(site: ProxiedSiteRow): "ready" | "disabled" | "expired" {
@@ -697,6 +711,7 @@ export function serializeProxiedSite(
     enabled: site.enabled,
     state: effectiveProxiedSiteState(site),
     listener_state: listenerState(site),
+    app_identity: describeApp(site),
     expires_at: site.expiresAt.toISOString(),
     disabled_at: site.disabledAt?.toISOString() ?? null,
     last_accessed_at: site.lastAccessedAt?.toISOString() ?? null,
@@ -728,6 +743,8 @@ export async function createViewerGrant(args: {
   const expiresAt = new Date(now.getTime() + config.proxyBootstrapGrantTtlSeconds * 1000);
   const redirectPath = normalizeProxiedSitePath(args.path ?? args.site.defaultPath);
   await db.insert(proxiedSiteViewerGrantTable).values({
+    appId: args.site.appId,
+    appGeneration: args.site.appGeneration,
     viewerGrantId: `pvg_${ulid()}`,
     proxiedSiteId: args.site.proxiedSiteId,
     machineId: args.site.machineId,
@@ -790,18 +807,36 @@ export async function consumeViewerGrant(args: {
       ),
     )
     .limit(1);
-  if (!site || site.createdByUserId !== grant.userId || !isProxiedSiteOpenable(site)) {
+  if (!site || !sameBinding(grant, site) || site.createdByUserId !== grant.userId || !isProxiedSiteOpenable(site)) {
     return { ok: false, code: "proxied_site_not_found" };
   }
 
   const sessionToken = randomToken();
   const expiresAt = viewerSessionExpiry(now);
-  await db.transaction(async (tx) => {
-    await tx
+  const consumed = await db.transaction(async (tx) => {
+    const [current] = await tx
+      .select()
+      .from(proxiedSiteTable)
+      .where(
+        and(eq(proxiedSiteTable.proxiedSiteId, site.proxiedSiteId), eq(proxiedSiteTable.createdByUserId, grant.userId)),
+      )
+      .for("update");
+    if (!current || !sameBinding(current, grant) || !isProxiedSiteOpenable(current)) return false;
+    const [used] = await tx
       .update(proxiedSiteViewerGrantTable)
       .set({ consumedAt: now })
-      .where(eq(proxiedSiteViewerGrantTable.viewerGrantId, grant.viewerGrantId));
+      .where(
+        and(
+          eq(proxiedSiteViewerGrantTable.viewerGrantId, grant.viewerGrantId),
+          isNull(proxiedSiteViewerGrantTable.consumedAt),
+          gt(proxiedSiteViewerGrantTable.expiresAt, new Date()),
+        ),
+      )
+      .returning();
+    if (!used) return false;
     await tx.insert(proxiedSiteViewerSessionTable).values({
+      appId: site.appId,
+      appGeneration: site.appGeneration,
       viewerSessionId: `pvs_${ulid()}`,
       proxiedSiteId: site.proxiedSiteId,
       machineId: site.machineId,
@@ -813,7 +848,9 @@ export async function consumeViewerGrant(args: {
       lastRefreshedAt: now,
       createdByUserId: grant.userId,
     });
+    return true;
   });
+  if (!consumed) return { ok: false, code: "invalid_viewer_grant" };
 
   return {
     ok: true,
@@ -844,7 +881,12 @@ export async function resolveViewerSession(args: {
       ),
     )
     .limit(1);
-  if (!session || session.userId !== args.site.createdByUserId) {
+  if (
+    !session ||
+    !sameBinding(session, args.site) ||
+    !isProxiedSiteOpenable(args.site) ||
+    session.userId !== args.site.createdByUserId
+  ) {
     return null;
   }
 
@@ -928,4 +970,185 @@ export function buildViewerCookie(token: string): string {
     parts.push("Secure");
   }
   return parts.join("; ");
+}
+
+export const AppReviewSchema = z
+  .object({
+    watch_id: z.string().min(1).max(64),
+    registration: z.string().regex(/^[a-f0-9]{64}$/),
+    generation: z.number().int().positive().nullable(),
+    app_id: z.string().nullable(),
+    action: z.enum(["enroll", "reopen"]),
+    thread_id: z.string().uuid().optional(),
+  })
+  .strict();
+
+function describeApp(site: ProxiedSiteRow) {
+  const sample = evidence(site);
+  const reopen =
+    site.appId &&
+    !site.enabled &&
+    ["listener_stopped", "user_requested"].includes(site.disableReason ?? "") &&
+    site.endpointHost === endpointHostForSlug(site.slug) &&
+    permitsIdentity(site);
+  const enroll =
+    (!site.appId && site.enabled) || ["registration_detected", "identity_changed"].includes(site.disableReason ?? "");
+  const proposal =
+    sample?.verified && sample.registration && ((enroll && !sample.app_id) || reopen)
+      ? {
+          watch_id: sample.watch_id,
+          registration: sample.registration,
+          app_id: site.appId,
+          generation: site.appGeneration,
+          action: reopen ? "reopen" : "enroll",
+        }
+      : null;
+  return {
+    state: proposal ? "review" : !permitsIdentity(site) ? "unavailable" : site.appId ? "verified" : "unverified",
+    app_id: site.appId,
+    generation: site.appGeneration,
+    registration: site.registration,
+    reason: site.disableReason,
+    proposal,
+  };
+}
+
+export async function confirmAppSite(viewer: Viewer, id: string, input: z.infer<typeof AppReviewSchema>) {
+  const owner = viewer.userId;
+  const conflict = () => new ProxiedSiteValidationError("app_changed", "App changed. Refresh and review again.");
+  const result = await db.transaction(async (tx) => {
+    await lockAppOwner(tx, owner);
+    const [row] = await tx
+      .select({ site: proxiedSiteTable, tenant: machineTable.tenantId })
+      .from(proxiedSiteTable)
+      .innerJoin(
+        machineTable,
+        and(
+          eq(machineTable.machineId, proxiedSiteTable.machineId),
+          eq(machineTable.createdByUserId, owner),
+          isNull(machineTable.deletedAt),
+        ),
+      )
+      .where(and(eq(proxiedSiteTable.proxiedSiteId, id), eq(proxiedSiteTable.createdByUserId, owner)));
+    if (!row) return null;
+    const { site } = row;
+    const check = () => {
+      const proposal = describeApp(site).proposal;
+      if (
+        !proposal ||
+        proposal.action !== input.action ||
+        proposal.generation !== input.generation ||
+        proposal.app_id !== input.app_id ||
+        proposal.watch_id !== input.watch_id ||
+        proposal.registration !== input.registration
+      )
+        throw conflict();
+    };
+    check();
+    const { targetHost, targetPort, machineId } = site;
+    const [current] = await tx
+      .select()
+      .from(machineAppTable)
+      .where(
+        and(
+          eq(machineAppTable.machineId, machineId),
+          eq(machineAppTable.createdByUserId, owner),
+          eq(machineAppTable.targetHost, targetHost),
+          eq(machineAppTable.targetPort, targetPort),
+          eq(machineAppTable.state, "verified"),
+        ),
+      )
+      .for("update");
+    const now = new Date();
+    const closed = [];
+    let next: ProxiedSiteRow;
+    if (input.action === "reopen") {
+      if (
+        !current ||
+        current.appId !== site.appId ||
+        current.generation !== site.appGeneration ||
+        current.registration !== input.registration
+      )
+        throw conflict();
+      [next] = await tx
+        .update(proxiedSiteTable)
+        .set({
+          enabled: true,
+          disabledAt: null,
+          disabledByUserId: null,
+          disableReason: null,
+          updatedAt: now,
+          lastRenewedAt: now,
+        })
+        .where(and(eq(proxiedSiteTable.proxiedSiteId, id), eq(proxiedSiteTable.enabled, false)))
+        .returning();
+    } else {
+      if (current) throw conflict();
+      const appId = `app_${ulid()}`;
+      const scope = { machineId, targetHost, targetPort, createdByUserId: owner, tenantId: row.tenant };
+      await tx.insert(machineAppTable).values({ ...scope, appId, registration: input.registration });
+      const old = await tx
+        .update(proxiedSiteTable)
+        .set({ enabled: false, disabledAt: now, disableReason: "identity_changed", updatedAt: now })
+        .where(
+          and(
+            eq(proxiedSiteTable.createdByUserId, owner),
+            eq(proxiedSiteTable.machineId, machineId),
+            eq(proxiedSiteTable.targetHost, targetHost),
+            eq(proxiedSiteTable.targetPort, targetPort),
+            isNull(proxiedSiteTable.appId),
+          ),
+        )
+        .returning();
+      for (const prior of old) {
+        const siteId = prior.proxiedSiteId;
+        await endSiteAuthority(tx, owner, siteId, now);
+        closed.push({
+          id: siteId,
+          shares: await revokeSitesShares(tx, { owner, siteIds: [siteId], reason: "app_enrolled" }),
+        });
+      }
+      const displayName = defaultDisplayName(targetPort);
+      const endpoint = await allocateEndpointHost(tx, displayName);
+      [next] = await tx
+        .insert(proxiedSiteTable)
+        .values({
+          ...scope,
+          ...endpoint,
+          proxiedSiteId: `site_${ulid()}`,
+          appId,
+          registration: input.registration,
+          appGeneration: 1,
+          displayName,
+          targetScheme: "https",
+          auditCorrelationId: `psc_${ulid()}`,
+          expiresAt: new Date("9999-12-31T00:00:00Z"),
+          lastRenewedAt: now,
+        })
+        .returning();
+    }
+    await tx
+      .insert(auditEventTable)
+      .values({
+        auditEventId: `aud_${ulid()}`,
+        eventType: `proxied_site.${input.action}`,
+        machineId,
+        userId: owner,
+        createdByUserId: owner,
+        eventData: {
+          proxied_site_id: next.proxiedSiteId,
+          previous_site_id: id,
+          app_id: next.appId,
+          generation: next.appGeneration,
+        },
+      });
+    check();
+    return { next, closed };
+  });
+  if (!result) return null;
+  for (const item of result.closed) {
+    closeDisabledSiteWebSockets(item.id);
+    endGuestStreams(item.shares, "share_revoked");
+  }
+  return result.next;
 }

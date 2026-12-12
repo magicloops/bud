@@ -15,7 +15,7 @@ import {
   listAuthorizedProxiedSitesForMachine,
   normalizeProxiedSitePath,
   proxiedSiteViewUrl,
-  serializeProxiedSite,
+  serializeProxiedSite as serializeOwnerSite,
   type ProxiedSiteRow,
   type ThreadWebViewRow,
 } from "../proxy/proxied-site.js";
@@ -178,9 +178,9 @@ export class WebViewToolExecutor {
           action: "open",
           proxiedSite: serializeProxiedSite(result.site, result.transportStatus),
           transport: serializeProxyTransportStatus(result.transportStatus),
-          error: "web_view_attach_failed",
+          error: !result.site.enabled || result.site.appId ? "web_view_owner_review_required" : "web_view_attach_failed",
         },
-        "Created proxied site, but failed to attach it to the thread",
+        !result.site.enabled || result.site.appId ? "App unavailable. The owner can review it in Web views." : "Could not attach the web view",
       );
     }
 
@@ -462,4 +462,10 @@ function serializeThreadWebView(
     created_at: attachment.createdAt.toISOString(),
     updated_at: attachment.updatedAt.toISOString(),
   };
+}
+
+// Review metadata belongs only in the owner's first-party app.
+function serializeProxiedSite(...args:Parameters<typeof serializeOwnerSite>) {
+  const row=serializeOwnerSite(...args);
+  return {...row,app_identity:{state:(row.app_identity as {state:string}).state}};
 }

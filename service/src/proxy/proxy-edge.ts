@@ -25,6 +25,7 @@ import {
   type ProxySessionRow,
   type ProxyTransportStatus,
 } from "./proxy-session.js";
+import { authorizeOpen, trackSiteResponse } from "./app-identity.js";
 import type { ProxiedSiteRow } from "./proxied-site.js";
 import {
   ProxyRuntimeStream,
@@ -290,6 +291,7 @@ async function openLocalhostProxyEdgeStream(args: {
   let onClientClosed: () => void = () => undefined;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let ttlTimer: ReturnType<typeof setTimeout> | null = null;
+  let untrackSite: (() => void) | undefined;
   let untrackGuard: (() => void) | null = null;
   /** Whether the machine has been asked to open the stream: before that there is nothing there to reset. */
   let openSent = false;
@@ -305,6 +307,7 @@ async function openLocalhostProxyEdgeStream(args: {
   };
   const cleanup = () => {
     clearLimitTimers();
+    untrackSite?.();
     untrackGuard?.();
     untrackGuard = null;
     deleteProxyRuntimeStream(streamId);
@@ -428,12 +431,20 @@ async function openLocalhostProxyEdgeStream(args: {
     const untilShareExpires = guard?.expiresAt
       ? Math.max(0, guard.expiresAt.getTime() - Date.now())
       : Number.POSITIVE_INFINITY;
-    const shareExpiresFirst = untilShareExpires < config.dataPlaneStreamTtlMs;
+    const untilSiteExpires = args.proxiedSite ? Math.max(0, args.proxiedSite.expiresAt.getTime() - Date.now()) : Infinity;
+    const lifetime = Math.min(untilSiteExpires, untilShareExpires, config.dataPlaneStreamTtlMs);
     ttlTimer = setTimeout(() => {
+      if (lifetime === untilSiteExpires) {
+        void resetFromServiceLimit("site_expired", {
+          code: "PROXIED_SITE_EXPIRED", message: "web view expired", retryable: false,
+        });
+        return;
+      }
+      const shareExpiresFirst = lifetime === untilShareExpires;
       void resetFromServiceLimit(shareExpiresFirst ? "share_expired" : "ttl_exceeded", shareExpiresFirst
         ? { code: "PROXY_SHARE_EXPIRED", message: "share link expired while the response was open", retryable: false }
         : { code: "STREAM_TTL_EXCEEDED", message: "proxy stream exceeded the service stream TTL", retryable: true });
-    }, Math.min(untilShareExpires, config.dataPlaneStreamTtlMs));
+    }, lifetime);
   };
   onClientClosed = () => {
     if (runtime.isComplete() || responseCompleted) {
@@ -590,6 +601,14 @@ async function openLocalhostProxyEdgeStream(args: {
     },
   });
 
+  if (args.proxiedSite)
+    untrackSite = trackSiteResponse(args.proxiedSite.proxiedSiteId, () => {
+      void resetFromServiceLimit("site_disabled", {
+        code: "PROXIED_SITE_DISABLED",
+        message: "Web view unavailable",
+        retryable: false,
+      });
+    });
   if (guard) {
     // Tracked first, then asked: a share revoked or paused while this request was
     // being set up is seen by the read; one ended after it is ended through the track.
@@ -624,6 +643,15 @@ async function openLocalhostProxyEdgeStream(args: {
     return args.reply;
   }
 
+  const proof = args.proxiedSite ? await authorizeOpen(args.proxiedSite).catch(() => null) : {};
+  if (!proof || runtime.isComplete()) {
+    await resetFromServiceLimit("identity_lost", {
+      code: "APP_IDENTITY_UNAVAILABLE",
+      message: "Web view unavailable",
+      retryable: false,
+    });
+    return fail(503, { error: "proxy_unavailable" });
+  }
   let openSendError: unknown = null;
   let sent = false;
   try {
@@ -631,6 +659,7 @@ async function openLocalhostProxyEdgeStream(args: {
     sent = sendDataPlaneControlFrame(dataTracker, {
       proto: PROTO_VERSION,
       type: "proxy_open",
+      ...proof,
       id: `msg_${ulid()}`,
       ts: Date.now(),
       ext: {},

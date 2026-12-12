@@ -21,7 +21,7 @@ const EXPIRY_OPTIONS = [
   { value: DEFAULT_EXPIRY, label: '24 hours' },
   { value: String(7 * 24 * HOUR), label: '7 days' },
   { value: String(30 * 24 * HOUR), label: '30 days' },
-  { value: NEVER, label: 'Never: until you revoke it' },
+  { value: NEVER, label: 'Until revoked' },
 ]
 
 type ShareWebViewDialogProps = {
@@ -69,13 +69,24 @@ export function ShareWebViewDialog({ site, path, onClose }: ShareWebViewDialogPr
 
   const dataAccess = data?.data_access ?? []
   const hasData = dataAccess.length > 0
+  const verified = site.app_identity?.state === 'verified'
+  const blocked = hasData && !verified
+  const address = `${site.target_host === '::1' ? '[::1]' : site.target_host}:${site.target_port}`
+  const expectedTarget = {
+    machine_id: site.machine_id,
+    target_host: site.target_host,
+    target_port: site.target_port,
+    app_id: site.app_identity?.app_id ?? null,
+    generation: site.app_identity?.generation ?? null,
+  }
+  const target = `${data?.machine_name || site.machine_id} · ${address}`
   const keyIds = dataAccess.map((item) => item.key_id)
   // What is sent is what was ticked, never what the list shows now.
   const acknowledgedKeys = acknowledgedKeyIds(ack, site.proxied_site_id, keyIds) ?? []
   const acknowledged = acknowledgedKeyIds(ack, site.proxied_site_id, keyIds) !== null
   const peopleCount = Number(people)
   const peopleValid = Number.isInteger(peopleCount) && peopleCount >= 1 && peopleCount <= 100
-  const canCreate = Boolean(data) && label.trim().length > 0 && (!hasData || acknowledged) &&
+  const canCreate = Boolean(data) && !blocked && label.trim().length > 0 && (!hasData || acknowledged) &&
     (worksOnce || noLimit || peopleValid) && !busy
 
   /** The server refused because what the app can read changed: show it, and ask again. */
@@ -96,6 +107,7 @@ export function ShareWebViewDialog({ site, path, onClose }: ShareWebViewDialogPr
         redirectOnUnauthorized: false,
         body: JSON.stringify({
           label: label.trim(),
+          expected_target: expectedTarget,
           expires_in_seconds: expiry === NEVER ? null : Number(expiry),
           max_sessions: worksOnce ? 1 : noLimit ? null : peopleCount,
           data_access_ack: acknowledgedKeys,
@@ -150,9 +162,10 @@ export function ShareWebViewDialog({ site, path, onClose }: ShareWebViewDialogPr
     <Dialog title="Share this web view" onClose={onClose} className="max-w-lg">
       <div className="flex flex-col gap-4 text-sm">
         {/* Which web view: the one behind the dialog may have changed since it was opened. */}
-        <p className="truncate text-xs text-muted-foreground" title={site.endpoint_host}>
-          {site.display_name} · {site.endpoint_host}
-        </p>
+        <div className="break-words">
+          <p className="font-semibold">{target}</p>
+          <p className="text-xs text-muted-foreground">{site.display_name} · {site.endpoint_host}</p>
+        </div>
         {!data && !error && (
           <p className="flex items-center gap-2 text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin" /> Loading
@@ -173,7 +186,12 @@ export function ShareWebViewDialog({ site, path, onClose }: ShareWebViewDialogPr
           </div>
         )}
 
-        {data && (
+        {blocked && (
+          <p className="rounded-lg border border-amber-500 p-3">
+            An app on this port has access to your personal data. Open the verified app to share it.
+          </p>
+        )}
+        {data && !blocked && (
           <form
             className="flex flex-col gap-3"
             onSubmit={(event) => {
@@ -211,7 +229,7 @@ export function ShareWebViewDialog({ site, path, onClose }: ShareWebViewDialogPr
             )}
 
             <label htmlFor={ids.expiry} className={FIELD_LABEL}>
-              Works until
+              Link lifetime
               <select
                 id={ids.expiry}
                 value={expiry}
@@ -229,17 +247,22 @@ export function ShareWebViewDialog({ site, path, onClose }: ShareWebViewDialogPr
             </label>
             {neverExpires && (
               <p className="rounded-lg border-2 border-black bg-amber-100 p-3 text-amber-950 dark:bg-amber-500/20 dark:text-amber-50">
-                <span className="font-semibold">This link never expires.</span> If it is forwarded or leaks, whoever has it
-                can keep using this app on your computer{hasData ? ', and the personal data below,' : ''} until you revoke it.
-                It also keeps reaching port {site.target_port} after this app stops, whatever runs there next.
-                Prefer a date when you can.
+                <span className="font-semibold">This link has no time limit.</span>{' '}
+                {verified
+                  ? 'Revoke it when guests no longer need access.'
+                  : <>If another service takes {address}, guests may reach it too. Revoke the link before reusing the port.</>}
               </p>
             )}
 
             <label className="flex items-center gap-2">
               <input type="checkbox" checked={worksOnce} onChange={(event) => setWorksOnce(event.target.checked)} />
-              Works once: in one browser only
+              Works once in one browser
             </label>
+            {worksOnce && (
+              <p className="-mt-2 text-xs text-muted-foreground">
+                The first browser keeps access after using the link. Other browsers can’t use it.
+              </p>
+            )}
             {!worksOnce && (
               <div className="flex flex-col gap-2 rounded-lg border-2 border-dashed border-black/40 p-3">
                 <div className="flex items-center gap-2">
@@ -286,12 +309,12 @@ export function ShareWebViewDialog({ site, path, onClose }: ShareWebViewDialogPr
             )}
 
             <p className="text-xs text-muted-foreground">
-              Anyone with the link can use this app on your computer, including its forms and actions,
-              {neverExpires ? ' until you revoke it.' : ' until the link expires or you revoke it.'}
+              Guests can use the whole service, including forms and actions. The opening path only sets the first page.
             </p>
             <p className="text-xs text-muted-foreground">
-              The link reaches whatever is running on port {site.target_port} of this computer. If this app stops and
-              another starts on that port, the link opens that one. Revoke the link when you stop sharing this app.
+              {verified ? 'Bud checks this app’s registered certificate on every new connection.' :
+                <>You’re sharing whatever is running on port {site.target_port} at {address}.
+                A restart or proxy change can expose a different service.</>}
             </p>
 
             <div className="flex justify-end">
@@ -351,14 +374,15 @@ export function ShareWebViewDialog({ site, path, onClose }: ShareWebViewDialogPr
                 <ShareRow
                   key={share.share_id}
                   share={share}
+                  target={target}
                   busy={busy}
-                  canConfirm={!hasData || acknowledged}
+                  canConfirm={!blocked && (!hasData || acknowledged)}
                   onRevoke={() => void act(`${base}/${share.share_id}`, { method: 'DELETE' })}
                   onConfirm={() =>
                     void act(`${base}/${share.share_id}/confirm`, {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ data_access_ack: acknowledgedKeys }),
+                      body: JSON.stringify({ expected_target: expectedTarget, data_access_ack: acknowledgedKeys }),
                     })}
                 />
               ))}
@@ -372,12 +396,14 @@ export function ShareWebViewDialog({ site, path, onClose }: ShareWebViewDialogPr
 
 function ShareRow({
   share,
+  target,
   busy,
   canConfirm,
   onRevoke,
   onConfirm,
 }: {
   share: ApiProxiedSiteShare
+  target: string
   busy: boolean
   canConfirm: boolean
   onRevoke: () => void
@@ -403,14 +429,14 @@ function ShareRow({
         {uses ? ` · ${uses}` : ''}
       </p>
       <p className="text-xs text-muted-foreground">
-        {share.landing_path && share.landing_path !== '/' ? `Opens at ${share.landing_path} · ` : ''}
+        {target} · {share.landing_path && share.landing_path !== '/' ? `Opens at ${share.landing_path} · ` : ''}
         {ended
           ? share.state === 'revoked' ? 'Revoked' : 'Expired'
-          : share.expires_at ? `Works until ${formatDateTime(new Date(share.expires_at))}` : 'Never expires'}
+          : share.expires_at ? `Works until ${formatDateTime(new Date(share.expires_at))}` : 'Until revoked'}
       </p>
       {share.state === 'suspended' && (
         <p className="mt-1 text-xs">
-          Paused: the app was given access to more of your data. Review it above, then resume.
+          Access is paused. Check the app and its data permissions before resuming.
         </p>
       )}
       {!ended && (

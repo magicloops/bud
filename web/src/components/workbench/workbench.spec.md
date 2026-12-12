@@ -610,8 +610,7 @@ Presentation component for the thread file viewer right-pane mode.
 
 `ShareWebViewDialog`: makes and manages share links for one web view
 ([plan](../../../../plan/web-view-sharing/implementation-spec.md)). The form has who
-it's for, an expiry (1 hour to 30 days, each with its end time, or never; 24 hours
-preselected; never shows a warning that a forwarded link works until revoked),
+it's for, an expiry (1 hour to 30 days, 24 hours preselected, or **Until revoked**),
 "Works once" on by default (off: up to N people or devices, or no limit, with a
 forwarding warning), the app's data access in plain words with a required
 acknowledgement, and the exposure notice. A new link is shown once with Copy. The
@@ -628,9 +627,11 @@ an agent can change while the dialog is open.
 
 "Opens at" is where the link takes a guest: the path of the page the owner had
 open, shown and editable, with any query or fragment left out and a note saying
-so. Two notices say what a link reaches: whatever runs on the site's port, so
-another app that takes the port after this one stops; and, in the never-expires
-warning, that this holds after the app stops. When other web views of the same
+so. The dialog and link rows identify the machine and local address. A port
+link covers the whole service. The port reuse warning repeats for indefinite
+links. Create and resume send the original target and app generation. A port
+with personal data access offers revocation and points to the verified app.
+When other web views of the same
 app have links that still work (`other_web_views`), a notice lists them, "Revoke
 all" becomes "Revoke all on this web view", and "Revoke every link to this app"
 revokes across them (`?scope=app`).
@@ -914,3 +915,7 @@ list windows; empty-state copy is withheld until the first snapshot settles.
 ## Web view listener availability
 
 `web-view-pane.tsx` sorts running sites first, labels unknown sites and collapses stopped sites while retaining the selection. A stopped app offers Retry. The share dialog render tests also cover the selector, selection and explicit retry.
+
+## Web view app identity
+
+`web-view-pane.tsx` hides content while the app is unavailable or needs review. Owners compare the previous address and the exact proposed certificate before enrollment or reopen. Retired addresses list links and approvals to replace. `share-web-view-dialog.tsx` distinguishes certificate checks from plain port risk. `share-web-view-dialog.test.tsx` checks replacement review and iframe suppression.

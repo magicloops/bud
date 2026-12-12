@@ -1,9 +1,11 @@
 # Phase 4 · Optional durable app registration
 
-[Plan](implementation-spec.md) · [Previous phase](phase-3-consolidation.md)
+[Plan](implementation-spec.md) · [Previous phase](phase-3-consolidation.md) · [Port sharing](phase-5-port-sharing.md)
 
 ## When to do this
 
+Owners can share an existing port indefinitely without registration.
+Offer enrollment when they want Bud to check which app receives traffic.
 Use the [Phase 0 results](phase-0-connection-verification.md) to identify
 applications that need continuity across dev server restarts or a forwarding
 layer such as Docker. Prioritize this work earlier for any case that requires
@@ -11,8 +13,8 @@ cooperation from the application. Keep other supported cases independent.
 
 ## Design work
 
-- Compare a daemon-managed launch or registration with proof from a cooperating
-  application. Document what identifies the application, how a restart proves
+- Keep application launch and supervision with the owner's existing tools.
+  Document what identifies the application, how a restart proves
   continuity and how proof is tied to the actual request connection. Identifying
   a forwarder alone cannot establish the backend's identity.
 - Require explicit owner enrollment for the app on that machine. Scope proof
@@ -42,3 +44,6 @@ Specify the capability and protocol, migration and credential lifecycle if
 required. Ship service support first, then compatible daemons and any app
 helper. Enable enrollment only for the combinations proven to work. If none
 qualify, leave this phase deferred and retain explicit confirmation.
+
+Dedicated self-signed TLS enrollment moved into [Phase 2](implementation-spec.md#enrollment-and-cutover).
+Container attribution and automated credential provisioning remain future work.

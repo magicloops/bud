@@ -1,5 +1,5 @@
 import { and, desc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
-import { listenerState } from "./listener-state.js";
+import { listenerState, sameBinding } from "./listener-state.js";
 import { ulid } from "ulid";
 import { z } from "zod";
 import { config } from "../config.js";
@@ -26,6 +26,7 @@ import {
   type ProxiedSiteRow,
 } from "./proxied-site.js";
 import { endGuestStreams } from "./guest-streams.js";
+import { resolveProxyTransportStatus } from "./proxy-session.js";
 
 /**
  * Share links for web views (plan/web-view-sharing): the owner makes a link, and
@@ -52,7 +53,35 @@ const SEEN_WRITE_INTERVAL_MS = 60_000;
 
 const keyIds = z.array(z.string().min(1).max(64)).max(20);
 
+// Echo what the owner saw. These fields are preconditions, never routing input.
+const expectedTarget = z.object({
+  machine_id: z.string().min(1),
+  target_host: z.string().min(1),
+  target_port: z.number().int().positive(),
+  app_id: z.string().min(1).nullable(),
+  generation: z.number().int().positive().nullable(),
+}).strict();
+
+export function checkShareTarget(site: ProxiedSiteRow, expected: z.infer<typeof expectedTarget>) {
+  if (site.machineId !== expected.machine_id || site.targetHost !== expected.target_host ||
+      site.targetPort !== expected.target_port || site.appId !== expected.app_id ||
+      site.appGeneration !== expected.generation) {
+    throw new ShareError(409, "share_target_changed", "This web view changed. Reopen it before sharing.");
+  }
+}
+
+function checkLockedTarget(site: ProxiedSiteRow, previous: ProxiedSiteRow) {
+  checkShareTarget(site, {
+    machine_id: previous.machineId,
+    target_host: previous.targetHost,
+    target_port: previous.targetPort,
+    app_id: previous.appId,
+    generation: previous.appGeneration,
+  });
+}
+
 export const CreateShareBodySchema = z.object({
+  expected_target: expectedTarget,
   label: z.string().trim().min(1).max(80),
   /** Null means the link does not expire. Omitted means 24 hours. */
   expires_in_seconds: z.number().int().min(SHARE_EXPIRY_SECONDS.min).max(SHARE_EXPIRY_SECONDS.max).nullable().optional(),
@@ -79,6 +108,7 @@ export function shareLandingPath(path: string | undefined): string {
 }
 
 export const ConfirmShareBodySchema = z.object({
+  expected_target: expectedTarget,
   data_access_ack: keyIds,
 }).strict();
 
@@ -100,10 +130,22 @@ export class ShareError extends Error {
 
 export type ShareState = "active" | "used_up" | "suspended" | "expired" | "revoked";
 
+export function sharingAllowed(site:ProxiedSiteRow) {
+  return !!site.appId || (!!site.createdByUserId && config.proxyUnverifiedShareOwners.has(site.createdByUserId));
+}
+
+// A port link created under the old acknowledgement policy cannot carry
+// access to an app's personal data into the new policy.
+function matchesShare(share: ShareRow, site: ProxiedSiteRow) {
+  return sameBinding(share, site) && (!!site.appId || share.dataAccessAck.length === 0);
+}
+
 export function shareState(share: ShareRow, site: ProxiedSiteRow, now = new Date()): ShareState {
   if (share.revokedAt) return "revoked";
-  if ((share.expiresAt && share.expiresAt <= now) || !isProxiedSiteOpenable(site)) return "expired";
-  if (share.suspendedAt) return "suspended";
+  if (share.expiresAt && share.expiresAt <= now) return "expired";
+  if (share.suspendedAt || !matchesShare(share, site)) return "suspended";
+  if (!site.enabled || site.expiresAt<=now) return "expired";
+  if (!isProxiedSiteOpenable(site) || !sharingAllowed(site)) return "suspended";
   if (share.maxSessions !== null && share.sessionCount >= share.maxSessions) return "used_up";
   return "active";
 }
@@ -192,6 +234,17 @@ export function sameKeys(ack: readonly string[], current: readonly DataAccessIte
     current.every((item) => acknowledged.has(item.key_id));
 }
 
+function checkDataAccess(site: ProxiedSiteRow, ack: string[], dataAccess: DataAccessItem[]) {
+  if (!site.appId && dataAccess.length) {
+    throw new ShareError(409, "share_requires_verified_app",
+      "This port has access to personal data. Share the verified app instead.", { data_access: dataAccess });
+  }
+  if (!sameKeys(ack, dataAccess)) {
+    throw new ShareError(409, "share_data_access_changed",
+      "The personal data this app can read has changed. Review it before sharing.", { data_access: dataAccess });
+  }
+}
+
 /**
  * When a new link stops working: 24 hours unless the owner chose otherwise, and
  * never when the owner chose null. Not capped by the site's expiry: guest use
@@ -262,16 +315,16 @@ async function lockOpenSite(tx: Transaction, owner: string, siteId: string): Pro
   const [row] = await tx
     .select({ site: proxiedSiteTable })
     .from(proxiedSiteTable)
-    .innerJoin(machineTable, and(eq(machineTable.machineId, proxiedSiteTable.machineId), isNull(machineTable.deletedAt)))
+    .innerJoin(machineTable, and(eq(machineTable.machineId, proxiedSiteTable.machineId), eq(machineTable.createdByUserId,owner),isNull(machineTable.deletedAt)))
     .where(and(eq(proxiedSiteTable.proxiedSiteId, siteId), eq(proxiedSiteTable.createdByUserId, owner)))
     .for("update", { of: proxiedSiteTable });
-  return row && isProxiedSiteOpenable(row.site) ? row.site : null;
+  return row && sharingAllowed(row.site) && isProxiedSiteOpenable(row.site) ? row.site : null;
 }
 
 export async function createShare(args: {
   owner: string;
   site: ProxiedSiteRow;
-  body: z.infer<typeof CreateShareBodySchema>;
+  body: Omit<z.infer<typeof CreateShareBodySchema>, "expected_target">;
   now?: Date;
 }): Promise<{ share: ShareRow; token: string; link: string }> {
   const now = args.now ?? new Date();
@@ -289,11 +342,14 @@ export async function createShare(args: {
     if (!site) {
       throw new ShareError(409, "proxied_site_unavailable", "This web view is closed or expired. Open it again to share it.");
     }
+    checkLockedTarget(site, args.site);
     const [active] = await tx
       .select({ n: sql<number>`count(*)::integer` })
       .from(proxiedSiteShareTable)
       .where(and(
         eq(proxiedSiteShareTable.createdByUserId, args.owner),
+        inArray(proxiedSiteShareTable.proxiedSiteId,tx.select({id:proxiedSiteTable.proxiedSiteId}).from(proxiedSiteTable)
+          .where(and(eq(proxiedSiteTable.createdByUserId,args.owner),eq(proxiedSiteTable.enabled,true)))),
         isNull(proxiedSiteShareTable.revokedAt),
         notExpired(proxiedSiteShareTable.expiresAt, now),
       ));
@@ -301,16 +357,12 @@ export async function createShare(args: {
       throw new ShareError(429, "share_limit", "Revoke a link you no longer need before making another.");
     }
     const dataAccess = await siteDataAccess(tx, args.owner, site.proxiedSiteId, now);
-    const ack = args.body.data_access_ack ?? [];
-    if (!sameKeys(ack, dataAccess)) {
-      throw new ShareError(409, "share_data_access_changed", "The personal data this app can read has changed. Review it before sharing.", {
-        data_access: dataAccess,
-      });
-    }
+    checkDataAccess(site, args.body.data_access_ack ?? [], dataAccess);
     const [row] = await tx
       .insert(proxiedSiteShareTable)
       .values({
         shareId: `pss_${ulid()}`,
+        appId:site.appId,appGeneration:site.appGeneration,
         proxiedSiteId: site.proxiedSiteId,
         machineId: site.machineId,
         createdByUserId: args.owner,
@@ -390,6 +442,7 @@ export async function otherSharedWebViews(owner: string, site: ProxiedSiteRow, n
     ))
     .where(and(
       eq(proxiedSiteShareTable.createdByUserId, owner),
+      eq(proxiedSiteTable.enabled,true),
       inSameApp(proxiedSiteShareTable.proxiedSiteId, owner, site.proxiedSiteId),
       sql`${proxiedSiteShareTable.proxiedSiteId} <> ${site.proxiedSiteId}`,
       isNull(proxiedSiteShareTable.revokedAt),
@@ -479,6 +532,9 @@ export async function confirmShare(args: {
   const now = args.now ?? new Date();
   return db.transaction(async (tx) => {
     await lockOwner(tx, args.owner);
+    const site=await lockOpenSite(tx,args.owner,args.site.proxiedSiteId);
+    if (!site) return null;
+    checkLockedTarget(site, args.site);
     const [share] = await tx
       .select()
       .from(proxiedSiteShareTable)
@@ -488,16 +544,12 @@ export async function confirmShare(args: {
         eq(proxiedSiteShareTable.createdByUserId, args.owner),
       ))
       .for("update");
-    if (!share) return null;
+    if (!share || !sameBinding(share,site)) return null;
     if (share.revokedAt || (share.expiresAt && share.expiresAt <= now)) {
       throw new ShareError(409, "share_unavailable", "This link no longer works. Make a new one.");
     }
     const dataAccess = await siteDataAccess(tx, args.owner, args.site.proxiedSiteId, now);
-    if (!sameKeys(args.dataAccessAck, dataAccess)) {
-      throw new ShareError(409, "share_data_access_changed", "The personal data this app can read has changed. Review it before sharing.", {
-        data_access: dataAccess,
-      });
-    }
+    checkDataAccess(site, args.dataAccessAck, dataAccess);
     const [row] = await tx
       .update(proxiedSiteShareTable)
       .set({ suspendedAt: null, dataAccessAck: dataAccess.map((item) => item.key_id), updatedAt: now })
@@ -594,6 +646,7 @@ export async function peekShare(args: {
 }
 
 class Unavailable extends Error {}
+class Offline extends Error {}
 
 /**
  * Use a link: one guest session, if the link has uses left. The count is taken
@@ -610,7 +663,7 @@ export async function acceptShare(args: {
   userAgent?: string;
 }): Promise<
   | { ok: true; guestToken: string; expiresAt: Date | null; redirectPath: string; shareId: string }
-  | { ok: false }
+  | { ok: false; offline?: true }
 > {
   const family = userAgentFamily(args.userAgent);
   const guestToken = randomToken();
@@ -619,7 +672,7 @@ export async function acceptShare(args: {
       const site = args.site.createdByUserId
         ? await lockOpenSite(tx, args.site.createdByUserId, args.site.proxiedSiteId)
         : null;
-      if (!site || listenerState(site) === "stopped") {
+      if (!site) {
         throw new Unavailable();
       }
       const [share] = await tx
@@ -636,16 +689,23 @@ export async function acceptShare(args: {
           eq(proxiedSiteShareTable.proxiedSiteId, args.site.proxiedSiteId),
           isNull(proxiedSiteShareTable.revokedAt),
           isNull(proxiedSiteShareTable.suspendedAt),
-          notExpired(proxiedSiteShareTable.expiresAt, sql`now()`),
+          notExpired(proxiedSiteShareTable.expiresAt, sql`clock_timestamp()`),
           sql`(${proxiedSiteShareTable.maxSessions} is null or ${proxiedSiteShareTable.sessionCount} < ${proxiedSiteShareTable.maxSessions})`,
         ))
         .returning();
-      if (!share || share.createdByUserId !== site.createdByUserId) {
+      if (!share || !matchesShare(share, site) || share.createdByUserId !== site.createdByUserId ||
+          (share.expiresAt && share.expiresAt.getTime() <= Date.now()) || !isProxiedSiteOpenable(site)) {
         throw new Unavailable();
+      }
+      // Check after the locks. An offline machine must not consume a use.
+      // Only return this distinction for a valid, otherwise usable token.
+      if (!resolveProxyTransportStatus(site.machineId).available || listenerState(site) === "stopped") {
+        throw new Offline();
       }
       const guestSessionId = `psg_${ulid()}`;
       await tx.insert(proxiedSiteGuestSessionTable).values({
         guestSessionId,
+        appId:site.appId,appGeneration:site.appGeneration,
         shareId: share.shareId,
         proxiedSiteId: share.proxiedSiteId,
         createdByUserId: share.createdByUserId,
@@ -680,6 +740,7 @@ export async function acceptShare(args: {
       };
     });
   } catch (error) {
+    if (error instanceof Offline) return { ok: false, offline: true };
     if (error instanceof Unavailable) return { ok: false };
     throw error;
   }
@@ -702,7 +763,7 @@ async function renewSiteForGuest(site: ProxiedSiteRow, owner: string, now: Date)
       eq(proxiedSiteTable.proxiedSiteId, site.proxiedSiteId),
       eq(proxiedSiteTable.createdByUserId, owner),
       eq(proxiedSiteTable.enabled, true),
-      gt(proxiedSiteTable.expiresAt, now),
+      sql`${proxiedSiteTable.expiresAt} > clock_timestamp()`,
       lt(proxiedSiteTable.expiresAt, new Date(now.getTime() + ttlMs - SITE_RENEW_SLACK_MS)),
     ));
 }
@@ -713,12 +774,13 @@ export async function resolveGuestSession(args: {
   token: string | null;
   now?: Date;
 }): Promise<{ shareId: string; guestSessionId: string; ownerUserId: string; expiresAt: Date | null } | null> {
-  if (!args.token || !args.site.createdByUserId) return null;
+  if (!args.token || !args.site.createdByUserId || !sharingAllowed(args.site) || !isProxiedSiteOpenable(args.site)) return null;
   const now = args.now ?? new Date();
   const [row] = await db
     .select({
       guestSessionId: proxiedSiteGuestSessionTable.guestSessionId,
       shareId: proxiedSiteShareTable.shareId,
+      guest:proxiedSiteGuestSessionTable,link:proxiedSiteShareTable,
       owner: proxiedSiteShareTable.createdByUserId,
       expiresAt: proxiedSiteShareTable.expiresAt,
     })
@@ -735,7 +797,7 @@ export async function resolveGuestSession(args: {
       notExpired(proxiedSiteShareTable.expiresAt, now),
     ))
     .limit(1);
-  if (!row || row.owner !== args.site.createdByUserId) return null;
+  if (!row || !sameBinding(row.guest,args.site) || !matchesShare(row.link, args.site) || row.owner !== args.site.createdByUserId) return null;
 
   const last = lastSeenWrites.get(row.guestSessionId) ?? 0;
   if (now.getTime() - last >= SEEN_WRITE_INTERVAL_MS) {
@@ -748,7 +810,7 @@ export async function resolveGuestSession(args: {
         .where(eq(proxiedSiteGuestSessionTable.guestSessionId, row.guestSessionId)),
       db.update(proxiedSiteShareTable).set({ lastUsedAt: now })
         .where(eq(proxiedSiteShareTable.shareId, row.shareId)),
-      listenerState(args.site) === "stopped" ? undefined : renewSiteForGuest(args.site, row.owner, now),
+      args.site.appId || listenerState(args.site) === "stopped" ? undefined : renewSiteForGuest(args.site, row.owner, now),
     ]).catch(() => null);
   }
   return { shareId: row.shareId, guestSessionId: row.guestSessionId, ownerUserId: row.owner, expiresAt: row.expiresAt };
@@ -762,7 +824,7 @@ export async function resolveGuestSession(args: {
 export async function guestSessionLive(args: { siteId: string; guestSessionId: string; now?: Date }): Promise<boolean> {
   const now = args.now ?? new Date();
   const [row] = await db
-    .select({ guestSessionId: proxiedSiteGuestSessionTable.guestSessionId })
+    .select({guest:proxiedSiteGuestSessionTable,link:proxiedSiteShareTable,site:proxiedSiteTable})
     .from(proxiedSiteGuestSessionTable)
     .innerJoin(proxiedSiteShareTable, eq(proxiedSiteShareTable.shareId, proxiedSiteGuestSessionTable.shareId))
     .innerJoin(proxiedSiteTable, eq(proxiedSiteTable.proxiedSiteId, proxiedSiteGuestSessionTable.proxiedSiteId))
@@ -778,7 +840,8 @@ export async function guestSessionLive(args: { siteId: string; guestSessionId: s
       gt(proxiedSiteTable.expiresAt, now),
     ))
     .limit(1);
-  return Boolean(row);
+  return !!row && sharingAllowed(row.site) && sameBinding(row.guest, row.site) &&
+    matchesShare(row.link, row.site) && isProxiedSiteOpenable(row.site) && listenerState(row.site) !== "stopped";
 }
 
 /** The guest's cookie: host-only, HttpOnly, and gone when the share expires (or after 400 days, for one that does not). */

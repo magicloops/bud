@@ -18,3 +18,10 @@ Service first, then mobile. No daemon or schema changes. Old clients keep attach
 ## Validation results
 
 Service/web builds passed; 37 service proxy/route tests and 3 web resolver tests passed. Changed web files pass ESLint. iOS simulator build and 8 focused WebProxyModelsTests passed (including historical-site opening, attachment preservation, encoded path/query/fragment, external fallback, and reset cancellation). Device/authenticated browser end-to-end verification remains after deployment. No production writes or commits.
+
+## Web view app identity
+
+Reuse only live port origins. [Port sharing](web-view-apps/phase-5-port-sharing.md)
+retires expired sites and their permissions before allocating a new address.
+
+[Verified apps](web-view-apps/implementation-spec.md#enrollment-and-cutover) supersede the ordinary reuse rule for registered endpoints. A current owner-approved binding has one active site. Requests for another loopback host remain separate. Historical origins are retired without redirects.

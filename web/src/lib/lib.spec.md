@@ -616,3 +616,7 @@ the service clears an address omitted from a move of more than 50 m. Tested in
 ## Web view listener availability
 
 `ApiProxiedSite.listener_state` carries running, stopped or unknown availability independently of site authorization. Missing reports render as unknown.
+
+## Web view app identity
+
+`api-types.ts` describes optional app_identity, exact confirmation proposals and retired_access summaries on web views. The identity includes nullable app_id and generation for share consent. The owner-only share list includes machine_name.

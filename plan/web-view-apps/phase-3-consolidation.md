@@ -76,3 +76,14 @@ handling of retired URLs, and publish the affected-owner summary. If checks
 fail, pause consolidation and keep affected views unavailable. Repair forward
 without reviving old grants. Update the [origin reuse plan](../proxy-origin-links.md)
 and [sharing design](../../design/web-view-sharing.md) when behaviour changes.
+
+## Implemented migration boundary
+
+No row predating 0091 has a binding. The survivor set for historical aliases
+is empty. The migration deliberately leaves all attachments, decisions and
+hashes addressed by their original IDs. Rewriting even the oldest attachment
+would silently assert an equivalence that cannot be established. New enrollment
+serializes on the owner, and unique indexes enforce one current app per exact
+endpoint and one active site per app. A thread attachment keeps its own
+selected path. [Inventory and rollout](implementation-spec.md#enrollment-and-cutover)
+describe the measured local counts and outstanding production checks.

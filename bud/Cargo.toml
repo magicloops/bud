@@ -26,6 +26,7 @@ sha2 = "0.10"
 stem = { path = "stem" }
 tokio = { version = "1.36", features = ["macros", "rt-multi-thread", "signal", "fs", "time", "process", "sync"] }
 tokio-rustls = "0.25"
+app-tls = { package = "tokio-rustls", version = "0.26" }
 tokio-stream = "0.1"
 tokio-tungstenite = { version = "0.21", features = ["rustls-tls-native-roots"] }
 tonic = "0.14"

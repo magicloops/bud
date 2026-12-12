@@ -8,6 +8,7 @@ import { auth } from "../auth/auth.js";
 import { config } from "../config.js";
 import { pool as servicePool } from "../db/client.js";
 import { gatewayOrigin, hashToken } from "../proxy/proxied-site.js";
+import { registerHttpDataPlaneForTest } from "../proxy/web-view-fixtures.js";
 import {
   ProxyWebSocketRuntimeSession,
   clearProxyWebSocketRuntimeSessionsForTests,
@@ -175,6 +176,7 @@ test("guests reach only their site, get Bud's own pages, and never cause daemon 
   const isolated = `share_routes_${randomUUID().replaceAll("-", "")}`;
   const admin = new Pool({ connectionString: config.databaseUrl, max: 2 });
   servicePool.on("connect", (client) => { void client.query(`set search_path to "${isolated}", public`); });
+  config.proxyUnverifiedShareOwners.add("user-1");
   const sharing = config.proxySharingEnabled;
   const perGuest = config.proxyGuestRequestsPerMinute;
   t.after(async () => {
@@ -228,16 +230,29 @@ test("guests reach only their site, get Bud's own pages, and never cause daemon 
   assert.equal((await call(handlers.get("POST /api/proxied-sites/:proxiedSiteId/shares"), { ...siteParams("site_x"), body: { label: "x" } })).status, 404);
   assert.equal((await call(handlers.get("DELETE /api/proxied-sites/:proxiedSiteId/shares"), siteParams("site_x"))).status, 404);
 
-  const created = await call(handlers.get("POST /api/proxied-sites/:proxiedSiteId/shares"), { ...siteParams("site_a"), body: { label: "Sam" } });
+  const expected_target = { machine_id: "m1", target_host: "localhost", target_port: 3000, app_id: null, generation: null };
+  const make = (body: object) => call(handlers.get("POST /api/proxied-sites/:proxiedSiteId/shares"),
+    { ...siteParams("site_a"), body: { label: "Sam", ...body } });
+  assert.equal((await make({})).status, 400);
+  for (const change of [{ target_host: "127.0.0.1" }, { target_port: 3001 }, { machine_id: "m2" }, { app_id: "old", generation: 1 }]) {
+    assert.equal((await make({ expected_target: { ...expected_target, ...change } })).status, 409);
+  }
+  const created = await make({ expected_target });
   assert.equal(created.status, 201);
   const { link, share } = created.body as { link: string; share: { share_id: string; state: string } };
   assert.equal(share.state, "active");
+  const confirm = handlers.get("POST /api/proxied-sites/:proxiedSiteId/shares/:shareId/confirm");
+  assert.equal((await call(confirm, {
+    params: { proxiedSiteId: "site_a", shareId: share.share_id },
+    body: { expected_target: { ...expected_target, target_port: 3001 }, data_access_ack: [] },
+  })).status, 409);
   assert.ok(link.startsWith(`${gatewayOrigin(host("site_a"))}/__bud/share#`));
   const token = link.split("#")[1];
   const listed = await call(handlers.get("GET /api/proxied-sites/:proxiedSiteId/shares"), siteParams("site_a"));
   assert.equal(JSON.stringify(listed.body).includes(token), false);
   assert.equal((listed.body as { shares: unknown[] }).shares.length, 1);
   assert.equal((listed.body as { live_count: number }).live_count, 1);
+  assert.equal((listed.body as { machine_name: string }).machine_name, "laptop");
 
   // The landing page changes nothing, sets no cookie, and names nobody.
   const landing = await call(gatewayGet, { headers: { host: host("site_a") }, url: "/__bud/share" });
@@ -266,7 +281,11 @@ test("guests reach only their site, get Bud's own pages, and never cause daemon 
     { state: "owner_link" });
   assert.equal((await one(`select session_count from @proxied_site_share`)).session_count, 0);
 
+  assert.deepEqual((await post("/__bud/share/accept", { origin }, { token })).body, { state: "not_available_now" });
+  assert.equal((await one(`select session_count from @proxied_site_share`)).session_count, 0);
+  const tracker = registerHttpDataPlaneForTest("m1");
   const accepted = await post("/__bud/share/accept", { origin, "user-agent": "Mozilla/5.0 (iPhone) Safari/604.1" }, { token });
+  tracker.isActive = () => false;
   assert.deepEqual(accepted.body, { state: "accepted", redirect: "/" });
   const cookie = accepted.headers["Set-Cookie"];
   assert.match(cookie, new RegExp(`^${config.proxyGuestCookieName}=[A-Za-z0-9_-]{43}; Path=/; HttpOnly; Max-Age=\\d+; SameSite=Lax`));
@@ -334,9 +353,12 @@ test("guests reach only their site, get Bud's own pages, and never cause daemon 
     { params: { proxiedSiteId: "site_a", shareId: "pss_missing" } })).status, 404);
 
   // Turning sharing off refuses guest sessions already made.
-  const second = await call(handlers.get("POST /api/proxied-sites/:proxiedSiteId/shares"), { ...siteParams("site_a"), body: { label: "Lee", max_sessions: null } });
+  const second = await make({ label: "Lee", expected_target, expires_in_seconds: null, max_sessions: null });
+  assert.equal((second.body as { share: { expires_at: null } }).share.expires_at, null);
   const secondToken = (second.body as { link: string }).link.split("#")[1];
+  tracker.isActive = () => true;
   const secondCookie = (await post("/__bud/share/accept", { origin }, { token: secondToken })).headers["Set-Cookie"].split(";")[0];
+  tracker.isActive = () => false;
   assert.equal((await call(gatewayGet, { headers: { host: host("site_a"), cookie: secondCookie }, url: "/" })).status, 424);
   config.proxySharingEnabled = false;
   assert.equal((await call(gatewayGet, { headers: { host: host("site_a"), cookie: secondCookie }, url: "/" })).status, 401);

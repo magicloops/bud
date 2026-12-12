@@ -147,19 +147,43 @@ test("viewer paths preserve deep links and reject origin-changing redirects", ()
 test("reuse matches owner/Bud/origin rather than path and only renews the oldest alias", async (t) => {
   t.after(() => mock.restoreAll());
   const dialect = new PgDialect();
+  mock.method(db, "transaction", async (action: (tx: unknown) => Promise<unknown>) => action(db));
+  mock.method(db, "insert", () => ({ values: () => ({ onConflictDoNothing: async () => {} }) }));
   let predicate = "";
   let ordering = "";
   const existing = { proxiedSiteId: "old-root", defaultPath: "/", endpointHost: "old.bud.show" };
-  mock.method(db, "select", () => ({ from: () => ({ where: (where: never) => {
-    const query = dialect.sqlToQuery(where);
-    predicate = query.sql;
-    assert.deepEqual(query.params, ["machine-1", "owner", "127.0.0.1", 5176, "private_owner", true, config.proxyBaseDomain]);
-    return { orderBy: (...order: never[]) => {
-      ordering = order.map(value => dialect.sqlToQuery(value).sql).join(",");
-      return { limit: async () => [existing] };
-    } };
-  } }) }) as never);
+  mock.method(
+    db,
+    "select",
+    () =>
+      ({
+        from: () => ({
+          where: (where: never) => {
+            const query = dialect.sqlToQuery(where);
+            if (query.sql.includes("registration_detected")) return { orderBy: () => ({ limit: async () => [] }) };
+            if (query.params.length <= 2) return { for: async () => [] };
+            predicate = query.sql;
+            assert.deepEqual(query.params, [
+              "machine-1",
+              "owner",
+              "127.0.0.1",
+              5176,
+              "private_owner",
+              true,
+              config.proxyBaseDomain,
+            ]);
+            return {
+              orderBy: (...order: never[]) => {
+                ordering = order.map((value) => dialect.sqlToQuery(value).sql).join(",");
+                return { limit: async () => [existing] };
+              },
+            };
+          },
+        }),
+      }) as never,
+  );
   mock.method(db, "update", () => ({ set: (values: object) => {
+    if ("disabledAt" in values) return { where: () => ({ returning: async () => [] }) };
     assert.deepEqual(Object.keys(values).sort(), ["expiresAt", "lastRenewedAt", "updatedAt"]);
     return { where: () => ({ returning: async () => [existing] }) };
   } }) as never);

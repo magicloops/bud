@@ -958,3 +958,7 @@ post-commit transcript publication. Migrations 0048/0049 and coordinated service
 web/mobile adoption are required; daemon protocol is unchanged. Single-instance
 wake/replay remains a deployment constraint, not a permanent architecture promise.
 See [mobile API handoff](plan/backend-mobile-performance/mobile-api-handoff.md).
+
+## Web view app identity
+
+[Web views](plan/web-view-apps/implementation-spec.md#access-modes) can proxy an existing service regardless of who launched it. Both port links and verified app links can last until revoked. Port sharing requires the deployment switch and a trusted owner allowlist today. Owners accept that a different service may take the port. Optional [app enrollment](plan/web-view-apps/implementation-spec.md#enrollment-and-cutover) uses dedicated TLS registrations, owner confirmation and generation-bound grants. A verified app has at most one active site on the machine. Deploy 0091 and 0092 during a coordinated pause. Existing origins retire without aliases.

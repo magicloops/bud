@@ -225,7 +225,7 @@ impl BudApp {
             installation_id_path.clone(),
         ];
         let browser_manager = crate::browser::BrowserManager::configured_for(
-            resolved_paths.base_dir,
+            resolved_paths.base_dir.clone(),
             args.server.clone(),
         )
         .await;
@@ -241,7 +241,9 @@ impl BudApp {
             terminal_manager: TerminalManager::new(terminal_config),
             http_client: Client::new(),
             proxy_http_client,
-            proxy_manager: ProxyManager::default(),
+            proxy_manager: ProxyManager::with_registrations(
+                resolved_paths.base_dir.join("web-view-apps"),
+            ),
             file_manager: FileManager::new(default_cwd, file_denied_roots),
             local_llm_manager,
             browser_manager,
@@ -1665,6 +1667,7 @@ impl BudApp {
             // session list means nothing.
             "terminal_session_report": terminal_available,
             "listeners": true,
+            "app_identity": true,
             "bud_envelope": {
                 "version": 1,
                 "websocket_binary": true,

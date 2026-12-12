@@ -1,12 +1,13 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
 import { config } from "../config.js";
-import { requireViewer } from "../auth/session.js";
+import { getAuthorizedMachine, requireViewer } from "../auth/session.js";
 import { getAuthorizedProxiedSite } from "../proxy/proxied-site.js";
 import {
   ConfirmShareBodySchema,
   CreateShareBodySchema,
   ShareError,
+  checkShareTarget,
   confirmShare,
   createShare,
   getShare,
@@ -14,6 +15,7 @@ import {
   otherSharedWebViews,
   revokeShares,
   serializeShare,
+  sharingAllowed,
   siteDataAccess,
 } from "../proxy/proxied-site-share.js";
 import { db } from "../db/client.js";
@@ -48,7 +50,7 @@ export async function registerProxiedSiteShareRoutes(server: FastifyInstance): P
     }
     const params = SiteParamsSchema.safeParse(request.params);
     const site = params.success ? await getAuthorizedProxiedSite(viewer, params.data.proxiedSiteId) : null;
-    if (!site) {
+    if (!site || (!sharingAllowed(site) && request.method !== "DELETE")) {
       reply.status(404).send({ error: "proxied_site_not_found" });
       return null;
     }
@@ -62,12 +64,14 @@ export async function registerProxiedSiteShareRoutes(server: FastifyInstance): P
       return reply;
     }
     const now = new Date();
-    const [listed, dataAccess, otherWebViews] = await Promise.all([
+    const [listed, dataAccess, otherWebViews, machine] = await Promise.all([
       listShares(access.viewer.userId, access.site, now),
       siteDataAccess(db, access.viewer.userId, access.site.proxiedSiteId, now),
       otherSharedWebViews(access.viewer.userId, access.site, now),
+      getAuthorizedMachine(access.viewer, access.site.machineId),
     ]);
     return {
+      machine_name: machine?.name ?? null,
       // Every share that can still be revoked, then the newest that have ended.
       shares: listed.shares.map((share) => serializeShare(share, access.site, now)),
       live_count: listed.liveCount,
@@ -88,6 +92,7 @@ export async function registerProxiedSiteShareRoutes(server: FastifyInstance): P
       return reply.status(400).send({ error: "invalid_share_request", message: body.error.issues[0]?.message ?? "Invalid share request" });
     }
     try {
+      checkShareTarget(access.site, body.data.expected_target);
       const created = await createShare({ owner: access.viewer.userId, site: access.site, body: body.data });
       return reply.status(201).send({ share: serializeShare(created.share, access.site), link: created.link });
     } catch (error) {
@@ -106,6 +111,7 @@ export async function registerProxiedSiteShareRoutes(server: FastifyInstance): P
       return reply.status(400).send({ error: "invalid_share_request" });
     }
     try {
+      checkShareTarget(access.site, body.data.expected_target);
       const share = await confirmShare({
         owner: access.viewer.userId,
         site: access.site,

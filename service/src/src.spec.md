@@ -579,3 +579,7 @@ aggregation/quantile checks. `access-log.ts` observes finite HTTP completions
 independent of log severity, exporting INFO intervals every 60s and on close.
 Counts, duration buckets and measured response bytes exclude identities/content.
 SSE first-frame timing remains separate. See the client-state-performance runbook.
+
+## Web view app identity
+
+`config.ts` parses the explicit comma-separated `PROXY_UNVERIFIED_SHARE_OWNER_IDS` exception. It defaults to empty. [Proxy](proxy/proxy.spec.md) enforces generation checks for registered web views.

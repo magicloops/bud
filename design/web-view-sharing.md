@@ -33,6 +33,23 @@ Earlier documents planned for this:
 - [`web-proxy-follow-on-hardening.md`](./web-proxy-follow-on-hardening.md),
   Phase H4, lists the security review prerequisites.
 
+## What the owner shares
+
+**Share the port** is the default for an existing service. The owner chooses
+the machine, local address and link lifetime. Bud can surface a service
+started by the owner, Docker, Codex or Claude Code without taking over the
+process. The owner accepts that guests may reach a replacement service on
+the same port. Show that warning again for **Until revoked**.
+
+**Share a verified app** keeps the approved app identity check on every
+connection. Enrollment is optional for existing services. Once enrolled,
+a site cannot fall back to plain port access.
+
+Both choices allow indefinite links. Keep the default at 24 hours and one
+browser. A link with no expiry remains subject to revocation, site lifetime,
+use limits and any required app proof. See the [port sharing plan](../plan/web-view-apps/phase-5-port-sharing.md)
+for the current trusted rollout and future protections.
+
 ## What sharing exposes
 
 Sharing turns a private development surface into a public one. The risks, most
@@ -91,8 +108,9 @@ serious first:
   `resolveViewerSession` stays as it is.
 - Guests never reach another site, the Bud app, or any owner data that the
   shared app itself does not serve.
-- Sharing a site whose app holds an app key is allowed, as an informed choice.
-  The owner sees what personal data the app can read before creating the link.
+- For a verified app with an app key, the owner sees what personal data the
+  app can read and acknowledges it before sharing. Phase 5 reserves this
+  flow for verified apps. Port consent alone grants no personal data access.
 - Auth happens before daemon work, as today. Guest traffic has its own rate
   limits and quotas.
 - Logs and audit events never hold share tokens, cookies or bodies.
@@ -327,9 +345,9 @@ connection to the machine.
   gateway refuses a guest's service worker script request. Moving the exchange to
   a Bud origin is weighed in
   [share-link-exchange-origin.md](./share-link-exchange-origin.md).
-- **An expired site that is opened again has no shares.** Its links stopped
-  working when it expired; renewing it revokes them, since the port may serve
-  another project by then.
+- **Site expiry ends every link.** Reopening an expired unverified endpoint
+  requires a fresh origin under Phase 5. Its old sessions and shares stay
+  invalid, including links with no expiry.
 
 **Personal data:** sharing an app that holds an app key shares the data it
 shows, so the owner decides with that in front of them.
@@ -353,13 +371,10 @@ shows, so the owner decides with that in front of them.
   one web view of the same local app (the same port). A guest of any of them
   reaches the same backend, so the data access shown, the acknowledgement, the
   suspension and "while shared" all cover every web view of the app.
-- **A link reaches a port, not a program.** The daemon connects to the site's
-  host and port and cannot yet say what is listening. If the shared app stops
-  and another takes the port, the link opens that one, and guest use keeps the
-  web view from expiring. The dialog says so, twice for a link that never
-  expires. Binding a share to a listener the daemon can verify, and pausing it
-  when that changes, is required before sharing opens beyond the trusted cohort
-  (`TODO.md`).
+- **Port reuse is an explicit risk.** A port link can reach a different
+  process or a different backend behind an unchanged proxy. A future
+  listener warning can help the owner notice a change. A matching process
+  cannot establish app identity.
 - **A link opens where the owner said.** Each link stores its own landing path,
   with no query or fragment, shown to the owner when it is made. It does not
   follow the site's default path, which an agent can change and which can carry
@@ -489,3 +504,7 @@ shows, so the owner decides with that in front of them.
   share dialog.
 - Update `design/web-serving-preview-domain-architecture.md` (Phase 5) and
   `design/web-proxy-follow-on-hardening.md` (Phase H4) to point here.
+
+## Web view app identity
+
+[Web view app enrollment](../plan/web-view-apps/implementation-spec.md#enrollment-and-cutover) supersedes port-based authorization for enrolled views. Bind every permission to the app generation, verify the actual TLS connection and stop forwarding on loss of proof. Never infer continuity from a historical address. Port-only sharing additionally requires a configured trusted owner.

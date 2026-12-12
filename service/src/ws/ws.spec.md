@@ -351,3 +351,7 @@ So is `terminal_session_report`: when the connected daemon advertises it, `handl
 ## Web view listener availability
 
 `protocol.ts` preserves the optional `listeners` hello capability. `bud-connection.ts` starts the watch after hello acknowledgement, routes status through the active tracker and stops it on close or replacement.
+
+## Web view app identity
+
+`protocol.ts` preserves the separate app_identity capability. `bud-connection.ts` passes it to the listener watcher for this authenticated control session. A downgrade cannot authorize a registered site.

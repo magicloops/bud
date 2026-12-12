@@ -72,3 +72,10 @@ during a buffered upload. Evaluate passive observation cost and permissions.
 Exercise a real Rust authenticated connector and WebSocket upgrade with the
 same positive and negative cases. The Python fixture alone cannot qualify a
 platform for protected opens.
+
+## Subsequent implementation
+
+The earlier gate applies to inference from processes. The [enrollment
+implementation](implementation-spec.md#enrollment-and-cutover) now supports
+explicitly pinned TLS connections and advertises the independent capability.
+The service smoke scripts exercise the Rust connection itself on macOS.

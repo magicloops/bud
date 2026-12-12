@@ -1991,3 +1991,11 @@ See [the phase 2 plan](/Users/adam/bud/plan/bud-agent-architecture/phase-2-machi
 ## Web view listener availability
 
 The shared proxied-site serializer includes `listener_state` in web view open and list results. It describes TCP availability only. No tool can confirm app identity from that value.
+
+## Web view app identity
+
+`web-view-tool-executor.ts` reports identity state without enrollment proposals or certificate fingerprints. Unavailable protected views require owner review. No tool can confirm a new registration or reopen a disabled site.
+
+`invocation-app-data.test.ts` uses a verified site and current daemon
+evidence to exercise app permission parking and replay. Opening a port
+does not grant the agent authority to enroll, approve or publish an app.
