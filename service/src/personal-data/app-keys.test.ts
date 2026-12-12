@@ -5,9 +5,9 @@ import { eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { config } from "../config.js";
-import { verifyFixtureSite } from "../proxy/web-view-fixtures.js";
 import { pool as defaultPool } from "../db/client.js";
 import * as schema from "../db/schema.js";
+import { confirmShare, createShare, getShare, revokeShares } from "../proxy/proxied-site-share.js";
 import { AppKeys, APP_KEY_REQUEST_TOOL } from "./app-keys.js";
 import { appKeyProofMessage, type AppKeyContext } from "./app-key-crypto.js";
 import { DataRequestError } from "./contracts.js";
@@ -34,6 +34,7 @@ test("app data approval, encrypted recovery, scoped proof and revocation are dur
   const sites = owners.map(() => "site-" + randomUUID());
   t.after(async () => {
     try {
+      await database.delete(schema.auditEventTable).where(inArray(schema.auditEventTable.createdByUserId, owners));
       await database.delete(schema.dataAccessLogTable).where(inArray(schema.dataAccessLogTable.createdByUserId, owners));
       await database.delete(schema.dataAppKeyTable).where(inArray(schema.dataAppKeyTable.createdByUserId, owners));
       await database.delete(schema.dataAccessRequestTable).where(inArray(schema.dataAccessRequestTable.createdByUserId, owners));
@@ -94,9 +95,6 @@ test("app data approval, encrypted recovery, scoped proof and revocation are dur
   await assert.rejects(repo.request({ ...context, fence: 0 }, request), expectCode("invocation_unavailable"));
   await assert.rejects(repo.request({ ...context, owner: owners[1] }, request), expectCode("app_data_not_found"));
   await assert.rejects(repo.request(context, { ...request, destination: { ...request.destination, proxied_site_id: sites[1] } }), expectCode("app_data_not_found"));
-  await assert.rejects(repo.request(context, request), expectCode("app_data_not_found"));
-  let proofAvailable = true;
-  t.after(await verifyFixtureSite(database, owners[0], sites[0], () => proofAvailable));
   const pending = await Promise.all([repo.request(context, request), repo.request(context, request)]);
   assert.equal(pending[0].request_id, pending[1].request_id);
   await assert.rejects(repo.request(context, { ...request, purpose: "Changed" }), expectCode("app_data_conflict"));
@@ -105,9 +103,17 @@ test("app data approval, encrypted recovery, scoped proof and revocation are dur
   await assert.rejects(repo.decide(owners[1], pending[0].request_id, { decision: "approve", expected_version: 0, idempotency_key: "foreign" }), expectCode("app_data_not_found"));
   assert.deepEqual((await repo.list(owners[1])).items, []);
 
+  // The app has an ordinary HTTP view and no daemon watch. A data approval
+  // pauses its existing link, including one with no time limit.
+  const [site] = await database.select().from(schema.proxiedSiteTable).where(eq(schema.proxiedSiteTable.proxiedSiteId, sites[0]));
+  assert.equal(site.targetScheme, "http");
+  const link = await createShare({ owner: owners[0], site, body: { label: "Partner", expires_in_seconds: null } });
+  const shared = { owner: owners[0], site, shareId: link.share.shareId };
   const decision = "approval-retry";
   const approved = await Promise.all([approve(pending[0].request_id, decision), approve(pending[0].request_id, decision)]);
   const key = approved[0].key!;
+  assert.ok((await getShare(shared.owner, site, shared.shareId))?.suspendedAt);
+  await assert.rejects(confirmShare({ ...shared, dataAccessAck: [] }), { code: "share_data_access_changed" });
   assert.equal(approved[0].status, "approved");
   assert.equal(key.key_id, approved[1].key?.key_id);
   await assert.rejects(repo.decide(owners[0], pending[0].request_id, { decision: "decline", expected_version: 0, idempotency_key: decision }), expectCode("app_data_conflict"));
@@ -115,9 +121,6 @@ test("app data approval, encrypted recovery, scoped proof and revocation are dur
     recipient_fingerprint: pending[0].destination.recipient_fingerprint, expires_at: key.setup_expires_at.toISOString() };
   await assert.rejects(repo.handoff(key.key_id, "retrieve", { signature: "A".repeat(512) }), expectCode("app_data_not_found"));
   const retrieval = proof("retrieve", info);
-  proofAvailable = false;
-  await assert.rejects(repo.handoff(key.key_id, "retrieve", retrieval), expectCode("app_data_not_found"));
-  proofAvailable = true;
   const firstDelivery = await repo.handoff(key.key_id, "retrieve", retrieval);
   const restarted = new AppKeys(database);
   assert.deepEqual(await restarted.handoff(key.key_id, "retrieve", retrieval), firstDelivery, "restart retrieves the original ciphertext without minting");
@@ -135,7 +138,15 @@ test("app data approval, encrypted recovery, scoped proof and revocation are dur
   const authority = await repo.authenticate(credential);
   assert.equal(authority.owner, owners[0]);
   assert.deepEqual(authority.policy.contact_fields, ["names"]);
+  assert.equal(await repo.whileShared(authority), false);
+  const resumed = await confirmShare({ ...shared, dataAccessAck: [key.key_id] });
+  assert.equal(resumed?.suspendedAt, null);
+  assert.equal(resumed?.expiresAt, null);
+  assert.equal(await repo.whileShared(authority), true);
   await repo.confirmCurrent(authority);
+  await revokeShares(shared);
+  assert.equal(await repo.whileShared(authority), false);
+  assert.equal((await repo.authenticate(credential)).owner, owners[0]);
   const [stored] = await database.select().from(schema.dataAppKeyTable).where(eq(schema.dataAppKeyTable.id, key.key_id));
   assert.equal(stored.encryptedEnvelope, null);
   assert.ok(stored.lastUsedAt);

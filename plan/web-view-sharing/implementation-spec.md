@@ -28,29 +28,18 @@ An owner can send a link for one of their web views to someone without a Bud acc
 recipient opens it and uses the app, with no sign-in. A link:
 - is made only by the owner, in the web client;
 - works once by default: one browser;
-- expires;
+- defaults to 24 hours and can last until revoked;
 - can be revoked;
 - shows the owner whether it was used.
 
 If the app holds an app key, the owner sees what personal data it can read and confirms
 before the link is made.
 
-### Target and lifetime
+The [daemon reports availability](../web-view-apps/phase-1-availability.md)
+for existing services. The owner accepts port reuse. Sharing never requires
+an app-specific certificate or changes to the process manager.
 
-Use the [web view access modes](../web-view-apps/implementation-spec.md#access-modes).
-An ordinary share targets the selected machine, loopback host and port.
-The service may already be running under another tool. The owner accepts
-the risk that a different service can later receive traffic on that port.
-An enrolled view always requires proof of the approved app on each connection.
-**Both support links with no expiry.** Enrollment and daemon-managed
-launches are unnecessary for port sharing.
-
-The [port sharing plan](../web-view-apps/phase-5-port-sharing.md) describes
-the implemented dialog, lifecycle fixes, personal-data restrictions and rollout.
-The sections below record the original implementation. Current access stays
-limited to trusted publishers while the wider release checks are outstanding.
-
-### Decisions
+### Decisions (from the design, 2026-12-10)
 
 - **The site stays private.** `proxied_site.access_policy` stays `private_owner`. Shares are
   extra credentials on a private site, so app keys keep working.
@@ -59,12 +48,10 @@ limited to trusted publishers while the wider release checks are outstanding.
 - **Expiry** (changed 2026-12-10, after review):
   - 24 hours by default, for every link;
   - 1 hour to 30 days, or never (until revoked), which the dialog warns about;
-  - guest use can renew a live ordinary site under its existing policy.
-    Verified sites follow the stopped-time retirement rule. Site closure or
-    expiry ends access under either policy.
-- **Verified apps with app keys** require a stored data-access acknowledgement.
-  Approving or widening a key pauses their shares until the owner confirms
-  again. Under Phase 5, a port share cannot substitute for this flow.
+  - not capped by the site's `expires_at`: guest use renews the site, and a closed or
+    expired site still ends its links.
+- **Apps with app keys can be shared,** with a stored data-access acknowledgement. Approving
+  or widening a key on a shared site pauses its shares until the owner confirms again.
 - **The agent cannot create, list or widen shares.**
 - **Passwords and email verification are future modes.** They are not in this spec.
 - **The Public Suffix List entry for `bud.show`** is required before sign-ups open
@@ -100,9 +87,8 @@ limited to trusted publishers while the wider release checks are outstanding.
      right now" until the owner confirms.
 6. **Nothing leaks.** No token or cookie appears in logs, audit rows, tool payloads or
    API responses (except the link, once, to its owner).
-7. **No expiry works on either target.** An owner can share an existing HTTP
-   service indefinitely without a certificate. A verified app with the same
-   expiry still requires proof. Revocation ends open streams for both.
+7. **The owner path is unchanged.** All existing proxy tests pass with no expected-value
+   changes.
 8. **Ownership.** A signed-in non-owner gets 404 on every share route. Unauthenticated
    requests get 401. A guest of site A cannot reach site B.
 
@@ -182,24 +168,21 @@ Every route:
 
 | Route | Body / result |
 |---|---|
-| `GET /api/proxied-sites/:id/shares` | `{ shares: [...], data_access: [...] }`. Shares without tokens: `share_id`, `label`, `state` (`active`, `used_up`, `suspended`, `expired`, `revoked`), `expires_at`, `max_sessions`, `session_count`, `first_used_at`, `first_used_by`, `last_used_at`. `data_access` is the site's active app keys with their policy summary, for the dialog |
+| `GET /api/proxied-sites/:id/shares` | `{ machine_name, shares: [...], live_count, other_web_views, data_access: [...] }`. Shares without tokens: `share_id`, `label`, `state` (`active`, `used_up`, `suspended`, `expired`, `revoked`), `expires_at`, `max_sessions`, `session_count`, `first_used_at`, `first_used_by`, `last_used_at`. `data_access` is the site's active app keys with their policy summary, for the dialog |
 | `POST /api/proxied-sites/:id/shares` | `{ expected_target, label, expires_in_seconds?, max_sessions?, data_access_ack?, landing_path? }` → `{ share, link }`. `expires_in_seconds: null` means the link never expires. `link` is returned only here |
-| `POST /api/proxied-sites/:id/shares/:share_id/confirm` | `{ expected_target, data_access_ack }` resumes a suspended share |
+| `POST /api/proxied-sites/:id/shares/:share_id/confirm` | `{ expected_target, data_access_ack }`: resumes a suspended share |
 | `DELETE /api/proxied-sites/:id/shares/:share_id` | Revokes one share |
 | `DELETE /api/proxied-sites/:id/shares` | Revokes all of the site's shares |
 
-Create and confirm require `expected_target` containing the original
-`machine_id`, `target_host`, `target_port`, `app_id` and `generation`. The
-last two are null for a port. Compare these fields against the authorized
-site and repeat the check under lock. A stale target returns 409. The list
-includes the owner's `machine_name` for display. A port with access to Bud
-personal data cannot be shared even with an acknowledgement.
+Create and Resume require `expected_target` with `machine_id`, `target_host` and
+`target_port`. Check the displayed target against the owner's site and again
+under lock. A mismatch returns `409 share_target_changed`. Route only to the
+server-selected endpoint.
 
 **Create** runs in one transaction:
 - It refuses a site that isn't openable (409 `proxied_site_disabled` or `_expired`), or an
   owner with 50 active shares (`PROXY_SHARE_MAX_ACTIVE_PER_OWNER`; 429 `share_limit`).
-- It defaults an omitted expiry to 24 hours and clamps finite values to
-  1 hour–30 days. Preserve explicit null for either target.
+- It defaults the expiry to 24 hours and clamps it to 1 hour–30 days; null means none.
 - `data_access_ack` must name exactly the site's current active keys, by `key_id`.
   Otherwise it fails with 409 `share_data_access_changed` and the current list.
   When the site has no key, the ack is `[]` or omitted.
@@ -256,13 +239,12 @@ changes behavior pre-launch, and should be noted in the PR.
            last_used_at = now()
      where token_hash = $hash and proxied_site_id = $site
        and revoked_at is null and suspended_at is null
-       and (expires_at is null or expires_at > now())
+       and (expires_at is null or expires_at > clock_timestamp())
        and (max_sessions is null or session_count < max_sessions)
     returning *
     ```
   - **The site must be openable:** `isProxiedSiteOpenable`, plus its machine not deleted.
-  - A stopped listener or unavailable HTTP transport rolls back the use and
-    returns `not_available_now` to the holder of a valid link.
+  - Roll back the use and return `not_available_now` if the machine transport is unavailable or the daemon confirms the port is stopped.
   - **Create the guest session.** Its token is a fresh 32 random bytes.
   - **Write the audit event** `proxied_site.share_session_created`.
 - **Responses:**
@@ -270,7 +252,7 @@ changes behavior pre-launch, and should be noted in the PR.
     all look the same);
   - success: `Set-Cookie: bud_proxy_guest=<token>; Path=/; HttpOnly; Secure; SameSite=Lax;
     Max-Age=<seconds to expiry>` (`__Host-` prefixed on https), and
-    `{ state: "accepted", redirect: <site's default path> }`. The page navigates there:
+    `{ state: "accepted", redirect: <share's landing path> }`. The page navigates there:
     it calls `accept` with `fetch`, so an HTTP redirect would be followed inside the fetch.
 - **Rate limits** per IP and per share (see Limits).
 
@@ -295,11 +277,11 @@ In `handleProxiedSiteGatewayRequest` and `handleProxiedSiteGatewayWebSocketReque
    with a guest cookie present, serve the "This link no longer works" HTML page instead of
    JSON.
 5. Guest limits are checked before any daemon work (see Limits).
-6. On ordinary sites, owner and guest use can renew the rolling 90-day site
-   lifetime. An active link can therefore last indefinitely. An idle site can
-   still expire. Renewal in the `last_seen_at` throttle never reopens a
-   disabled or expired site. Verified sites use stopped-time retirement.
-   The 400-day guest cookie for a link with no expiry has its own lifetime.
+6. Guest use renews the site's expiry, as owner use does, so a link that never expires
+   does not stop when the site's 90-day TTL runs out. It is written in the
+   `last_seen_at` throttle, only when less than TTL − 1 day remains, and never reopens a
+   disabled or expired site. A guest of a link that never expires has a 400-day cookie,
+   the most browsers keep.
 7. `last_seen_at` and the share's `last_used_at` are written at most once a minute per
    session (an in-memory throttle), not on every request.
 
@@ -419,9 +401,10 @@ Add `proxied_site_share_usage` to migration `0087`.
 - **Lock order:** the owner's lock, then the site, then its shares. `acceptShare` locks
   the site before it counts the use, as disable and renewal lock it before revoking, so
   using a link cannot deadlock with either and leave the owner's disable aborted.
-- **Expired unverified sites** retire when the endpoint is opened again. The
-  [lifecycle fix](../web-view-apps/phase-5-port-sharing.md#enforcement)
-  also retires viewer authority and requires a fresh origin.
+- **Renewing an expired site** (`createOrReuseProxiedSite` reusing it, which an agent
+  opening the port again does, or re-enabling it) first revokes its shares with reason
+  `site_expired`, with the site row locked. The port may serve another project by then,
+  so consume outstanding viewer grants and revoke viewer sessions too.
 
 ### Apps with app keys (`personal-data/app-keys.ts`, `app-queries.ts`, `access-log.ts`)
 
@@ -480,9 +463,8 @@ and API types in `web/src/lib/api-types.ts`:
   only `features` object is personal data's `/api/data/status`.
 - **The dialog** has:
   - a label;
-  - an expiry select offering 1 hour, 24 hours (preselected), 7 days,
-    30 days or **Until revoked** for either target. Repeat the port reuse
-    warning for an indefinite port link.
+  - an expiry select: 1 hour, 24 hours (preselected), 7 days, 30 days, or never, which
+    shows a warning that a forwarded link keeps working until revoked;
   - "Works once" on by default; off reveals "Up to [n] people or devices" or "No limit",
     with the warning "The link can be forwarded";
   - the data-access block when the site has keys;
@@ -655,10 +637,15 @@ being set up, and expiry during traffic, are covered by their parts (the stream 
 | Before | Required |
 |---|---|
 | A second gateway process | Revocation and stream termination that reach every process, and a home for the per-share limits (`TODO.md`, "Before more than one gateway process"). |
-| Publishers outside the trusted cohort | Separate link exchange origin, public suffix isolation for `bud.show` and the [checks for the chosen target](../web-view-apps/implementation-spec.md#delivery-and-release-conditions). |
+| Publishers outside the trusted cohort | The link exchange on a separate origin, the Public Suffix List entry for `bud.show`, and review of the [port reuse risk](../../TODO.md#revisit-optional-web-view-enrollment). |
 | Any new way to approve or widen an app key | It goes through the owner lock and `suspendSiteShares` for every web view of the app, as `AppKeys.decide` does, with the owner's acknowledgement of exact keys before a share resumes. |
 
-`0089` (`landing_path`) deploys with the service; existing links open at `/`.
+Apply `0087_web_view_share_links.sql` and `0088_share_links_no_expiry.sql`,
+then `0089_share_landing_path.sql` and `0090_web_view_listener.sql`. Existing
+links default to `/`. These migrations preserve web views, URLs, permissions
+and keys. Deploy web and service together. Reload older dialogs before
+creating or resuming links. Restart updated daemons for listener reports.
+Older daemons leave availability unknown.
 
 ## Spec files to update
 
@@ -695,11 +682,7 @@ being set up, and expiry during traffic, are covered by their parts (the stream 
 - The dialog's rules are tested as functions (`share-web-view-state.test.ts`) and the
   dialog staying with its web view by a render test (`share-web-view-dialog.test.tsx`).
   The acknowledgement being unticked by a refresh is still a manual step.
-- Make the scope of port consent explicit. Future listener observations may
-  help detect change. Only enrolled apps can promise credential continuity.
+- Revisit [optional enrollment](../../design/web-view-enrollment.md) for owners
+  who want a link to follow one application across restarts.
 - Machine removal ends guests' WebSockets with the site's; their open HTTP responses end
   when the machine's connection drops, not through `endGuestStreams`.
-
-## Web view app identity
-
-The [app enrollment cutover](../web-view-apps/implementation-spec.md#enrollment-and-cutover) takes precedence for registered views. Unverified sharing requires both the deployment switch and an explicit owner allowlist. Protected views use fresh watch proof, generation checks and dedicated TLS. The remaining public release gates still apply.

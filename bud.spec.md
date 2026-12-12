@@ -692,7 +692,7 @@ grep -rn "SPEC:TODO" --include="*.spec.md" .
 | [plan/streamdown/implementation-spec.md](./plan/streamdown/implementation-spec.md) | Parent implementation spec for replacing the web client's draft/plain-text plus final/react-markdown split with one Streamdown-backed renderer for assistant drafts and persisted markdown |
 | [plan/streamdown/progress-checklist.md](./plan/streamdown/progress-checklist.md) | Running checklist for Streamdown dependency setup, renderer migration, timeline cutover, visual hardening, cleanup, and spec validation |
 | [plan/streamdown/validation-checklist.md](./plan/streamdown/validation-checklist.md) | Automated and manual validation checklist for Streamdown rendering, code/Mermaid/math plugins, file actions, link safety, theme behavior, and timeline stability |
-| [plan/web-view-apps/web-view-apps.spec.md](./plan/web-view-apps/web-view-apps.spec.md) | Phased plan for daemon listener reports, app identity, sharing permissions and stable web view origins |
+| [plan/web-view-apps/web-view-apps.spec.md](./plan/web-view-apps/web-view-apps.spec.md) | Daemon listener reports, owner-approved port sharing and stable web view origins |
 | [plan/web-proxy/web-proxy.spec.md](./plan/web-proxy/web-proxy.spec.md) | Folder spec for the phased durable web proxy implementation plan, covering Bud-owned proxied sites, `bud.show` gateway auth, web/mobile surfaces, HTTP/WebSocket fidelity, agent tools, and deferred sharing/gateway extraction |
 | [plan/web-proxy/implementation-spec.md](./plan/web-proxy/implementation-spec.md) | Parent implementation spec for private owner-only local web proxying through durable Bud-scoped endpoint hosts, including product contracts, schema, auth/cookie decisions, rollout phases, and security invariants |
 | [plan/web-proxy/progress-checklist.md](./plan/web-proxy/progress-checklist.md) | Running implementation checklist for the durable web proxy rollout |
@@ -958,7 +958,3 @@ post-commit transcript publication. Migrations 0048/0049 and coordinated service
 web/mobile adoption are required; daemon protocol is unchanged. Single-instance
 wake/replay remains a deployment constraint, not a permanent architecture promise.
 See [mobile API handoff](plan/backend-mobile-performance/mobile-api-handoff.md).
-
-## Web view app identity
-
-[Web views](plan/web-view-apps/implementation-spec.md#access-modes) can proxy an existing service regardless of who launched it. Both port links and verified app links can last until revoked. Port sharing requires the deployment switch and a trusted owner allowlist today. Owners accept that a different service may take the port. Optional [app enrollment](plan/web-view-apps/implementation-spec.md#enrollment-and-cutover) uses dedicated TLS registrations, owner confirmation and generation-bound grants. A verified app has at most one active site on the machine. Deploy 0091 and 0092 during a coordinated pause. Existing origins retire without aliases.

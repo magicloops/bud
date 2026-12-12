@@ -825,21 +825,6 @@ export type ApiProxiedSite = {
   enabled: boolean
   state: 'ready' | 'disabled' | 'expired' | string
   listener_state?: 'running' | 'stopped' | 'unknown'
-  retired_access?: { links: string[]; keys: string[] }
-  app_identity?: {
-    state: 'verified' | 'review' | 'unavailable' | 'unverified'
-    app_id: string | null
-    generation: number | null
-    registration: string | null
-    reason: string | null
-    proposal: {
-      watch_id: string
-      registration: string
-      app_id: string | null
-      generation: number | null
-      action: 'enroll' | 'reopen'
-    } | null
-  }
   expires_at: string
   disabled_at: string | null
   last_accessed_at: string | null

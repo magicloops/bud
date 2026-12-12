@@ -1,4 +1,3 @@
-import { appBinding, sameBinding } from "../proxy/listener-state.js";
 import { invocationTimingTransaction, recordInvocationChange } from "../agent/invocation-timing.js";
 import { and, desc, eq, gt, inArray, isNull, lt, sql } from "drizzle-orm";
 import { createHash } from "node:crypto";
@@ -7,7 +6,7 @@ import { db, type Database } from "../db/client.js";
 import { dataAccessRequestTable as requests, dataAppKeyTable as keys, dataOwnerStateTable as owners,
   agentInvocationTable as invocations, agentInvocationActionTable as actions,
   threadTable as threads, budTable as buds, proxiedSiteTable as sites, machineTable as machines,
-  budMachineTable as budMachines, type BudId } from "../db/schema.js";
+  budMachineTable as budMachines, type BudId, type MachineId } from "../db/schema.js";
 import { APP_KEY_LIMITS, appKeyDecisionSchema, appKeyRequestSchema, appKeyRevokeSchema, appKeyProofSchema,
   parseAppKeyInput, type AppKeyRequestDefinition, type AppDataPolicy } from "./app-key-contracts.js";
 import { createAppQueryCredential, sealAppQueryCredential, verifyAppKeyProof, verifyAppQueryCredential,
@@ -61,19 +60,18 @@ export class AppKeys {
     if (!row) throw notFound();
     return row;
   }
-  /** The site's approved binding, when the site is open and that machine is granted to `budId`; null otherwise. */
-  private async siteMachine(tx: Transaction | Database, owner: string, siteId: string, budId: BudId): Promise<typeof sites.$inferSelect | null> {
-    const [site] = await tx.select({ site:sites }).from(sites)
+  /** The site's machine, when the site is open and that machine is granted to `budId`; null otherwise. */
+  private async siteMachine(tx: Transaction | Database, owner: string, siteId: string, budId: BudId): Promise<MachineId | null> {
+    const [site] = await tx.select({ machineId: sites.machineId }).from(sites)
       .innerJoin(machines, and(eq(machines.machineId, sites.machineId), eq(machines.createdByUserId, owner), isNull(machines.deletedAt)))
       .innerJoin(budMachines, and(eq(budMachines.machineId, sites.machineId), eq(budMachines.budId, budId),
         eq(budMachines.createdByUserId, owner)))
       .where(and(eq(sites.proxiedSiteId, siteId), eq(sites.createdByUserId, owner),
         eq(sites.enabled, true), eq(sites.accessPolicy, "private_owner"), gt(sites.expiresAt, this.now())));
-    return site?.site.appId ? site.site : null;
+    return site?.machineId ?? null;
   }
-  private async validSite(tx: Transaction | Database, owner: string, request:Request) {
-    const site=await this.siteMachine(tx, owner, request.proxiedSiteId, request.budId);
-    return !!site && sameBinding(site, request) && !!appBinding(site);
+  private async validSite(tx: Transaction | Database, owner: string, siteId: string, budId: BudId) {
+    return (await this.siteMachine(tx, owner, siteId, budId)) !== null;
   }
   private async activeInvocation(tx: Transaction, owner: string, id: string) {
     const [row] = await tx.select({ invocation: invocations }).from(invocations)
@@ -140,14 +138,13 @@ export class AppKeys {
         if (existing.definitionHash !== definitionHash) throw conflict();
         return serializeAppDataRequest(existing);
       }
-      const destination = await this.siteMachine(tx, context.owner, value.destination.proxied_site_id, invocation.budId);
-      if (!destination || !appBinding(destination)) throw notFound();
-      const {machineId,appId,appGeneration}=destination;
+      const machineId = await this.siteMachine(tx, context.owner, value.destination.proxied_site_id, invocation.budId);
+      if (!machineId) throw notFound();
       const [count] = await tx.select({ n: sql<number>`count(*)::integer` }).from(requests)
         .where(and(eq(requests.createdByUserId, context.owner), eq(requests.status, "pending"), gt(requests.expiresAt, this.now())));
       if (count.n >= APP_KEY_LIMITS.pending_requests_per_owner) throw new DataRequestError(409, "app_data_request_limit", "Resolve pending app data requests before creating more");
       const [row] = await tx.insert(requests).values({ id: `dar_${ulid()}`, invocationId: invocation.id,
-        threadId: invocation.threadId, budId: invocation.budId, machineId,appId,appGeneration, callId: context.callId,
+        threadId: invocation.threadId, budId: invocation.budId, machineId, callId: context.callId,
         proxiedSiteId: value.destination.proxied_site_id, definition: value, definitionHash,
         createdByUserId: context.owner, tenantId: invocation.tenantId,
         expiresAt: new Date(this.now().getTime() + APP_KEY_LIMITS.setup_seconds * 1000) }).returning();
@@ -177,7 +174,7 @@ export class AppKeys {
         return;
       }
       if (value.decision === "approve") {
-        if (!await this.validSite(tx, owner, prior)) throw notFound();
+        if (!await this.validSite(tx, owner, prior.proxiedSiteId, prior.budId)) throw notFound();
         const [count] = await tx.select({ n: sql<number>`count(*)::integer` }).from(keys).where(and(eq(keys.createdByUserId, owner),
           sql`(${keys.status} = 'installed' or (${keys.status} = 'handoff_pending' and ${keys.setupExpiresAt} > ${this.now()}))`));
         if (count.n >= APP_KEY_LIMITS.active_keys_per_owner) throw new DataRequestError(409, "app_data_key_limit", "Revoke an unused app key before approving more");
@@ -238,16 +235,12 @@ export class AppKeys {
       if (!verifyAppKeyProof(recipient, action, context, proof.signature, action === "installed" ? key.ciphertextDigest : undefined)) throw notFound();
       if (key.status !== "handoff_pending") return { status: key.status, key_id: key.id };
       const expired = key.setupExpiresAt <= this.now();
-      const site = await this.siteMachine(tx, candidate.owner, request.proxiedSiteId, request.budId);
-      const invalid = request.status !== "approved" || !site || !sameBinding(site, request);
+      const invalid = request.status !== "approved" || !await this.validSite(tx, candidate.owner, request.proxiedSiteId, request.budId);
       if (expired || invalid) {
         await tx.update(keys).set({ status: "setup_failed", encryptedEnvelope: null, revokedAt: this.now(),
           version: key.version + 1, outcomeCode: expired ? "setup_expired" : "destination_unavailable", updatedAt: this.now() }).where(eq(keys.id, key.id));
         return { status: "setup_failed", key_id: key.id };
       }
-      // A temporary loss of listener proof must withhold the envelope without
-      // destroying a still-valid setup. The app can retry after verification.
-      if (!appBinding(site)) throw notFound();
       if (action === "retrieve") return { status: "handoff_pending", key_id: key.id,
         envelope: key.encryptedEnvelope as unknown as AppKeyEnvelope };
       await tx.update(keys).set({ status: "installed", encryptedEnvelope: null, installedAt: this.now(),
@@ -263,7 +256,7 @@ export class AppKeys {
       .innerJoin(requests, and(eq(requests.id, keys.requestId), eq(requests.createdByUserId, keys.createdByUserId)))
       .where(and(eq(keys.id, keyId), eq(keys.status, "installed"), eq(requests.status, "approved")));
     if (!row || !verifyAppQueryCredential(credential, keyId, row.key.verificationHash) ||
-      !await this.validSite(this.database, row.key.createdByUserId, row.request)) throw denied();
+      !await this.validSite(this.database, row.key.createdByUserId, row.request.proxiedSiteId, row.request.budId)) throw denied();
     return { owner: row.key.createdByUserId, keyId, version: row.key.version, policy: definition(row.request).data_access,
       siteId: row.request.proxiedSiteId };
   }
@@ -281,7 +274,7 @@ export class AppKeys {
         .innerJoin(requests, and(eq(requests.id, keys.requestId), eq(requests.createdByUserId, authority.owner)))
         .where(and(eq(keys.id, authority.keyId), eq(keys.createdByUserId, authority.owner),
           eq(keys.version, authority.version), eq(keys.status, "installed"), eq(requests.status, "approved")));
-      if (!row || !await this.validSite(tx, authority.owner, row.request) ||
+      if (!row || !await this.validSite(tx, authority.owner, row.request.proxiedSiteId, row.request.budId) ||
         hash(definition(row.request).data_access) !== hash(authority.policy)) throw denied();
       await tx.update(keys).set({ lastUsedAt: this.now() }).where(eq(keys.id, authority.keyId));
     });

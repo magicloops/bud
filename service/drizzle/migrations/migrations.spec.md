@@ -540,7 +540,7 @@ Applied locally as exact SQL.
 
 Drizzle Kit metadata tracking migration state. Contains:
 - `_journal.json` - Migration history
-- Snapshot files, one per generated migration; the latest is `0088_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
+- Snapshot files, one per generated migration; the latest is `0090_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
 
 `meta/` is operationally important, not disposable. `drizzle-kit generate` uses the latest snapshot chain as its diff baseline; if `_journal.json` entries exist without matching `*_snapshot.json` files, future migration generation can drift into bogus rename prompts instead of clean SQL diffs.
 
@@ -927,7 +927,3 @@ Applied locally as exact SQL.
 ## 0090_web_view_listener.sql
 
 Adds the owner and machine scoped web view listener table with exact endpoint primary key, machine ownership constraint, bounded target and state checks, observation timestamps and accumulated stopped milliseconds. Apply after 0089 and before the listener-aware service. No historical web views or shares are rewritten.
-
-## Web view app identity
-
-`0091_web_view_apps.sql` adds machine_app, constrained site references, partial unique indexes and app/generation stamps. `0092_retire_unbound_web_views.sql` is a custom data migration. It retires pre-enrollment origins, suspends links, invalidates sessions, consumes viewer grants, cancels pending requests and revokes keys. No tokens, usage, approvals or attachments move. Follow [the preflight and writer pause](../../../plan/web-view-apps/implementation-spec.md#enrollment-and-cutover).

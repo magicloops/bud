@@ -1,6 +1,5 @@
 //! A TCP answer tells us about availability only. Never send an HTTP request,
 //! follow a hostname off loopback, or infer an application identity here.
-use super::identity::Proof;
 use super::{
     json, new_message_id, now_millis, send_transport_frame, ProxyManager, TransportSender,
     PROTO_VERSION,
@@ -23,10 +22,6 @@ const TIMEOUT: Duration = Duration::from_millis(400);
 struct Endpoint {
     target_host: String,
     target_port: u16,
-    #[serde(skip_serializing)]
-    app_id: Option<String>,
-    #[serde(skip_serializing)]
-    generation: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -50,10 +45,6 @@ struct Observation {
     state: State,
     ipv4: Option<State>,
     ipv6: Option<State>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    registration: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    verified: Option<bool>,
 }
 
 async fn connect(address: SocketAddr) -> State {
@@ -73,8 +64,6 @@ async fn observe(endpoint: Endpoint) -> Observation {
         state: State::Unknown,
         ipv4: None,
         ipv6: None,
-        registration: None,
-        verified: None,
     };
     let target = (&*result.endpoint.target_host, result.endpoint.target_port);
     let Ok(Ok(addresses)) = timeout(TIMEOUT, lookup_host(target)).await else {
@@ -110,9 +99,7 @@ impl ProxyManager {
     pub(super) async fn stop_listener_watch(&self) {
         if let Some(task) = self.listener_task.lock().await.take() {
             task.abort();
-            let _ = task.await;
         }
-        self.proofs.send_replace(Vec::new());
     }
 
     pub async fn watch_listeners(&self, text: &str, sender: TransportSender) -> Result<()> {
@@ -130,106 +117,29 @@ impl ProxyManager {
                     endpoint.target_host.as_str(),
                     "localhost" | "127.0.0.1" | "::1"
                 ) && endpoint.target_port != 0
-                    && seen.insert((&endpoint.target_host, endpoint.target_port)),
+                    && seen.insert(endpoint),
                 "invalid watch endpoint"
             );
         }
-        // Replacing the watch must not clear a rejection of the same app generation.
-        self.rejected.retain(|(id, generation)| {
-            watch
-                .endpoints
-                .iter()
-                .any(|e| e.app_id.as_ref() == Some(id) && e.generation == Some(*generation))
-        });
         if !seen.is_empty() {
-            *self.listener_task.lock().await = Some(tokio::spawn(run(self.clone(), watch, sender)));
+            *self.listener_task.lock().await = Some(tokio::spawn(run(watch, sender)));
         }
         Ok(())
     }
 }
 
-async fn verify(
-    manager: &ProxyManager,
-    endpoint: Endpoint,
-    watch: &str,
-) -> (Observation, Option<Proof>) {
-    let mut obs = observe(endpoint).await;
-    let e = &obs.endpoint;
-    let app = match manager
-        .registered(
-            &e.target_host,
-            e.target_port,
-            e.app_id.as_deref().zip(e.generation),
-        )
-        .await
-    {
-        Ok(None) => return (obs, None),
-        Ok(Some(app)) => app,
-        Err(_) => {
-            obs.verified = Some(false);
-            return (obs, None);
-        }
-    };
-    obs.registration = Some(app.registration.clone());
-    obs.verified = Some(false);
-    for (ip, state) in [("127.0.0.1", obs.ipv4), ("::1", obs.ipv6)] {
-        if state != Some(State::Running) {
-            continue;
-        }
-        let address = SocketAddr::new(ip.parse().unwrap(), e.target_port);
-        if matches!(
-            timeout(Duration::from_secs(1), app.connect(&e.target_host, address)).await,
-            Ok(Ok(_))
-        ) {
-            let proof = Proof {
-                host: e.target_host.clone(),
-                address,
-                watch_id: watch.to_owned(),
-                app_id: e.app_id.clone(),
-                generation: e.generation,
-                registration: app.registration,
-                at: std::time::Instant::now(),
-            };
-            obs.verified = Some(true);
-            return (obs, Some(proof));
-        }
-    }
-    (obs, None)
-}
-
-async fn run(manager: ProxyManager, watch: Watch, sender: TransportSender) {
+async fn run(watch: Watch, sender: TransportSender) {
     let mut timer = interval(INTERVAL);
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut sequence: u64 = 0;
     let mut previous = Vec::new();
     for round in 0.. {
-        tokio::select! {_=timer.tick()=>{},_=manager.rejected.changed.notified()=>{}}
-        let results: Vec<_> = stream::iter(watch.endpoints.clone())
-            .map(|e| verify(&manager, e, &watch.watch_id))
+        timer.tick().await;
+        let observed: Vec<_> = stream::iter(watch.endpoints.clone())
+            .map(observe)
             .buffered(8)
             .collect()
             .await;
-        let (observed, proofs): (Vec<_>, Vec<_>) = results
-            .into_iter()
-            .map(|(mut obs, proof)| {
-                if obs
-                    .endpoint
-                    .app_id
-                    .as_deref()
-                    .zip(obs.endpoint.generation)
-                    .is_some_and(|(app, generation)| manager.rejected.contains(app, generation))
-                {
-                    obs.registration = None;
-                    obs.verified = Some(false);
-                    (obs, None)
-                } else {
-                    (obs, proof)
-                }
-            })
-            .unzip();
-        manager
-            .proofs
-            .send_replace(proofs.into_iter().flatten().collect());
         let snapshot = round % 6 == 0;
         let changes: Vec<_> = observed
             .iter()
@@ -263,8 +173,6 @@ mod tests {
             let endpoint = Endpoint {
                 target_host: host.into(),
                 target_port: port,
-                app_id: None,
-                generation: None,
             };
             assert_eq!(observe(endpoint.clone()).await.state, State::Running);
             let (mut connection, _) = server.accept().await.unwrap();

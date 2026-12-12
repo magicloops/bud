@@ -66,17 +66,14 @@ open to anyone else; until then, turn sharing off (`PROXY_SHARING_ENABLED` in
   changing requests on a web view, so a sibling web view cannot act with a viewer's or
   guest's cookie. Keep that after it is listed: the owner's cookie is `SameSite=None`.
 
-### Port sharing and verified apps
+### Revisit optional web view enrollment
 
-Both [sharing modes](plan/web-view-apps/implementation-spec.md#access-modes)
-allow links with no expiry. A port share can reach a replacement service.
-Make that risk explicit to the owner. Keep the current trusted owner restriction
-until the [port sharing checks](plan/web-view-apps/phase-5-port-sharing.md#validation-and-rollout)
-pass. Preserve connection verification for enrolled apps through reconnects
-and never downgrade a failed binding to port access.
-
-Future work can use local socket and process observations to warn or pause on
-changes. These observations cannot prove which backend will receive traffic.
+Today a link reaches the selected port, including a replacement service.
+Owners can choose **Until revoked** and accept that risk. The daemon reports
+availability only. Revisit [optional enrollment](design/web-view-enrollment.md)
+for owners who need continuity across restarts. Keep private views, ordinary
+HTTP sharing and approved data keys working without registration. Review
+port reuse alongside the other release checks before widening access.
 
 ### Before more than one gateway process
 

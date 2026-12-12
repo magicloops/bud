@@ -20,8 +20,7 @@ import {
   subprotocolsForRecords,
   type ProxyTransportStatus,
 } from "./proxy-session.js";
-import { authorizeOpen } from "./app-identity.js";
-import type { ProxiedSiteRow } from "./proxied-site.js";
+import { recordSiteStream, type ProxiedSiteRow } from "./proxied-site.js";
 import {
   ProxyWebSocketRuntimeSession,
   countActiveProxyWebSocketRuntimeSessionsForMachine,
@@ -308,15 +307,12 @@ export async function openProxiedSiteWebSocketEdge(args: {
     // newer socket by now, and writing this one over it and clearing it again
     // would leave the site naming none.
     if (!runtime.isComplete()) {
-      await db
-        .update(proxiedSiteTable)
-        .set({
-          operationId,
-          activeStreamId: wsSessionId,
-          lastAccessedAt: new Date(),
-          updatedAt: new Date(),
-        })
-        .where(eq(proxiedSiteTable.proxiedSiteId, args.site.proxiedSiteId));
+      const recorded = await recordSiteStream(args.site, stamp.createdByUserId, operationId, wsSessionId);
+      if (!recorded) {
+        await closeFromService("site_disabled", {
+          code: "PROXIED_SITE_DISABLED", message: "Web view unavailable", retryable: false,
+        }, 1008);
+      }
     }
   } catch (err) {
     // The socket is already registered: do not leave it open and counted.
@@ -337,15 +333,7 @@ export async function openProxiedSiteWebSocketEdge(args: {
       retryable: false,
     }, 1008);
   }
-  const proof = await authorizeOpen(args.site).catch(() => null);
-  if (!proof && !runtime.isComplete()) {
-    await closeFromService(
-      "site_disabled",
-      { code: "APP_IDENTITY_UNAVAILABLE", message: "Web view unavailable", retryable: false },
-      1008,
-    );
-  }
-  if (runtime.isComplete() || !proof) {
+  if (runtime.isComplete()) {
     // Closed during setup (the browser left, or the share ended): the rows made
     // above did not exist yet when the close tried to settle them, and if it
     // closed during the write above the site was named this socket's after the
@@ -378,7 +366,6 @@ export async function openProxiedSiteWebSocketEdge(args: {
   const sent = sendDataPlaneControlFrame(dataTracker, {
     proto: PROTO_VERSION,
     type: "proxy_ws_open",
-    ...proof,
     id: `msg_${ulid()}`,
     ts: Date.now(),
     ext: {},

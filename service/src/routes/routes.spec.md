@@ -614,13 +614,10 @@ Durable product web-proxy routes and private endpoint-host gateway.
 
 ### `proxied-site-shares.ts`
 
-Create and confirm require `expected_target` with `machine_id`,
-`target_host`, `target_port`, `app_id` and `generation`. The last two
-are null for a port. The service resolves the owned site independently.
-A changed target returns 409 `share_target_changed`. Port aliases of
-data-bearing apps return 409 `share_requires_verified_app`. The list includes
-owner-only `machine_name`. Guest acceptance can return `not_available_now`
-without consuming a valid token while the target is offline or stopped.
+Create and resume compare `expected_target` (`machine_id`, `target_host`,
+`target_port`) with the owner-authorized site. A stale target returns
+`409 share_target_changed`. A valid guest token on an offline machine or
+confirmed stopped port returns `not_available_now` without consuming a use.
 
 The owner's share links for one web view. Registered by `registerProxiedSiteRoutes`.
 Every route resolves `requireViewer` and the site with `getAuthorizedProxiedSite`
@@ -629,9 +626,9 @@ Responses are `no-store`.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/proxied-sites/:proxiedSiteId/shares` | `shares` (no tokens): every share that can still be revoked, then the newest 50 that have ended. `live_count`: how many can still be revoked. `data_access`: the app keys a guest could read through, given through any web view of the same app. `other_web_views`: the owner's other web views of the same app with links that still work (`proxied_site_id`, `display_name`, `endpoint_host`, `live_count`) |
+| `GET` | `/api/proxied-sites/:proxiedSiteId/shares` | `machine_name` from the authorized machine, `shares` (no tokens): every share that can still be revoked, then the newest 50 that have ended. `live_count`: how many can still be revoked. `data_access`: the app keys a guest could read through, given through any web view of the same app. `other_web_views`: the owner's other web views of the same app with links that still work (`proxied_site_id`, `display_name`, `endpoint_host`, `live_count`) |
 | `POST` | `/api/proxied-sites/:proxiedSiteId/shares` | `{ expected_target, label, expires_in_seconds?, max_sessions?, data_access_ack?, landing_path? }` → `{ share, link }`. `landing_path`: where the link takes a guest, default `/`; a query or fragment is dropped, and a path under `/__bud` or off the site is a `400`. `expires_in_seconds`: 3600–2592000, default 86400, null for never. The only response with the link. `409 share_data_access_changed` (with `data_access`) when the acknowledgement isn't exactly the app's current keys; `409 proxied_site_unavailable`; `429 share_limit` |
-| `POST` | `/api/proxied-sites/:proxiedSiteId/shares/:shareId/confirm` | `{ expected_target, data_access_ack }` resume a share paused by a newly approved key |
+| `POST` | `/api/proxied-sites/:proxiedSiteId/shares/:shareId/confirm` | `{ expected_target, data_access_ack }`: resume a share paused by a newly approved key |
 | `DELETE` | `/api/proxied-sites/:proxiedSiteId/shares/:shareId` | Revoke one share and its guest sessions; ends their open responses and WebSockets |
 | `DELETE` | `/api/proxied-sites/:proxiedSiteId/shares` | Revoke all of the site's shares. `?scope=app`: all of them on every one of the owner's web views of the same app |
 
@@ -901,7 +898,3 @@ finish it after commit. `device-auth.ts` no longer creates a Bud on claim: `appr
 ## Web view listener availability
 
 The machine site list accepts `thread_id` for workbench refreshes. It checks the viewer, machine ownership, thread ownership and current grant. Guest HTTP and WebSocket opens on a known stopped endpoint return generic unavailability before reserving streams or contacting the daemon.
-
-## Web view app identity
-
-`proxied-sites.ts` adds POST /api/proxied-sites/:proxiedSiteId/confirm-app. Require the signed-in viewer, owned site and live owned machine. Recheck thread ownership and machine grant when thread_id is supplied. Stale proposals fail with 409. Machine lists include affected links and revoked key IDs for retired origins. `proxied-site-shares.ts` restricts unverified sharing to the configured cohort. Owners may still revoke.

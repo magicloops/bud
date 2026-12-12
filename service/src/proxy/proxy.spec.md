@@ -51,9 +51,11 @@ Product web-proxy resource helpers and route-facing contracts.
   or `updateAuthorizedProxiedSite` with `enabled: false`) calls it with reason
   `site_disabled`, and ends the guests' open responses and the site's WebSockets
   as soon as the transaction commits, before the audit row is written
-- opening a port retires expired unverified origins at that exact endpoint
-  under the owner lock, invalidating grants, sessions, links and key authority.
-  Only a live origin can renew. A fresh site receives a new hostname.
+- renewing a site that has expired (`createOrReuseProxiedSite` reusing it, or
+  `updateAuthorizedProxiedSite` with `enabled: true`) first revokes its share
+  links with reason `site_expired`, with the site row locked: an expired site's
+  links do not work, and opening the port again, perhaps for another project,
+  does not bring its old guests back
 - exports `hashToken`, `randomToken`, `gatewayOrigin` and `hasTrustedProxyEdgeSecret`
   for the share links
 
@@ -106,7 +108,7 @@ someone without an account opens one web view through a link the owner made.
   while uses remain, so two browsers racing on a link that works once cannot both
   get in; then a guest session and `proxied_site.share_session_created`
 - lock order, everywhere: the owner's lock, then the site, then its shares.
-  Using a link, disabling a site and retiring an expired one all take the site
+  Using a link, disabling a site and renewing an expired one all take the site
   before a share, so none of them can deadlock with another
 - `resolveGuestSession`: one query joining the guest session to its share, for
   this site and the site's owner; returns the share's expiry; writes
@@ -423,22 +425,23 @@ grant to the site's machine. `thread_web_view.machine_id` is the site's machine.
 - `listener-state.ts` validates watch membership, family results and frame order. Its owner-scoped current cache expires after 45 seconds.
 - `listener-watch.ts` selects at most 32 exact endpoints per authenticated machine and serializes observation writes. After 30 days of confirmed downtime, eligible sites are disabled, their links and sessions revoked and streams closed. Offline gaps do not accrue downtime.
 - `listener-watch.test.ts` covers both codecs, invalid and stale frames, isolation, downtime, one-use links, concurrent restart and retirement. Set `BUD_DATA_DB_TEST=1` for local PostgreSQL coverage.
-- `serializeProxiedSite` adds `listener_state` for owners and agent tools. `acceptShare` rolls back a use when the target is stopped or the HTTP carrier is unavailable. Requests for known stopped sites skip guest renewal.
+- `serializeProxiedSite` adds `listener_state` for owners and agent tools. `acceptShare` checks the locked site before consuming a link. Requests for known stopped sites skip guest renewal. The existing address and identity policy is unchanged.
 
-## Web view app identity
+## Port sharing and admission
 
-Port and verified links allow explicit null expiry independent of the browser
-limit. Create and resume compare the target the owner saw with the locked site.
-An active or pending app key prevents sharing a plain port, including aliases.
-Earlier port links with data acknowledgements cannot authorize guests.
-Both edges check the live machine and site after stream tracking. HTTP and
-WebSockets enforce site and link deadlines even while traffic is flowing.
-
-`listener-watch.ts` records a changed or lost registration independently of
-watch lifetime. `listener-state.ts` blocks the endpoint during the write and
-its retries. A capability downgrade must settle before a new watch can publish.
-An unchanged registration with an inconclusive probe withholds access pending
-fresh evidence. `web-view-fixtures.ts` provides test-only HTTP carriers and
-bound sites with listener evidence for proxy, data-key and invocation tests.
-
-`app-identity.ts` owns the shared owner lock, generation changes, retirement, viewer and data-key invalidation, affected access summaries, final admission checks and owner HTTP cancellation. `listener-watch.ts` and `listener-state.ts` validate capability, endpoint, snapshot age and generation. `proxied-site.ts` serializes enrollment and canonical lookup, isolates replacements on fresh origins and consumes viewer grants once under the site lock. `proxied-site-share.ts` gates unverified links by owner, binds new links and sessions, and skips guest renewal for enrolled apps. Both edges check authority after tracking streams. Identity changes close owner and guest streams. `listener-watch.test.ts` covers enrollment, invalidation, reopen, concurrency and stale approvals. `proxied-site-share.test.ts` rehearses historical retirement. See [deployment](../../../plan/web-view-apps/implementation-spec.md#enrollment-and-cutover).
+- `proxied-site-share.ts` checks the displayed machine, host and port before
+  creating or resuming a link. It checks exact data key acknowledgements
+  under the owner lock across same-port aliases. Offline or stopped targets
+  roll back link consumption. `guest-pages.ts` invites a retry.
+- `proxied-site.ts` consumes viewer grants once under the site lock.
+  Disable and renewal after expiry invalidate old viewer grants and sessions.
+  The original site and URL can be reused. App key authorization keeps its
+  existing site, owner, approval, credential and machine grant checks.
+- HTTP and WebSocket edges register cancellation before `recordSiteStream`.
+  The existing stream update checks owner, endpoint, site state, expiry
+  and machine deletion in SQL. A refused update stops dispatch. Guests
+  also require a live share and session. Disable ends open responses and sockets.
+- `web-view-fixtures.ts` registers a test HTTP data transport for edge,
+  listener and share tests. Both edges test refusal during setup. The
+  PostgreSQL tests cover viewer grant races, renewal, re-enable, agent closes,
+  alias permissions and indefinite links.

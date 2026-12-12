@@ -533,7 +533,3 @@ that thread, and links to other threads go through their own loaders.
 ## Web view listener availability
 
 `$threadId.tsx` passes Web pane visibility into `useWebView` to limit site inventory polling to the active pane.
-
-## Web view app identity
-
-`$threadId.tsx` connects the web view pane's explicit confirmation action to the thread-scoped web view hook.

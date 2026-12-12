@@ -26,6 +26,24 @@ import {
 // state however it closes. The rows are held in memory under the state store's
 // own transition rules, so a transition the store refuses fails the test.
 
+test("a disabled site refuses owner WebSocket setup before dispatch", async (t) => {
+  const h = harness(t, false);
+  const socket = new FakeSocket();
+  await openProxiedSiteWebSocketEdge({
+    accessor: ownerAccessor({ userId: "user-1" } as never),
+    site: SITE as never,
+    transportStatus: TRANSPORT as never,
+    request: { url: "/socket", headers: {} } as never,
+    socket: socket as never,
+  });
+  assert.equal(socket.closes[0]?.code, 1008);
+  assert.equal(h.frames.some((frame) => frame.type === "proxy_ws_open"), false);
+  assert.equal(h.site.activeStreamId, null);
+  assert.deepEqual([...h.durable.streams.values()], ["reset"]);
+  assert.deepEqual([...h.durable.operations.values()], ["rejected"]);
+  assert.deepEqual(h.durable.refused, []);
+});
+
 test("a WebSocket the machine closes normally ends succeeded and closed", async (t) => {
   const h = harness(t);
   const { operationId, streamId } = await h.open();
@@ -196,7 +214,7 @@ function streamIdsIn(condition: unknown, seen = new Set<unknown>()): string[] {
 
 type TestContext = { after(fn: () => void): void };
 
-function harness(t: TestContext) {
+function harness(t: TestContext, siteEnabled = true) {
   t.after(() => {
     dataPlaneSessions.clear();
     clearProxyWebSocketRuntimeSessionsForTests();
@@ -206,18 +224,16 @@ function harness(t: TestContext) {
   // The site row's active stream. Naming it sets `activeStreamId`; the clear is
   // conditional on the stream id it names, as in SQL.
   const site: { activeStreamId: string | null } = { activeStreamId: null };
-  mock.method(db, "select", () => ({
-    from: () => ({ innerJoin: () => ({ where: async () => [{ site: SITE }] }) }),
-  }) as never);
   mock.method(db, "update", () => ({
     set: (value: { activeStreamId?: string | null }) => ({
       where: (condition: unknown) => {
         if (typeof value.activeStreamId === "string") {
+          if (!siteEnabled) return Promise.resolve({ rowCount: 0 });
           site.activeStreamId = value.activeStreamId;
         } else if (value.activeStreamId === null && site.activeStreamId !== null && streamIdsIn(condition).includes(site.activeStreamId)) {
           site.activeStreamId = null;
         }
-        return Promise.resolve([]);
+        return Promise.resolve({ rowCount: 1 });
       },
     }),
   }) as never);
@@ -335,7 +351,6 @@ const TRANSPORT = {
 
 const SITE = {
   proxiedSiteId: "site_ws_test",
-  targetScheme: "http",
   machineId: "machine-ws-1",
   auditCorrelationId: "psc_ws_test",
   targetHost: "127.0.0.1",

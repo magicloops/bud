@@ -220,9 +220,6 @@ pub struct StreamCloseFrame {
 #[derive(Debug, Deserialize, Clone)]
 #[allow(dead_code)]
 pub struct ProxyOpenFrame {
-    #[serde(default)]
-    pub app_binding_required: bool,
-    pub app_binding: Option<AppBinding>,
     #[serde(flatten)]
     pub envelope: Envelope,
     pub operation_id: String,
@@ -237,15 +234,6 @@ pub struct ProxyOpenFrame {
     pub request_body_bytes: Option<u64>,
     pub initial_credit_bytes: Option<u64>,
     pub max_chunk_bytes: Option<u64>,
-}
-
-#[derive(Debug, Deserialize, Clone)]
-#[allow(dead_code)]
-pub struct AppBinding {
-    pub watch_id: String,
-    pub app_id: String,
-    pub generation: u32,
-    pub registration: String,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -268,9 +256,6 @@ pub struct LocalLlmOpenFrame {
 #[derive(Debug, Deserialize, Clone)]
 #[allow(dead_code)]
 pub struct ProxyWebSocketOpenFrame {
-    #[serde(default)]
-    pub app_binding_required: bool,
-    pub app_binding: Option<AppBinding>,
     #[serde(flatten)]
     pub envelope: Envelope,
     pub operation_id: String,

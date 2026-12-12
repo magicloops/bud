@@ -1283,7 +1283,6 @@ function ThreadViewContent() {
                 onOpenStandalone={webView.openStandaloneWebView}
                 onReload={webView.reloadWebView}
                 onSelectSite={webView.selectSite}
-                onConfirmApp={webView.confirmApp}
                 sites={webView.sites}
                 status={webView.status}
                 transport={webView.transport}

@@ -610,8 +610,8 @@ Presentation component for the thread file viewer right-pane mode.
 
 `ShareWebViewDialog`: makes and manages share links for one web view
 ([plan](../../../../plan/web-view-sharing/implementation-spec.md)). The form has who
-it's for, an expiry (1 hour to 30 days, 24 hours preselected, or **Until revoked**),
-"Works once" on by default (off: up to N people or devices, or no limit, with a
+it's for, an expiry (24 hours by default, 1 hour to 30 days or **Until revoked**),
+"Works once" on by default (off allows multiple uses with a
 forwarding warning), the app's data access in plain words with a required
 acknowledgement, and the exposure notice. A new link is shown once with Copy. The
 list shows each link's state, "Not opened yet" or "Opened <time> · <browser>", uses,
@@ -621,17 +621,12 @@ expiry, Revoke, Resume for a paused link, and Revoke all (shown from the server'
 acknowledgement is of the exact keys shown when the owner ticked it, for this
 site: if the list changes after any refresh the tick no longer counts, and Make
 link and Resume send the ticked keys, never the ones now listed. The dialog is
-for the web view it was opened on and names it (title and host) under its
-heading: `web-view-pane.tsx` holds that site, not the thread's active one, which
-an agent can change while the dialog is open.
-
-"Opens at" is where the link takes a guest: the path of the page the owner had
-open, shown and editable, with any query or fragment left out and a note saying
-so. The dialog and link rows identify the machine and local address. A port
-link covers the whole service. The port reuse warning repeats for indefinite
-links. Create and resume send the original target and app generation. A port
-with personal data access offers revocation and points to the verified app.
-When other web views of the same
+pinned to the selected site even if the agent switches the active view.
+Create and Resume echo the machine ID, exact loopback host and port shown.
+The dialog names the machine, local address, title and public host. It
+warns about port reuse, repeats that warning for **Until revoked**, and
+explains that the landing path only sets the first page. "Opens at" is
+editable and excludes the query and fragment. When other web views of the same
 app have links that still work (`other_web_views`), a notice lists them, "Revoke
 all" becomes "Revoke all on this web view", and "Revoke every link to this app"
 revokes across them (`?scope=app`).
@@ -652,7 +647,8 @@ Render tests (`pnpm test:render`): the dialog opened on one web view keeps that
 site's name, link, list and port, and sends Make link, Revoke and Revoke all to
 it, after the pane's active web view changes; the landing path sent has no
 query; and links on another web view of the same app are shown with the
-app-wide revoke.
+app-wide revoke. An HTTP view with data access requires explicit acknowledgement
+for an indefinite link and submits the exact keys and target.
 
 ### `web-view-pane.tsx`
 
@@ -915,7 +911,3 @@ list windows; empty-state copy is withheld until the first snapshot settles.
 ## Web view listener availability
 
 `web-view-pane.tsx` sorts running sites first, labels unknown sites and collapses stopped sites while retaining the selection. A stopped app offers Retry. The share dialog render tests also cover the selector, selection and explicit retry.
-
-## Web view app identity
-
-`web-view-pane.tsx` hides content while the app is unavailable or needs review. Owners compare the previous address and the exact proposed certificate before enrollment or reopen. Retired addresses list links and approvals to replace. `share-web-view-dialog.tsx` distinguishes certificate checks from plain port risk. `share-web-view-dialog.test.tsx` checks replacement review and iframe suppression.

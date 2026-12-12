@@ -330,7 +330,3 @@ preservation remains unchanged. See [Phase 7](../plan/daemon-readiness/phase-7-b
 ## Web view listener availability
 
 The [proxy watcher](src/proxy/proxy.spec.md) reports TCP availability on requested loopback endpoints through the authenticated control session. It makes no identity claim.
-
-## Web view app identity
-
-The local proxy supports owner-enrolled, dedicated TLS leaves. The `app-tls` alias selects tokio-rustls 0.26 to match reqwest and rustls 0.23. The existing 0.25 dependency still serves the older control transport. See [enrollment](../plan/web-view-apps/implementation-spec.md#enrollment-and-cutover).

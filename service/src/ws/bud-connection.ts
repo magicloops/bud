@@ -1004,14 +1004,9 @@ export class BudConnection {
   private startListenerWatch(): void {
     const tracker = this.getCurrentTracker();
     if (!tracker || this.state.kind !== "connected") return;
-    startListeners(
-      tracker,
-      this.state.hello.capabilities.listeners === true,
-      () => this.getCurrentTracker() === tracker,
-      (body) => this.sendFrame("listener_watch", body),
-      (err) => this.server.log.warn({ err, machineId: tracker.machineId }, "Listener watch failed"),
-      this.state.hello.capabilities.app_identity === true,
-    );
+    startListeners(tracker, this.state.hello.capabilities.listeners === true,
+      () => this.getCurrentTracker() === tracker, (body) => this.sendFrame("listener_watch", body),
+      (err) => this.server.log.warn({ err, machineId: tracker.machineId }, "Listener watch failed"));
   }
 
   private getCurrentTracker(): SessionTracker | null {

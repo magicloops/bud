@@ -15,7 +15,6 @@ import {
   otherSharedWebViews,
   revokeShares,
   serializeShare,
-  sharingAllowed,
   siteDataAccess,
 } from "../proxy/proxied-site-share.js";
 import { db } from "../db/client.js";
@@ -50,7 +49,7 @@ export async function registerProxiedSiteShareRoutes(server: FastifyInstance): P
     }
     const params = SiteParamsSchema.safeParse(request.params);
     const site = params.success ? await getAuthorizedProxiedSite(viewer, params.data.proxiedSiteId) : null;
-    if (!site || (!sharingAllowed(site) && request.method !== "DELETE")) {
+    if (!site) {
       reply.status(404).send({ error: "proxied_site_not_found" });
       return null;
     }

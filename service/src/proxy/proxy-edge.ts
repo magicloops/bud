@@ -25,8 +25,7 @@ import {
   type ProxySessionRow,
   type ProxyTransportStatus,
 } from "./proxy-session.js";
-import { authorizeOpen, trackSiteResponse } from "./app-identity.js";
-import type { ProxiedSiteRow } from "./proxied-site.js";
+import { recordSiteStream, trackSiteResponse, type ProxiedSiteRow } from "./proxied-site.js";
 import {
   ProxyRuntimeStream,
   deleteProxyRuntimeStream,
@@ -241,17 +240,7 @@ async function openLocalhostProxyEdgeStream(args: {
     transportSessionId: args.transportStatus.dataTransportSessionId,
     createdByUserId: stamp.createdByUserId,
   });
-  if (args.proxiedSite) {
-    await db
-      .update(proxiedSiteTable)
-      .set({
-        operationId,
-        activeStreamId: streamId,
-        lastAccessedAt: new Date(),
-        updatedAt: new Date(),
-      })
-      .where(eq(proxiedSiteTable.proxiedSiteId, args.proxiedSite.proxiedSiteId));
-  } else {
+  if (!args.proxiedSite) {
     await db
       .update(proxySessionTable)
       .set({
@@ -305,6 +294,11 @@ async function openLocalhostProxyEdgeStream(args: {
       ttlTimer = null;
     }
   };
+  const clearSiteStream = () => db
+    .update(proxiedSiteTable)
+    .set({ activeStreamId: null, updatedAt: new Date() })
+    .where(eq(proxiedSiteTable.activeStreamId, streamId))
+    .catch(() => null);
   const cleanup = () => {
     clearLimitTimers();
     untrackSite?.();
@@ -315,14 +309,7 @@ async function openLocalhostProxyEdgeStream(args: {
     args.request.raw.off("aborted", onClientClosed);
     args.reply.raw.off("close", onClientClosed);
     if (args.proxiedSite) {
-      void db
-        .update(proxiedSiteTable)
-        .set({
-          activeStreamId: null,
-          updatedAt: new Date(),
-        })
-        .where(eq(proxiedSiteTable.activeStreamId, streamId))
-        .catch(() => null);
+      void clearSiteStream();
     } else {
       void db
         .update(proxySessionTable)
@@ -601,7 +588,7 @@ async function openLocalhostProxyEdgeStream(args: {
     },
   });
 
-  if (args.proxiedSite)
+  if (args.proxiedSite) {
     untrackSite = trackSiteResponse(args.proxiedSite.proxiedSiteId, () => {
       void resetFromServiceLimit("site_disabled", {
         code: "PROXIED_SITE_DISABLED",
@@ -609,6 +596,17 @@ async function openLocalhostProxyEdgeStream(args: {
         retryable: false,
       });
     });
+    const recorded = await recordSiteStream(args.proxiedSite, stamp.createdByUserId, operationId, streamId)
+      .catch(() => false);
+    if (!recorded || runtime.isComplete()) {
+      // A browser close during the write may have cleared the pointer too soon.
+      if (recorded) await clearSiteStream();
+      await resetFromServiceLimit("site_disabled", {
+        code: "PROXIED_SITE_DISABLED", message: "Web view unavailable", retryable: false,
+      });
+      return fail(503, { error: "proxy_unavailable" });
+    }
+  }
   if (guard) {
     // Tracked first, then asked: a share revoked or paused while this request was
     // being set up is seen by the read; one ended after it is ended through the track.
@@ -643,15 +641,6 @@ async function openLocalhostProxyEdgeStream(args: {
     return args.reply;
   }
 
-  const proof = args.proxiedSite ? await authorizeOpen(args.proxiedSite).catch(() => null) : {};
-  if (!proof || runtime.isComplete()) {
-    await resetFromServiceLimit("identity_lost", {
-      code: "APP_IDENTITY_UNAVAILABLE",
-      message: "Web view unavailable",
-      retryable: false,
-    });
-    return fail(503, { error: "proxy_unavailable" });
-  }
   let openSendError: unknown = null;
   let sent = false;
   try {
@@ -659,7 +648,6 @@ async function openLocalhostProxyEdgeStream(args: {
     sent = sendDataPlaneControlFrame(dataTracker, {
       proto: PROTO_VERSION,
       type: "proxy_open",
-      ...proof,
       id: `msg_${ulid()}`,
       ts: Date.now(),
       ext: {},

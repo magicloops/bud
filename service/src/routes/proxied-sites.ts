@@ -28,8 +28,6 @@ import {
 import {
   AttachThreadWebViewBodySchema,
   CreateProxiedSiteBodySchema,
-  AppReviewSchema,
-  confirmAppSite,
   CreateViewerGrantBodySchema,
   ProxiedSiteValidationError,
   UpdateProxiedSiteBodySchema,
@@ -56,8 +54,6 @@ import {
   disableAuthorizedProxiedSite,
   type ProxiedSiteRow,
 } from "../proxy/proxied-site.js";
-import { retiredAccess } from "../proxy/app-identity.js";
-import { refreshListeners } from "../proxy/listener-watch.js";
 import { ThreadParamsSchema, requireAuthorizedThreadAccess } from "./threads/shared.js";
 import { registerProxiedSiteShareRoutes } from "./proxied-site-shares.js";
 import { asMachineId } from "../db/schema.js";
@@ -146,12 +142,8 @@ export async function registerProxiedSiteRoutes(server: FastifyInstance): Promis
       machineId: params.machineId,
     });
 
-    const retired = await retiredAccess(viewer.userId, params.machineId, sites);
     return {
-      proxied_sites: sites.map((site) => ({
-        ...serializeProxiedSite(site, transportStatus, websocketTransportStatus),
-        retired_access: retired.get(site.proxiedSiteId),
-      })),
+      proxied_sites: sites.map((site) => serializeProxiedSite(site, transportStatus, websocketTransportStatus)),
       transport: serializeProxyTransportStatus(transportStatus),
       websocket_transport: serializeProxyTransportStatus(websocketTransportStatus),
     };
@@ -323,31 +315,6 @@ export async function registerProxiedSiteRoutes(server: FastifyInstance): Promis
         proxied_site: serializeProxiedSite(webView.site, transportStatus, websocketTransportStatus),
       },
     };
-  });
-
-  server.post("/api/proxied-sites/:proxiedSiteId/confirm-app", async (request, reply) => {
-    const viewer = await requireViewer(request, reply);
-    if (!viewer) return;
-    const { proxiedSiteId } = ProxiedSiteParamsSchema.parse(request.params);
-    const input = AppReviewSchema.safeParse(request.body);
-    if (!input.success) return reply.status(400).send({ error: "invalid_app_review" });
-    const site = await getAuthorizedProxiedSite(viewer, proxiedSiteId);
-    const thread = input.data.thread_id;
-    if (
-      !site ||
-      (thread && (!(await getAuthorizedThread(viewer, thread)) || !(await threadMayUseMachine(thread, site.machineId))))
-    )
-      return reply.status(404).send({ error: "proxied_site_not_found" });
-    try {
-      const next = await confirmAppSite(viewer, proxiedSiteId, input.data);
-      if (!next) return reply.status(404).send({ error: "proxied_site_not_found" });
-      await refreshListeners(next.machineId);
-      return serializeProxiedSite(next, resolveProxyTransportStatus(next.machineId));
-    } catch (error) {
-      if (error instanceof ProxiedSiteValidationError)
-        return reply.status(409).send({ error: error.code, message: error.message });
-      throw error;
-    }
   });
 
   server.post("/api/proxied-sites/:proxiedSiteId/viewer-grants", async (request, reply) => {

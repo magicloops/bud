@@ -21,7 +21,6 @@ import { PostgresIngestRepository } from "../personal-data/repository.js";
 import { parseBatch } from "../personal-data/parser.js";
 import { contactManifestDigest } from "../personal-data/contacts.js";
 import { InvocationRepository } from "./invocation-repository.js";
-import { verifyFixtureSite } from "../proxy/web-view-fixtures.js";
 import { AgentConversationLoader } from "./conversation-loader.js";
 
 test("app permission parking and same-turn replay survive approval, expiry and cancellation", { skip: process.env.BUD_DATA_DB_TEST !== "1" }, async t => {
@@ -56,7 +55,6 @@ test("app permission parking and same-turn replay survive approval, expiry and c
   await database.insert(schema.proxiedSiteTable).values({ proxiedSiteId: site, machineId: machine, displayName: "Private app", slug: site,
     endpointHost: `${site}.example.invalid`, targetHost: "localhost", targetPort: 3210, auditCorrelationId: randomUUID(),
     expiresAt: new Date(Date.now() + 7 * 86400_000), createdByUserId: owner });
-  t.after(await verifyFixtureSite(database, owner, site));
   const repo = new InvocationRepository(database);
   const keys = new AppKeys(database);
   const app = Fastify();

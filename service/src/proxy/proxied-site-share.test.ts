@@ -1,13 +1,11 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { eq, sql } from "drizzle-orm";
 import { Pool } from "pg";
+import { registerHttpDataPlaneForTest } from "./web-view-fixtures.js";
 import { config } from "../config.js";
 import { db, pool as servicePool } from "../db/client.js";
-import { authorizeOpen } from "./app-identity.js";
-import { registerHttpDataPlaneForTest, verifyFixtureSite } from "./web-view-fixtures.js";
 import { dataOwnerStateTable } from "../db/schema.js";
 import { deleteMachine } from "../machines/revocation.js";
 import {
@@ -32,7 +30,7 @@ import {
 } from "./proxied-site-share.js";
 import {
   consumeViewerGrant, createOrReuseProxiedSite, createViewerGrant, disableAuthorizedProxiedSite,
-  getAuthorizedProxiedSite, resolveViewerSession, type ProxiedSiteRow,
+  getAuthorizedProxiedSite, recordSiteStream, resolveViewerSession, updateAuthorizedProxiedSite, type ProxiedSiteRow,
 } from "./proxied-site.js";
 
 const HOUR = 3600_000;
@@ -74,12 +72,9 @@ test("the owner sees a browser family, never the user agent", () => {
 
 test("a share's state: revoked, expired, paused, used up, or usable", () => {
   const now = new Date();
-  config.proxyUnverifiedShareOwners.add("owner");
-  registerHttpDataPlaneForTest("m1");
-  const site = { createdByUserId:"owner", enabled: true, expiresAt: new Date(now.getTime() + HOUR) } as ProxiedSiteRow;
-  const base = { dataAccessAck: [] as string[], revokedAt: null, suspendedAt: null, expiresAt: new Date(now.getTime() + HOUR), maxSessions: 1, sessionCount: 0 } as ShareRow;
+  const site = { enabled: true, expiresAt: new Date(now.getTime() + HOUR) } as ProxiedSiteRow;
+  const base = { revokedAt: null, suspendedAt: null, expiresAt: new Date(now.getTime() + HOUR), maxSessions: 1, sessionCount: 0 } as ShareRow;
   assert.equal(shareState(base, site, now), "active");
-  assert.equal(shareState({ ...base, dataAccessAck: ["old"] }, site, now), "suspended");
   assert.equal(shareState({ ...base, sessionCount: 1 }, site, now), "used_up");
   assert.equal(shareState({ ...base, maxSessions: null, sessionCount: 40 }, site, now), "active");
   assert.equal(shareState({ ...base, suspendedAt: now }, site, now), "suspended");
@@ -112,7 +107,6 @@ test("share links: one browser per use, revocable, paused by new app data, and e
   const q = (sql: string, params: unknown[] = []) => admin.query(sql.replaceAll("@", `"${isolated}".`), params);
   const one = async (sql: string, params: unknown[] = []) => (await q(sql, params)).rows[0];
 
-  config.proxyUnverifiedShareOwners.add("owner");
   const owner = { userId: "owner", sessionId: null, email: null, authType: "cookie" } as const;
   await q(`insert into @machine (machine_id, installation_id, name, os, arch, status, device_secret, created_by_user_id)
     values ('m1', 'inst_1', 'laptop', 'darwin', 'arm64', 'online', 'secret', 'owner')`);
@@ -136,8 +130,8 @@ test("share links: one browser per use, revocable, paused by new app data, and e
     values ($1, $2, 'v', 'installed', 1, 'd', now(), now(), 'owner')`, [`dak_${n}`, `dar_${n}`]));
   const site = async (id: string) => (await getAuthorizedProxiedSite(owner, id))!;
   const siteA = await site("site_a");
-  t.after(await verifyFixtureSite(db, "owner", "site_b"));
   const siteB = await site("site_b");
+  registerHttpDataPlaneForTest(siteA.machineId);
 
   // Works once: two browsers racing on Continue, exactly one gets in.
   const once = await createShare({ owner: "owner", site: siteA, body: { label: "Sam" } });
@@ -230,6 +224,7 @@ test("share links: one browser per use, revocable, paused by new app data, and e
     renewedDays = (await one(`select extract(epoch from expires_at - now()) / 86400 as d from @proxied_site where proxied_site_id = 'site_a'`)).d;
   }
   assert.ok(renewedDays > 80, `site renewed by guest use (${renewedDays} days left)`);
+
   const afterMonth = new Date(Date.now() + 31 * 24 * HOUR);
   const renewedSite = await site("site_a");
   assert.equal(shareState(once.share, renewedSite, afterMonth), "expired");
@@ -250,7 +245,7 @@ test("share links: one browser per use, revocable, paused by new app data, and e
     await approveKey((text, params) => tx.execute(sql.raw(text.replaceAll("@", "").replace(/\$(\d+)/g, (_, i) => literal(params[Number(i) - 1])))), "c", "site_c");
   });
   const beside = await racing;
-  assert.ok(beside instanceof ShareError && beside.code === "share_requires_verified_app", `share made beside an approval: ${String(beside)}`);
+  assert.ok(beside instanceof ShareError && beside.code === "share_data_access_changed", `share made beside an approval: ${String(beside)}`);
   assert.equal((await one(`select count(*)::int as n from @proxied_site_share where proxied_site_id = 'site_c'`)).n, 0);
 
   // Where a link takes a guest is fixed when it is made: a path, with no query or
@@ -299,12 +294,17 @@ test("share links: one browser per use, revocable, paused by new app data, and e
   assert.deepEqual([appRevoke.event_data.proxied_site_id, appRevoke.event_data.scope, appRevoke.event_data.from_proxied_site_id],
     ["site_g", "app", "site_f"]);
 
-  // A port alias shared before approval must also be suspended on approval.
-  const siteD = await site("site_d");
-  const twin = await createShare({ owner: "owner", site: siteD, body: { label: "Twin" } });
+  // An app with personal data: the owner must acknowledge exactly what it can read.
   await approveKey((text, params) => q(text, params), "1", "site_b");
-  await assert.rejects(createShare({ owner: "owner", site: siteD, body: { label: "Twin", data_access_ack: ["dak_1"] } }),
-    { code: "share_requires_verified_app" });
+
+  // A second web view of the same app (same machine and port) reaches the same
+  // backend: sharing it needs the same acknowledgement, and the app counts as shared.
+  const siteD = await site("site_d");
+  assert.equal(await siteHasLiveShare(db, "owner", "site_b"), false);
+  await assert.rejects(createShare({ owner: "owner", site: siteD, body: { label: "Twin" } }),
+    (error: unknown) => error instanceof ShareError && error.code === "share_data_access_changed"
+      && (error.details.data_access as Array<{ key_id: string }>)[0].key_id === "dak_1");
+  const twin = await createShare({ owner: "owner", site: siteD, body: { label: "Twin", data_access_ack: ["dak_1"] } });
   assert.equal(await siteHasLiveShare(db, "owner", "site_b"), true); // Through site_d.
   await assert.rejects(createShare({ owner: "owner", site: siteB, body: { label: "Partner" } }),
     (error: unknown) => error instanceof ShareError && error.code === "share_data_access_changed"
@@ -323,8 +323,6 @@ test("share links: one browser per use, revocable, paused by new app data, and e
   assert.equal(await resolveGuestSession({ site: siteB, token: partner.guestToken }), null);
   assert.equal(await siteHasLiveShare(db, "owner", "site_b"), false);
   assert.equal(await siteHasLiveShare(db, "owner", "site_d"), false);
-  await assert.rejects(confirmShare({ owner: "owner", site: siteD, shareId: twin.share.shareId, dataAccessAck: ["dak_1"] }),
-    { code: "share_requires_verified_app" });
   await assert.rejects(confirmShare({ owner: "owner", site: siteB, shareId: data.share.shareId, dataAccessAck: [] }), ShareError);
   const confirmed = await confirmShare({ owner: "owner", site: siteB, shareId: data.share.shareId, dataAccessAck: ["dak_1"] });
   assert.equal(confirmed?.suspendedAt, null);
@@ -333,11 +331,14 @@ test("share links: one browser per use, revocable, paused by new app data, and e
 
   // An expired site that is opened again does not get its old guests back.
   const siteE = await site("site_e");
-  const grant = async () => new URL((await createViewerGrant({ viewer: owner, site: siteE })).bootstrapUrl).searchParams.get("grant")!;
-  const viewerSession = await consumeViewerGrant({ endpointHost: siteE.endpointHost, grantToken: await grant() });
-  assert.ok(viewerSession.ok);
+  const grant = async () => new URL((await createViewerGrant({ viewer: owner, site: siteE })).bootstrapUrl)
+    .searchParams.get("grant")!;
+  const grantToken = await grant();
+  const resultsForGrant = await Promise.all([1, 2].map(() => consumeViewerGrant({ endpointHost: siteE.endpointHost, grantToken })));
+  assert.equal(resultsForGrant.filter((result) => result.ok).length, 1);
+  const viewerSession = resultsForGrant.find((result) => result.ok);
+  assert.ok(viewerSession?.ok);
   const unused = await grant();
-  assert.ok(await resolveViewerSession({ site: siteE, sessionToken: viewerSession.sessionToken }));
   const old = await createShare({ owner: "owner", site: siteE, body: { label: "Old", expires_in_seconds: null, max_sessions: null } });
   const oldGuest = await acceptShare({ site: siteE, token: old.token });
   assert.ok(oldGuest.ok);
@@ -346,25 +347,24 @@ test("share links: one browser per use, revocable, paused by new app data, and e
   assert.equal((await reopen()).site.proxiedSiteId, "site_e"); // Renewed while open: its links stay.
   assert.ok(await resolveGuestSession({ site: siteE, token: oldGuest.guestToken }));
   await q(`update @proxied_site set expires_at = now() - interval '1 minute' where proxied_site_id = 'site_e'`);
+  assert.equal(await recordSiteStream(siteE, "owner", "op_test", "st_test"), false);
   const reopened = await reopen();
-  assert.notEqual(reopened.site.proxiedSiteId, "site_e");
-  assert.notEqual(reopened.site.endpointHost, siteE.endpointHost);
-  assert.equal((await site("site_e")).enabled, false);
-  assert.equal(await resolveViewerSession({ site: siteE, sessionToken: viewerSession.sessionToken }), null);
+  assert.equal(reopened.site.proxiedSiteId, "site_e");
+  assert.equal(reopened.site.endpointHost, siteE.endpointHost);
   assert.equal(await resolveViewerSession({ site: reopened.site, sessionToken: viewerSession.sessionToken }), null);
   assert.equal((await consumeViewerGrant({ endpointHost: siteE.endpointHost, grantToken: unused })).ok, false);
-  assert.equal((await one(`select count(*)::int as n from @proxied_site_viewer_grant
-    where proxied_site_id = 'site_e' and consumed_at is null`)).n, 0);
-  assert.equal(await authorizeOpen(siteE), null);
   assert.ok(reopened.site.expiresAt.getTime() > Date.now());
   assert.equal((await one(`select revoked_reason from @proxied_site_share where share_id = $1`, [old.share.shareId])).revoked_reason, "site_expired");
   assert.equal(await resolveGuestSession({ site: reopened.site, token: oldGuest.guestToken }), null);
   assert.deepEqual(await acceptShare({ site: reopened.site, token: old.token }), { ok: false });
 
   // Disabling the site revokes its links.
-  assert.ok(await authorizeOpen(siteA));
-  await disableAuthorizedProxiedSite({ viewer: owner, proxiedSiteId: "site_a" });
-  assert.equal(await authorizeOpen(siteA), null);
+  const record = (row: ProxiedSiteRow) => recordSiteStream(row, "owner", "op_test", "st_test");
+  assert.equal(await record(siteA), true);
+  assert.equal(await record({ ...siteA, targetPort: 3001 }), false);
+  await disableAuthorizedProxiedSite({ viewer: owner, proxiedSiteId: "site_a", reason: "agent_requested" });
+  assert.equal((await site("site_a")).disableReason, "agent_requested");
+  assert.equal(await record(siteA), false, "a stale site cannot start a stream after disable");
   const afterDisable = await one(`select count(*) filter (where revoked_reason = 'site_disabled')::int as n,
     count(*) filter (where revoked_at is null)::int as live from @proxied_site_share where proxied_site_id = 'site_a'`);
   assert.equal(afterDisable.live, 0);
@@ -372,37 +372,18 @@ test("share links: one browser per use, revocable, paused by new app data, and e
   await assert.rejects(createShare({ owner: "owner", site: siteA, body: { label: "Too late" } }),
     (error: unknown) => error instanceof ShareError && error.code === "proxied_site_unavailable");
 
-  // Rehearse the coordinated cutover against live, spent, expired and revoked
-  // credentials in the test database only. Leave the fixture for the deletion test.
-  const migration = await readFile(new URL("../../drizzle/migrations/0092_retire_unbound_web_views.sql", import.meta.url), "utf8");
-  const rehearsal = await admin.connect();
-  try {
-    await rehearsal.query("begin");
-    await rehearsal.query(`set local search_path to "${isolated}"`);
-    const before = (await rehearsal.query("select count(*) as n, sum(session_count) as uses from proxied_site_share")).rows;
-    await rehearsal.query(migration);
-    assert.deepEqual((await rehearsal.query("select count(*) as n, sum(session_count) as uses from proxied_site_share")).rows,before);
-    assert.equal((await rehearsal.query("select 1 from proxied_site where enabled and app_id is not null")).rowCount, 1);
-    for (const query of ["select 1 from proxied_site where enabled and app_id is null",
-      "select 1 from proxied_site_guest_session where revoked_at is null and app_id is null",
-      "select 1 from proxied_site_share where revoked_at is null and suspended_at is null and app_id is null",
-      "select 1 from data_app_key where id='dak_c' and (status in ('installed','handoff_pending') or encrypted_envelope is not null)"]) {
-      assert.equal((await rehearsal.query(query)).rowCount,0);
-    }
-    const repeat=await rehearsal.query(migration) as unknown as {rowCount:number}[];
-    assert.ok(repeat.every(r=>!r.rowCount));
-  } finally {
-    await rehearsal.query("rollback");
-    rehearsal.release();
-  }
+  const enabled = await updateAuthorizedProxiedSite({ viewer: owner, proxiedSiteId: "site_a", body: { enabled: true } });
+  assert.ok(enabled?.enabled);
+  assert.equal(enabled.endpointHost, siteA.endpointHost);
+  assert.equal(await resolveGuestSession({ site: enabled, token: neverGuest.guestToken }), null);
 
   // Removing the machine revokes the rest, and their guests' sessions.
-  await createShare({ owner: "owner", site: siteF, body: { label: "F" } });
+  await createShare({ owner: "owner", site: siteC, body: { label: "C", data_access_ack: ["dak_c"] } });
   await db.transaction((tx) => deleteMachine(tx, { owner: "owner", machineId: "m1" as never }));
   const afterDelete = await one(`select count(*) filter (where revoked_at is null)::int as live,
     count(*) filter (where revoked_reason = 'machine_deleted')::int as n from @proxied_site_share`);
   assert.equal(afterDelete.live, 0);
-  assert.equal(afterDelete.n, 3); // Partner, Twin and F.
+  assert.equal(afterDelete.n, 3); // Partner, Twin and C.
   assert.equal(await resolveGuestSession({ site: siteB, token: partner.guestToken }), null);
   assert.equal((await one(`select count(*)::int as n from @proxied_site_guest_session where revoked_at is null`)).n, 0);
 });

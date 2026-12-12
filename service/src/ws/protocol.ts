@@ -28,7 +28,7 @@ const CapabilitiesSchema = z
       .object({
         version: z.number().int().positive(),
         websocket_binary: z.boolean().optional().default(false),
-        stream_frames: z.boolean().optional().default(false),
+        stream_frames: z.boolean().optional().default(false)
       })
       .passthrough()
       .optional(),
@@ -42,7 +42,6 @@ const CapabilitiesSchema = z
      * and a session with no holder is reported `terminal_status` `lost`.
      */
     terminal_session_report: z.boolean().optional(),
-    app_identity: z.boolean().optional(),
     listeners: z.boolean().optional(),
     supports_pty: z.boolean().optional(),
     sessions_backends: z.array(z.string()).optional(),
@@ -51,7 +50,7 @@ const CapabilitiesSchema = z
     proxy: z.record(z.unknown()).optional(),
     files: z.record(z.unknown()).optional(),
     browser: z.record(z.unknown()).optional(),
-    llm: z.record(z.unknown()).optional(),
+    llm: z.record(z.unknown()).optional()
   })
   .transform((capabilities) => ({
     ...(capabilities.shell_default ? { shell_default: capabilities.shell_default } : {}),
@@ -62,7 +61,6 @@ const CapabilitiesSchema = z
     ...(capabilities.terminal_close_confirmed === true ? { terminal_close_confirmed: true } : {}),
     ...(capabilities.terminal_session_report === true ? { terminal_session_report: true } : {}),
     ...(capabilities.bud_envelope ? { bud_envelope: capabilities.bud_envelope } : {}),
-    ...(capabilities.app_identity === true ? { app_identity: true } : {}),
     ...(capabilities.listeners === true ? { listeners: true } : {}),
     ...(capabilities.proxy ? { proxy: capabilities.proxy } : {}),
     ...(capabilities.files ? { files: capabilities.files } : {}),

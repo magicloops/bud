@@ -356,6 +356,29 @@ test("a revoked share's open response stops at once, while the audit write is st
   assert.deepEqual([opened.eventData.path, opened.eventData.has_query], ["/events", true]);
 });
 
+test("an owner HTTP request refused by the site update never reaches the daemon", async (t) => {
+  t.after(() => {
+    dataPlaneSessions.clear();
+    mock.restoreAll();
+  });
+  mockDbUpdate([], 0);
+  const durable = mockDurableState();
+  mock.method(websocketDaemonTransportRouter, "sendFrameToMachine", () => assert.fail("unexpected proxy_open"));
+  registerHttpDataPlaneForTest(PROXIED_SITE_ROW.machineId);
+  const reply = new TestReply();
+  await openProxiedSiteEdgeStream({
+    accessor: ownerAccessor({ userId: "user-1" } as never),
+    site: PROXIED_SITE_ROW as never,
+    transportStatus: TRANSPORT as never,
+    request: { method: "GET", url: "/", headers: {}, raw: new EventEmitter() } as never,
+    reply: reply as never,
+  });
+  assert.equal(reply.statusCode, 503);
+  assert.deepEqual([...durable.operations.values()], ["rejected"]);
+  assert.deepEqual([...durable.streams.values()], ["reset"]);
+  assert.deepEqual(durable.refused, []);
+});
+
 test("a browser that left before the machine was asked opens nothing there", async (t) => {
   t.after(() => {
     dataPlaneSessions.clear();
@@ -494,16 +517,13 @@ const PROXIED_SITE_ROW = {
   updatedAt: new Date("2026-05-01T00:00:00Z"),
 };
 
-function mockDbUpdate(updates?: unknown[]): void {
-  mock.method(db, "select", () => ({
-    from: () => ({ innerJoin: () => ({ where: async () => [{ site: PROXIED_SITE_ROW }] }) }),
-  }) as never);
+function mockDbUpdate(updates?: unknown[], rowCount = 1): void {
   mock.method(db, "update", () => ({
     set(value: unknown) {
       updates?.push(value);
       return {
         where() {
-          return Promise.resolve([]);
+          return Promise.resolve({ rowCount });
         },
       };
     },

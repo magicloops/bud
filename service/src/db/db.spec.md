@@ -870,7 +870,3 @@ and `answered_at`. A trigger publishes pending-request hints for the thread.
 ## Web view listener availability
 
 `web_view_listener` stores observations by owner, machine, target host and port. A composite machine/owner foreign key cascades on deletion. Rows include tenant, watch ID, state, receipt and transition times, last listening time and confirmed stopped milliseconds. Live state always requires a current control connection. Migration [0090](../../drizzle/migrations/0090_web_view_listener.sql) follows 0089.
-
-## Web view app identity
-
-`machine_app` holds the exact endpoint, owner, tenant, certificate digest, state and generation. Composite references bind the machine and site, with partial uniqueness for a current registration and an enabled canonical site. Site, viewer grant, viewer session, link, guest session and data request carry app ID and generation. Keys inherit the immutable request. Migrations 0091 and 0092 require [coordinated cutover](../../../plan/web-view-apps/implementation-spec.md#enrollment-and-cutover).

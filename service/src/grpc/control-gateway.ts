@@ -866,14 +866,9 @@ class GrpcControlConnection {
   private startListenerWatch(): void {
     const tracker = this.getCurrentTracker();
     if (!tracker || this.state.kind !== "connected") return;
-    startListeners(
-      tracker,
-      this.state.hello.capabilities.listeners === true,
-      () => this.getCurrentTracker() === tracker,
-      (body) => this.sendFrame("listener_watch", body),
-      (err) => this.logger.warn({ err, machineId: tracker.machineId }, "Listener watch failed"),
-      this.state.hello.capabilities.app_identity === true,
-    );
+    startListeners(tracker, this.state.hello.capabilities.listeners === true,
+      () => this.getCurrentTracker() === tracker, (body) => this.sendFrame("listener_watch", body),
+      (err) => this.logger.warn({ err, machineId: tracker.machineId }, "Listener watch failed"));
   }
 
   private getCurrentTracker(): GrpcSessionTracker | null {

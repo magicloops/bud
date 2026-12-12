@@ -53,13 +53,11 @@ service. Use synthetic markers for request data.
 Publish the results in this folder and link them from the [index](web-view-apps.spec.md).
 For each case record whether Bud can report availability, verify one instance,
 and prove continuity across restarts. Define the opaque evidence, its lifetime,
-its binding to a connection and the exact failure cases for Phase 2. A service
+its binding to a connection and the exact failure cases for future enrollment. A service
 generation counter alone cannot supply local evidence.
 
-Unsupported cases remain unverifiable. Phase 1 can proceed with availability
-alone. If a supported platform needs cooperation from the app to establish
-identity, bring the relevant [registration work](phase-4-registration.md)
-forward before enabling protected sharing there.
+[Optional enrollment](../../design/web-view-enrollment.md) is deferred.
+Availability can ship independently.
 
 ## Results
 

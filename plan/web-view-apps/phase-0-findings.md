@@ -4,20 +4,16 @@
 
 ## Decision
 
-Ship availability independently. Keep `app_identity` unadvertised. A process
+Ship availability independently. A process
 and endpoint match is insufficient even for a perfect process lookup. The
 fixture changes the handler behind one address within one process while a
 previously accepted connection remains open. The next connection and the old
 one have the same peer address and reach different handlers. The executable,
 PID, process start time and working directory all match.
 
-The next experiment for protected apps is explicit enrollment of a cooperating
-app that authenticates the connection itself. Move the relevant
-[registration work](phase-4-registration.md) ahead of protected forwarding.
-No implicit trust on first use. A TLS terminator or a shared development
-certificate by itself cannot distinguish the apps behind it. Keep the cohort
-restriction and the port warning in place. Verification and automatic
-consolidation remain blocked.
+See [optional enrollment](../../design/web-view-enrollment.md) for a possible
+future approach. Keep the port warning. Do not infer continuity or
+consolidate sites using listener observations.
 
 ## What ran
 
@@ -72,10 +68,3 @@ during a buffered upload. Evaluate passive observation cost and permissions.
 Exercise a real Rust authenticated connector and WebSocket upgrade with the
 same positive and negative cases. The Python fixture alone cannot qualify a
 platform for protected opens.
-
-## Subsequent implementation
-
-The earlier gate applies to inference from processes. The [enrollment
-implementation](implementation-spec.md#enrollment-and-cutover) now supports
-explicitly pinned TLS connections and advertises the independent capability.
-The service smoke scripts exercise the Rust connection itself on macOS.

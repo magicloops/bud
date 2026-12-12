@@ -947,6 +947,12 @@ machine only through its Bud's grant.
 
 ## Web view share links
 
+- [ ] Verify an existing private URL and installed key across the service upgrade with
+  no daemon watch. Check that the second owner cannot read its machine name or key scopes.
+- [ ] Change the expected machine, host or port on Make link and Resume. Expect 409 and
+  no change. Stop the service or disconnect the machine before accepting a valid link.
+  Check that the one use is still available after reconnect.
+
 [Plan](../web-view-sharing/implementation-spec.md). With `PROXY_SHARING_ENABLED=true`.
 
 - [ ] With two Bud users, call `GET/POST/DELETE /api/proxied-sites/:id/shares`, `DELETE …/shares/:share_id` and `POST …/shares/:share_id/confirm` with the other user's site id and share id. Expect 404; signed out, expect 401.
@@ -959,7 +965,7 @@ machine only through its Bud's grant.
 - [ ] Check that no token or guest cookie appears in service logs, audit rows or the share list response.
 - [ ] Make a 1-hour link and leave the guest's app open with its WebSocket (HMR) and a streaming response: both end when the link expires. Revoke another link while its guest has a streaming response open: the response ends.
 - [ ] From a page on another web view's host, open a WebSocket to a web view and `POST` to it with credentials, once with the owner's cookie and once with a guest's: both are refused (`1008`, `403 cross_origin_request`), and nothing reaches the machine.
-- [ ] Open a plain alias of a verified app with a key on the same machine and port. Verify that even an exact key acknowledgement cannot create or resume an alias link. The verified view requires acknowledgement. A new key pauses links on both.
+- [ ] Open a second web view of an app that has an app key (same machine and port): its share dialog lists the same data and requires the acknowledgement, and approving another key pauses the links of both.
 - [ ] Let a shared web view expire, then open the same port again: the old link and the old guest's cookie are refused, and the list shows the link as revoked.
 - [ ] As a guest, check that the app's responses arrive with `Cache-Control: private, no-cache` (or `private, no-store`), and that an app's service worker does not install.
 - [ ] In the share dialog of an app with an app key, tick the acknowledgement and make a link. With the dialog still open, approve another key for the app, then make or revoke a link so the list refreshes: the new key is listed, the box is unticked, and Make link and Resume are disabled until it is ticked again.
@@ -969,9 +975,7 @@ machine only through its Bud's grant.
 - [ ] Use a shared app with a token in a query string and a WebSocket subprotocol; `bud_operation.request` and `audit_event.event_data` for those requests hold the path, `has_query` and `subprotocol_count`, and neither value.
 - [ ] As a guest, start many requests and cancel them at once (close the tab mid-load), repeatedly; the link keeps working afterwards and is not refused with `share_concurrent_streams`.
 - [ ] Disable a web view while a guest uses its link in another browser, repeatedly: the disable never fails, and the guest is refused.
-- [ ] Make a link with no expiry. Check the port warning, **Until revoked** in the list, the independent browser limit and the 400-day guest cookie. Revoke during HTTP and WebSocket traffic.
-- [ ] As a second owner, check that the share list exposes no machine name for a foreign site. Change the expected address, app or generation before creating or resuming. Verify that a stale form cannot alter access.
-- [ ] Stop the machine before accepting a single-use link. Reconnect and verify the use remains. After site expiry, verify that a fresh hostname replaces the old site and neither its viewer grant nor its owner or guest cookies work.
+- [ ] Make a link with no expiry: the dialog warns first, the list says "Never expires", and the guest's cookie lasts 400 days. Revoking it still ends the guest's access at once.
 
 ## Web view availability
 
@@ -979,10 +983,3 @@ machine only through its Bud's grant.
 - [ ] Replace the machine connection and replay stale reports in the test harness. They cannot change the new watch or any other machine.
 - [ ] A guest cannot see endpoint details or consume a one-use link while the app is known stopped. Check HTTP, WebSocket and retirement with an existing guest.
 - [ ] Verify the 33rd endpoint stays unknown and an unavailable or old daemon never causes a site to be retired for offline time.
-
-## Web view app identity
-
-- [ ] As owner B, submit owner A's site ID and exact review proposal. Expect 404. Repeat with the correct owner but a deleted thread or removed machine grant. Check no origin, link or key appears.
-- [ ] Rotate a registration between approval display and submit. Expect 409. Verify expired watch IDs, missing capabilities, mismatched generations, previous tabs, guest sessions, pending handoffs and in-flight data reads cannot enter the new origin.
-- [ ] Disable, then explicitly reopen the same app. The address survives and previous permissions do not. Attempt the same with the agent and generic PATCH. Remove an unverified owner from the cohort and restart. Verify create, accept, confirm and existing guest cookies stop working.
-- [ ] Compare retired address summaries between owners, including paused labels and revoked key IDs. No other owner's history should appear.

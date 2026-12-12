@@ -619,7 +619,3 @@ regression covers worst-case escaping and rejection of oversized other commands.
 ## Web view listener availability
 
 `app.rs` advertises `listeners` and dispatches `listener_watch` to the [proxy manager](proxy/proxy.spec.md). `proto_wire.rs` maps control payloads 187 and 188 on both carriers. Transport cleanup cancels the watch.
-
-## Web view app identity
-
-`app.rs` configures the proxy registry beneath the daemon base directory and advertises `app_identity`. `protocol.rs` adds the protected-open marker and AppBinding to both local proxy frames. The [proxy](proxy/proxy.spec.md) owns proof lifetime.

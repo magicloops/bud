@@ -71,10 +71,8 @@ export function useWebView({
     onErrorRef.current = onError
   }, [onError])
 
-  const [reviewId, setReviewId] = useState<string | null>(null)
-  const reviewSite = sites.find((site) => site.proxied_site_id === reviewId)
-  const activeSite = reviewSite ?? activeWebView?.proxied_site ?? null
-  const activePath = reviewSite ? '/' : (activeWebView?.selected_path ?? activeSite?.path ?? '/')
+  const activeSite = activeWebView?.proxied_site ?? null
+  const activePath = activeWebView?.selected_path ?? activeSite?.path ?? '/'
 
   const applyError = useCallback((error: unknown, fallback: string) => {
     if (isApiError(error, 401)) {
@@ -91,12 +89,6 @@ export function useWebView({
     path: string,
     sequence: number,
   ) => {
-    setReviewId(null)
-    if (!site.enabled || site.app_identity?.proposal || site.app_identity?.state === 'unavailable') {
-      setIframeSrc(null)
-      setStatus('idle')
-      return
-    }
     setStatus('granting')
     setErrorMessage(null)
     const grant = await apiFetchJson<ApiViewerGrantResponse>(
@@ -122,7 +114,6 @@ export function useWebView({
   }, [])
 
   const refreshWebViews = useCallback(async () => {
-    setReviewId(null)
     if (!machineId || !threadId) {
       sequenceRef.current += 1
       setSites([])
@@ -208,7 +199,7 @@ export function useWebView({
         setActiveWebView((previous) => {
           if (!previous || previous.proxied_site.machine_id !== machineId) return previous
           const updated = result.proxied_sites.find((site) => site.proxied_site_id === previous.proxied_site_id)
-          return { ...previous, proxied_site: updated ?? unavailable(previous.proxied_site) }
+          return { ...previous, proxied_site: updated ?? { ...previous.proxied_site, listener_state: 'unknown' } }
         })
       } catch (error) {
         if (controller.signal.aborted || sequence !== sequenceRef.current) return
@@ -222,14 +213,10 @@ export function useWebView({
           clearInterval(timer)
           return
         }
-        setSites((current) => current.map(unavailable))
-        setActiveWebView(
-          (previous) =>
-            previous && {
-              ...previous,
-              proxied_site: unavailable(previous.proxied_site),
-            },
-        )
+        setSites((current) => current.map((site) => ({ ...site, listener_state: 'unknown' })))
+        setActiveWebView((previous) => previous && ({
+          ...previous, proxied_site: { ...previous.proxied_site, listener_state: 'unknown' },
+        }))
       } finally {
         pending = false
       }
@@ -253,15 +240,6 @@ export function useWebView({
       return null
     }
 
-    if (!site.enabled || site.app_identity?.proposal || site.app_identity?.state === 'unavailable') {
-      setReviewId(site.proxied_site_id)
-      setIframeSrc(null)
-      setErrorMessage(null)
-      setStatus('idle')
-      return null
-    }
-    setReviewId(null)
-    setIframeSrc(null)
     setStatus('attaching')
     setErrorMessage(null)
     const attachment = await apiFetchJson<ThreadWebViewAttachmentResponse>(
@@ -357,55 +335,13 @@ export function useWebView({
     }
   }, [applyError, attachSite, requestViewerGrant, sites])
 
-  const confirmApp = useCallback(
-    async (site: ApiProxiedSite) => {
-      const proposal = site.app_identity?.proposal
-      if (!proposal || !threadId || !machineId || site.machine_id !== machineId) return
-      const sequence = ++sequenceRef.current
-      setStatus('creating')
-      setIframeSrc(null)
-      setErrorMessage(null)
-      try {
-        let next = await apiFetchJson<ApiProxiedSite>(`/api/proxied-sites/${site.proxied_site_id}/confirm-app`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...proposal, thread_id: threadId }),
-        })
-        // The first watch after enrollment carries the service's new generation.
-        for (let i = 0; i < 16 && next.app_identity?.state === 'unavailable'; i++) {
-          await new Promise((resolve) => setTimeout(resolve, 1000))
-          if (sequence !== sequenceRef.current) return
-          const list = await apiFetchJson<ApiProxiedSiteListResponse>(
-            `/api/machines/${machineId}/proxied-sites?thread_id=${encodeURIComponent(threadId)}`,
-          )
-          const current = list.proxied_sites.find((item) => item.proxied_site_id === next.proxied_site_id)
-          if (!current) throw new Error('This web view is no longer available.')
-          next = current
-        }
-        if (sequence !== sequenceRef.current) return
-        setSites((previous) =>
-          upsertSite(
-            previous.filter((item) => item.proxied_site_id !== site.proxied_site_id),
-            next,
-          ),
-        )
-        const attached = await attachSite(next, '/')
-        if (attached && sequence === sequenceRef.current) await requestViewerGrant(next, '/', sequence)
-      } catch (error) {
-        if (sequence === sequenceRef.current) applyError(error, 'Refresh and review this app again.')
-      }
-    },
-    [applyError, attachSite, machineId, requestViewerGrant, threadId],
-  )
-
   const reloadWebView = useCallback(async () => {
-    if (reviewSite) return selectSite(reviewSite.proxied_site_id)
     if (!activeSite) {
       return
     }
 
     await refreshWebViews()
-  }, [activeSite, refreshWebViews, reviewSite, selectSite])
+  }, [activeSite, refreshWebViews])
 
   const openStandaloneWebView = useCallback(async () => {
     if (!activeSite) {
@@ -445,7 +381,6 @@ export function useWebView({
   }, [activePath, activeSite, applyError])
 
   const detachWebView = useCallback(async () => {
-    setReviewId(null)
     if (!threadId) {
       return
     }
@@ -475,48 +410,43 @@ export function useWebView({
     setErrorMessage(null)
   }, [shouldAbortForUnauthorized, threadId])
 
-  return useMemo(
-    () => ({
-      activePath,
-      activeSite,
-      activeWebView,
-      confirmApp,
-      detachWebView,
-      errorMessage,
-      grantExpiresAt,
-      iframeSrc,
-      openLocalApp,
-      openStandaloneWebView,
-      refreshWebViews,
-      reloadWebView,
-      selectSite,
-      sites,
-      standaloneUrl,
-      status,
-      transport,
-      websocketTransport,
-    }),
-    [
-      confirmApp,
-      activePath,
-      activeSite,
-      activeWebView,
-      detachWebView,
-      errorMessage,
-      grantExpiresAt,
-      iframeSrc,
-      openLocalApp,
-      openStandaloneWebView,
-      refreshWebViews,
-      reloadWebView,
-      selectSite,
-      sites,
-      standaloneUrl,
-      status,
-      transport,
-      websocketTransport,
-    ],
-  )
+  return useMemo(() => ({
+    activePath,
+    activeSite,
+    activeWebView,
+    detachWebView,
+    errorMessage,
+    grantExpiresAt,
+    iframeSrc,
+    openLocalApp,
+    openStandaloneWebView,
+    refreshWebViews,
+    reloadWebView,
+    selectSite,
+    sites,
+    standaloneUrl,
+    status,
+    transport,
+    websocketTransport,
+  }), [
+    activePath,
+    activeSite,
+    activeWebView,
+    detachWebView,
+    errorMessage,
+    grantExpiresAt,
+    iframeSrc,
+    openLocalApp,
+    openStandaloneWebView,
+    refreshWebViews,
+    reloadWebView,
+    selectSite,
+    sites,
+    standaloneUrl,
+    status,
+    transport,
+    websocketTransport,
+  ])
 }
 
 function normalizeProxyPath(value: string | undefined): string {
@@ -531,14 +461,4 @@ function upsertSite(sites: ApiProxiedSite[], site: ApiProxiedSite): ApiProxiedSi
   }
 
   return sites.map((candidate, index) => (index === existingIndex ? site : candidate))
-}
-
-function unavailable(site: ApiProxiedSite): ApiProxiedSite {
-  const identity = site.app_identity
-  return {
-    ...site,
-    listener_state: 'unknown',
-    app_identity:
-      identity && identity.state !== 'unverified' ? { ...identity, state: 'unavailable', proposal: null } : identity,
-  }
 }

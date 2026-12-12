@@ -23,7 +23,6 @@ type WebViewPaneProps = {
   activeSite: ApiProxiedSite | null
   errorMessage: string | null
   iframeSrc: string | null
-  onConfirmApp?: (site: ApiProxiedSite) => void
   onDetach: () => void
   onOpenLocalApp: (input: WebViewOpenInput) => void
   onOpenStandalone: () => void
@@ -42,7 +41,6 @@ export function WebViewPane({
   activeSite,
   errorMessage,
   iframeSrc,
-  onConfirmApp,
   onDetach,
   onOpenLocalApp,
   onOpenStandalone,
@@ -78,10 +76,7 @@ export function WebViewPane({
     activeWebSocketTransport !== null &&
     activeWebSocketTransport.available === false
   const activeSiteUnavailable = activeSite?.state === 'disabled' || activeSite?.state === 'expired'
-  const identity = activeSite?.app_identity
-  const proposal = identity?.proposal
-  const blocked = Boolean(proposal) || identity?.state === 'unavailable'
-  const iframeUrl = !blocked && !activeSiteUnavailable && transportAvailable ? iframeSrc : null
+  const iframeUrl = !activeSiteUnavailable && transportAvailable ? iframeSrc : null
   const activeTitle = activeSite
     ? `${activeSite.display_name} · ${activeSite.target_host}:${activeSite.target_port}${activePath}`
     : 'Web view'
@@ -89,13 +84,12 @@ export function WebViewPane({
   const selectedSiteId = activeSite?.proxied_site_id ?? ''
   const readySites = useMemo(() => {
     const order = { running: 0, unknown: 1, stopped: 2 }
-    return sites
-      .filter((site) => site.app_identity?.proposal || (site.enabled && site.state === 'ready'))
+    return sites.filter((site) => site.enabled && site.state === 'ready')
       .sort((a, b) => order[a.listener_state ?? 'unknown'] - order[b.listener_state ?? 'unknown'])
   }, [sites])
   const stoppedCount = readySites.filter((site) => site.listener_state === 'stopped').length
-  const visibleSites = readySites.filter(
-    (site) => showStopped || site.listener_state !== 'stopped' || site.proxied_site_id === selectedSiteId,
+  const visibleSites = readySites.filter((site) =>
+    showStopped || site.listener_state !== 'stopped' || site.proxied_site_id === selectedSiteId,
   )
 
   useEffect(() => {
@@ -171,7 +165,7 @@ export function WebViewPane({
           >
             <Settings2 className="h-4 w-4" />
           </Button>
-          {activeSite && !blocked && shareableSiteId === activeSite.proxied_site_id && (
+          {activeSite && shareableSiteId === activeSite.proxied_site_id && (
             <Button
               type="button"
               size="icon-sm"
@@ -248,29 +242,18 @@ export function WebViewPane({
                   Select
                 </option>
                 {visibleSites.map((site) => (
-                  <option
-                    key={site.proxied_site_id}
-                    value={site.proxied_site_id}
-                    className={site.listener_state === 'stopped' ? 'text-muted-foreground' : undefined}
-                  >
+                  <option key={site.proxied_site_id} value={site.proxied_site_id}
+                    className={site.listener_state === 'stopped' ? 'text-muted-foreground' : undefined}>
                     {site.display_name} ({site.target_host}:{site.target_port})
-                    {site.listener_state === 'stopped'
-                      ? ' · Stopped'
-                      : site.listener_state !== 'running'
-                        ? ' · Unknown'
-                        : ''}
+                    {site.listener_state === 'stopped' ? ' · Stopped' : site.listener_state !== 'running' ? ' · Unknown' : ''}
                   </option>
                 ))}
               </select>
             </label>
           )}
           {stoppedCount > 0 && (
-            <button
-              type="button"
-              className="h-9 text-xs text-muted-foreground underline"
-              aria-expanded={showStopped}
-              onClick={() => setShowStopped((shown) => !shown)}
-            >
+            <button type="button" className="h-9 text-xs text-muted-foreground underline"
+              aria-expanded={showStopped} onClick={() => setShowStopped((shown) => !shown)}>
               {showStopped ? 'Hide' : 'Show'} stopped ({stoppedCount})
             </button>
           )}
@@ -335,27 +318,6 @@ export function WebViewPane({
         </div>
       )}
 
-      {sites.some((site) => site.retired_access) && (
-        <details className="max-h-40 overflow-auto border-b-2 border-black p-3 text-sm">
-          <summary className="cursor-pointer font-semibold">Retired web addresses</summary>
-          <p>Open the app again and replace any bookmarks, links and data approvals you still need.</p>
-          {sites.map(
-            (site) =>
-              site.retired_access && (
-                <div key={site.proxied_site_id} className="mt-2 break-all">
-                  <strong>{site.display_name}</strong> · {site.endpoint_host}
-                  {site.retired_access.links.map((label, i) => (
-                    <div key={i}>Paused link · {label}</div>
-                  ))}
-                  {site.retired_access.keys.map((key) => (
-                    <div key={key}>Revoked key · {key}</div>
-                  ))}
-                </div>
-              ),
-          )}
-        </details>
-      )}
-
       {displayError && (
         <div className="shrink-0 border-b-2 border-black bg-destructive/10 px-3 py-2 font-mono text-xs text-destructive">
           {displayError}
@@ -364,50 +326,12 @@ export function WebViewPane({
 
       {activeSite?.listener_state === 'stopped' && !activeSiteUnavailable && transportAvailable && (
         <div role="status" className="flex items-center gap-2 border-b-2 border-black bg-muted px-3 py-2 text-sm">
-          <span>
-            Nothing is listening on {activeSite.target_host}:{activeSite.target_port}.
-          </span>
-          <button type="button" className="font-semibold underline" onClick={onReload} disabled={isLoading}>
-            Retry
-          </button>
+          <span>Nothing is listening on {activeSite.target_host}:{activeSite.target_port}.</span>
+          <button type="button" className="font-semibold underline" onClick={onReload} disabled={isLoading}>Retry</button>
         </div>
       )}
 
-      {activeSite && proposal && (
-        <section aria-label="Review app" className="space-y-2 border-b-2 border-black bg-muted p-3 text-sm">
-          <h3 className="font-semibold">
-            {proposal.action === 'reopen' ? 'Reopen this verified app?' : 'Verify this app on a new web address'}
-          </h3>
-          <p>
-            {activeSite.display_name} · {activeSite.endpoint_host} · {activeSite.machine_id} · {activeSite.target_host}:
-            {activeSite.target_port}
-          </p>
-          {identity?.registration && <p className="break-all">Previous certificate SHA-256 {identity.registration}</p>}
-          <p className="break-all">
-            Check this SHA-256 fingerprint against the app’s dedicated certificate on your machine.{' '}
-            {proposal.registration}
-          </p>
-          <p>
-            {proposal.action === 'reopen'
-              ? 'The same app was disabled. Its web address will stay the same.'
-              : 'The app is new or its identity changed. The new web address starts at the root with separate browser storage.'}{' '}
-            Previous shares and data permissions stay closed.
-          </p>
-          <Button
-            key={proposal.watch_id + proposal.registration}
-            disabled={isLoading || !onConfirmApp}
-            onClick={() => onConfirmApp?.(activeSite)}
-          >
-            {proposal.action === 'reopen' ? 'Reopen verified app' : 'Confirm and open new address'}
-          </Button>
-        </section>
-      )}
-      {identity?.state === 'unavailable' && (
-        <div role="status" className="p-3 text-sm">
-          Bud can’t verify this app. Check its registration and connection, then retry.
-        </div>
-      )}
-      {activeSiteUnavailable && !blocked && (
+      {activeSiteUnavailable && (
         <WebViewStatusBanner
           tone="error"
           message={activeSite.state === 'expired' ? 'This proxied site has expired' : 'This proxied site is disabled'}
@@ -422,11 +346,14 @@ export function WebViewPane({
       )}
 
       {websocketUnavailable && (
-        <WebViewStatusBanner tone="warning" message={proxyTransportMessage(activeWebSocketTransport, 'websocket')} />
+        <WebViewStatusBanner
+          tone="warning"
+          message={proxyTransportMessage(activeWebSocketTransport, 'websocket')}
+        />
       )}
 
       <div className="relative min-h-0 flex-1 bg-white">
-        {activeSite && !blocked && !activeSiteUnavailable && (
+        {activeSite && (
           <div className="pointer-events-none absolute right-3 top-3 z-10">
             <Button
               type="button"
@@ -441,7 +368,7 @@ export function WebViewPane({
             </Button>
           </div>
         )}
-        {blocked ? null : iframeUrl ? (
+        {iframeUrl ? (
           <iframe
             key={iframeUrl}
             title={activeSite?.display_name ?? 'Bud web view'}

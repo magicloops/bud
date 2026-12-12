@@ -33,22 +33,15 @@ Earlier documents planned for this:
 - [`web-proxy-follow-on-hardening.md`](./web-proxy-follow-on-hardening.md),
   Phase H4, lists the security review prerequisites.
 
-## What the owner shares
+## Sharing an existing service
 
-**Share the port** is the default for an existing service. The owner chooses
-the machine, local address and link lifetime. Bud can surface a service
-started by the owner, Docker, Codex or Claude Code without taking over the
-process. The owner accepts that guests may reach a replacement service on
-the same port. Show that warning again for **Until revoked**.
-
-**Share a verified app** keeps the approved app identity check on every
-connection. Enrollment is optional for existing services. Once enrolled,
-a site cannot fall back to plain port access.
-
-Both choices allow indefinite links. Keep the default at 24 hours and one
-browser. A link with no expiry remains subject to revocation, site lifetime,
-use limits and any required app proof. See the [port sharing plan](../plan/web-view-apps/phase-5-port-sharing.md)
-for the current trusted rollout and future protections.
+The owner can share an HTTP service managed by a terminal, Docker or another
+agent. The daemon reports loopback availability and proxies requests. A
+restart, replacement listener or changed backend can receive guest traffic.
+The owner sees the exact machine, address, landing path and data permissions
+before creating or resuming a link. The default is one browser for 24 hours.
+**Until revoked** removes the link deadline independently of the use count.
+No separate registration or application changes are required.
 
 ## What sharing exposes
 
@@ -99,7 +92,7 @@ serious first:
 - Only the owner, in the Bud client, can share. The agent cannot share or widen
   access on its own (AGENTS.md §4.6). Sharing publishes something, so it is the
   owner's decision each time.
-- A share is revocable, expires, and is bounded in use. Revoking it ends guest
+- A share is revocable and defaults to one browser for 24 hours. Revoking it ends guest
   access at once, including open WebSockets.
 - A link works once by default. The first browser that opens it gets the guest
   session, and the link is then used up, so forwarding it gives nobody else
@@ -108,9 +101,8 @@ serious first:
   `resolveViewerSession` stays as it is.
 - Guests never reach another site, the Bud app, or any owner data that the
   shared app itself does not serve.
-- For a verified app with an app key, the owner sees what personal data the
-  app can read and acknowledges it before sharing. Phase 5 reserves this
-  flow for verified apps. Port consent alone grants no personal data access.
+- Sharing a site whose app holds an app key is allowed, as an informed choice.
+  The owner sees what personal data the app can read before creating the link.
 - Auth happens before daemon work, as today. Guest traffic has its own rate
   limits and quotas.
 - Logs and audit events never hold share tokens, cookies or bodies.
@@ -345,9 +337,9 @@ connection to the machine.
   gateway refuses a guest's service worker script request. Moving the exchange to
   a Bud origin is weighed in
   [share-link-exchange-origin.md](./share-link-exchange-origin.md).
-- **Site expiry ends every link.** Reopening an expired unverified endpoint
-  requires a fresh origin under Phase 5. Its old sessions and shares stay
-  invalid, including links with no expiry.
+- **An expired site that is opened again has no shares.** Its links stopped
+  working when it expired; renewing it revokes them, since the port may serve
+  another project by then.
 
 **Personal data:** sharing an app that holds an app key shares the data it
 shows, so the owner decides with that in front of them.
@@ -367,14 +359,12 @@ shows, so the owner decides with that in front of them.
   requests cannot be tied to a specific viewer, so while a site has active
   shares, its key reads are also tagged with that fact, and the owner's access
   view says "while shared".
-- **The app is what is shared, not the web view.** A machine can have more than
-  one web view of the same local app (the same port). A guest of any of them
-  reaches the same backend, so the data access shown, the acknowledgement, the
-  suspension and "while shared" all cover every web view of the app.
-- **Port reuse is an explicit risk.** A port link can reach a different
-  process or a different backend behind an unchanged proxy. A future
-  listener warning can help the owner notice a change. A matching process
-  cannot establish app identity.
+- **Disclosure covers aliases.** Treat all views of the same owner's machine
+  and port as potentially reaching the same backend. Show and acknowledge
+  the same keys, suspend links together and record reads while shared.
+- **A link follows the port.** The dialog warns about port reuse and repeats
+  the warning for links without a deadline. Guest use can renew the site.
+  Review this risk before widening access. See [optional enrollment](web-view-enrollment.md).
 - **A link opens where the owner said.** Each link stores its own landing path,
   with no query or fragment, shown to the owner when it is made. It does not
   follow the site's default path, which an agent can change and which can carry
@@ -504,7 +494,3 @@ shows, so the owner decides with that in front of them.
   share dialog.
 - Update `design/web-serving-preview-domain-architecture.md` (Phase 5) and
   `design/web-proxy-follow-on-hardening.md` (Phase H4) to point here.
-
-## Web view app identity
-
-[Web view app enrollment](../plan/web-view-apps/implementation-spec.md#enrollment-and-cutover) supersedes port-based authorization for enrolled views. Bind every permission to the app generation, verify the actual TLS connection and stop forwarding on loss of proof. Never infer continuity from a historical address. Port-only sharing additionally requires a configured trusted owner.

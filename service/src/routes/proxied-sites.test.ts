@@ -261,7 +261,9 @@ test("proxied site routes register product and gateway contracts", async () => {
   await registerProxiedSiteRoutes(server);
 
   assert.deepEqual(
-    server.routes.map(({ method, path }) => `${Array.isArray(method) ? method.join("|") : method} ${path}`).sort(),
+    server.routes
+      .map(({ method, path }) => `${Array.isArray(method) ? method.join("|") : method} ${path}`)
+      .sort(),
     [
       "DELETE /api/proxied-sites/:proxiedSiteId",
       "DELETE /api/proxied-sites/:proxiedSiteId/shares",
@@ -276,7 +278,6 @@ test("proxied site routes register product and gateway contracts", async () => {
       "HEAD /*",
       "PATCH /api/proxied-sites/:proxiedSiteId",
       "POST /api/machines/:machineId/proxied-sites",
-      "POST /api/proxied-sites/:proxiedSiteId/confirm-app",
       "POST /api/proxied-sites/:proxiedSiteId/shares",
       "POST /api/proxied-sites/:proxiedSiteId/shares/:shareId/confirm",
       "POST /api/proxied-sites/:proxiedSiteId/viewer-grants",
@@ -1348,7 +1349,6 @@ function mockGatewayLookups(rows: unknown[][]): void {
   mock.method(db, "select", () => ({
     from() {
       return {
-        innerJoin: () => ({ where: async () => [{ site: rows[0][0] }] }),
         where() {
           return {
             limit() {
@@ -1404,7 +1404,7 @@ function mockDbUpdate(updates?: unknown[]): void {
       updates?.push(value);
       return {
         where() {
-          return Promise.resolve([]);
+          return Promise.resolve({ rowCount: 1 });
         },
       };
     },

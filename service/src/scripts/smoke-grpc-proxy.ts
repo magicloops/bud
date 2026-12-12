@@ -557,13 +557,12 @@ try {
   );
 
   const { refreshListeners } = await import("../proxy/listener-watch.js");
-  const { smokePortShare, smokeVerifiedApp } = await import("./smoke-verified-app.js");
+  const { smokePortShare } = await import("./smoke-port-share.js");
   await refreshListeners(site.machineId);
   await waitFor(() => listenerState(site) === "running", { label: "daemon listener snapshot" });
   await smokePortShare(viewer, site, targetMarker);
   await closeServer(target.server);
   await waitFor(() => listenerState(site) === "stopped", { label: "daemon listener stopped delta" });
-  await smokeVerifiedApp(tmpDir, viewer, site, false);
 
   console.log(
     JSON.stringify(

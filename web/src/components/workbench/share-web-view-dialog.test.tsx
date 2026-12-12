@@ -88,7 +88,7 @@ test('the share dialog stays with the web view it was opened on when the active 
     assert.equal(made?.body?.expires_in_seconds, null)
     assert.equal(made?.body?.max_sessions, 1)
     assert.deepEqual(made?.body?.expected_target, {
-      machine_id: 'm1', target_host: 'localhost', target_port: 3000, app_id: null, generation: null,
+      machine_id: 'm1', target_host: 'localhost', target_port: 3000,
     })
     assert.equal(JSON.stringify(made?.body).includes('secret-code'), false)
 
@@ -156,7 +156,7 @@ test('links on another web view of the same app are shown, with a revoke for the
   }
 })
 
-test('only the verified app can share a port with data access, including until revoked', async () => {
+test('sharing an HTTP service until revoked requires acknowledging its exact data keys', async () => {
   const { ShareWebViewDialog } = await import('./share-web-view-dialog')
   const original = globalThis.fetch
   let submitted: Record<string, unknown> | undefined
@@ -172,21 +172,14 @@ test('only the verified app can share a port with data access, including until r
     })
   }
   const plain = { ...site('port', 'Preview', 3000), target_host: '::1' }
-  const verified: ApiProxiedSite = {
-    ...site('app', 'Preview', 3000),
-    app_identity: { state: 'verified', app_id: 'app1', generation: 3, registration: 'a'.repeat(64), proposal: null, reason: null },
-  }
   let view!: ReactTestRenderer
   const dialog = (item: ApiProxiedSite) =>
     createElement(ShareWebViewDialog, { key: item.proxied_site_id, site: item, onClose: () => {} })
   try {
     await act(async () => { view = create(dialog(plain)) })
     assert.match(textOf(view.root), /Laptop · \[::1\]:3000/)
-    assert.match(textOf(view.root), /Open the verified app/)
-    assert.equal(view.root.findAllByType('form').length, 0)
-    assert.match(textOf(view.root), /Revoke/)
-    await act(async () => { view.update(dialog(verified)) })
-    assert.match(textOf(view.root), /registered certificate/)
+    assert.match(textOf(view.root), /This app can read your personal data/)
+    assert.match(textOf(view.root), /whatever is running on port 3000/)
     await act(async () => {
       view.root.findByProps({ placeholder: 'Sam' }).props.onChange({ target: { value: 'Sam' } })
       view.root.findByType('select').props.onChange({ target: { value: 'never' } })
@@ -199,7 +192,7 @@ test('only the verified app can share a port with data access, including until r
     assert.equal(submitted?.expires_in_seconds, null)
     assert.deepEqual(submitted?.data_access_ack, ['key'])
     assert.deepEqual(submitted?.expected_target, {
-      machine_id: 'm1', target_host: 'localhost', target_port: 3000, app_id: 'app1', generation: 3,
+      machine_id: 'm1', target_host: '::1', target_port: 3000,
     })
   } finally {
     await act(async () => { view?.unmount() })
@@ -238,51 +231,4 @@ test('stopped sites are collapsed except the selection, and Retry is explicit', 
     await act(async () => { view?.unmount() })
     globalThis.fetch = original
   }
-})
-
-test('replacement review hides the old iframe and names the exact proposed certificate', async () => {
-  const previous = site('old', 'Dashboard', 3000)
-  const review: ApiProxiedSite = {
-    ...previous,
-    enabled: false,
-    state: 'disabled',
-    app_identity: {
-      state: 'review',
-      app_id: 'app',
-      generation: 1,
-      reason: 'identity_changed',
-      registration: 'a'.repeat(64),
-      proposal: { action: 'enroll', registration: 'b'.repeat(64), generation: 1, app_id: 'app', watch_id: 'watch' },
-    },
-  }
-  let confirmed: ApiProxiedSite | undefined
-  let tree!: ReactTestRenderer
-  await act(async () => {
-    tree = create(
-      createElement(WebViewPane, {
-        activeSite: review,
-        activePath: '/',
-        sites: [review],
-        iframeSrc: previous.view_url,
-        errorMessage: null,
-        status: 'idle',
-        transport: null,
-        websocketTransport: null,
-        onDetach() {},
-        onOpenLocalApp() {},
-        onReload() {},
-        onOpenStandalone() {},
-        onSelectSite() {},
-        onConfirmApp: (item) => {
-          confirmed = item
-        },
-      }),
-    )
-  })
-  assert.equal(tree.root.findAllByType('iframe').length, 0)
-  const section = tree.root.findByProps({ 'aria-label': 'Review app' })
-  assert.ok(textOf(section).includes('a'.repeat(64)) && textOf(section).includes('b'.repeat(64)))
-  await act(async () => section.findByType('button').props.onClick())
-  assert.equal(confirmed, review)
-  await act(async () => tree.unmount())
 })

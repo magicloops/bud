@@ -69,15 +69,11 @@ export function ShareWebViewDialog({ site, path, onClose }: ShareWebViewDialogPr
 
   const dataAccess = data?.data_access ?? []
   const hasData = dataAccess.length > 0
-  const verified = site.app_identity?.state === 'verified'
-  const blocked = hasData && !verified
   const address = `${site.target_host === '::1' ? '[::1]' : site.target_host}:${site.target_port}`
   const expectedTarget = {
     machine_id: site.machine_id,
     target_host: site.target_host,
     target_port: site.target_port,
-    app_id: site.app_identity?.app_id ?? null,
-    generation: site.app_identity?.generation ?? null,
   }
   const target = `${data?.machine_name || site.machine_id} · ${address}`
   const keyIds = dataAccess.map((item) => item.key_id)
@@ -86,7 +82,7 @@ export function ShareWebViewDialog({ site, path, onClose }: ShareWebViewDialogPr
   const acknowledged = acknowledgedKeyIds(ack, site.proxied_site_id, keyIds) !== null
   const peopleCount = Number(people)
   const peopleValid = Number.isInteger(peopleCount) && peopleCount >= 1 && peopleCount <= 100
-  const canCreate = Boolean(data) && !blocked && label.trim().length > 0 && (!hasData || acknowledged) &&
+  const canCreate = Boolean(data) && label.trim().length > 0 && (!hasData || acknowledged) &&
     (worksOnce || noLimit || peopleValid) && !busy
 
   /** The server refused because what the app can read changed: show it, and ask again. */
@@ -186,12 +182,7 @@ export function ShareWebViewDialog({ site, path, onClose }: ShareWebViewDialogPr
           </div>
         )}
 
-        {blocked && (
-          <p className="rounded-lg border border-amber-500 p-3">
-            An app on this port has access to your personal data. Open the verified app to share it.
-          </p>
-        )}
-        {data && !blocked && (
+        {data && (
           <form
             className="flex flex-col gap-3"
             onSubmit={(event) => {
@@ -248,9 +239,7 @@ export function ShareWebViewDialog({ site, path, onClose }: ShareWebViewDialogPr
             {neverExpires && (
               <p className="rounded-lg border-2 border-black bg-amber-100 p-3 text-amber-950 dark:bg-amber-500/20 dark:text-amber-50">
                 <span className="font-semibold">This link has no time limit.</span>{' '}
-                {verified
-                  ? 'Revoke it when guests no longer need access.'
-                  : <>If another service takes {address}, guests may reach it too. Revoke the link before reusing the port.</>}
+                If another service takes {address}, guests may reach it too. Revoke the link before reusing the port.
               </p>
             )}
 
@@ -312,9 +301,8 @@ export function ShareWebViewDialog({ site, path, onClose }: ShareWebViewDialogPr
               Guests can use the whole service, including forms and actions. The opening path only sets the first page.
             </p>
             <p className="text-xs text-muted-foreground">
-              {verified ? 'Bud checks this app’s registered certificate on every new connection.' :
-                <>You’re sharing whatever is running on port {site.target_port} at {address}.
-                A restart or proxy change can expose a different service.</>}
+              You’re sharing whatever is running on port {site.target_port} at {address}.
+              A restart or proxy change can expose a different service.
             </p>
 
             <div className="flex justify-end">
@@ -376,7 +364,7 @@ export function ShareWebViewDialog({ site, path, onClose }: ShareWebViewDialogPr
                   share={share}
                   target={target}
                   busy={busy}
-                  canConfirm={!blocked && (!hasData || acknowledged)}
+                  canConfirm={!hasData || acknowledged}
                   onRevoke={() => void act(`${base}/${share.share_id}`, { method: 'DELETE' })}
                   onConfirm={() =>
                     void act(`${base}/${share.share_id}/confirm`, {

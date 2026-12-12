@@ -71,7 +71,7 @@ Main-service personal-data ingestion, Contacts/location projections and first-pa
 - `app-key-routes.test.ts`: human/app/proof auth separation, disabled issuance with owner-first lookup, owner-bound arguments, body limits, no-store, secret-free logs and expiry-worker shutdown draining.
 
 - `app-keys.ts`: owner-locked app permission repository. Fenced running invocation/action intents create immutable requests; human decisions atomically mint one verification/encrypted-envelope record. Strict ordinary serializers omit credential/delivery material. Signed app-only retrieval and installation support retries after restart; installation deletes ciphertext. Owner revoke and bounded expiry invalidate setup; installed-key authentication and post-read permission checks verify current key/request/private-site ownership without a positive auth cache. Routes and runner continuation are connected; issuance requires the explicit startup capability. Approving a key also pauses the share links of the key's app, on every web view of it (the same machine and port; `suspendSiteShares`, in the decision's transaction; their guests' open responses and WebSockets end after commit), since the owner didn't confirm the new data for them (`plan/web-view-sharing`). Making or resuming a share takes the same owner lock before it reads the app's keys, so a share made while a key is approved either names the key or is paused. `authenticate` returns the key's site; `whileShared` says whether its app has a live share link on any web view.
-- `app-keys.test.ts`: PostgreSQL ownership/intent/lease checks, request/approval races, immutable retries, injected transaction rollback, encrypted recovery/decryption, receipt separation, ordinary serialization, installation, revoke, expiry and owner-bound pagination.
+- `app-keys.test.ts`: PostgreSQL ownership/intent/lease checks, request/approval races, immutable retries, injected transaction rollback, encrypted recovery/decryption, receipt separation, ordinary serialization, installation, revoke, expiry and owner-bound pagination. The HTTP fixture has no daemon watch. Approving a key pauses a link with no expiry, resuming requires the exact key, and revoking the link preserves the backend credential.
 - `app-queries.ts`: query-key adapter for mounted contact search/detail/history and location timeline/context routes. Enforces app-specific scopes/history/field restrictions, SQL search/projection policy, key/version cursor binding, two-decimal or collected coordinate precision and post-query revocation checks. Logs a read `while_shared` when the key's app has a live share link on any of its web views; if that cannot be read the query fails, so the log never records "not shared" as a guess. App grants are distinct from owner-wide agent permissions.
 - `app-queries.test.ts`: scope/history/limit enforcement, SQL-policy forwarding, coordinate rounding without raw-source metadata, context evidence and revocation-during-read withholding.
 - `contact-field-policy.test.ts`: PostgreSQL real-query validation using temporary projection tables: name-only grants cannot match hidden phone/email/organization values, current/history projections omit those fields, owner/history filtering holds, and contact/location cursors cannot cross policies or keys.
@@ -884,13 +884,3 @@ and marked pending bootstrap proposals stale. A machine-local model in a definit
 valid when its machine is granted to the definition's Bud. An app data request stores the
 site's `machine_id` and stays valid only while that machine is granted to the request's
 Bud (`AppKeys.siteMachine`), so removing a grant also stops the keys issued through it.
-
-## Web view app identity
-
-`app-keys.ts` stamps data requests with site app and generation and checks fresh evidence at approval, signed handoff, installation, authentication and release. The proxy retires installed and pending authority under the same owner lock as approval. Historical requests retain their original definitions and decision hashes.
-
-Only enrolled apps with fresh listener proof can request or use Bud app
-keys. Signed delivery fails closed during a temporary loss of proof and can
-retry until setup expires. The shared owner lock orders key approval against
-link creation and confirmation. An unverified alias cannot resume while a key
-is active. `app-keys.test.ts` covers unverified refusal and handoff retry.

@@ -337,8 +337,6 @@ export const config = {
   // Share links for web views (plan/web-view-sharing). Off by default; turning it
   // off also refuses guest sessions already made.
   proxySharingEnabled: toBool(process.env.PROXY_SHARING_ENABLED),
-  proxyUnverifiedShareOwners: new Set((process.env.PROXY_UNVERIFIED_SHARE_OWNER_IDS ?? "")
-    .split(",").map(id => id.trim()).filter(Boolean)),
   proxyGuestCookieName: proxyPublicScheme === "https" ? "__Host-bud_proxy_guest" : "bud_proxy_guest",
   proxyShareMaxActivePerOwner: toPositiveInteger(process.env.PROXY_SHARE_MAX_ACTIVE_PER_OWNER, 50),
   proxyGuestRequestsPerMinute: toPositiveInteger(process.env.PROXY_GUEST_REQUESTS_PER_MINUTE, 600),

@@ -1,6 +1,6 @@
 # Phase 1 · Report availability
 
-[Plan](implementation-spec.md) · [Previous phase](phase-0-connection-verification.md) · [Next phase](phase-2-app-identity.md)
+[Plan](implementation-spec.md) · [Previous phase](phase-0-connection-verification.md)
 
 ## Outcome
 
@@ -36,9 +36,8 @@ on a listener change or infer application identity from a successful connection.
 ## Inventory and product
 
 1. Persist observations by owner, machine and exact endpoint. Include freshness,
-   state change time, last listening time and confirmed stopped duration. Keep
-   the app association unset until Phase 2. Preserve existing site IDs, grants,
-   selected paths and the conservative `inSameApp` checks.
+   state change time, last listening time and confirmed stopped duration. Preserve
+   existing site IDs, grants, selected paths and the conservative `inSameApp` checks.
 2. Expose `running`, `stopped` or `unknown` on authorized site lists and
    `web_view.open` and list results. A running listener may still reject HTTP
    or WebSocket requests. Both edges can report `LOCAL_CONNECT_FAILED` for
@@ -60,10 +59,9 @@ on a listener change or infer application identity from a successful connection.
 ## Rollout and validation
 
 Ship the additive inventory migration and service first, then web and daemon.
-Keep the existing site expiry as an upper bound until Phase 2 can verify
-continuity. During this phase the 30-day rule can retire a site earlier.
+Keep the existing site expiry as an upper bound. The 30-day rule can retire a site earlier.
 Expired sites must stay expired until explicitly reopened. Never let a
-listener report extend access to an unverified site.
+listener report extend access to a site.
 
 - [x] Test loopback families, cancellation, sequence gaps, stale samples,
       missing capability, watch bounds and the 33rd entry.

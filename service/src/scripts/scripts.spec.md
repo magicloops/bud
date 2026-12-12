@@ -465,12 +465,9 @@ npx tsx src/scripts/apply-missing-migrations.ts
 
 `smoke-ws-proxy.ts` and `smoke-grpc-proxy.ts` give their child daemon an isolated base directory, create a web view, verify the running snapshot, close the local fixture and wait for a stopped delta before cleanup.
 
-## Web view app identity
+### `smoke-port-share.ts`
 
-`smoke-verified-app.ts` extends both proxy smoke scripts with temporary self-signed OpenSSL credentials, real viewer bootstrap, a verified HTTP request and a certificate replacement. The WebSocket carrier additionally checks upgrade, application traffic and close. The helper uses the daemon's disposable base directory and a loopback gateway.
-
-`smokePortShare` in `smoke-verified-app.ts` tests an existing HTTP service
-before enrollment on both carriers. The disposable owner opts in locally,
-a guest exchanges an indefinite link and reads the marker, and the same
-cookie fails after revocation. The scripts refresh listener membership before
-checking availability and after enrollment.
+Shared by the WebSocket and gRPC proxy smoke scripts. Exercise a guest link
+without expiry on the running HTTP fixture and refuse its cookie after
+revocation. Both scripts request a listener refresh and verify the daemon
+reports the stopped port after shutdown.

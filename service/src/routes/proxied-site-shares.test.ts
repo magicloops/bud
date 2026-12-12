@@ -176,7 +176,6 @@ test("guests reach only their site, get Bud's own pages, and never cause daemon 
   const isolated = `share_routes_${randomUUID().replaceAll("-", "")}`;
   const admin = new Pool({ connectionString: config.databaseUrl, max: 2 });
   servicePool.on("connect", (client) => { void client.query(`set search_path to "${isolated}", public`); });
-  config.proxyUnverifiedShareOwners.add("user-1");
   const sharing = config.proxySharingEnabled;
   const perGuest = config.proxyGuestRequestsPerMinute;
   t.after(async () => {
@@ -230,11 +229,11 @@ test("guests reach only their site, get Bud's own pages, and never cause daemon 
   assert.equal((await call(handlers.get("POST /api/proxied-sites/:proxiedSiteId/shares"), { ...siteParams("site_x"), body: { label: "x" } })).status, 404);
   assert.equal((await call(handlers.get("DELETE /api/proxied-sites/:proxiedSiteId/shares"), siteParams("site_x"))).status, 404);
 
-  const expected_target = { machine_id: "m1", target_host: "localhost", target_port: 3000, app_id: null, generation: null };
+  const expected_target = { machine_id: "m1", target_host: "localhost", target_port: 3000 };
   const make = (body: object) => call(handlers.get("POST /api/proxied-sites/:proxiedSiteId/shares"),
     { ...siteParams("site_a"), body: { label: "Sam", ...body } });
   assert.equal((await make({})).status, 400);
-  for (const change of [{ target_host: "127.0.0.1" }, { target_port: 3001 }, { machine_id: "m2" }, { app_id: "old", generation: 1 }]) {
+  for (const change of [{ target_host: "127.0.0.1" }, { target_port: 3001 }, { machine_id: "m2" }]) {
     assert.equal((await make({ expected_target: { ...expected_target, ...change } })).status, 409);
   }
   const created = await make({ expected_target });
