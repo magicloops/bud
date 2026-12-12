@@ -17,12 +17,14 @@ import {
 } from "../db/schema.js";
 import type { Viewer } from "../auth/session.js";
 import {
+  pathForRecords,
   resolveProxyTransportStatus,
   resolveWebSocketProxyTransportStatus,
   serializeProxyTransportStatus,
   type ProxyTransportStatus,
 } from "./proxy-session.js";
 import { closeProxyWebSocketRuntimeSessionsForSite } from "./proxy-ws-runtime.js";
+import { listenerState } from "./listener-state.js";
 import { endGuestStreams } from "./guest-streams.js";
 import type { MachineId } from "../db/schema.js";
 import { threadMayUseMachine } from "../machines/grants.js";
@@ -316,7 +318,7 @@ export async function createOrReuseProxiedSite(args: {
         endpoint_host: endpoint.endpointHost,
         target_host: targetHost,
         target_port: args.body.target_port,
-        default_path: defaultPath,
+        default_path: pathForRecords(defaultPath).path,
         access_policy: PROXIED_SITE_PRIVATE_OWNER,
         transport: serializeProxyTransportStatus(transportStatus),
       },
@@ -557,7 +559,7 @@ async function retireSharesOfExpiredSite(tx: Transaction, owner: string, proxied
   }
 }
 
-function closeDisabledSiteWebSockets(proxiedSiteId: string): number {
+export function closeDisabledSiteWebSockets(proxiedSiteId: string): number {
   return closeProxyWebSocketRuntimeSessionsForSite(proxiedSiteId, {
     reason: "site_disabled",
     closeCode: 1008,
@@ -694,6 +696,7 @@ export function serializeProxiedSite(
     access_policy: site.accessPolicy,
     enabled: site.enabled,
     state: effectiveProxiedSiteState(site),
+    listener_state: listenerState(site),
     expires_at: site.expiresAt.toISOString(),
     disabled_at: site.disabledAt?.toISOString() ?? null,
     last_accessed_at: site.lastAccessedAt?.toISOString() ?? null,

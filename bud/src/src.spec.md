@@ -615,3 +615,7 @@ Browser REPL Phase 1 adds an exec-specific 512 KiB encoded command envelope in
 `app.rs`, accommodating JSON escaping of the manager's 64 KiB decoded source
 limit. Other browser commands retain their 24 KiB boundary. The envelope
 regression covers worst-case escaping and rejection of oversized other commands.
+
+## Web view listener availability
+
+`app.rs` advertises `listeners` and dispatches `listener_watch` to the [proxy manager](proxy/proxy.spec.md). `proto_wire.rs` maps control payloads 187 and 188 on both carriers. Transport cleanup cancels the watch.

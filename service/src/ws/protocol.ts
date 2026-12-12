@@ -42,6 +42,7 @@ const CapabilitiesSchema = z
      * and a session with no holder is reported `terminal_status` `lost`.
      */
     terminal_session_report: z.boolean().optional(),
+    listeners: z.boolean().optional(),
     supports_pty: z.boolean().optional(),
     sessions_backends: z.array(z.string()).optional(),
     tmux_version: z.string().optional(),
@@ -60,6 +61,7 @@ const CapabilitiesSchema = z
     ...(capabilities.terminal_close_confirmed === true ? { terminal_close_confirmed: true } : {}),
     ...(capabilities.terminal_session_report === true ? { terminal_session_report: true } : {}),
     ...(capabilities.bud_envelope ? { bud_envelope: capabilities.bud_envelope } : {}),
+    ...(capabilities.listeners === true ? { listeners: true } : {}),
     ...(capabilities.proxy ? { proxy: capabilities.proxy } : {}),
     ...(capabilities.files ? { files: capabilities.files } : {}),
     ...(capabilities.browser ? { browser: capabilities.browser } : {}),

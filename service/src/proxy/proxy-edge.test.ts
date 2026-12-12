@@ -255,6 +255,7 @@ test("a revoked share's open response stops at once, while the audit write is st
   // The audit of the reset never finishes: closing the response must not wait for it.
   let auditsHeld = 0;
   mock.method(DaemonStateStore.prototype, "appendAuditEvent", (event: { eventType: string }) => {
+    durable.records.push(event);
     if (event.eventType !== "proxy.stream_denied") return Promise.resolve();
     auditsHeld += 1;
     return new Promise(() => undefined);
@@ -285,7 +286,8 @@ test("a revoked share's open response stops at once, while the audit write is st
     },
     site: PROXIED_SITE_ROW as never,
     transportStatus: TRANSPORT as never,
-    request: { method: "GET", url: "/events", headers: {}, body: undefined, raw: new EventEmitter() } as never,
+    // The app's own URL data: forwarded to the machine, never stored.
+    request: { method: "GET", url: "/events?token=app-secret-1#frag", headers: {}, body: undefined, raw: new EventEmitter() } as never,
     reply: reply as never,
   });
   const accept = async (responsePromise: Promise<unknown>, after: number) => {
@@ -300,6 +302,7 @@ test("a revoked share's open response stops at once, while the audit write is st
   const { streamId, operationId } = await accept(open(), 0);
   assert.equal(reply.headers["cache-control"], "private, no-cache");
   assert.deepEqual([durable.operations.get(operationId), durable.streams.get(streamId)], ["running", "open"]);
+  assert.equal(controlFrames.find((frame) => frame.type === "proxy_open")?.path, "/events?token=app-secret-1");
   const body = reply.payload as PassThrough;
   body.on("error", () => undefined);
   const delivered: string[] = [];
@@ -345,6 +348,44 @@ test("a revoked share's open response stops at once, while the audit write is st
   assert.equal(auditsHeld, 2);
   await waitFor(() => durable.operations.get(secondOperation) === "failed" ? true : null);
   assert.equal(durable.streams.get(secondId), "reset");
+  assert.deepEqual(durable.refused, []);
+
+  // The operation and audit rows carry the path and that there was a query, not the query.
+  const stored = JSON.stringify(durable.records);
+  assert.equal(stored.includes("app-secret-1"), false);
+  assert.equal(stored.includes("frag"), false);
+  const opened = durable.records.find((record) => (record as { eventType?: string }).eventType === "proxy.stream_open") as { eventData: Record<string, unknown> };
+  assert.deepEqual([opened.eventData.path, opened.eventData.has_query], ["/events", true]);
+});
+
+test("a browser that left before the machine was asked opens nothing there", async (t) => {
+  t.after(() => {
+    dataPlaneSessions.clear();
+    mock.restoreAll();
+  });
+  dataPlaneSessions.clear();
+  mockDbUpdate();
+  const durable = mockDurableState();
+  const controlFrames: Record<string, unknown>[] = [];
+  mock.method(websocketDaemonTransportRouter, "sendFrameToMachine", (_machineId: string, payload: Record<string, unknown>) => {
+    controlFrames.push(payload);
+    return true;
+  });
+  registerHttpDataPlaneForTest([]);
+  const reply = new TestReply();
+  // Gone before the edge listens: its close has been emitted and will not be again.
+  Object.assign(reply.raw, { destroyed: true });
+  await openProxiedSiteEdgeStream({
+    accessor: ownerAccessor({ userId: "user-1" } as never),
+    site: PROXIED_SITE_ROW as never,
+    transportStatus: TRANSPORT as never,
+    request: { method: "GET", url: "/", headers: {}, body: undefined, raw: new EventEmitter() } as never,
+    reply: reply as never,
+  });
+  assert.equal(controlFrames.filter((frame) => frame.type === "proxy_open").length, 0);
+  assert.equal(reply.sent, false);
+  await waitFor(() => [...durable.operations.values()][0] === "canceled" ? true : null);
+  assert.deepEqual([...durable.streams.values()], ["reset"]);
   assert.deepEqual(durable.refused, []);
 });
 

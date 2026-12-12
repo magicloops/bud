@@ -626,6 +626,33 @@ for the web view it was opened on and names it (title and host) under its
 heading: `web-view-pane.tsx` holds that site, not the thread's active one, which
 an agent can change while the dialog is open.
 
+"Opens at" is where the link takes a guest: the path of the page the owner had
+open, shown and editable, with any query or fragment left out and a note saying
+so. Two notices say what a link reaches: whatever runs on the site's port, so
+another app that takes the port after this one stops; and, in the never-expires
+warning, that this holds after the app stops. When other web views of the same
+app have links that still work (`other_web_views`), a notice lists them, "Revoke
+all" becomes "Revoke all on this web view", and "Revoke every link to this app"
+revokes across them (`?scope=app`).
+
+### `share-web-view-state.ts`
+
+The dialog's rules as plain functions: `landingPathOf` and `hasQueryOrFragment`
+(a link opens at a path, never a query or fragment), and `acknowledgedKeyIds`
+(the tick covers exactly the keys shown when it was ticked, for that site).
+
+### `share-web-view-state.test.ts`
+
+Unit tests for both (`pnpm test`).
+
+### `share-web-view-dialog.test.tsx`
+
+Render tests (`pnpm test:render`): the dialog opened on one web view keeps that
+site's name, link, list and port, and sends Make link, Revoke and Revoke all to
+it, after the pane's active web view changes; the landing path sent has no
+query; and links on another web view of the same app are shown with the
+app-wide revoke.
+
 ### `web-view-pane.tsx`
 
 Presentation component for the thread Web view right-pane mode.
@@ -883,3 +910,7 @@ supplemented by timing metadata. No JSON display-content parse is needed.
 
 `thread-panel.tsx` exposes loading, error, older and latest controls for bounded
 list windows; empty-state copy is withheld until the first snapshot settles.
+
+## Web view listener availability
+
+`web-view-pane.tsx` sorts running sites first, labels unknown sites and collapses stopped sites while retaining the selection. A stopped app offers Retry. The share dialog render tests also cover the selector, selection and explicit retry.

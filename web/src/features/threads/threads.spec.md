@@ -1106,3 +1106,7 @@ the started list, else null) and `budAccentColor(budId)` (a loaded Bud's
 accent, else null). Two more serve rows about the Bud's own files: `budId` (the
 Bud of the thread the rows belong to) and `openBudContent(budId, commit |
 null)` (in-app navigation to `/$budId/content`).
+
+## Web view listener availability
+
+`use-web-view.ts` polls the owner and thread scoped machine list every five seconds while the Web pane and document are visible. It discards superseded responses, stops on access loss and updates metadata without replaying a bootstrap grant.

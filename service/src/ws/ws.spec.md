@@ -347,3 +347,7 @@ reads its own. The typed envelope codec (`proto/wire.ts`) keeps the field number
 old name once every daemon has upgraded. `protocol.test.ts` covers both names per frame.
 The capability `terminal_close_confirmed` is parsed and stored with the machine.
 So is `terminal_session_report`: when the connected daemon advertises it, `handleReconnectReport` (here and in `grpc/control-gateway.ts`) passes `reconnect_report.terminal_sessions` to `TerminalSessionManager.reconcileReportedSessions`. Without it the list is ignored. `TerminalObserveResultSchema` defaults `view`, `output` and `lines_captured`, so a result that carries only `error` parses (it used to be dropped, leaving the request to time out); `terminal_status.info.reason` is typed. `proto/wire.ts` carries `terminal_ensure.mode` as typed field 4.
+
+## Web view listener availability
+
+`protocol.ts` preserves the optional `listeners` hello capability. `bud-connection.ts` starts the watch after hello acknowledgement, routes status through the active tracker and stops it on close or replacement.

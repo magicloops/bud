@@ -526,6 +526,14 @@ Generated (plan `web-view-sharing`): drops `NOT NULL` from `expires_at` on
 `proxied_site_share` and `proxied_site_guest_session`, so a link can have no
 expiry. Existing rows keep their dates. Deploys with `0087`.
 
+### `0089_share_landing_path.sql`
+
+Generated (plan `web-view-sharing`): `proxied_site_share.landing_path`, text, not
+null, default `/`. Where a link takes a guest, fixed when it is made. Existing
+links open at `/`, where before they opened at the site's default path. Additive.
+
+Applied locally as exact SQL.
+
 ## Subfolder
 
 ### `meta/`
@@ -915,3 +923,7 @@ distance. Candidates for a visit away from saved places. Existing names get null
 until they're named again.
 
 Applied locally as exact SQL.
+
+## 0090_web_view_listener.sql
+
+Adds the owner and machine scoped web view listener table with exact endpoint primary key, machine ownership constraint, bounded target and state checks, observation timestamps and accumulated stopped milliseconds. Apply after 0089 and before the listener-aware service. No historical web views or shares are rewritten.

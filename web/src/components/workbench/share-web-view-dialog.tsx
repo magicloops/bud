@@ -11,6 +11,7 @@ import type {
 } from '@/lib/api-types'
 import { apiFetchJson, isApiError } from '@/lib/transport'
 import { cn } from '@/lib/utils'
+import { acknowledgedKeyIds, hasQueryOrFragment, landingPathOf } from './share-web-view-state'
 
 const HOUR = 60 * 60
 const NEVER = 'never'
@@ -25,6 +26,8 @@ const EXPIRY_OPTIONS = [
 
 type ShareWebViewDialogProps = {
   site: ApiProxiedSite
+  /** The page the owner had open in the web view when the dialog was opened. */
+  path?: string
   onClose: () => void
 }
 
@@ -32,11 +35,13 @@ type ShareWebViewDialogProps = {
  * Make and manage the share links for one web view (plan/web-view-sharing). A link
  * is shown once, when it is made.
  */
-export function ShareWebViewDialog({ site, onClose }: ShareWebViewDialogProps) {
-  const ids = { label: useId(), expiry: useId(), people: useId(), ack: useId() }
+export function ShareWebViewDialog({ site, path, onClose }: ShareWebViewDialogProps) {
+  const ids = { label: useId(), expiry: useId(), people: useId(), ack: useId(), landing: useId() }
   const base = `/api/proxied-sites/${site.proxied_site_id}/shares`
   const [data, setData] = useState<ApiProxiedSiteSharesResponse | null>(null)
   const [label, setLabel] = useState('')
+  // Where the link opens: the path of the page the owner has open, shown and editable.
+  const [landing, setLanding] = useState(() => landingPathOf(path))
   const [expiry, setExpiry] = useState(DEFAULT_EXPIRY)
   const [worksOnce, setWorksOnce] = useState(true)
   const [people, setPeople] = useState('5')
@@ -65,10 +70,9 @@ export function ShareWebViewDialog({ site, onClose }: ShareWebViewDialogProps) {
   const dataAccess = data?.data_access ?? []
   const hasData = dataAccess.length > 0
   const keyIds = dataAccess.map((item) => item.key_id)
-  const acknowledged = ack !== null && ack.siteId === site.proxied_site_id &&
-    ack.keyIds.length === keyIds.length && keyIds.every((id) => ack.keyIds.includes(id))
   // What is sent is what was ticked, never what the list shows now.
-  const acknowledgedKeys = acknowledged && ack ? ack.keyIds : []
+  const acknowledgedKeys = acknowledgedKeyIds(ack, site.proxied_site_id, keyIds) ?? []
+  const acknowledged = acknowledgedKeyIds(ack, site.proxied_site_id, keyIds) !== null
   const peopleCount = Number(people)
   const peopleValid = Number.isInteger(peopleCount) && peopleCount >= 1 && peopleCount <= 100
   const canCreate = Boolean(data) && label.trim().length > 0 && (!hasData || acknowledged) &&
@@ -95,6 +99,7 @@ export function ShareWebViewDialog({ site, onClose }: ShareWebViewDialogProps) {
           expires_in_seconds: expiry === NEVER ? null : Number(expiry),
           max_sessions: worksOnce ? 1 : noLimit ? null : peopleCount,
           data_access_ack: acknowledgedKeys,
+          landing_path: landingPathOf(landing),
         }),
       })
       setLink(created.link)
@@ -137,6 +142,9 @@ export function ShareWebViewDialog({ site, onClose }: ShareWebViewDialogProps) {
   // The server's count of links that can still be revoked, not what this list happens to show.
   const liveCount = data?.live_count ?? 0
   const neverExpires = expiry === NEVER
+  // Other web views of the same app with links that still work: revoking here leaves those.
+  const otherWebViews = data?.other_web_views ?? []
+  const otherLinks = otherWebViews.reduce((sum, view) => sum + view.live_count, 0)
 
   return (
     <Dialog title="Share this web view" onClose={onClose} className="max-w-lg">
@@ -185,6 +193,23 @@ export function ShareWebViewDialog({ site, onClose }: ShareWebViewDialogProps) {
               />
             </label>
 
+            <label htmlFor={ids.landing} className={FIELD_LABEL}>
+              Opens at
+              <input
+                id={ids.landing}
+                value={landing}
+                maxLength={1024}
+                onChange={(event) => setLanding(event.target.value)}
+                onBlur={() => setLanding(landingPathOf(landing))}
+                className={cn(FIELD_INPUT, 'font-mono text-xs')}
+              />
+            </label>
+            {(hasQueryOrFragment(path) || hasQueryOrFragment(landing)) && (
+              <p className="-mt-2 text-xs text-muted-foreground">
+                Only the path is used. Anything after ? or # is left out of the link.
+              </p>
+            )}
+
             <label htmlFor={ids.expiry} className={FIELD_LABEL}>
               Works until
               <select
@@ -206,6 +231,7 @@ export function ShareWebViewDialog({ site, onClose }: ShareWebViewDialogProps) {
               <p className="rounded-lg border-2 border-black bg-amber-100 p-3 text-amber-950 dark:bg-amber-500/20 dark:text-amber-50">
                 <span className="font-semibold">This link never expires.</span> If it is forwarded or leaks, whoever has it
                 can keep using this app on your computer{hasData ? ', and the personal data below,' : ''} until you revoke it.
+                It also keeps reaching port {site.target_port} after this app stops, whatever runs there next.
                 Prefer a date when you can.
               </p>
             )}
@@ -263,6 +289,10 @@ export function ShareWebViewDialog({ site, onClose }: ShareWebViewDialogProps) {
               Anyone with the link can use this app on your computer, including its forms and actions,
               {neverExpires ? ' until you revoke it.' : ' until the link expires or you revoke it.'}
             </p>
+            <p className="text-xs text-muted-foreground">
+              The link reaches whatever is running on port {site.target_port} of this computer. If this app stops and
+              another starts on that port, the link opens that one. Revoke the link when you stop sharing this app.
+            </p>
 
             <div className="flex justify-end">
               <button type="submit" disabled={!canCreate} className={PRIMARY_BUTTON}>
@@ -273,6 +303,33 @@ export function ShareWebViewDialog({ site, onClose }: ShareWebViewDialogProps) {
         )}
 
         {error && <p className="rounded-md border-2 border-destructive bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</p>}
+
+        {otherLinks > 0 && (
+          <div className="flex flex-col gap-2 rounded-lg border-2 border-black bg-amber-100 p-3 text-amber-950 dark:bg-amber-500/20 dark:text-amber-50">
+            <p>
+              <span className="font-semibold">This app is also shared from another web view.</span>{' '}
+              {otherLinks === 1 ? '1 link there still works' : `${otherLinks} links there still work`}, and revoking
+              links here does not end {otherLinks === 1 ? 'it' : 'them'}:
+            </p>
+            <ul className="list-disc pl-5">
+              {otherWebViews.map((view) => (
+                <li key={view.proxied_site_id}>
+                  {view.display_name} · {view.endpoint_host} ({view.live_count})
+                </li>
+              ))}
+            </ul>
+            <div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void act(`${base}?scope=app`, { method: 'DELETE' })}
+                className={DESTRUCTIVE_BUTTON}
+              >
+                Revoke every link to this app
+              </button>
+            </div>
+          </div>
+        )}
 
         {shares.length > 0 && (
           <div className="flex flex-col gap-2 border-t-2 border-black pt-3">
@@ -285,7 +342,7 @@ export function ShareWebViewDialog({ site, onClose }: ShareWebViewDialogProps) {
                   onClick={() => void act(base, { method: 'DELETE' })}
                   className={DESTRUCTIVE_BUTTON}
                 >
-                  Revoke all
+                  {otherLinks > 0 ? 'Revoke all on this web view' : 'Revoke all'}
                 </button>
               )}
             </div>
@@ -346,6 +403,7 @@ function ShareRow({
         {uses ? ` · ${uses}` : ''}
       </p>
       <p className="text-xs text-muted-foreground">
+        {share.landing_path && share.landing_path !== '/' ? `Opens at ${share.landing_path} · ` : ''}
         {ended
           ? share.state === 'revoked' ? 'Revoked' : 'Expired'
           : share.expires_at ? `Works until ${formatDateTime(new Date(share.expires_at))}` : 'Never expires'}

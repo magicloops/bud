@@ -16,6 +16,7 @@ import { LOCALHOST_WEBSOCKET_PROXY_STREAM_TYPE } from "./proxy-session.js";
 import { openProxiedSiteWebSocketEdge } from "./proxy-ws-edge.js";
 import {
   clearProxyWebSocketRuntimeSessionsForTests,
+  countActiveProxyWebSocketRuntimeSessionsForShare,
   handleProxyWebSocketClose,
   handleProxyWebSocketMessage,
   handleProxyWebSocketOpenResult,
@@ -33,6 +34,31 @@ test("a WebSocket the machine closes normally ends succeeded and closed", async 
   await waitFor(() => h.durable.operations.get(operationId) === "succeeded" ? true : null);
   assert.equal(h.durable.streams.get(streamId), "closed");
   assert.deepEqual(h.durable.refused, []);
+
+  // The machine gets the query and the subprotocols; the operation and audit rows do not.
+  const asked = h.frames.find((frame) => frame.type === "proxy_ws_open") as { path: string; protocols: string[] };
+  assert.deepEqual([asked.path, asked.protocols], ["/socket?key=app-secret-2", ["bearer", "app-secret-3"]]);
+  const stored = JSON.stringify(h.durable.records);
+  assert.equal(/app-secret|bearer/.test(stored), false);
+  const opened = h.durable.records.find((record) => (record as { eventType?: string }).eventType === "proxy.websocket_open") as { eventData: Record<string, unknown> };
+  assert.deepEqual([opened.eventData.path, opened.eventData.has_query, opened.eventData.subprotocol_count, opened.eventData.subprotocol_selected],
+    ["/socket", true, 2, true]);
+});
+
+test("a WebSocket whose browser left during admission is not registered or opened", async (t) => {
+  const h = harness(t);
+  const socket = new FakeSocket();
+  socket.readyState = WebSocket.CLOSED;
+  await openProxiedSiteWebSocketEdge({
+    accessor: { kind: "guest", ownerUserId: "user-1", shareId: "pss_1", guestSessionId: "psg_1", guard: h.guard },
+    site: SITE as never,
+    transportStatus: TRANSPORT as never,
+    request: { url: "/socket", headers: {} } as never,
+    socket: socket as never,
+  });
+  assert.equal(countActiveProxyWebSocketRuntimeSessionsForShare("pss_1"), 0);
+  assert.equal(h.frames.length, 0);
+  assert.equal(h.durable.operations.size, 0);
 });
 
 test("a guest's WebSocket ended by its share ends failed and reset, at any point of the handshake", async (t) => {
@@ -194,8 +220,10 @@ function harness(t: TestContext) {
   }) as never);
   const durable = mockDurableState();
   let openAudit: Promise<void> = Promise.resolve();
-  mock.method(DaemonStateStore.prototype, "appendAuditEvent", (event: { eventType: string }) =>
-    event.eventType === "proxy.websocket_open" ? openAudit : Promise.resolve());
+  mock.method(DaemonStateStore.prototype, "appendAuditEvent", (event: { eventType: string }) => {
+    durable.records.push(event);
+    return event.eventType === "proxy.websocket_open" ? openAudit : Promise.resolve();
+  });
   const frames: Record<string, unknown>[] = [];
   let refuse = false;
   mock.method(websocketDaemonTransportRouter, "sendFrameToMachine", (_machineId: string, payload: Record<string, unknown>) => {
@@ -240,18 +268,21 @@ function harness(t: TestContext) {
       accessor: { kind: "guest", ownerUserId: "user-1", shareId: "pss_1", guestSessionId: "psg_1", guard },
       site: SITE as never,
       transportStatus: TRANSPORT as never,
-      request: { url: "/socket", headers: {} } as never,
+      // The app's own URL and subprotocol data: forwarded to the machine, never stored.
+      request: { url: "/socket?key=app-secret-2", headers: { "sec-websocket-protocol": "bearer, app-secret-3" } } as never,
       socket: socket as never,
     });
     const frame = await waitFor(() => frames.filter((sent) => sent.type === "proxy_ws_open")[asked] ?? null);
     return { done, operationId: frame.operation_id as string, streamId: frame.ws_session_id as string };
   };
   const accept = (streamId: string) => {
-    handleProxyWebSocketOpenResult({ ...envelope("proxy_ws_open_result"), ws_session_id: streamId, accepted: true });
+    handleProxyWebSocketOpenResult({ ...envelope("proxy_ws_open_result"), ws_session_id: streamId, accepted: true,
+      selected_protocol: "app-secret-3" });
   };
   return {
     durable,
     frames,
+    guard,
     site,
     refuseFrames: (refused: boolean) => { refuse = refused; },
     get socket() { return socket; },

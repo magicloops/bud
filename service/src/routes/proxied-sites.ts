@@ -2,13 +2,15 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import WebSocket from "ws";
 import { z } from "zod";
 import { config } from "../config.js";
-import { getAuthorizedMachine, requireViewer } from "../auth/session.js";
+import { listenerState } from "../proxy/listener-state.js";
+import { threadMayUseMachine } from "../machines/grants.js";
+import { getAuthorizedMachine, getAuthorizedThread, requireViewer } from "../auth/session.js";
 import {
   resolveProxyTransportStatus,
   resolveWebSocketProxyTransportStatus,
   serializeProxyTransportStatus,
 } from "../proxy/proxy-session.js";
-import { openProxiedSiteEdgeStream } from "../proxy/proxy-edge.js";
+import { browserGone, openProxiedSiteEdgeStream } from "../proxy/proxy-edge.js";
 import { openProxiedSiteWebSocketEdge } from "../proxy/proxy-ws-edge.js";
 import { countActiveProxyWebSocketRuntimeSessionsForShare } from "../proxy/proxy-ws-runtime.js";
 import { ownerAccessor, type GuestStreamGuard, type ProxyAccessor } from "../proxy/proxy-accessor.js";
@@ -124,6 +126,15 @@ export async function registerProxiedSiteRoutes(server: FastifyInstance): Promis
       return reply.status(404).send({ error: "machine_not_found" });
     }
 
+    const { thread_id } = (request.query ?? {}) as { thread_id?: unknown };
+    if (thread_id !== undefined) {
+      const thread = ThreadParamsSchema.safeParse({ threadId: thread_id });
+      if (!thread.success) return reply.status(400).send({ error: "invalid_thread" });
+      const owned = await getAuthorizedThread(viewer, thread.data.threadId);
+      if (!owned || !await threadMayUseMachine(owned.threadId, params.machineId)) {
+        return reply.status(404).send({ error: "machine_not_found" });
+      }
+    }
     const transportStatus = resolveProxyTransportStatus(params.machineId);
     const websocketTransportStatus = resolveWebSocketProxyTransportStatus(params.machineId);
     const sites = await listAuthorizedProxiedSitesForMachine({
@@ -614,6 +625,30 @@ async function checkGuestLimits(guest: Extract<ProxyAccessor, { kind: "guest" }>
   return { ok: true };
 }
 
+/**
+ * One of a share's concurrent stream slots for this request, given back when the
+ * browser's connection closes. Called after the asynchronous admission checks,
+ * during which the browser may have left: its close is emitted once, so a slot
+ * taken for a connection already closed would never be given back. `gone` takes
+ * none. The check, the slot and the listener are one tick: no close falls between.
+ */
+export function holdGuestStreamSlot(
+  shareId: string,
+  request: FastifyRequest,
+  reply: FastifyReply,
+  limits: Pick<typeof guestLimits, "acquireStream"> = guestLimits,
+): "gone" | "full" | (() => void) {
+  if (browserGone(request, reply)) {
+    return "gone";
+  }
+  const release = limits.acquireStream(shareId, config.proxyShareMaxConcurrentStreams);
+  if (!release) {
+    return "full";
+  }
+  reply.raw.once("close", release);
+  return release;
+}
+
 async function handleProxiedSiteGatewayRequest(args: {
   endpointHost: string;
   request: FastifyRequest;
@@ -658,6 +693,10 @@ async function handleProxiedSiteGatewayRequest(args: {
   let release: (() => void) | null = null;
   if (accessor.kind === "guest") {
     args.reply.header("X-Robots-Tag", "noindex, nofollow");
+    if (listenerState(site) === "stopped") {
+      return asGuestPage ? sendGuestPage(args.reply, 424, "not_available_now")
+        : args.reply.status(424).send({ error: "not_available" });
+    }
     // A guest's browser installs no service worker from a web view. One would
     // stay after the visit and run on every later page of this host, Bud's own
     // share page (/__bud/share) included, where it could read the next link's
@@ -672,14 +711,17 @@ async function handleProxiedSiteGatewayRequest(args: {
         ? sendGuestPage(args.reply, 429, "slow_down", limited.retryAfterSeconds)
         : args.reply.status(429).send({ error: limited.reason });
     }
-    release = guestLimits.acquireStream(accessor.shareId, config.proxyShareMaxConcurrentStreams);
-    if (!release) {
+    const slot = holdGuestStreamSlot(accessor.shareId, args.request, args.reply);
+    if (slot === "gone") {
+      return args.reply;
+    }
+    if (slot === "full") {
       args.reply.header("Retry-After", "1");
       return asGuestPage
         ? sendGuestPage(args.reply, 429, "slow_down", 1)
         : args.reply.status(429).send({ error: "share_concurrent_streams" });
     }
-    args.reply.raw.once("close", release);
+    release = slot;
   }
 
   const transportStatus = resolveProxyTransportStatus(site.machineId);
@@ -754,6 +796,10 @@ async function handleProxiedSiteGatewayWebSocketRequest(args: {
   }
   const { accessor } = resolved;
   if (accessor.kind === "guest") {
+    if (listenerState(site) === "stopped") {
+      closeSocket(args.socket, 1013, "not available");
+      return;
+    }
     const limited = await checkGuestLimits(accessor);
     if (!limited.ok) {
       closeSocket(args.socket, 1013, "try again later");
@@ -768,6 +814,11 @@ async function handleProxiedSiteGatewayWebSocketRequest(args: {
   const transportStatus = resolveWebSocketProxyTransportStatus(site.machineId);
   if (!transportStatus.available) {
     closeSocket(args.socket, 1013, accessor.kind === "guest" ? "not available" : transportStatus.code ?? "proxy WebSocket unavailable");
+    return;
+  }
+  // The browser may have left during the checks above: nothing is registered or
+  // opened for a socket whose close will not be heard again.
+  if (args.socket.readyState !== WebSocket.OPEN) {
     return;
   }
 

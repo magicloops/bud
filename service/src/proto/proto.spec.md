@@ -72,3 +72,7 @@ Conformance coverage against [../../../proto/fixtures/legacy-terminal-ensure.jso
 and falls back to `bud_id` for frames built by code from before the rename
 (`machineIdField`); decoding writes `machine_id`. Field numbers are unchanged, so the binary
 form is identical for old and new daemons.
+
+## Web view listener availability
+
+`wire.ts` maps `listener_watch` and `listener_status` to typed payload fields 187 and 188. [Transport tests](../proxy/listener-watch.test.ts) cover WebSocket and gRPC round trips.

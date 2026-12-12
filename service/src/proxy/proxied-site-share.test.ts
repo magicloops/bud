@@ -15,6 +15,7 @@ import {
   createShare,
   guestSessionLive,
   listShares,
+  otherSharedWebViews,
   peekShare,
   resolveGuestSession,
   revokeShares,
@@ -107,7 +108,9 @@ test("share links: one browser per use, revocable, paused by new app data, and e
     values ('m1', 'inst_1', 'laptop', 'darwin', 'arm64', 'online', 'secret', 'owner')`);
   // Four apps, and site_d: a second web view of site_b's app, by another name for the same port.
   for (const [id, host, port] of [["site_a", "localhost", 3000], ["site_b", "localhost", 3001], ["site_c", "localhost", 3002],
-    ["site_d", "127.0.0.1", 3001], ["site_e", "localhost", 3004]] as const) {
+    ["site_d", "127.0.0.1", 3001], ["site_e", "localhost", 3004],
+    // One more app with two web views.
+    ["site_f", "localhost", 3005], ["site_g", "127.0.0.1", 3005]] as const) {
     await q(`insert into @proxied_site (proxied_site_id, machine_id, display_name, slug, endpoint_host, target_host, target_port,
       audit_correlation_id, expires_at, created_by_user_id)
       values ($1, 'm1', 'Site', $1, $1 || '.' || $4, $2, $3, 'a', now() + interval '90 days', 'owner')`,
@@ -232,6 +235,52 @@ test("share links: one browser per use, revocable, paused by new app data, and e
   const beside = await racing;
   assert.ok(beside instanceof ShareError && beside.code === "share_data_access_changed", `share made beside an approval: ${String(beside)}`);
   assert.equal((await one(`select count(*)::int as n from @proxied_site_share where proxied_site_id = 'site_c'`)).n, 0);
+
+  // Where a link takes a guest is fixed when it is made: a path, with no query or
+  // fragment. Not the site's default path, which can change afterwards.
+  const siteF = await site("site_f");
+  const siteG = await site("site_g");
+  const landing = await createShare({ owner: "owner", site: siteF,
+    body: { label: "Landing", landing_path: "/reports/q3?invite=secret-code#top", max_sessions: null } });
+  assert.equal(landing.share.landingPath, "/reports/q3");
+  await q(`update @proxied_site set default_path = '/admin?token=owner-secret' where proxied_site_id = 'site_f'`);
+  const landed = await acceptShare({ site: await site("site_f"), token: landing.token });
+  assert.ok(landed.ok);
+  assert.equal(landed.redirectPath, "/reports/q3");
+  const plain = await createShare({ owner: "owner", site: siteF, body: { label: "Plain" } });
+  assert.equal(plain.share.landingPath, "/");
+  const plainGuest = await acceptShare({ site: await site("site_f"), token: plain.token });
+  assert.ok(plainGuest.ok);
+  assert.equal(plainGuest.redirectPath, "/");
+  for (const path of ["/__bud/share", "/__bud", "//elsewhere.example", "relative"]) {
+    await assert.rejects(createShare({ owner: "owner", site: siteF, body: { label: "Bad", landing_path: path } }),
+      (error: unknown) => error instanceof ShareError && error.code === "invalid_share_request", path);
+  }
+
+  // Another web view of the same app with a link that works: the owner is told of
+  // it, "revoke all" on one web view leaves it, and revoking for the app ends it.
+  const other = await createShare({ owner: "owner", site: siteG, body: { label: "Other view" } });
+  const hostOf = (id: string) => `${id}.${config.proxyBaseDomain.trim().toLowerCase()}`;
+  assert.deepEqual(await otherSharedWebViews("owner", siteF),
+    [{ proxied_site_id: "site_g", display_name: "Site", endpoint_host: hostOf("site_g"), live_count: 1 }]);
+  assert.deepEqual(await otherSharedWebViews("owner", siteG),
+    [{ proxied_site_id: "site_f", display_name: "Site", endpoint_host: hostOf("site_f"), live_count: 2 }]);
+  assert.deepEqual(await otherSharedWebViews("owner", siteA), []);
+  assert.deepEqual(await otherSharedWebViews("intruder", siteF), []);
+  assert.equal((await revokeShares({ owner: "owner", site: siteF })).length, 2);
+  assert.equal(await siteHasLiveShare(db, "owner", "site_f"), true); // Still shared, through site_g.
+  assert.equal((await otherSharedWebViews("owner", siteF))[0].live_count, 1);
+  const elsewhere = (await listShares("owner", siteA)).liveCount + (await listShares("owner", siteB)).liveCount;
+  assert.deepEqual(await revokeShares({ owner: "intruder", site: siteF, everyWebView: true }), []);
+  assert.deepEqual(await revokeShares({ owner: "owner", site: siteF, everyWebView: true }), [other.share.shareId]);
+  assert.equal(await siteHasLiveShare(db, "owner", "site_f"), false);
+  assert.deepEqual(await otherSharedWebViews("owner", siteF), []);
+  // No other app's links.
+  assert.equal((await listShares("owner", siteA)).liveCount + (await listShares("owner", siteB)).liveCount, elsewhere);
+  const appRevoke = await one(`select event_data from @audit_event where event_type = 'proxied_site.share_revoked'
+    and event_data->>'share_id' = $1`, [other.share.shareId]);
+  assert.deepEqual([appRevoke.event_data.proxied_site_id, appRevoke.event_data.scope, appRevoke.event_data.from_proxied_site_id],
+    ["site_g", "app", "site_f"]);
 
   // An app with personal data: the owner must acknowledge exactly what it can read.
   await approveKey((text, params) => q(text, params), "1", "site_b");

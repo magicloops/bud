@@ -841,13 +841,15 @@ and `answered_at`. A trigger publishes pending-request hints for the thread.
 [Plan](../../../plan/web-view-sharing/implementation-spec.md). Behind `PROXY_SHARING_ENABLED`.
 
 - `proxied_site_share (share_id, proxied_site_id, machine_id, created_by_user_id, tenant_id,
-  token_hash, label, expires_at, max_sessions, session_count, data_access_ack, suspended_at,
+  token_hash, label, landing_path, expires_at, max_sessions, session_count, data_access_ack, suspended_at,
   revoked_at, revoked_reason, first_used_at, first_used_by, last_used_at, created_at,
   updated_at)`: a link the owner made for one web view. Composite foreign key
   `(proxied_site_id, machine_id, created_by_user_id)` to `proxied_site_app_data_owner_key`,
   cascading, so a share's owner and machine are always its site's. `token_hash` is unique (the
   token itself is never stored). `max_sessions` defaults to 1 (a link works once); null means
   no limit; checked 1–100. `expires_at` null means the link never expires (`0088`).
+  `landing_path` (`0089`, default `/`) is where the link takes a guest: a path with no query
+  or fragment, fixed when the link is made.
   `data_access_ack` is the app key ids the owner acknowledged.
   `revoked_reason`: `owner_revoked`, `site_disabled`, `machine_deleted`. `first_used_by` is a
   browser family, never a user agent. Indexed by site + revoked and owner + created.
@@ -864,3 +866,7 @@ and `answered_at`. A trigger publishes pending-request hints for the thread.
 - Ownership: share rows are stamped with the site's owner; guest sessions and guest-made
   operation, stream and audit rows with the owner too (a guest's audit events have
   `user_id` null and name the share).
+
+## Web view listener availability
+
+`web_view_listener` stores observations by owner, machine, target host and port. A composite machine/owner foreign key cascades on deletion. Rows include tenant, watch ID, state, receipt and transition times, last listening time and confirmed stopped milliseconds. Live state always requires a current control connection. Migration [0090](../../drizzle/migrations/0090_web_view_listener.sql) follows 0089.

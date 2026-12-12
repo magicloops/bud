@@ -353,6 +353,19 @@ shows, so the owner decides with that in front of them.
   one web view of the same local app (the same port). A guest of any of them
   reaches the same backend, so the data access shown, the acknowledgement, the
   suspension and "while shared" all cover every web view of the app.
+- **A link reaches a port, not a program.** The daemon connects to the site's
+  host and port and cannot yet say what is listening. If the shared app stops
+  and another takes the port, the link opens that one, and guest use keeps the
+  web view from expiring. The dialog says so, twice for a link that never
+  expires. Binding a share to a listener the daemon can verify, and pausing it
+  when that changes, is required before sharing opens beyond the trusted cohort
+  (`TODO.md`).
+- **A link opens where the owner said.** Each link stores its own landing path,
+  with no query or fragment, shown to the owner when it is made. It does not
+  follow the site's default path, which an agent can change and which can carry
+  a token.
+- **Revoking is per web view unless the owner says otherwise.** The dialog lists
+  links on other web views of the same app and offers to revoke them all.
 - **A share and a key approval cannot pass each other.** Both take the owner's
   personal-data lock before reading, so a share made while a key is being
   approved either names that key in its acknowledgement or is suspended.

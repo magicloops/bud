@@ -824,6 +824,7 @@ export type ApiProxiedSite = {
   access_policy: 'private_owner' | string
   enabled: boolean
   state: 'ready' | 'disabled' | 'expired' | string
+  listener_state?: 'running' | 'stopped' | 'unknown'
   expires_at: string
   disabled_at: string | null
   last_accessed_at: string | null
@@ -867,6 +868,8 @@ export type ApiProxiedSiteShare = {
   share_id: string
   proxied_site_id: string
   label: string
+  /** Where the link takes a guest: a path, fixed when the link was made. */
+  landing_path: string
   state: 'active' | 'used_up' | 'suspended' | 'expired' | 'revoked'
   /** Null: the link never expires; it works until revoked. */
   expires_at: string | null
@@ -900,6 +903,15 @@ export type ApiProxiedSiteSharesResponse = {
   /** How many links can still be revoked. */
   live_count: number
   data_access: ApiShareDataAccess[]
+  /** The owner's other web views of the same app with links that still work. */
+  other_web_views: ApiSharedWebView[]
+}
+
+export type ApiSharedWebView = {
+  proxied_site_id: string
+  display_name: string
+  endpoint_host: string
+  live_count: number
 }
 
 /** The link is returned only here, once. */

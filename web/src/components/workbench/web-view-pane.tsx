@@ -57,10 +57,12 @@ export function WebViewPane({
   const [title, setTitle] = useState('')
   const [localError, setLocalError] = useState<string | null>(null)
   const [controlsOpen, setControlsOpen] = useState(false)
+  const [showStopped, setShowStopped] = useState(false)
   // The web view the share dialog was opened for. The thread's active web view can
   // change under an open dialog (the agent opens another): the dialog stays with its
   // own site, so a link shown or revoked there is never another site's.
-  const [shareSite, setShareSite] = useState<ApiProxiedSite | null>(null)
+  // With the page it was showing: where a new link opens, by default.
+  const [shareSite, setShareSite] = useState<{ site: ApiProxiedSite; path: string } | null>(null)
   const shareableSiteId = useShareableSite(activeSite)
   const syncedSiteSignatureRef = useRef<string | null>(null)
 
@@ -80,9 +82,14 @@ export function WebViewPane({
     : 'Web view'
 
   const selectedSiteId = activeSite?.proxied_site_id ?? ''
-  const visibleSites = useMemo(
-    () => sites.filter((site) => site.enabled && site.state === 'ready'),
-    [sites],
+  const readySites = useMemo(() => {
+    const order = { running: 0, unknown: 1, stopped: 2 }
+    return sites.filter((site) => site.enabled && site.state === 'ready')
+      .sort((a, b) => order[a.listener_state ?? 'unknown'] - order[b.listener_state ?? 'unknown'])
+  }, [sites])
+  const stoppedCount = readySites.filter((site) => site.listener_state === 'stopped').length
+  const visibleSites = readySites.filter((site) =>
+    showStopped || site.listener_state !== 'stopped' || site.proxied_site_id === selectedSiteId,
   )
 
   useEffect(() => {
@@ -163,7 +170,7 @@ export function WebViewPane({
               type="button"
               size="icon-sm"
               variant="ghost"
-              onClick={() => setShareSite(activeSite)}
+              onClick={() => setShareSite({ site: activeSite, path: activePath || activeSite.path })}
               disabled={isLoading}
               title="Share with someone"
               aria-label="Share with someone"
@@ -209,7 +216,12 @@ export function WebViewPane({
       </div>
 
       {shareSite && (
-        <ShareWebViewDialog key={shareSite.proxied_site_id} site={shareSite} onClose={() => setShareSite(null)} />
+        <ShareWebViewDialog
+          key={shareSite.site.proxied_site_id}
+          site={shareSite.site}
+          path={shareSite.path}
+          onClose={() => setShareSite(null)}
+        />
       )}
 
       {controlsOpen && (
@@ -230,12 +242,20 @@ export function WebViewPane({
                   Select
                 </option>
                 {visibleSites.map((site) => (
-                  <option key={site.proxied_site_id} value={site.proxied_site_id}>
-                    {site.display_name} ({site.target_port})
+                  <option key={site.proxied_site_id} value={site.proxied_site_id}
+                    className={site.listener_state === 'stopped' ? 'text-muted-foreground' : undefined}>
+                    {site.display_name} ({site.target_host}:{site.target_port})
+                    {site.listener_state === 'stopped' ? ' · Stopped' : site.listener_state !== 'running' ? ' · Unknown' : ''}
                   </option>
                 ))}
               </select>
             </label>
+          )}
+          {stoppedCount > 0 && (
+            <button type="button" className="h-9 text-xs text-muted-foreground underline"
+              aria-expanded={showStopped} onClick={() => setShowStopped((shown) => !shown)}>
+              {showStopped ? 'Hide' : 'Show'} stopped ({stoppedCount})
+            </button>
           )}
           <form onSubmit={handleSubmit} className="flex flex-1 flex-wrap items-end gap-2">
             <label className="flex w-28 flex-col gap-1 font-mono text-xs font-semibold uppercase text-muted-foreground">
@@ -301,6 +321,13 @@ export function WebViewPane({
       {displayError && (
         <div className="shrink-0 border-b-2 border-black bg-destructive/10 px-3 py-2 font-mono text-xs text-destructive">
           {displayError}
+        </div>
+      )}
+
+      {activeSite?.listener_state === 'stopped' && !activeSiteUnavailable && transportAvailable && (
+        <div role="status" className="flex items-center gap-2 border-b-2 border-black bg-muted px-3 py-2 text-sm">
+          <span>Nothing is listening on {activeSite.target_host}:{activeSite.target_port}.</span>
+          <button type="button" className="font-semibold underline" onClick={onReload} disabled={isLoading}>Retry</button>
         </div>
       )}
 

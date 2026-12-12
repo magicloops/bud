@@ -1,4 +1,5 @@
-import { and, desc, eq, gt, isNull, lt, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { listenerState } from "./listener-state.js";
 import { ulid } from "ulid";
 import { z } from "zod";
 import { config } from "../config.js";
@@ -19,6 +20,7 @@ import {
   hashToken,
   isProxiedSiteOpenable,
   normalizeProxiedSitePath,
+  ProxiedSiteValidationError,
   randomToken,
   revokeSitesShares,
   type ProxiedSiteRow,
@@ -57,7 +59,24 @@ export const CreateShareBodySchema = z.object({
   /** Null means no limit. Omitted means the link works once. */
   max_sessions: z.number().int().min(1).max(MAX_SESSIONS).nullable().optional(),
   data_access_ack: keyIds.optional(),
+  /** Where the link takes a guest. Omitted means "/". A query or fragment is dropped. */
+  landing_path: z.string().max(1024).optional(),
 }).strict();
+
+/**
+ * Where a link takes a guest: the path the owner chose, without its query or
+ * fragment (a page the owner was on can carry a token or an invitation code
+ * there, and the owner sees only the path). Never one of Bud's own pages.
+ */
+export function shareLandingPath(path: string | undefined): string {
+  const normalized = normalizeProxiedSitePath(path);
+  const cut = normalized.search(/[?#]/);
+  const pathname = (cut === -1 ? normalized : normalized.slice(0, cut)) || "/";
+  if (pathname === "/__bud" || pathname.startsWith("/__bud/")) {
+    throw new ProxiedSiteValidationError("invalid_proxy_path", "A link cannot open one of Bud's own pages");
+  }
+  return pathname;
+}
 
 export const ConfirmShareBodySchema = z.object({
   data_access_ack: keyIds,
@@ -116,7 +135,11 @@ async function lockOwner(tx: Transaction, owner: string): Promise<void> {
  * a guest of any of them reaches the same backend, so what the app can read, and
  * whether it is shared, are asked of the app and not of one web view.
  */
-function inSameApp(column: typeof dataAccessRequestTable.proxiedSiteId | typeof proxiedSiteShareTable.proxiedSiteId, owner: string, siteId: string) {
+function inSameApp(
+  column: typeof dataAccessRequestTable.proxiedSiteId | typeof proxiedSiteShareTable.proxiedSiteId | typeof proxiedSiteTable.proxiedSiteId,
+  owner: string,
+  siteId: string,
+) {
   return sql`${column} in (
     select peer.proxied_site_id from ${proxiedSiteTable} peer
     join ${proxiedSiteTable} self on self.machine_id = peer.machine_id and self.target_port = peer.target_port
@@ -218,6 +241,7 @@ export function serializeShare(share: ShareRow, site: ProxiedSiteRow, now = new 
     share_id: share.shareId,
     proxied_site_id: share.proxiedSiteId,
     label: share.label,
+    landing_path: share.landingPath,
     state: shareState(share, site, now),
     expires_at: share.expiresAt?.toISOString() ?? null,
     max_sessions: share.maxSessions,
@@ -252,6 +276,13 @@ export async function createShare(args: {
 }): Promise<{ share: ShareRow; token: string; link: string }> {
   const now = args.now ?? new Date();
   const token = randomToken();
+  let landingPath: string;
+  try {
+    landingPath = shareLandingPath(args.body.landing_path);
+  } catch (error) {
+    if (error instanceof ProxiedSiteValidationError) throw new ShareError(400, "invalid_share_request", error.message);
+    throw error;
+  }
   const share = await db.transaction(async (tx) => {
     await lockOwner(tx, args.owner);
     const site = await lockOpenSite(tx, args.owner, args.site.proxiedSiteId);
@@ -286,6 +317,7 @@ export async function createShare(args: {
         tenantId: site.tenantId,
         tokenHash: hashToken(token),
         label: args.body.label,
+        landingPath,
         expiresAt: shareExpiry({ requestedSeconds: args.body.expires_in_seconds, now }),
         maxSessions: args.body.max_sessions === undefined ? 1 : args.body.max_sessions,
         dataAccessAck: dataAccess.map((item) => item.key_id),
@@ -333,28 +365,90 @@ export async function listShares(owner: string, site: ProxiedSiteRow, now = new 
   return { shares: [...revocable, ...ended], liveCount: revocable.length };
 }
 
-/** Revoke one of the site's shares, or all of them. Returns the shares revoked now. */
+/**
+ * The owner's other web views of the same app (inSameApp) that have links which
+ * still work. A guest of any of them reaches the same app, so revoking this web
+ * view's links alone leaves the app shared.
+ */
+export async function otherSharedWebViews(owner: string, site: ProxiedSiteRow, now = new Date()): Promise<Array<{
+  proxied_site_id: string;
+  display_name: string;
+  endpoint_host: string;
+  live_count: number;
+}>> {
+  return db
+    .select({
+      proxied_site_id: proxiedSiteTable.proxiedSiteId,
+      display_name: proxiedSiteTable.displayName,
+      endpoint_host: proxiedSiteTable.endpointHost,
+      live_count: sql<number>`count(*)::integer`,
+    })
+    .from(proxiedSiteShareTable)
+    .innerJoin(proxiedSiteTable, and(
+      eq(proxiedSiteTable.proxiedSiteId, proxiedSiteShareTable.proxiedSiteId),
+      eq(proxiedSiteTable.createdByUserId, owner),
+    ))
+    .where(and(
+      eq(proxiedSiteShareTable.createdByUserId, owner),
+      inSameApp(proxiedSiteShareTable.proxiedSiteId, owner, site.proxiedSiteId),
+      sql`${proxiedSiteShareTable.proxiedSiteId} <> ${site.proxiedSiteId}`,
+      isNull(proxiedSiteShareTable.revokedAt),
+      notExpired(proxiedSiteShareTable.expiresAt, now),
+    ))
+    .groupBy(proxiedSiteTable.proxiedSiteId, proxiedSiteTable.displayName, proxiedSiteTable.endpointHost)
+    .orderBy(proxiedSiteTable.proxiedSiteId);
+}
+
+/**
+ * Revoke one of the site's shares, all of them, or (`everyWebView`) all of them
+ * on every web view of the same app. Returns the shares revoked now.
+ */
 export async function revokeShares(args: {
   owner: string;
   site: ProxiedSiteRow;
   shareId?: string;
+  everyWebView?: boolean;
 }): Promise<string[]> {
   const revoked = await db.transaction(async (tx) => {
+    const siteIds = args.everyWebView && !args.shareId
+      ? (await tx
+        .select({ id: proxiedSiteTable.proxiedSiteId })
+        .from(proxiedSiteTable)
+        .where(and(
+          eq(proxiedSiteTable.createdByUserId, args.owner),
+          inSameApp(proxiedSiteTable.proxiedSiteId, args.owner, args.site.proxiedSiteId),
+        ))).map((row) => row.id)
+      : [args.site.proxiedSiteId];
     const ids = await revokeSitesShares(tx, {
       owner: args.owner,
-      siteIds: [args.site.proxiedSiteId],
+      siteIds,
       shareIds: args.shareId ? [args.shareId] : undefined,
       reason: "owner_revoked",
     });
-    for (const shareId of ids) {
-      await tx.insert(auditEventTable).values({
-        auditEventId: `aud_${ulid()}`,
-        eventType: "proxied_site.share_revoked",
-        machineId: args.site.machineId,
-        userId: args.owner,
-        createdByUserId: args.owner,
-        eventData: { proxied_site_id: args.site.proxiedSiteId, share_id: shareId, reason: "owner_revoked" },
-      });
+    if (ids.length > 0) {
+      const rows = await tx
+        .select({
+          shareId: proxiedSiteShareTable.shareId,
+          proxiedSiteId: proxiedSiteShareTable.proxiedSiteId,
+          machineId: proxiedSiteShareTable.machineId,
+        })
+        .from(proxiedSiteShareTable)
+        .where(and(eq(proxiedSiteShareTable.createdByUserId, args.owner), inArray(proxiedSiteShareTable.shareId, ids)));
+      for (const row of rows) {
+        await tx.insert(auditEventTable).values({
+          auditEventId: `aud_${ulid()}`,
+          eventType: "proxied_site.share_revoked",
+          machineId: row.machineId,
+          userId: args.owner,
+          createdByUserId: args.owner,
+          eventData: {
+            proxied_site_id: row.proxiedSiteId,
+            share_id: row.shareId,
+            reason: "owner_revoked",
+            ...(siteIds.length > 1 || args.everyWebView ? { scope: "app", from_proxied_site_id: args.site.proxiedSiteId } : {}),
+          },
+        });
+      }
     }
     return ids;
   });
@@ -525,7 +619,7 @@ export async function acceptShare(args: {
       const site = args.site.createdByUserId
         ? await lockOpenSite(tx, args.site.createdByUserId, args.site.proxiedSiteId)
         : null;
-      if (!site) {
+      if (!site || listenerState(site) === "stopped") {
         throw new Unavailable();
       }
       const [share] = await tx
@@ -579,7 +673,9 @@ export async function acceptShare(args: {
         ok: true as const,
         guestToken,
         expiresAt: share.expiresAt,
-        redirectPath: normalizeProxiedSitePath(site.defaultPath),
+        // The share's own path, fixed when it was made: not the site's default,
+        // which an agent or the owner can change after, query and all.
+        redirectPath: shareLandingPath(share.landingPath),
         shareId: share.shareId,
       };
     });
@@ -652,7 +748,7 @@ export async function resolveGuestSession(args: {
         .where(eq(proxiedSiteGuestSessionTable.guestSessionId, row.guestSessionId)),
       db.update(proxiedSiteShareTable).set({ lastUsedAt: now })
         .where(eq(proxiedSiteShareTable.shareId, row.shareId)),
-      renewSiteForGuest(args.site, row.owner, now),
+      listenerState(args.site) === "stopped" ? undefined : renewSiteForGuest(args.site, row.owner, now),
     ]).catch(() => null);
   }
   return { shareId: row.shareId, guestSessionId: row.guestSessionId, ownerUserId: row.owner, expiresAt: row.expiresAt };

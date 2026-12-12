@@ -4754,3 +4754,50 @@ Google calls use normal tool results and existing transcript recovery. There is 
 per-action approval endpoint, approval card, pending-review collection or global
 write-policy switch. Deploy matching service/web for the task-access card contract;
 no new daemon message is required. See [Google setup and ownership](./google-calendar.md).
+
+## Web view listener availability
+
+On control protocol `0.1`, a daemon advertising `hello.capabilities.listeners: true`
+can receive a watch after authentication and `hello_ack`. Use the normal
+BudEnvelope `message_id`, `sent_at` and `extensions` with control traffic on
+WebSocket or gRPC. The payload uses the existing JSON frame convention
+(`id`, `ts`, `ext`) inside typed `frame_json` field 99.
+
+Service to daemon, `ListenerWatch` (field 187) replaces the whole watch.
+An empty list cancels it. The service reconciles membership every ten seconds.
+Only enabled, unexpired sites for the authenticated machine and its owner are
+eligible. Send at most 32 distinct exact loopback endpoints, prioritizing
+shared, active and recent sites. Ports are integers from 1 through 65535.
+
+```json
+{"type":"listener_watch","proto":"0.1","id":"msg_1","ts":1797033600000,"ext":{},"watch_id":"w1","endpoints":[{"target_host":"localhost","target_port":5173}]}
+```
+
+Daemon to service, `ListenerStatus` (field 188) starts each watch at sequence
+one with a complete snapshot. Every five seconds, observe the requested
+endpoints with at most eight checks in flight. Use a 400 ms timeout per lookup
+or connect. Check only loopback addresses. Send changes, plus a full snapshot
+every sixth round. Each emitted frame increments the sequence once.
+
+```json
+{"type":"listener_status","proto":"0.1","id":"msg_2","ts":1797033600010,"ext":{},"watch_id":"w1","sequence":1,"snapshot":true,"listeners":[{"target_host":"localhost","target_port":5173,"state":"running","ipv4":"running","ipv6":"stopped"}]}
+```
+
+Only `localhost`, `127.0.0.1` and `::1` are valid. Family values are null
+when absent, `running` on TCP success, `stopped` on refusal and `unknown` on
+other failures. An answering family makes the endpoint running. All observed
+families must refuse for stopped. No observations means unknown. Connections
+carry no application data. No process metadata is exchanged.
+
+Match tracker, machine, watch ID and exact membership. Discard duplicates,
+malformed observations and old sequences. A gap invalidates the watch and
+requests a new snapshot with a fresh ID. Disconnect or 45 seconds without
+fresh evidence makes an endpoint unknown. Deltas refresh only their entries.
+Neither a positive answer nor an unknown state establishes app identity.
+
+Authorized site objects include `listener_state` alongside the independent
+site `state`. A thread listing a machine's sites supplies `thread_id` to
+`GET /api/machines/:machineId/proxied-sites` for a fresh ownership and grant
+check. Web polls while visible. There is no new SSE event. A known stopped
+site refuses a guest before stream admission or consuming a link. Its ordinary
+site expiry remains in force. See [the phase plan](../plan/web-view-apps/phase-1-availability.md).

@@ -1184,6 +1184,11 @@ impl BudApp {
         let envelope: Envelope = serde_json::from_str(text)?;
         validate_inbound_envelope_proto(&envelope)?;
         match envelope.kind.as_str() {
+            "listener_watch" => {
+                self.proxy_manager
+                    .watch_listeners(text, sender.clone())
+                    .await?;
+            }
             "browser_command" => {
                 let value: Value = serde_json::from_str(text)?;
                 if value["browser_version"] != 1
@@ -1659,6 +1664,7 @@ impl BudApp {
             // `terminal_status` `lost`. Without this capability an empty
             // session list means nothing.
             "terminal_session_report": terminal_available,
+            "listeners": true,
             "bud_envelope": {
                 "version": 1,
                 "websocket_binary": true,

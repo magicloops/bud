@@ -21,6 +21,13 @@ Proxy session helpers and route-facing contracts.
 - reads and lists sessions with SQL owner filters
 - serializes the stable browser REST response shape, including carrier health, candidate transports, and selection reason for operator debugging
 
+`pathForRecords` and `subprotocolsForRecords`: what a proxied request's URL and
+a WebSocket's subprotocols may leave in `bud_operation` and `audit_event`. The
+path and whether there was a query; a count and whether one was chosen. The
+query, fragment and subprotocol values are the app's own data (tokens, invitation
+codes) and are forwarded to the machine, never stored. Used by both edges and by
+the site-created audit event.
+
 ### `proxied-site.ts`
 
 Product web-proxy resource helpers and route-facing contracts.
@@ -82,7 +89,17 @@ someone without an account opens one web view through a link the owner made.
   expiry), then the newest 50 that have ended, with the count of the first; a
   link that still works is never pushed out of the list by newer history.
   `getShare`, `serializeShare` (no token), `shareState`
-- `revokeShares` (one or all of a site's), `confirmShare` (resume a paused share
+- `shareLandingPath`: where a link takes a guest. A path stored on the share when
+  it is made (`landing_path`, default `/`), with any query or fragment dropped and
+  never under `/__bud`. `acceptShare` redirects there, not to the site's default
+  path: that one can be changed afterwards, by an agent too, and can carry a
+  token in its query
+- `otherSharedWebViews`: the owner's other web views of the same app (same
+  machine and port) with links that still work, with their counts. Revoking one
+  web view's links leaves those
+- `revokeShares` (one of a site's, all of them, or with `everyWebView` all of them
+  on every web view of the same app; audited per share with its own site, and
+  `scope: "app"` for the last), `confirmShare` (resume a paused share
   after re-acknowledging), `suspendSiteShares` (called when an app key is
   approved for the app), each audited; the guests' open responses and WebSockets
   are ended after commit (`endGuestStreams`)
@@ -189,6 +206,12 @@ Browser-facing proxy edge implementation.
   viewer, and an optional `sendError` that replaces the JSON error responses (a
   guest's HTML pages). Thread proxy sessions (`openProxyEdgeStream`) still take a
   viewer
+- the operation and audit rows carry `pathForRecords`: the path and `has_query`,
+  never the query itself, which is the app's data. The machine is sent the full path
+- `browserGone`: whether the browser's connection has already closed. Its close is
+  emitted once, so the edge checks before asking the machine to open anything, and
+  listens for the close from setup on, not only once the response has started. A
+  browser that left opens nothing on the machine, and its rows end `canceled`/`reset`
 - a reset the service makes (idle, TTL, a share ended or over its bytes) closes
   the response in the tick it is asked for, once, and sends the machine its reset;
   the stream and operation rows are settled next (`reset`; `rejected` or `failed`
@@ -240,6 +263,11 @@ Browser-facing endpoint-host WebSocket bridge for durable proxied sites.
 - takes a `ProxyAccessor`; a guest's socket (the accessor's guard) is tagged with
   its share, tracked in `guest-streams.ts`, and after its setup writes asks
   whether the guest is still let in before the machine is asked to open anything
+- the operation and audit rows carry `pathForRecords` and `subprotocolsForRecords`:
+  the path and `has_query`, how many subprotocols were offered and whether one
+  was chosen. Never the query or a subprotocol's value: apps pass credentials in both
+- returns at once for a socket that is no longer open (the browser left during the
+  gateway's admission): nothing is registered, counted or opened on the machine
 - every row change asks only for transitions the stored state allows
   (`failOperation`, `succeedOperation`, `closeStream` of `DaemonStateStore`), so
   a close at any point of the handshake ends the rows; a socket closed while its
@@ -293,7 +321,9 @@ cleanup when the selected data-plane carrier resets after open, and a guest's
 open response: revoked while its audit write never finishes, it closes in the
 same tick, once, and delivers nothing more; over its daily bytes, it ends at that
 chunk with one reset. Both assert the stored rows end `failed` and `reset`
-under the store's own transition rules.
+under the store's own transition rules, and that the stored operation and audit
+records hold the path without its query while the machine gets it whole. A
+browser that left before the machine was asked opens nothing there.
 
 ### `proxied-site-share.test.ts`
 
@@ -306,7 +336,11 @@ and is refused), a link used while the site is locked (the use waits, and the sh
 site is taken first), a
 second web view of the same app (same acknowledgement, paused
 together, counted as shared), pausing and resuming, an expired site opened again
-(its links revoked), and the end of shares with the site and the machine.
+(its links revoked), the end of shares with the site and the machine, a link's
+landing path (query and fragment dropped, kept when the site's default path
+changes, Bud's own pages and off-site paths refused), and another web view of the
+same app (listed with its count, left by "revoke all" on one web view, ended by
+revoking for the app, no other app's or owner's links touched).
 
 ### `guest-limits.test.ts`
 
@@ -325,14 +359,17 @@ guest revoked after open, over its daily bytes, revoked before the machine
 answered (`rejected`), and revoked while the open is being recorded; a message
 the transport refuses (`failed`/`reset`); and a browser that leaves during setup,
 which is not left as the site's active stream and does not take it from a
-socket opened meanwhile. Uses `durable-state-fake.ts`.
+socket opened meanwhile; a socket already closed at entry (nothing registered);
+and the stored records holding no query or subprotocol value. Uses
+`durable-state-fake.ts`.
 
 ### `durable-state-fake.ts`
 
 Test helper (`mockDurableState`): the operation and stream rows in memory under
 `DaemonStateStore`'s own transition rules. A transition the store would refuse
-throws and is recorded in `refused`, where a plain stub would hide it. Used by
-the two edge tests.
+throws and is recorded in `refused`, where a plain stub would hide it. `records`
+holds everything given to the operation and audit tables. Used by the two edge
+tests.
 
 ### `proxy-ws-runtime.test.ts`
 
@@ -382,3 +419,10 @@ Proxy sessions, proxied sites and their viewer grants and sessions are keyed by 
 (`machine_id`; routes under `/api/machines/:machine_id/…`). A proxy session created with a
 `thread_id`, and a thread web view attachment, also require that the thread's Bud holds a
 grant to the site's machine. `thread_web_view.machine_id` is the site's machine.
+
+## Web view listener availability
+
+- `listener-state.ts` validates watch membership, family results and frame order. Its owner-scoped current cache expires after 45 seconds.
+- `listener-watch.ts` selects at most 32 exact endpoints per authenticated machine and serializes observation writes. After 30 days of confirmed downtime, eligible sites are disabled, their links and sessions revoked and streams closed. Offline gaps do not accrue downtime.
+- `listener-watch.test.ts` covers both codecs, invalid and stale frames, isolation, downtime, one-use links, concurrent restart and retirement. Set `BUD_DATA_DB_TEST=1` for local PostgreSQL coverage.
+- `serializeProxiedSite` adds `listener_state` for owners and agent tools. `acceptShare` checks the locked site before consuming a link. Requests for known stopped sites skip guest renewal. The existing address and identity policy is unchanged.

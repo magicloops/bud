@@ -29,3 +29,7 @@ None.
 ---
 
 *Referenced by: [../bud.spec.md](../bud.spec.md)*
+
+## Web view listener availability
+
+[web-view-connection.py](web-view-connection.py) compares fresh and reused loopback connections, measures 32 local probes and checks TLS identity with synthetic HTTP and upgrade markers. See [Phase 0 findings](../plan/web-view-apps/phase-0-findings.md).

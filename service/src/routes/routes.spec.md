@@ -597,6 +597,7 @@ Durable product web-proxy routes and private endpoint-host gateway.
   the endpoint host's `Origin`, is rate-limited per client address, and answers
   `owner_link` without using the link when the owner's own viewer cookie is
   present. Turning sharing off refuses existing guest sessions too
+- `holdGuestStreamSlot`: a guest request's concurrent-stream slot. Taken after the asynchronous admission checks, and not at all when the browser has already gone (`browserGone`): its close is emitted once, so a slot taken then would never be given back. The WebSocket gateway likewise stops for a socket no longer open
 - a guest's accessor carries a `GuestStreamGuard` (`guestStreamGuard`), so its response or WebSocket always has one:
   it ends when the share is revoked, paused or expired, or over its daily bytes,
   and it is not opened on the machine if the share ended while it was being set up
@@ -620,15 +621,17 @@ Responses are `no-store`.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/proxied-sites/:proxiedSiteId/shares` | `shares` (no tokens): every share that can still be revoked, then the newest 50 that have ended. `live_count`: how many can still be revoked. `data_access`: the app keys a guest could read through, given through any web view of the same app |
-| `POST` | `/api/proxied-sites/:proxiedSiteId/shares` | `{ label, expires_in_seconds?, max_sessions?, data_access_ack? }` → `{ share, link }`. `expires_in_seconds`: 3600–2592000, default 86400, null for never. The only response with the link. `409 share_data_access_changed` (with `data_access`) when the acknowledgement isn't exactly the app's current keys; `409 proxied_site_unavailable`; `429 share_limit` |
+| `GET` | `/api/proxied-sites/:proxiedSiteId/shares` | `shares` (no tokens): every share that can still be revoked, then the newest 50 that have ended. `live_count`: how many can still be revoked. `data_access`: the app keys a guest could read through, given through any web view of the same app. `other_web_views`: the owner's other web views of the same app with links that still work (`proxied_site_id`, `display_name`, `endpoint_host`, `live_count`) |
+| `POST` | `/api/proxied-sites/:proxiedSiteId/shares` | `{ label, expires_in_seconds?, max_sessions?, data_access_ack?, landing_path? }` → `{ share, link }`. `landing_path`: where the link takes a guest, default `/`; a query or fragment is dropped, and a path under `/__bud` or off the site is a `400`. `expires_in_seconds`: 3600–2592000, default 86400, null for never. The only response with the link. `409 share_data_access_changed` (with `data_access`) when the acknowledgement isn't exactly the app's current keys; `409 proxied_site_unavailable`; `429 share_limit` |
 | `POST` | `/api/proxied-sites/:proxiedSiteId/shares/:shareId/confirm` | `{ data_access_ack }`: resume a share paused by a newly approved key |
 | `DELETE` | `/api/proxied-sites/:proxiedSiteId/shares/:shareId` | Revoke one share and its guest sessions; ends their open responses and WebSockets |
-| `DELETE` | `/api/proxied-sites/:proxiedSiteId/shares` | Revoke all of the site's shares |
+| `DELETE` | `/api/proxied-sites/:proxiedSiteId/shares` | Revoke all of the site's shares. `?scope=app`: all of them on every one of the owner's web views of the same app |
 
 ### `proxied-site-shares.test.ts`
 
-The reserved `/__bud/` prefix; ending one share's streams only; a WebSocket
+The reserved `/__bud/` prefix; a stream slot not taken for a browser that left
+during admission, given back once on close, and refused when all are taken;
+ending one share's streams only; a WebSocket
 closing when its share goes over its daily bytes, through the hook that settles
 its rows; the private cache policy; and,
 with `BUD_DATA_DB_TEST=1`, the routes and gateway on PostgreSQL: `404`s while off,
@@ -886,3 +889,7 @@ like a thread's model preference. Revocation is in `../machines/revocation.ts`; 
 finish it after commit. `device-auth.ts` no longer creates a Bud on claim: `approve` takes
 `{ bud_id? }` and an install claim `{ bud_id? }`, granted through `grantMachine`.
 `threads/list-stream.ts` sends `machine_presence` to a machine's owner.
+
+## Web view listener availability
+
+The machine site list accepts `thread_id` for workbench refreshes. It checks the viewer, machine ownership, thread ownership and current grant. Guest HTTP and WebSocket opens on a known stopped endpoint return generic unavailability before reserving streams or contacting the daemon.

@@ -40,6 +40,7 @@ type ThreadWebViewAttachmentResponse = {
 }
 
 type UseWebViewArgs = {
+  visible: boolean
   /** The Bud's default machine, whose local apps are proxied; null when it has none. */
   machineId: string | null
   threadId: string | null
@@ -48,6 +49,7 @@ type UseWebViewArgs = {
 }
 
 export function useWebView({
+  visible,
   machineId,
   threadId,
   onError,
@@ -137,7 +139,7 @@ export function useWebView({
     try {
       const [siteList, threadWebView] = await Promise.all([
         apiFetchJson<ApiProxiedSiteListResponse>(
-          `/api/machines/${machineId}/proxied-sites`,
+          `/api/machines/${machineId}/proxied-sites?thread_id=${encodeURIComponent(threadId)}`,
           { redirectOnUnauthorized: false },
         ),
         apiFetchJson<ApiThreadWebViewResponse>(
@@ -176,6 +178,55 @@ export function useWebView({
   useEffect(() => {
     void refreshWebViews()
   }, [refreshWebViews])
+
+  // Refresh metadata only. A listener change must never replay a one-time
+  // bootstrap, mint a viewer grant or navigate a tab to a replacement app.
+  useEffect(() => {
+    if (!visible || !threadId || !machineId) return
+    const controller = new AbortController()
+    let pending = false
+    const refresh = async () => {
+      if (pending || document.hidden) return
+      pending = true
+      const sequence = sequenceRef.current
+      try {
+        const result = await apiFetchJson<ApiProxiedSiteListResponse>(
+          `/api/machines/${machineId}/proxied-sites?thread_id=${encodeURIComponent(threadId)}`,
+          { redirectOnUnauthorized: false, signal: controller.signal },
+        )
+        if (controller.signal.aborted || sequence !== sequenceRef.current) return
+        setSites(result.proxied_sites)
+        setActiveWebView((previous) => {
+          if (!previous || previous.proxied_site.machine_id !== machineId) return previous
+          const updated = result.proxied_sites.find((site) => site.proxied_site_id === previous.proxied_site_id)
+          return { ...previous, proxied_site: updated ?? { ...previous.proxied_site, listener_state: 'unknown' } }
+        })
+      } catch (error) {
+        if (controller.signal.aborted || sequence !== sequenceRef.current) return
+        if (isApiError(error, 401) || isApiError(error, 404)) {
+          sequenceRef.current += 1
+          setActiveWebView(null)
+          setIframeSrc(null)
+          setStandaloneUrl(null)
+          setGrantExpiresAt(null)
+          setSites([])
+          clearInterval(timer)
+          return
+        }
+        setSites((current) => current.map((site) => ({ ...site, listener_state: 'unknown' })))
+        setActiveWebView((previous) => previous && ({
+          ...previous, proxied_site: { ...previous.proxied_site, listener_state: 'unknown' },
+        }))
+      } finally {
+        pending = false
+      }
+    }
+    const timer = window.setInterval(() => void refresh(), 5000)
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+    }
+  }, [visible, threadId, machineId])
 
   const attachSite = useCallback(async (
     site: ApiProxiedSite,

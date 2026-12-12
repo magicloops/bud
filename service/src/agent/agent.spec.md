@@ -1987,3 +1987,7 @@ See [the phase 2 plan](/Users/adam/bud/plan/bud-agent-architecture/phase-2-machi
 - `terminal-tool-executor.ts`: `terminal_open` reports `no_machine` /
   `machine_not_granted` as normal tool errors.
 - Provider context (`ProviderInvocationContext`) carries `machineId`, not `budId`.
+
+## Web view listener availability
+
+The shared proxied-site serializer includes `listener_state` in web view open and list results. It describes TCP availability only. No tool can confirm app identity from that value.

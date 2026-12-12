@@ -1,3 +1,5 @@
+mod listeners;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -56,6 +58,7 @@ const RESPONSE_HEADER_ALLOWLIST: &[&str] = &[
 
 #[derive(Clone, Default)]
 pub struct ProxyManager {
+    listener_task: Arc<Mutex<Option<task::JoinHandle<()>>>>,
     streams: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<ProxyStreamEvent>>>>,
     ws_sessions: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<ProxyWebSocketEvent>>>>,
 }
@@ -198,6 +201,7 @@ impl ProxyManager {
     }
 
     pub async fn abort_all_for_transport_disconnect(&self, reason: &str) -> ProxyDisconnectSummary {
+        self.stop_listener_watch().await;
         let stream_senders = {
             let mut streams = self.streams.lock().await;
             streams

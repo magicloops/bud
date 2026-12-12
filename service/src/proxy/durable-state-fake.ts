@@ -17,12 +17,15 @@ export type DurableStateFake = {
   streams: Map<string, string>;
   /** Transitions asked for that the store refuses, as `from->to`. */
   refused: string[];
+  /** Everything written to the operation and audit tables, as given to the store. */
+  records: unknown[];
 };
 
 export function mockDurableState(): DurableStateFake {
   const operations = new Map<string, string>();
   const streams = new Map<string, string>();
   const refused: string[] = [];
+  const records: unknown[] = [];
   const move = (rows: Map<string, string>, allowed: (from: never, to: never) => boolean, id: string, from: readonly string[], to: string) => {
     const invalid = from.find((state) => !allowed(state as never, to as never));
     if (invalid) {
@@ -34,6 +37,7 @@ export function mockDurableState(): DurableStateFake {
     return null;
   };
   mock.method(DaemonStateStore.prototype, "createOperation", async (args: { operationId: string; state?: string }) => {
+    records.push(args);
     operations.set(args.operationId, args.state ?? "offered");
     return {};
   });
@@ -45,6 +49,8 @@ export function mockDurableState(): DurableStateFake {
     move(operations, isAllowedOperationTransition, args.operationId, args.from, args.to));
   mock.method(DaemonStateStore.prototype, "transitionStream", async (args: { streamId: string; from: readonly string[]; to: string }) =>
     move(streams, isAllowedStreamTransition, args.streamId, args.from, args.to));
-  mock.method(DaemonStateStore.prototype, "appendAuditEvent", async () => undefined);
-  return { operations, streams, refused };
+  mock.method(DaemonStateStore.prototype, "appendAuditEvent", async (event: unknown) => {
+    records.push(event);
+  });
+  return { operations, streams, refused, records };
 }

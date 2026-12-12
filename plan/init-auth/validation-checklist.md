@@ -963,6 +963,17 @@ machine only through its Bud's grant.
 - [ ] Let a shared web view expire, then open the same port again: the old link and the old guest's cookie are refused, and the list shows the link as revoked.
 - [ ] As a guest, check that the app's responses arrive with `Cache-Control: private, no-cache` (or `private, no-store`), and that an app's service worker does not install.
 - [ ] In the share dialog of an app with an app key, tick the acknowledgement and make a link. With the dialog still open, approve another key for the app, then make or revoke a link so the list refreshes: the new key is listed, the box is unticked, and Make link and Resume are disabled until it is ticked again.
-- [ ] Open the share dialog on one web view and make a link. With it open, have the agent open a second web view in the thread: the dialog still names the first, its link and list are the first's, and Revoke all leaves the second's links alone.
+- [x] Open the share dialog on one web view and make a link. With it open, have the agent open a second web view in the thread: the dialog still names the first, its link and list are the first's, and Revoke all leaves the second's links alone. Automated: `web/src/components/workbench/share-web-view-dialog.test.tsx`.
+- [ ] Open a page with a query in a web view (`/reports?invite=abc`) and share it: "Opens at" shows `/reports`, the note says the rest is left out, and the guest lands on `/reports`. Then have the agent open another path on the same web view: the link still lands on `/reports`.
+- [ ] Open two web views of one local app (`localhost:PORT` and `127.0.0.1:PORT`) and make a link on each. Each dialog names the other's links. "Revoke all on this web view" leaves the other's working; "Revoke every link to this app" ends both, and no other app's.
+- [ ] Use a shared app with a token in a query string and a WebSocket subprotocol; `bud_operation.request` and `audit_event.event_data` for those requests hold the path, `has_query` and `subprotocol_count`, and neither value.
+- [ ] As a guest, start many requests and cancel them at once (close the tab mid-load), repeatedly; the link keeps working afterwards and is not refused with `share_concurrent_streams`.
 - [ ] Disable a web view while a guest uses its link in another browser, repeatedly: the disable never fails, and the guest is refused.
 - [ ] Make a link with no expiry: the dialog warns first, the list says "Never expires", and the guest's cookie lasts 400 days. Revoking it still ends the guest's access at once.
+
+## Web view availability
+
+- [ ] With two owners, verify machine and thread site lists reject another owner's IDs. Remove the current thread's grant during polling. The next poll must return 404 and clear the view.
+- [ ] Replace the machine connection and replay stale reports in the test harness. They cannot change the new watch or any other machine.
+- [ ] A guest cannot see endpoint details or consume a one-use link while the app is known stopped. Check HTTP, WebSocket and retirement with an existing guest.
+- [ ] Verify the 33rd endpoint stays unknown and an unavailable or old daemon never causes a site to be retired for offline time.

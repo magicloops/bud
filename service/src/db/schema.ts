@@ -1363,6 +1363,35 @@ export const proxiedSiteTable = pgTable(
   }),
 );
 
+// Watcher history survives a reconnect. Only the current in-memory watch
+// authorizes use of an observation, never a persisted "running" value.
+export const webViewListenerTable = pgTable(
+  "web_view_listener",
+  {
+    machineId: text("machine_id").$type<MachineId>().notNull(),
+    createdByUserId: text("created_by_user_id").notNull(),
+    tenantId: text("tenant_id"),
+    targetHost: text("target_host").notNull(),
+    targetPort: integer("target_port").notNull(),
+    state: text("state").$type<"running" | "stopped" | "unknown">().notNull(),
+    watchId: text("watch_id").notNull(),
+    reportedAt: timestamp("reported_at", { withTimezone: true }).notNull(),
+    stateChangedAt: timestamp("state_changed_at", { withTimezone: true }).notNull(),
+    lastListeningAt: timestamp("last_listening_at", { withTimezone: true }),
+    stoppedMs: bigint("stopped_ms", { mode: "number" }).notNull().default(0),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.machineId, t.createdByUserId, t.targetHost, t.targetPort] }),
+    machine: foreignKey({
+      name: "web_view_listener_owner_fk",
+      columns: [t.machineId, t.createdByUserId],
+      foreignColumns: [machineTable.machineId, machineTable.createdByUserId],
+    }).onDelete("cascade"),
+    stateCheck: check("web_view_listener_state", sql`${t.state} in ('running','stopped','unknown')`),
+    targetCheck: check("web_view_listener_target", sql`${t.targetHost} in ('127.0.0.1','::1','localhost') and ${t.targetPort} between 1 and 65535`),
+  }),
+);
+
 export const threadWebViewTable = pgTable(
   "thread_web_view",
   {
@@ -1486,6 +1515,9 @@ export const proxiedSiteShareTable = pgTable(
     tenantId: text("tenant_id"),
     tokenHash: text("token_hash").notNull(),
     label: text("label").notNull(),
+    // Where the link takes a guest: a path the owner saw when making it, with no
+    // query or fragment. Not the site's default path, which can change later.
+    landingPath: text("landing_path").notNull().default("/"),
     // Null: the link does not expire; it works until revoked.
     expiresAt: timestamp("expires_at", { withTimezone: true }),
     // Null means no limit, by the owner's choice.
@@ -2717,4 +2749,3 @@ export const deviceDiagnosticEntryTable = pgTable("device_diagnostic_entry", {
   fieldsIdx: index("device_diagnostic_entry_fields_idx").using("gin", t.fields.op("jsonb_path_ops")),
   levelCheck: check("device_diagnostic_entry_level_check", sql`${t.level} between 0 and 4`),
 }));
-

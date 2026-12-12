@@ -1517,3 +1517,30 @@ test("hostname resolution authenticates before lookup and hides unknown/non-owne
   assert.equal((await invokeRoute(handler, { query: { endpoint_host: "old.bud.show" } })).statusCode, 404);
   assert.equal((await invokeRoute(handler, { query: { endpoint_host: "https://evil.test/path" } })).statusCode, 400);
 });
+
+test("workbench listener polling checks the thread owner and a current machine grant before listing sites", async (t) => {
+  t.after(() => mock.restoreAll());
+  const threadId = "22222222-2222-4222-8222-222222222222";
+  const params = { machineId: "machine-1" };
+  const query = { thread_id: threadId };
+  const server = createServer();
+  await registerProxiedSiteRoutes(server);
+  const handler = server.handlers.get("GET /api/machines/:machineId/proxied-sites")!;
+  mock.method(auth.api, "getSession", async () => SESSION as never);
+  mock.method(db.query.machineTable, "findFirst", async () => ({ machineId: params.machineId }) as never);
+  let owned = false;
+  mock.method(db.query.threadTable, "findFirst", async () => owned ? { threadId } as never : null);
+  let grantReads = 0;
+  mock.method(db, "select", () => ({
+    from() { return this; },
+    innerJoin() { return this; },
+    where() { return this; },
+    limit() { grantReads++; return Promise.resolve([]); },
+  }) as never);
+  assert.equal((await invokeRoute(handler, { params, query: { thread_id: "bad" } })).statusCode, 400);
+  assert.equal((await invokeRoute(handler, { params, query })).statusCode, 404);
+  assert.equal(grantReads, 0);
+  owned = true;
+  assert.equal((await invokeRoute(handler, { params, query })).statusCode, 404);
+  assert.equal(grantReads, 1);
+});

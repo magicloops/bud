@@ -324,6 +324,12 @@ the guest's open responses and WebSockets, not only the next request:
   edge functions.
 - Every close the service makes of a WebSocket settles its operation and stream rows,
   through one hook (`onServiceClose`).
+- The operation and audit rows hold a request's path and whether it had a query, and a
+  WebSocket's subprotocol count: never the query or a subprotocol value
+  (`pathForRecords`, `subprotocolsForRecords`). The machine is sent them whole.
+- A browser that leaves during the gateway's asynchronous admission takes no stream slot
+  and registers no WebSocket: its close is emitted once, so the gateway and both edges
+  check the connection before reserving anything (`browserGone`, `holdGuestStreamSlot`).
 - The rows are settled by transitions their stored state allows (`failOperation`,
   `succeedOperation`, `closeStream`): the state store refuses a call naming a state that
   cannot reach the target, so one call covering every state settled nothing. For HTTP the
@@ -415,6 +421,12 @@ Add `proxied_site_share_usage` to migration `0087`.
 - **The dialog belongs to the web view it was opened on.** The pane keeps that site for
   the dialog and the dialog names it; the thread's active web view changing underneath
   (an agent opening another) does not retarget its link, list or Revoke all.
+- **A link has its own landing path.** `landing_path` on the share, taken from the page
+  the owner had open, shown in the dialog, with the query and fragment dropped by the
+  client and again by the service; never under `/__bud`. A guest is sent there, not to
+  the site's default path, which changes when an agent reuses the site with another path.
+- **Revoke for the app.** `GET /shares` returns `other_web_views`; `DELETE /shares?scope=app`
+  revokes on every web view of the same app. The dialog names the scope of each action.
 - **The acknowledgement is of exact keys.** The dialog remembers the site and key ids
   shown when the owner ticked the box. A refresh that shows other keys unticks it, and
   Make link and Resume send the ticked ids, so a key approved meanwhile is never
@@ -610,6 +622,16 @@ being set up, and expiry during traffic, are covered by their parts (the stream 
   - the specs listed under Context;
   - the validation checklist.
 
+### Requirements before widening (review of `108391b`, 2026-12-11)
+
+| Before | Required |
+|---|---|
+| A second gateway process | Revocation and stream termination that reach every process, and a home for the per-share limits (`TODO.md`, "Before more than one gateway process"). |
+| Publishers outside the trusted cohort | The link exchange on a separate origin, the Public Suffix List entry for `bud.show`, and shares bound to a listener the daemon can verify (`TODO.md`). |
+| Any new way to approve or widen an app key | It goes through the owner lock and `suspendSiteShares` for every web view of the app, as `AppKeys.decide` does, with the owner's acknowledgement of exact keys before a share resumes. |
+
+`0089` (`landing_path`) deploys with the service; existing links open at `/`.
+
 ## Spec files to update
 
 - [ ] `service/src/proxy/proxy.spec.md`
@@ -642,7 +664,10 @@ being set up, and expiry during traffic, are covered by their parts (the stream 
   in the browser still controls the page. Required before sharing opens to people who
   are not trusted to write the apps they share (`TODO.md`,
   `design/share-link-exchange-origin.md`).
-- The dialog's acknowledgement has no automated test: the web package has none for this
-  component. Manual step 5 covers it.
+- The dialog's rules are tested as functions (`share-web-view-state.test.ts`) and the
+  dialog staying with its web view by a render test (`share-web-view-dialog.test.tsx`).
+  The acknowledgement being unticked by a refresh is still a manual step.
+- Bind a share to a listener the daemon can verify (`TODO.md`, "Bind a share to the app,
+  not the port"). Until then the dialog warns that a link reaches whatever runs on the port.
 - Machine removal ends guests' WebSockets with the site's; their open HTTP responses end
   when the machine's connection drops, not through `endGuestStreams`.

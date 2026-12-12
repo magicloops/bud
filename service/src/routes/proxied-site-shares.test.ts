@@ -16,7 +16,8 @@ import {
 import { endGuestStreams, openGuestStreamCount, trackGuestStream } from "../proxy/guest-streams.js";
 import { privateCacheControl } from "../proxy/proxy-edge.js";
 import { DaemonStateStore } from "../runtime/daemon-state.js";
-import { isReservedGatewayPath, registerProxiedSiteRoutes } from "./proxied-sites.js";
+import { GuestLimits } from "../proxy/guest-limits.js";
+import { holdGuestStreamSlot, isReservedGatewayPath, registerProxiedSiteRoutes } from "./proxied-sites.js";
 
 type Handler = (request: Record<string, unknown>, reply: Reply) => Promise<unknown> | unknown;
 type WsHandler = (socket: Socket, request: Record<string, unknown>) => Promise<void>;
@@ -66,7 +67,7 @@ function createServer() {
 async function call(handler: Handler | undefined, request: Record<string, unknown>) {
   assert.ok(handler);
   const reply = new Reply();
-  const result = await handler({ headers: {}, ip: "198.51.100.7", method: "GET", ...request }, reply);
+  const result = await handler({ headers: {}, ip: "198.51.100.7", method: "GET", raw: new EventEmitter(), ...request }, reply);
   return { status: reply.statusCode, body: reply.sent ? reply.payload : result, headers: reply.headers };
 }
 
@@ -116,6 +117,46 @@ test("ending a share's streams leaves other shares' open, and a WebSocket over i
   assert.equal(session.isComplete(), true);
   assert.ok(frames.includes("proxy_ws_close"));
   assert.deepEqual(settledFor, ["share_daily_bytes"]);
+});
+
+test("a guest whose browser left during admission takes no stream slot; one that stays gives it back on close", () => {
+  const max = config.proxyShareMaxConcurrentStreams;
+  const limits = new GuestLimits(Date.now, { load: async () => 0, add: async () => 0 });
+  const request = (socketDestroyed = false) => ({ raw: { socket: { destroyed: socketDestroyed } } }) as never;
+  const held = () => {
+    // How many of the share's slots are taken: fill the rest and count.
+    const taken: Array<() => void> = [];
+    for (let slot = limits.acquireStream("s", max); slot; slot = limits.acquireStream("s", max)) taken.push(slot);
+    taken.forEach((release) => release());
+    return max - taken.length;
+  };
+
+  // The connection closed while the limits were being checked: its close was
+  // emitted before anything listened, and will not be again.
+  const gone = new Reply();
+  Object.assign(gone.raw, { destroyed: true });
+  assert.equal(holdGuestStreamSlot("s", request(), gone as never, limits), "gone");
+  assert.equal(holdGuestStreamSlot("s", request(true), new Reply() as never, limits), "gone");
+  assert.equal(held(), 0);
+  assert.equal(gone.raw.listenerCount("close"), 0);
+
+  // Still connected: a slot, given back when the connection closes, once.
+  const open = new Reply();
+  const release = holdGuestStreamSlot("s", request(), open as never, limits);
+  assert.equal(typeof release, "function");
+  assert.equal(held(), 1);
+  open.raw.emit("close");
+  assert.equal(held(), 0);
+  (release as () => void)();
+  assert.equal(held(), 0);
+
+  // Every slot taken: refused, and nothing left listening.
+  const all = Array.from({ length: max }, () => holdGuestStreamSlot("s", request(), new Reply() as never, limits));
+  const refused = new Reply();
+  assert.equal(holdGuestStreamSlot("s", request(), refused as never, limits), "full");
+  assert.equal(refused.raw.listenerCount("close"), 0);
+  all.forEach((slot) => (slot as () => void)());
+  assert.equal(held(), 0);
 });
 
 test("a proxied response is cached privately and checked before reuse, whatever the app sent", () => {

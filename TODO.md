@@ -66,6 +66,32 @@ open to anyone else; until then, turn sharing off (`PROXY_SHARING_ENABLED` in
   changing requests on a web view, so a sibling web view cannot act with a viewer's or
   guest's cookie. Keep that after it is listed: the owner's cookie is `SameSite=None`.
 
+### Bind a share to the app, not the port
+
+A share lets guests in to whatever listens on the site's host and port. When the shared
+app stops and another program takes the port, existing links open that program, without
+the owner opening anything, and guest use keeps the web view from expiring. Renewing an
+expired site already revokes its links; a site that never expires is not covered. Today
+the share dialog warns of this, and again for a link that never expires.
+
+**Required before sharing opens beyond the trusted cohort.** The daemon reports an
+identity for the listener when it opens a proxied target (the listening process and its
+start time, or a value the app serves). The service stores it with the share, and
+suspends the app's shares when it changes or cannot be read, until the owner confirms, as
+it does when the app is given more personal data. Cross-tier: a daemon release, a frame
+field, and a suspended reason in the dialog. A dev server that restarts changes its
+process: decide whether a restart in the same working directory counts as the same app.
+
+### Before more than one gateway process
+
+Ending a guest's open responses and WebSockets on revoke, pause, disable and expiry goes
+through an in-memory registry (`service/src/proxy/guest-streams.ts`,
+`proxy-ws-runtime.ts`): it reaches only the streams of the process that handles the
+revoke. Request-rate and concurrent-stream limits are per process too; the daily byte
+count is already shared. **Required before running a second gateway process:** deliver
+revocations to every process (a PostgreSQL `NOTIFY`, or routing a share's traffic to the
+process that holds its machine's connection), and decide where the per-share limits live.
+
 ### Exchange share links on a Bud origin
 
 A share link opens `/__bud/share` on the web view's own host, the origin of the app it

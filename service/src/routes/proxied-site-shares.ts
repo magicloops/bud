@@ -11,6 +11,7 @@ import {
   createShare,
   getShare,
   listShares,
+  otherSharedWebViews,
   revokeShares,
   serializeShare,
   siteDataAccess,
@@ -25,6 +26,8 @@ import { db } from "../db/client.js";
 
 const SiteParamsSchema = z.object({ proxiedSiteId: z.string().min(1).max(64) });
 const ShareParamsSchema = SiteParamsSchema.extend({ shareId: z.string().min(1).max(64) });
+
+const RevokeAllQuerySchema = z.object({ scope: z.enum(["site", "app"]).optional() });
 
 function sendShareError(reply: FastifyReply, error: unknown) {
   if (error instanceof ShareError) {
@@ -59,15 +62,19 @@ export async function registerProxiedSiteShareRoutes(server: FastifyInstance): P
       return reply;
     }
     const now = new Date();
-    const [listed, dataAccess] = await Promise.all([
+    const [listed, dataAccess, otherWebViews] = await Promise.all([
       listShares(access.viewer.userId, access.site, now),
       siteDataAccess(db, access.viewer.userId, access.site.proxiedSiteId, now),
+      otherSharedWebViews(access.viewer.userId, access.site, now),
     ]);
     return {
       // Every share that can still be revoked, then the newest that have ended.
       shares: listed.shares.map((share) => serializeShare(share, access.site, now)),
       live_count: listed.liveCount,
       data_access: dataAccess,
+      // The owner's other web views of the same app with links that still work:
+      // revoking here does not end those.
+      other_web_views: otherWebViews,
     };
   });
 
@@ -133,7 +140,16 @@ export async function registerProxiedSiteShareRoutes(server: FastifyInstance): P
     if (!access) {
       return reply;
     }
-    const revoked = await revokeShares({ owner: access.viewer.userId, site: access.site });
+    // `?scope=app`: every web view of the same app, not this one alone.
+    const query = RevokeAllQuerySchema.safeParse(request.query ?? {});
+    if (!query.success) {
+      return reply.status(400).send({ error: "invalid_share_request" });
+    }
+    const revoked = await revokeShares({
+      owner: access.viewer.userId,
+      site: access.site,
+      everyWebView: query.data.scope === "app",
+    });
     return { revoked: revoked.length };
   });
 }

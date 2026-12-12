@@ -16,6 +16,8 @@ import {
 } from "../transport/data-plane-router.js";
 import {
   LOCALHOST_WEBSOCKET_PROXY_STREAM_TYPE,
+  pathForRecords,
+  subprotocolsForRecords,
   type ProxyTransportStatus,
 } from "./proxy-session.js";
 import type { ProxiedSiteRow } from "./proxied-site.js";
@@ -42,6 +44,11 @@ export async function openProxiedSiteWebSocketEdge(args: {
   request: FastifyRequest;
   socket: WebSocket;
 }): Promise<void> {
+  // The browser may have left during the gateway's admission: its close is not
+  // heard again, so a socket registered now would stay counted and open on the machine.
+  if (args.socket.readyState !== WebSocket.OPEN) {
+    return;
+  }
   const dataTracker = getActiveDataPlaneSessionForMachine({
     machineId: args.site.machineId,
     deviceSessionId: args.transportStatus.deviceSessionId,
@@ -280,8 +287,8 @@ export async function openProxiedSiteWebSocketEdge(args: {
         ...resourceAuditData,
         target_host: args.site.targetHost,
         target_port: args.site.targetPort,
-        path: targetPath,
-        subprotocols: protocols,
+        ...pathForRecords(targetPath),
+        ...subprotocolsForRecords(protocols),
       },
       createdByUserId: stamp.createdByUserId,
     });
@@ -432,14 +439,14 @@ export async function openProxiedSiteWebSocketEdge(args: {
     createdByUserId: stamp.createdByUserId,
     eventData: {
       ...resourceAuditData,
-      path: targetPath,
+      ...pathForRecords(targetPath),
       target_host: args.site.targetHost,
       target_port: args.site.targetPort,
       transport_kind: dataTracker.transportKind,
       control_transport_session_id: args.transportStatus.controlTransportSessionId,
       data_transport_session_id: args.transportStatus.dataTransportSessionId,
       max_message_bytes: config.proxyWebSocketMaxMessageBytes,
-      selected_protocol: openResult.selected_protocol ?? null,
+      ...subprotocolsForRecords(protocols, openResult.selected_protocol ?? null),
     },
   });
 

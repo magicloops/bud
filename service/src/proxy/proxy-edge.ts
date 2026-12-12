@@ -21,6 +21,7 @@ import {
   LOCALHOST_PROXY_STREAM_TYPE,
   PROXY_ALLOWED_METHODS,
   methodAllowedForProxySession,
+  pathForRecords,
   type ProxySessionRow,
   type ProxyTransportStatus,
 } from "./proxy-session.js";
@@ -64,6 +65,15 @@ export async function openProxyEdgeStream(args: {
 }): Promise<FastifyReply> {
   const { viewer, ...rest } = args;
   return openLocalhostProxyEdgeStream({ ...rest, accessor: ownerAccessor(viewer) });
+}
+
+/**
+ * Whether the browser has already closed the connection of this request. Its
+ * `close` is emitted once: a listener attached after it never runs, so anything
+ * that reserves something for the request after asynchronous work asks this first.
+ */
+export function browserGone(request: FastifyRequest, reply: FastifyReply): boolean {
+  return Boolean(reply.raw.destroyed || request.raw.socket?.destroyed);
 }
 
 export async function openProxiedSiteEdgeStream(args: {
@@ -215,7 +225,7 @@ async function openLocalhostProxyEdgeStream(args: {
       method,
       target_host: args.session.targetHost,
       target_port: args.session.targetPort,
-      path: targetPath,
+      ...pathForRecords(targetPath),
     },
     createdByUserId: stamp.createdByUserId,
   });
@@ -260,7 +270,7 @@ async function openLocalhostProxyEdgeStream(args: {
     eventData: {
       ...resourceAuditData,
       method,
-      path: targetPath,
+      ...pathForRecords(targetPath),
       target_host: args.session.targetHost,
       target_port: args.session.targetPort,
       transport_kind: dataTracker.transportKind,
@@ -429,11 +439,13 @@ async function openLocalhostProxyEdgeStream(args: {
     if (runtime.isComplete() || responseCompleted) {
       return;
     }
-    void resetRemote("canceled", {
-      code: "CLIENT_CLOSED",
-      message: "browser client closed the proxy request",
-      retryable: false,
-    });
+    if (openSent) {
+      void resetRemote("canceled", {
+        code: "CLIENT_CLOSED",
+        message: "browser client closed the proxy request",
+        retryable: false,
+      });
+    }
     runtime.abortFromClient();
     void daemonStateStore
       .transitionStream({
@@ -462,7 +474,10 @@ async function openLocalhostProxyEdgeStream(args: {
       .catch(() => null);
   };
 
+  // From here on, not only once the response has started: a browser that leaves
+  // while the machine is still opening the target is noticed too.
   args.request.raw.once("aborted", onClientClosed);
+  args.reply.raw.once("close", onClientClosed);
   startLimitTimers();
   registerProxyRuntimeStream(runtime);
   registerDataPlaneRuntimeStream(dataTracker, {
@@ -599,6 +614,14 @@ async function openLocalhostProxyEdgeStream(args: {
         .catch(() => null);
       return fail(401, { error: "proxy_viewer_unauthorized" });
     }
+  }
+
+  // The browser may have left during the admission and setup above, before
+  // anything listened for it: its close will not be heard again. Nothing is
+  // opened on the machine for it.
+  if (browserGone(args.request, args.reply)) {
+    onClientClosed();
+    return args.reply;
   }
 
   let openSendError: unknown = null;
@@ -881,7 +904,6 @@ async function openLocalhostProxyEdgeStream(args: {
     return args.reply.send();
   }
 
-  args.reply.raw.once("close", onClientClosed);
   runtime.body.once("end", () => {
     responseCompleted = true;
   });
