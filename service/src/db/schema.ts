@@ -1381,7 +1381,7 @@ export const webViewListenerTable = pgTable(
     stoppedMs: bigint("stopped_ms", { mode: "number" }).notNull().default(0),
   },
   (t) => ({
-    pk: primaryKey({ columns: [t.machineId, t.createdByUserId, t.targetHost, t.targetPort] }),
+    pk: primaryKey({ name: "web_view_listener_pk", columns: [t.machineId, t.createdByUserId, t.targetHost, t.targetPort] }),
     machine: foreignKey({
       name: "web_view_listener_owner_fk",
       columns: [t.machineId, t.createdByUserId],

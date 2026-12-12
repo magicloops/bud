@@ -984,3 +984,19 @@ machine only through its Bud's grant.
 - [ ] Replace the machine connection and replay stale reports in the test harness. They cannot change the new watch or any other machine.
 - [ ] A guest cannot see endpoint details or consume a one-use link while the app is known stopped. Check HTTP, WebSocket and retirement with an existing guest.
 - [ ] Verify the 33rd endpoint stays unknown and an unavailable or old daemon never causes a site to be retired for offline time.
+
+## Agent web view previews
+
+- [x] Filter `web_view_list` by a port hidden behind 50 newer rows. Include
+  saved aliases, disabled and expired views. Exclude another owner and a
+  second machine. A mismatched owner or removed grant returns no inventory.
+  Automated in `service/src/agent/web-view-tool-executor.test.ts`.
+- [x] Check that the filtered result exposes no link secrets and preserves
+  the current attachment even if its port differs. Verify unavailable
+  transport and all three listener states in the same test.
+- [ ] With an old guest link, ask for an unrelated project and verify the
+  agent selects a different port before launch. The guest cannot reach
+  the new page. Repeat with explicit reuse and with an external service.
+- [ ] Open the agent's selected-page link from a second signed-in client,
+  then a different owner. Only the first can obtain a viewer grant. Check
+  for stale links after an attachment failure and secrets in replies.

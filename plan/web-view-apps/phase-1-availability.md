@@ -1,6 +1,6 @@
 # Phase 1 · Report availability
 
-[Plan](implementation-spec.md) · [Previous phase](phase-0-connection-verification.md)
+[Plan](implementation-spec.md) · [Previous phase](phase-0-connection-verification.md) · [Next phase](phase-2-port-selection.md)
 
 ## Outcome
 

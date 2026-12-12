@@ -720,6 +720,7 @@ export class AgentConversationLoader {
           return {
             type: "tool_call",
             tool: "web_view.list",
+            ...(payload.target_port != null ? { targetPort: payload.target_port } : {}),
             callId,
           };
         case ASK_USER_QUESTIONS_TOOL:

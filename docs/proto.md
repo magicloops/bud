@@ -2526,8 +2526,15 @@ All browser-facing streams must authorize the viewer before attaching listeners 
   - Terminal tool `args` mirror the model-facing schemas: `terminal.run` exposes `{ "command": "whoami" }`; `terminal.send` exposes exactly one gesture — `{ "raw_text": "partial" }` or `{ "key": "ctrl+c" }`; `terminal.observe` exposes `{ "view": "delta" }`-style args; `terminal.wait` exposes `{ "until": "settled" }`-style args. `wait_for` and legacy `text`/`submit`/`command`-on-send fields do not exist.
   - For web-view tools, `args` contains product fields only; examples include
     `target_host`, `target_port`, `path`, `title`, `proxied_site_id`, and
-    `disable`. When `web_view.open` omits `target_host`, the service defaults
-    the proxied site to `localhost`.
+    `disable`. When `web_view.open` omits `target_host`, the service reuses
+    the sole live view or defaults to localhost for creation. Multiple live
+    views require a host. An explicit overlap can be resolved with the
+    existing host or `allow_distinct_host: true`.
+  - `web_view.list` accepts optional integer `target_port` (1–65535).
+    Filter `proxied_sites` by owner, granted default machine and requested
+    port before the 50-row limit. Include all loopback names and saved
+    states. The current `web_view` attachment is independent of the filter.
+    A port check neither reserves a port nor proves availability.
   - For `ask_user_questions`, `name` is `"ask_user_questions"` and `args` is a
     normalized request:
 
@@ -2560,7 +2567,11 @@ All browser-facing streams must authorize the viewer before attaching listeners 
   - terminal tool messages may carry `message.metadata.path_context_before` and `message.metadata.path_context_after` when the service has cached daemon cwd context
   - terminal transport failures are recorded as structured tool results instead of uncaught agent-loop failures. Known offline cases include `error: "machine_offline"`, `code: "MACHINE_DISCONNECTED"`, `retryable: true`, and `ok: false`; timed-out waits use `TIMEOUT`, canceled waits use `CANCELED`, and unavailable sessions use `EXEC_FAILED`.
   - web-view tool results include a `web_view` payload with owned proxied-site
-    and thread-attachment state instead of terminal `output`/`readiness`
+    and thread-attachment state. HTTP and WebSocket proxy availability
+    describe transport capabilities. Each site's `listener_state` reports
+    the last fresh probe or unknown. Neither verifies the application.
+    On successful open the agent tests `local_url` and links the user to
+    `web_view.view_url` for the selected page. The site's default URL can differ.
   - web-view transport unavailability is also exposed as a structured tool result with `code: "MACHINE_DISCONNECTED"`, `retryable: true`, and `ok: false`
   - all tool details above are in `message.tool_payload`; duplicated outer fields are removed
   - `ask_user_questions` results use `message.tool_payload.result` with

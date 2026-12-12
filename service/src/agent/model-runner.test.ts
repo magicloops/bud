@@ -306,6 +306,12 @@ test("invokeModel advertises only public wait modes and no timeout_ms", async (t
     assert.equal(serializedTools.includes(retired), false, `tool schemas leak ${retired}`);
   }
   assert.deepEqual(webViewOpenTool.parameters.required, ["target_port"]);
+  assert.deepEqual(webViewListTool.parameters.required, []);
+  const filter = webViewListTool.parameters.properties?.target_port;
+  assert.ok(filter && typeof filter === "object");
+  assert.equal(filter.type, "integer");
+  assert.equal(filter.minimum, 1);
+  assert.equal(filter.maximum, 65535);
   const webViewOpenProperties = webViewOpenTool.parameters.properties as Record<string, unknown>;
   assert.match(
     (webViewOpenProperties.target_host as { description?: string }).description ?? "",
@@ -858,6 +864,9 @@ test("extractToolCalls parses web view tool directives", () => {
         name: "web_view_list",
         input: {},
       },
+      { id: "strict_optional", name: "web_view_list", input: { target_port: null } },
+      { id: "check_port", name: "web_view_list", input: { target_port: 4173 } },
+      { id: "bad_port", name: "web_view_list", input: { target_port: "oops" } },
     ],
   });
 
@@ -884,6 +893,9 @@ test("extractToolCalls parses web view tool directives", () => {
       tool: "web_view.list",
       callId: "call_web_list",
     },
+    { type: "tool_call", tool: "web_view.list", callId: "strict_optional" },
+    { type: "tool_call", tool: "web_view.list", targetPort: 4173, callId: "check_port" },
+    { type: "tool_call", tool: "web_view.list", targetPort: "oops", callId: "bad_port" },
   ]);
 });
 

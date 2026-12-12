@@ -410,6 +410,13 @@ cleanup helpers used by disabled/expired sites and Bud-level transport loss.
 
 ## Stable origin links
 
+`listAuthorizedProxiedSitesForMachine` accepts an optional `targetPort`
+for agent checks before launch. SQL matches the owner and machine and
+applies the port filter before the limit, across all stored hosts and
+states. The browser list is unchanged. A saved port can lead to old traffic
+even when the last listener check found nothing. See the
+[port selection plan](../../../plan/web-view-apps/phase-2-port-selection.md).
+
 Creation holds a transaction advisory lock per owner, machine and port through
 lookup, renewal or insertion. Only enabled private views under the current
 `PROXY_BASE_DOMAIN` qualify. Explicit hosts reuse the oldest exact match,

@@ -927,3 +927,14 @@ Applied locally as exact SQL.
 ## 0090_web_view_listener.sql
 
 Adds the owner and machine scoped web view listener table with exact endpoint primary key, machine ownership constraint, bounded target and state checks, observation timestamps and accumulated stopped milliseconds. Apply after 0089 and before the listener-aware service. No historical web views or shares are rewritten.
+
+The primary key is named `web_view_listener_pk`. A local database created
+from the earlier branch may have PostgreSQL's truncated constraint name.
+For that database only, rename the existing constraint once. Its columns
+and listener history stay intact.
+
+```sql
+ALTER TABLE public.web_view_listener
+  RENAME CONSTRAINT web_view_listener_machine_id_created_by_user_id_target_host_tar
+  TO web_view_listener_pk;
+```

@@ -869,4 +869,4 @@ and `answered_at`. A trigger publishes pending-request hints for the thread.
 
 ## Web view listener availability
 
-`web_view_listener` stores observations by owner, machine, target host and port. A composite machine/owner foreign key cascades on deletion. Rows include tenant, watch ID, state, receipt and transition times, last listening time and confirmed stopped milliseconds. Live state always requires a current control connection. Migration [0090](../../drizzle/migrations/0090_web_view_listener.sql) follows 0089.
+`web_view_listener` stores observations by owner, machine, target host and port. A composite machine/owner foreign key cascades on deletion. Rows include tenant, watch ID, state, receipt and transition times, last listening time and confirmed stopped milliseconds. Live state always requires a current control connection. The composite primary key has the explicit name `web_view_listener_pk` to fit the PostgreSQL identifier limit. Migration [0090](../../drizzle/migrations/0090_web_view_listener.sql) follows 0089.

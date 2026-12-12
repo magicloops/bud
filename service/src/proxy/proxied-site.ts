@@ -25,7 +25,7 @@ import {
   type ProxyTransportStatus,
 } from "./proxy-session.js";
 import { closeProxyWebSocketRuntimeSessionsForSite } from "./proxy-ws-runtime.js";
-import { listenerState } from "./listener-state.js";
+import { listenerState, type Availability } from "./listener-state.js";
 import { endGuestStreams } from "./guest-streams.js";
 import type { MachineId } from "../db/schema.js";
 import { threadMayUseMachine } from "../machines/grants.js";
@@ -396,6 +396,7 @@ export async function getProxiedSiteByEndpointHost(endpointHost: string): Promis
 export async function listAuthorizedProxiedSitesForMachine(args: {
   viewer: Viewer;
   machineId: MachineId;
+  targetPort?: number;
   limit?: number;
 }): Promise<ProxiedSiteRow[]> {
   return db
@@ -405,6 +406,8 @@ export async function listAuthorizedProxiedSitesForMachine(args: {
       and(
         eq(proxiedSiteTable.machineId, args.machineId),
         eq(proxiedSiteTable.createdByUserId, args.viewer.userId),
+        // An older view on a proposed port can sit outside the most recent 50.
+        args.targetPort === undefined ? undefined : eq(proxiedSiteTable.targetPort, args.targetPort),
       ),
     )
     .orderBy(desc(proxiedSiteTable.updatedAt))
@@ -751,7 +754,7 @@ export function serializeProxiedSite(
   site: ProxiedSiteRow,
   transportStatus?: ProxyTransportStatus,
   websocketTransportStatus?: ProxyTransportStatus,
-): Record<string, unknown> {
+): Record<string, unknown> & { listener_state: Availability } {
   const resolvedWebSocketTransportStatus =
     websocketTransportStatus ?? (transportStatus ? resolveWebSocketProxyTransportStatus(site.machineId) : null);
   return {

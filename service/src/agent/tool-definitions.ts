@@ -153,7 +153,7 @@ export const AGENT_CANONICAL_TOOLS: CanonicalTool[] = [
   {
     name: "web_view_open",
     description:
-      "Open or reuse a browser web view for an HTTP server running on the machine's loopback interface, then attach it to the current thread.",
+      "Attach a running local HTTP server to this thread. Before launching a new project, check its port with web_view_list. After a successful open, test local_url and give the user a Markdown link to web_view.view_url.",
     parameters: {
       type: "object",
       properties: {
@@ -209,10 +209,17 @@ export const AGENT_CANONICAL_TOOLS: CanonicalTool[] = [
   {
     name: "web_view_list",
     description:
-      "List owned proxied web views for this Bud and identify the current thread attachment.",
+      "List up to 50 saved web views on the thread's default machine. Before starting an unrelated project, check its proposed target_port. Any matching view may carry old traffic, even when the server is stopped. The current thread attachment is returned separately.",
     parameters: {
       type: "object",
-      properties: {},
+      properties: {
+        target_port: {
+          type: "integer",
+          minimum: 1,
+          maximum: 65535,
+          description: "Filter saved views by port across all loopback hosts and states. This does not test or reserve the socket.",
+        },
+      },
       required: [],
       additionalProperties: false,
     },

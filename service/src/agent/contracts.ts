@@ -96,6 +96,8 @@ export type AgentToolCallDirective =
   | {
       type: "tool_call";
       tool: "web_view.list";
+      // Validate at execution so a malformed filter gets a paired tool error.
+      targetPort?: unknown;
       callId: string;
     }
   | {
@@ -653,7 +655,7 @@ export function buildToolArgs(
         ...(directive.disable === true ? { disable: true } : {}),
       };
     case "web_view.list":
-      return {};
+      return directive.targetPort === undefined ? {} : { target_port: directive.targetPort };
     case ASK_USER_QUESTIONS_TOOL:
       return directive.request as unknown as Record<string, unknown>;
   }

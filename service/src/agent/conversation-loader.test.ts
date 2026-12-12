@@ -146,6 +146,23 @@ test("load normalizes persisted tool rows and preserves preferred cwd context", 
   );
 });
 
+test("replay keeps a web view port check distinct from an unfiltered list", async (t) => {
+  const inputs = [{ target_port: 4173 }, {}, { target_port: 0 }];
+  const rows = inputs.map((input, i) => ({
+    role: "tool",
+    content: JSON.stringify({ tool: "web_view.list", call_id: `list_${i}`, ...input }),
+    metadata: null,
+  }));
+  t.mock.method(db, "select", () => ({ from: () => ({ where: () => ({ orderBy: async () => rows }) }) }));
+  const messages = await createLoader().load("thread-1");
+  const calls = messages.flatMap(message =>
+    Array.isArray(message.content) ? message.content.filter(block => block.type === "tool_use") : [],
+  );
+  assert.deepEqual(calls, inputs.map((input, i) => ({
+    type: "tool_use", name: "web_view_list", id: `list_${i}`, input,
+  })));
+});
+
 test("load prefers same-provider ledger output over duplicate assistant product rows", async (t) => {
   t.after(() => {
     mock.restoreAll();

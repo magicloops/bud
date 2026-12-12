@@ -16762,8 +16762,8 @@
         }
       },
       "compositePrimaryKeys": {
-        "web_view_listener_machine_id_created_by_user_id_target_host_target_port_pk": {
-          "name": "web_view_listener_machine_id_created_by_user_id_target_host_target_port_pk",
+        "web_view_listener_pk": {
+          "name": "web_view_listener_pk",
           "columns": [
             "machine_id",
             "created_by_user_id",

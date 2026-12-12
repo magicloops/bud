@@ -796,6 +796,7 @@ export class AgentModelRunner {
         return {
           type: "tool_call",
           tool: "web_view.list",
+          ...(args.target_port != null ? { targetPort: args.target_port } : {}),
           callId: toolCall.id,
         };
       case ASK_USER_QUESTIONS_TOOL:
