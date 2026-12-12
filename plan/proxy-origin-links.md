@@ -18,3 +18,24 @@ Service first, then mobile. No daemon or schema changes. Old clients keep attach
 ## Validation results
 
 Service/web builds passed; 37 service proxy/route tests and 3 web resolver tests passed. Changed web files pass ESLint. iOS simulator build and 8 focused WebProxyModelsTests passed (including historical-site opening, attachment preservation, encoded path/query/fragment, external fallback, and reset cancellation). Device/authenticated browser end-to-end verification remains after deployment. No production writes or commits.
+
+## Loopback overlap
+
+The machine owner opens a private view. The existing POST authenticates the
+viewer and authorizes the machine. Agent opens resolve the thread's granted
+machine. Filter candidate rows by owner, machine, port, policy, enabled state
+and current proxy domain in SQL. Creation and audit rows keep the acting
+owner. Thread attachment and viewer grants keep their own checks.
+
+Serialize lookup and creation per owner, machine and port. For a port
+alone, reuse a single live view or ask for a host if several exist. Default
+to localhost when there are none. Preserve exact
+host reuse and expiry cleanup. If localhost overlaps with a live numeric
+loopback target, offer the existing host before creating another view.
+Keep IPv4 and IPv6 literals distinct. The owner can choose a separate host.
+No migration, target rewrite, credential transfer or daemon change.
+
+Update the proxy, route, agent, thread and workbench specs. Test both open
+orders, racing requests, existing aliases, stale sites, the explicit choice
+and owner isolation. Deploy service and web together. Older clients may
+receive a conflict until refreshed.

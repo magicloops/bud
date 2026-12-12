@@ -777,6 +777,7 @@ export class AgentModelRunner {
           type: "tool_call",
           tool: "web_view.open",
           targetHost: parseWebViewTargetHost(args.target_host),
+          ...(args.allow_distinct_host === true ? { allowDistinctHost: true } : {}),
           targetPort: args.target_port,
           path: typeof args.path === "string" ? args.path : undefined,
           title: typeof args.title === "string" ? args.title : undefined,

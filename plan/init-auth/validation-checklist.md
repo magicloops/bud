@@ -371,6 +371,7 @@ versioned human endpoints and their existing decision/cancellation actors.
 
 ### Proxy hostname resolution
 
+- [ ] Open a port by number and then by a different loopback name. A single live view is reused for a port alone. An explicit overlap offers the existing host before creating a separate view. Another owner receives 404 for that machine and sees no host suggestion. Another machine on the same port gets its own view.
 - [ ] Verify `/api/proxied-sites/resolve?endpoint_host=...` returns 401 without auth, 404 for another owner's or missing site, and metadata only for the owner (including another owned Bud).
 - [ ] Open historical proxy links on web/mobile without changing the current thread attachment; grant ownership and disabled/expired enforcement remain intact.
 

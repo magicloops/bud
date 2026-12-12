@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, asc, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import { ulid } from "ulid";
 import { z } from "zod";
 import { config } from "../config.js";
@@ -37,10 +37,11 @@ export const DEFAULT_PROXIED_SITE_TARGET_HOST: (typeof PROXIED_SITE_TARGET_HOSTS
 const proxiedSiteTargetHostSet = new Set<string>(PROXIED_SITE_TARGET_HOSTS);
 
 export const CreateProxiedSiteBodySchema = z.object({
-  target_host: z.string().optional().default(DEFAULT_PROXIED_SITE_TARGET_HOST),
+  target_host: z.string().optional(),
   target_port: z.number().int().min(1).max(65535),
   path: z.string().optional().default("/"),
   title: z.string().trim().min(1).max(120).optional(),
+  allow_distinct_host: z.boolean().optional(),
   reuse_existing: z.boolean().optional().default(true),
   source: z.enum(["manual", "agent", "system"]).optional().default("manual"),
   access_policy: z.literal(PROXIED_SITE_PRIVATE_OWNER).optional().default(PROXIED_SITE_PRIVATE_OWNER),
@@ -75,6 +76,15 @@ export class ProxiedSiteValidationError extends Error {
   constructor(public readonly code: string, message: string) {
     super(message);
     this.name = "ProxiedSiteValidationError";
+  }
+}
+
+export class ProxiedSiteOverlapError extends ProxiedSiteValidationError {
+  constructor(public readonly existingHost: string, port: number) {
+    super(
+      "proxied_site_overlap",
+      `A web view already uses ${existingHost} on port ${port}. Reuse it with target_host="${existingHost}" or confirm a separate view with allow_distinct_host=true.`,
+    );
   }
 }
 
@@ -209,13 +219,13 @@ export function hasTrustedProxyEdgeSecret(headers: ProxyGatewayRequestHeaders): 
   return expectedBytes.length === actualBytes.length && timingSafeEqual(expectedBytes, actualBytes);
 }
 
-async function allocateEndpointHost(title: string): Promise<{ slug: string; endpointHost: string }> {
+async function allocateEndpointHost(tx: Transaction, title: string): Promise<{ slug: string; endpointHost: string }> {
   const base = slugify(title);
   for (let attempt = 0; attempt < 10; attempt += 1) {
     const suffix = ulid().slice(-6).toLowerCase();
     const slug = `${base}-${suffix}`;
     const endpointHost = endpointHostForSlug(slug);
-    const existing = await db.query.proxiedSiteTable.findFirst({
+    const existing = await tx.query.proxiedSiteTable.findFirst({
       where: eq(proxiedSiteTable.endpointHost, endpointHost),
     });
     if (!existing) {
@@ -234,55 +244,67 @@ export async function createOrReuseProxiedSite(args: {
   body: CreateProxiedSiteBody;
   transportStatus?: ProxyTransportStatus;
 }): Promise<{ site: ProxiedSiteRow; transportStatus: ProxyTransportStatus; reused: boolean }> {
-  const targetHost = normalizeProxiedSiteTargetHost(args.body.target_host);
+  const portOnly = args.body.target_host === undefined;
+  const targetHost = normalizeProxiedSiteTargetHost(args.body.target_host ?? DEFAULT_PROXIED_SITE_TARGET_HOST);
   const defaultPath = normalizeProxiedSitePath(args.body.path);
   const displayName = args.body.title?.trim() || defaultDisplayName(args.body.target_port);
   const transportStatus = args.transportStatus ?? resolveProxyTransportStatus(args.machineId);
-  const now = new Date();
+  return db.transaction(async (tx) => {
+    // Lock even when no row exists yet. Manual and agent opens can race.
+    const key = JSON.stringify(["proxied_site", args.viewer.userId, args.machineId, args.body.target_port]);
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+    const now = new Date();
 
-  if (args.body.reuse_existing) {
-    const [existing] = await db
-      .select()
-      .from(proxiedSiteTable)
-      .where(
-        and(
+    if (args.body.reuse_existing) {
+      const exact = eq(proxiedSiteTable.targetHost, targetHost);
+      // localhost can reach either family. A shared port alone doesn't prove
+      // the same listener or HTTP virtual host, so never substitute a name.
+      const live = gt(proxiedSiteTable.expiresAt, now);
+      const overlap = !portOnly && args.body.allow_distinct_host ? undefined : and(
+        live,
+        targetHost === "localhost"
+          ? inArray(proxiedSiteTable.targetHost, ["127.0.0.1", "::1"])
+          : eq(proxiedSiteTable.targetHost, "localhost"),
+      );
+      const [existing, second] = await tx
+        .select()
+        .from(proxiedSiteTable)
+        .where(and(
           eq(proxiedSiteTable.machineId, args.machineId),
           eq(proxiedSiteTable.createdByUserId, args.viewer.userId),
-          eq(proxiedSiteTable.targetHost, targetHost),
           eq(proxiedSiteTable.targetPort, args.body.target_port),
           eq(proxiedSiteTable.accessPolicy, PROXIED_SITE_PRIVATE_OWNER),
           eq(proxiedSiteTable.enabled, true),
-          // A site made under another proxy base domain has a host this
-          // service does not serve; reusing it hands out a dead link.
           sql`${proxiedSiteTable.endpointHost} = ${proxiedSiteTable.slug} || '.' || ${config.proxyBaseDomain.trim().toLowerCase()}`,
-        ),
-      )
-      .orderBy(asc(proxiedSiteTable.createdAt), asc(proxiedSiteTable.proxiedSiteId))
-      .limit(1);
+          or(exact, overlap),
+        ))
+        .orderBy(desc(portOnly ? live : exact), asc(proxiedSiteTable.createdAt), asc(proxiedSiteTable.proxiedSiteId))
+        .limit(portOnly ? 2 : 1)
+        .for("update");
 
-    if (existing) {
-      const renewed = await db.transaction(async (tx) => {
-        await retireExpiredSiteSessions(tx, args.viewer.userId, existing.proxiedSiteId, now);
-        const [row] = await tx
+      if (existing) {
+        if (second && second.expiresAt > now) {
+          throw new ProxiedSiteValidationError(
+            "proxied_site_host_required",
+            `Multiple web views use port ${args.body.target_port}. Choose a host or select an existing site.`,
+          );
+        }
+        if (!portOnly && existing.targetHost !== targetHost) {
+          throw new ProxiedSiteOverlapError(existing.targetHost, existing.targetPort);
+        }
+        await retireExpiredSiteSessions(tx, args.viewer.userId, existing.proxiedSiteId, now, existing);
+        const [site] = await tx
           .update(proxiedSiteTable)
-          .set({
-            expiresAt: renewExpiry(now),
-            lastRenewedAt: now,
-            updatedAt: now,
-          })
+          .set({ expiresAt: renewExpiry(now), lastRenewedAt: now, updatedAt: now })
           .where(eq(proxiedSiteTable.proxiedSiteId, existing.proxiedSiteId))
           .returning();
-        return row;
-      });
-      return { site: renewed ?? existing, transportStatus, reused: true };
+        return { site, transportStatus, reused: true };
+      }
     }
-  }
 
-  const proxiedSiteId = `site_${ulid()}`;
-  const auditCorrelationId = `psc_${ulid()}`;
-  const endpoint = await allocateEndpointHost(displayName);
-
-  const site = await db.transaction(async (tx) => {
+    const proxiedSiteId = `site_${ulid()}`;
+    const auditCorrelationId = `psc_${ulid()}`;
+    const endpoint = await allocateEndpointHost(tx, displayName);
     const [row] = await tx
       .insert(proxiedSiteTable)
       .values({
@@ -325,10 +347,8 @@ export async function createOrReuseProxiedSite(args: {
       },
     });
 
-    return row;
+    return { site: row, transportStatus, reused: false };
   });
-
-  return { site, transportStatus, reused: false };
 }
 
 export async function getAuthorizedProxiedSite(
@@ -562,12 +582,14 @@ export async function invalidateViewerAccess(tx: Transaction, owner: string, sit
  * may serve something else by now, and whoever held a link never expected to see
  * that. The site row is locked, so the check and the renewal are one step.
  */
-async function retireExpiredSiteSessions(tx: Transaction, owner: string, proxiedSiteId: string, now: Date): Promise<void> {
-  const [site] = await tx
+async function retireExpiredSiteSessions(
+  tx: Transaction, owner: string, proxiedSiteId: string, now: Date, lockedSite?: ProxiedSiteRow,
+): Promise<void> {
+  const site = lockedSite ?? (await tx
     .select({ expiresAt: proxiedSiteTable.expiresAt })
     .from(proxiedSiteTable)
     .where(and(eq(proxiedSiteTable.proxiedSiteId, proxiedSiteId), eq(proxiedSiteTable.createdByUserId, owner)))
-    .for("update");
+    .for("update"))[0];
   if (site && site.expiresAt.getTime() <= Date.now()) {
     await invalidateViewerAccess(tx, owner, proxiedSiteId, now);
     await revokeSitesShares(tx, { owner, siteIds: [proxiedSiteId], reason: "site_expired" });

@@ -167,7 +167,11 @@ export const AGENT_CANONICAL_TOOLS: CanonicalTool[] = [
           type: "string",
           enum: ["127.0.0.1", "localhost", "::1"],
           description:
-            "Loopback host. Defaults to localhost when omitted. If the user names localhost, 127.0.0.1, or ::1 explicitly, preserve that exact host.",
+            "Loopback host. A port alone reuses its only active web view. Defaults to localhost for new views. If the user names localhost, 127.0.0.1, or ::1 explicitly, preserve that exact host.",
+        },
+        allow_distinct_host: {
+          type: "boolean",
+          description: "After a proxied_site_overlap, set true only if the user chooses a separate view for the requested host.",
         },
         path: {
           type: "string",

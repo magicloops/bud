@@ -80,6 +80,7 @@ export type AgentToolCallDirective =
       type: "tool_call";
       tool: "web_view.open";
       targetHost?: "127.0.0.1" | "localhost" | "::1";
+      allowDistinctHost?: boolean;
       targetPort: number;
       path?: string;
       title?: string;
@@ -641,6 +642,7 @@ export function buildToolArgs(
     case "web_view.open":
       return {
         ...(directive.targetHost ? { target_host: directive.targetHost } : {}),
+        ...(directive.allowDistinctHost ? { allow_distinct_host: true } : {}),
         target_port: directive.targetPort,
         ...(directive.path ? { path: directive.path } : {}),
         ...(directive.title ? { title: directive.title } : {}),

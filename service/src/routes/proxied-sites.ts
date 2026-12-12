@@ -29,6 +29,7 @@ import {
   AttachThreadWebViewBodySchema,
   CreateProxiedSiteBodySchema,
   CreateViewerGrantBodySchema,
+  ProxiedSiteOverlapError,
   ProxiedSiteValidationError,
   UpdateProxiedSiteBodySchema,
   attachThreadWebView,
@@ -108,6 +109,9 @@ export async function registerProxiedSiteRoutes(server: FastifyInstance): Promis
         .status(result.reused ? 200 : 201)
         .send(serializeProxiedSite(result.site, result.transportStatus, websocketTransportStatus));
     } catch (err) {
+      if (err instanceof ProxiedSiteOverlapError) {
+        return reply.status(409).send({ error: err.code, existing_host: err.existingHost, message: err.message });
+      }
       if (err instanceof ProxiedSiteValidationError) {
         return reply.status(400).send({ error: err.code, message: err.message });
       }

@@ -24,11 +24,14 @@ export type WebViewStatus =
   | 'error'
 
 export type WebViewOpenInput = {
-  targetHost: '127.0.0.1' | 'localhost' | '::1'
+  targetHost?: '127.0.0.1' | 'localhost' | '::1'
+  allowDistinctHost?: boolean
   targetPort: number
   path: string
   title?: string
 }
+
+export type WebViewOverlap = { existingHost: NonNullable<WebViewOpenInput['targetHost']> }
 
 type ThreadWebViewAttachmentResponse = {
   thread_id: string
@@ -263,7 +266,7 @@ export function useWebView({
     return nextWebView
   }, [threadId])
 
-  const openLocalApp = useCallback(async (input: WebViewOpenInput) => {
+  const openLocalApp = useCallback(async (input: WebViewOpenInput): Promise<WebViewOverlap | void> => {
     if (!machineId || !threadId) {
       const message = threadId ? 'This Bud has no machine yet.' : 'No thread selected'
       setStatus('error')
@@ -286,6 +289,7 @@ export function useWebView({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             target_host: input.targetHost,
+            allow_distinct_host: input.allowDistinctHost,
             target_port: input.targetPort,
             path,
             title: input.title?.trim() || undefined,
@@ -306,12 +310,24 @@ export function useWebView({
       }
       await requestViewerGrant(site, nextWebView.selected_path ?? site.path, sequence)
     } catch (error) {
-      if (isApiError(error, 401)) {
-        return
+      if (sequenceRef.current !== sequence || isApiError(error, 401)) return
+      if (isApiError(error) && error.body && typeof error.body === 'object' && 'error' in error.body) {
+        const body = error.body
+        if (error.status === 409 && body.error === 'proxied_site_overlap' && 'existing_host' in body) {
+          const host = body.existing_host
+          if (host === 'localhost' || host === '127.0.0.1' || host === '::1') {
+            setStatus(activeWebView ? 'ready' : 'idle')
+            return { existingHost: host }
+          }
+        }
+        if (body.error === 'proxied_site_host_required') {
+          applyError(new Error('Multiple web views use this port. Choose a host or select an existing site.'), '')
+          return
+        }
       }
       applyError(error, 'Failed to open web view')
     }
-  }, [applyError, attachSite, machineId, requestViewerGrant, threadId])
+  }, [activeWebView, applyError, attachSite, machineId, requestViewerGrant, threadId])
 
   const selectSite = useCallback(async (proxiedSiteId: string) => {
     const site = sites.find((candidate) => candidate.proxied_site_id === proxiedSiteId)

@@ -839,6 +839,7 @@ test("extractToolCalls parses web view tool directives", () => {
         name: "web_view_open",
         input: {
           target_host: "localhost",
+          allow_distinct_host: true,
           target_port: 3000,
           path: "/dashboard",
           title: "Dashboard",
@@ -865,6 +866,7 @@ test("extractToolCalls parses web view tool directives", () => {
       type: "tool_call",
       tool: "web_view.open",
       targetHost: "localhost",
+      allowDistinctHost: true,
       targetPort: 3000,
       path: "/dashboard",
       title: "Dashboard",

@@ -16,7 +16,7 @@ import type { ApiProxiedSite, ApiProxiedSiteSharesResponse, ApiProxyTransport } 
 import { apiFetchJson } from '@/lib/transport'
 import { cn } from '@/lib/utils'
 import { ShareWebViewDialog } from './share-web-view-dialog'
-import type { WebViewOpenInput, WebViewStatus } from '@/features/threads/use-web-view'
+import type { WebViewOpenInput, WebViewOverlap, WebViewStatus } from '@/features/threads/use-web-view'
 
 type WebViewPaneProps = {
   activePath: string
@@ -24,7 +24,7 @@ type WebViewPaneProps = {
   errorMessage: string | null
   iframeSrc: string | null
   onDetach: () => void
-  onOpenLocalApp: (input: WebViewOpenInput) => void
+  onOpenLocalApp: (input: WebViewOpenInput) => Promise<WebViewOverlap | void> | void
   onOpenStandalone: () => void
   onReload: () => void
   onSelectSite: (proxiedSiteId: string) => void
@@ -51,7 +51,8 @@ export function WebViewPane({
   transport,
   websocketTransport,
 }: WebViewPaneProps) {
-  const [targetHost, setTargetHost] = useState<WebViewOpenInput['targetHost']>('localhost')
+  const [targetHost, setTargetHost] = useState<WebViewOpenInput['targetHost']>()
+  const [overlap, setOverlap] = useState<WebViewOverlap | null>(null)
   const [targetPort, setTargetPort] = useState('5173')
   const [targetPath, setTargetPath] = useState('/')
   const [title, setTitle] = useState('')
@@ -108,9 +109,10 @@ export function WebViewPane({
 
     syncedSiteSignatureRef.current = activeSiteSignature
     setLocalError(null)
+    setOverlap(null)
 
     if (!activeSite) {
-      setTargetHost('localhost')
+      setTargetHost(undefined)
       setTargetPort('5173')
       setTargetPath('/')
       setTitle('')
@@ -123,8 +125,7 @@ export function WebViewPane({
     setTitle('')
   }, [activePath, activeSite])
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
+  const open = async (host: WebViewOpenInput['targetHost'], separate = false) => {
     const parsedPort = Number(targetPort)
     if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
       setLocalError('Port must be between 1 and 65535')
@@ -132,12 +133,20 @@ export function WebViewPane({
     }
 
     setLocalError(null)
-    onOpenLocalApp({
-      targetHost,
+    setOverlap(null)
+    const conflict = await onOpenLocalApp({
+      targetHost: host,
+      ...(separate && { allowDistinctHost: true }),
       targetPort: parsedPort,
       path: targetPath,
       title,
     })
+    if (conflict) setOverlap(conflict)
+  }
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    void open(targetHost)
   }
 
   return (
@@ -261,11 +270,15 @@ export function WebViewPane({
             <label className="flex w-28 flex-col gap-1 font-mono text-xs font-semibold uppercase text-muted-foreground">
               Host
               <select
-                value={targetHost}
-                onChange={(event) => setTargetHost(event.target.value as WebViewOpenInput['targetHost'])}
+                value={targetHost ?? ''}
+                onChange={(event) => {
+                  setOverlap(null)
+                  setTargetHost((event.target.value || undefined) as WebViewOpenInput['targetHost'])
+                }}
                 disabled={isLoading}
                 className="h-9 rounded-md border-2 border-black bg-background px-2 text-sm normal-case text-foreground outline-none focus:ring-2 focus:ring-ring"
               >
+                <option value="">Auto</option>
                 <option value="localhost">localhost</option>
                 <option value="127.0.0.1">127.0.0.1</option>
                 <option value="::1">::1</option>
@@ -279,7 +292,10 @@ export function WebViewPane({
                 min={1}
                 max={65535}
                 value={targetPort}
-                onChange={(event) => setTargetPort(event.target.value)}
+                onChange={(event) => {
+                  setOverlap(null)
+                  setTargetPort(event.target.value)
+                }}
                 disabled={isLoading}
                 className="h-9 rounded-md border-2 border-black bg-background px-2 text-sm normal-case text-foreground outline-none focus:ring-2 focus:ring-ring"
               />
@@ -315,6 +331,19 @@ export function WebViewPane({
               Open
             </Button>
           </form>
+          {overlap && targetHost && (
+            <div role="status" className="flex w-full flex-wrap items-center gap-3 text-sm">
+              <span>Port {targetPort} already has a web view on {overlap.existingHost}. These hosts may serve different apps.</span>
+              <Button type="button" size="sm" disabled={isLoading || !transportAvailable}
+                onClick={() => void open(overlap.existingHost)}>
+                Reuse {overlap.existingHost}
+              </Button>
+              <Button type="button" size="sm" variant="outline" disabled={isLoading || !transportAvailable}
+                onClick={() => void open(targetHost, true)}>
+                Open {targetHost} separately
+              </Button>
+            </div>
+          )}
         </div>
       )}
 

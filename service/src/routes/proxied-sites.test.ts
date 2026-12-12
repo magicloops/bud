@@ -15,6 +15,7 @@ import {
   registerProxyWebSocketRuntimeSession,
 } from "../proxy/proxy-ws-runtime.js";
 import { LOCALHOST_WEBSOCKET_PROXY_STREAM_TYPE } from "../proxy/proxy-session.js";
+import { ProxiedSiteOverlapError } from "../proxy/proxied-site.js";
 import { DaemonStateStore } from "../runtime/daemon-state.js";
 import {
   dataPlaneSessions,
@@ -1544,4 +1545,20 @@ test("workbench listener polling checks the thread owner and a current machine g
   owned = true;
   assert.equal((await invokeRoute(handler, { params, query })).statusCode, 404);
   assert.equal(grantReads, 1);
+});
+
+test("an authorized machine open reports the existing loopback host on conflict", async (t) => {
+  t.after(() => mock.restoreAll());
+  const server = createServer();
+  await registerProxiedSiteRoutes(server);
+  mock.method(auth.api, "getSession", async () => SESSION as never);
+  mock.method(db.query.machineTable, "findFirst", async () => ({ machineId: "machine-1" }) as never);
+  const conflict = new ProxiedSiteOverlapError("localhost", 5173);
+  mock.method(db, "transaction", async () => { throw conflict; });
+  const handler = server.handlers.get("POST /api/machines/:machineId/proxied-sites")!;
+  assert.deepEqual(await invokeRoute(handler, {
+    params: { machineId: "machine-1" }, body: { target_host: "127.0.0.1", target_port: 5173 },
+  }), {
+    statusCode: 409, payload: { error: "proxied_site_overlap", existing_host: "localhost", message: conflict.message },
+  });
 });

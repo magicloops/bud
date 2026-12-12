@@ -660,7 +660,10 @@ Presentation component for the thread Web view right-pane mode.
   `ShareWebViewDialog`
 - renders create/load/ready/error states from `useWebView(...)`
 - lets users enter a loopback port, optional host/path, and display title for
-  an owned proxied site, defaulting the manual host picker to `localhost`
+  an owned proxied site. Auto omits the host to reuse the sole live view.
+  On a host conflict, offer reuse or opening the selected host separately.
+  Changing host or port clears the choice. The pane and hook interaction is
+  covered by `share-web-view-dialog.test.tsx`.
 - syncs host/port/path controls from the active proxied site when the active
   site changes, while keeping the Name field as an optional override for the
   next Open action

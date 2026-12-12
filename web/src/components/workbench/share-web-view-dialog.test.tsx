@@ -232,3 +232,71 @@ test('stopped sites are collapsed except the selection, and Retry is explicit', 
     globalThis.fetch = original
   }
 })
+
+test('a conflicting open offers reuse and only requests a separate host on explicit choice', async () => {
+  const { useWebView } = await import('@/features/threads/use-web-view')
+  const original = globalThis.fetch
+  const requests: Record<string, unknown>[] = []
+  globalThis.fetch = async (url, init) => {
+    if (init?.method === 'POST') {
+      const body = JSON.parse(String(init.body))
+      requests.push(body)
+      if (String(url).endsWith('/proxied-sites')) {
+        if (!body.target_host) return Response.json({ error: 'proxied_site_host_required' }, { status: 400 })
+        if (body.target_host === 'localhost' && !body.allow_distinct_host) {
+          return Response.json({ error: 'proxied_site_overlap', existing_host: '127.0.0.1' }, { status: 409 })
+        }
+        return Response.json({ ...site(body.target_host, 'App', 5173), target_host: body.target_host })
+      }
+      if (String(url).endsWith('/attach')) return Response.json({ ...body, selected_path: body.path })
+      return Response.json({ bootstrap_url: 'https://example.test/bootstrap' })
+    }
+    return Response.json(String(url).includes('proxied-sites') ? { proxied_sites: [] } : { web_view: null })
+  }
+  function Pane() {
+    const view = useWebView({
+      visible: false, machineId: 'm1', threadId: 't1',
+      onError: (message) => assert.match(message, /Multiple web views/), shouldAbortForUnauthorized: () => false,
+    })
+    return createElement(WebViewPane, {
+      ...view, onOpenLocalApp: view.openLocalApp, onDetach: view.detachWebView,
+      onOpenStandalone: view.openStandaloneWebView, onReload: view.reloadWebView, onSelectSite: view.selectSite,
+    })
+  }
+  let view!: ReactTestRenderer
+  try {
+    await act(async () => { view = create(createElement(Pane)) })
+    await act(async () => { view.root.findByProps({ 'aria-label': 'Web view settings' }).props.onClick() })
+    const chooseHost = (value: string) => view.root.findByType('form').findByType('select').props.onChange({ target: { value } })
+    const submit = () => view.root.findByType('form').props.onSubmit({ preventDefault() {} })
+    const button = (label: string) => view.root.findAllByType('button').find((node) => textOf(node) === label)!
+    await act(async () => { submit() })
+    assert.equal('target_host' in requests[0], false)
+    assert.match(textOf(view.root), /Multiple web views/)
+    await act(async () => { chooseHost('localhost') })
+    await act(async () => { view.root.findAllByType('input')[1].props.onChange({ target: { value: '/settings' } }) })
+    await act(async () => { submit() })
+    assert.equal(requests[1].target_host, 'localhost')
+    assert.equal('allow_distinct_host' in requests[1], false)
+    await act(async () => { button('Reuse 127.0.0.1').props.onClick() })
+    assert.equal(requests[2].target_host, '127.0.0.1')
+    assert.equal(requests[2].path, '/settings')
+    assert.equal('allow_distinct_host' in requests[2], false)
+    assert.equal(requests[3].proxied_site_id, '127.0.0.1')
+    assert.equal(requests[4].path, '/settings')
+    await act(async () => { chooseHost('localhost') })
+    await act(async () => { submit() })
+    await act(async () => { chooseHost('::1') })
+    assert.doesNotMatch(textOf(view.root), /Open .* separately/)
+    await act(async () => { chooseHost('localhost') })
+    await act(async () => { submit() })
+    await act(async () => { button('Open localhost separately').props.onClick() })
+    assert.equal(requests[7].target_host, 'localhost')
+    assert.equal(requests[7].allow_distinct_host, true)
+    assert.equal(requests[8].proxied_site_id, 'localhost')
+    assert.equal(requests[9].path, '/settings')
+  } finally {
+    await act(async () => { view?.unmount() })
+    globalThis.fetch = original
+  }
+})

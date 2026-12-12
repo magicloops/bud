@@ -263,7 +263,9 @@ Thread-scoped proxied web-view state and hosted-auth bootstrap flow.
   `/api/machines/:machineId/proxied-sites`) and the current thread's web-view
   attachment; with no machine the hook stays idle and opening a local app
   reports "This Bud has no machine yet."
-- create or reuse an owned proxied site by loopback host/port/path
+- create or reuse an owned proxied site by port and optional loopback host.
+  A 409 overlap returns the alternative host to the pane before attachment
+  or grant creation. Keep the selected path when the user chooses a host.
 - attach an existing owned site to the current thread and detach without
   disabling the durable site
 - mint one-time viewer grants for iframe and standalone viewing

@@ -1358,9 +1358,17 @@ Create request:
 }
 ```
 
-`target_host` is optional for product proxied sites. When omitted, the service
-defaults to exact `localhost`; callers should preserve an explicit user-provided
-`localhost`, `127.0.0.1`, or `::1` host rather than substituting between them.
+When `reuse_existing` is true (the default), omitting `target_host` reuses
+the sole enabled, unexpired view on that machine and port for the same owner
+and proxy domain. Multiple such views return 400 `proxied_site_host_required`.
+With none, the service opens `localhost`.
+
+An explicit host always keeps its identity. If no exact view exists and
+`localhost` overlaps with an existing `127.0.0.1` or `::1` view, or vice versa,
+the service returns 409 `proxied_site_overlap` with `existing_host`. Retry with
+that host to reuse the view, or choose `allow_distinct_host: true` to open
+the requested host separately. This still reuses any exact match. Explicit
+`reuse_existing: false` continues to request a new view.
 
 Proxied site response:
 
@@ -3170,7 +3178,7 @@ approved history; it is not an unfiltered iOS payload. See
 
 ### Owner-authorized proxy link resolution
 
-`GET /api/proxied-sites/resolve?endpoint_host=<hostname>` uses the authenticated app/API viewer. Returns the existing serialized proxied-site shape with 200, 404 for unknown/foreign hosts, 401 without auth, 400 for malformed hostnames; successful responses are not cacheable. No network fetch or thread mutation occurs. Clients then POST the clicked absolute path (including optional query and fragment) to the existing viewer-grant endpoint. Grants are minted only for openable owned sites. Origin-changing paths are rejected. Site reuse is now owner/Bud/host/port based; historical hostname rows are preserved. No daemon protocol changes.
+`GET /api/proxied-sites/resolve?endpoint_host=<hostname>` uses the authenticated app/API viewer. Returns the existing serialized proxied-site shape with 200, 404 for unknown/foreign hosts, 401 without auth, 400 for malformed hostnames; successful responses are not cacheable. No network fetch or thread mutation occurs. Clients then POST the clicked absolute path (including optional query and fragment) to the existing viewer-grant endpoint. Grants are minted only for openable owned sites. Origin-changing paths are rejected. Historical hostname rows are preserved across port-only and explicit-host opens. No daemon protocol changes.
 
 ### Agent output activity
 

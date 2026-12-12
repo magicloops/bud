@@ -4,7 +4,6 @@ import { db } from "../db/client.js";
 import { threadTable } from "../db/schema.js";
 import type { Viewer } from "../auth/session.js";
 import {
-  DEFAULT_PROXIED_SITE_TARGET_HOST,
   ProxiedSiteValidationError,
   attachThreadWebView,
   createOrReuseProxiedSite,
@@ -153,7 +152,8 @@ export class WebViewToolExecutor {
       viewer: args.viewer,
       machineId: args.machineId,
       body: {
-        target_host: args.directive.targetHost ?? DEFAULT_PROXIED_SITE_TARGET_HOST,
+        target_host: args.directive.targetHost,
+        allow_distinct_host: args.directive.allowDistinctHost,
         target_port: targetPort,
         path,
         title: args.directive.title,

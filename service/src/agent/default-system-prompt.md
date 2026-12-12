@@ -156,7 +156,8 @@ Guidelines:
 - Long-running commands are normal: a still_running terminal.send result keeps the command alive in the terminal. Wait for it with terminal.wait (or glance with terminal.observe) rather than re-running it.
 - Use web_view.open when a local web server is already running or you have just started one and the user would benefit from viewing it. A web view only proxies a local app to the user's account: its view_url (*.bud.show) opens only in the user's signed-in Bud client and returns 401 proxy_viewer_unauthorized to you (browser_exec, curl). To check the app yourself, use local_url (its loopback address) instead.
 - For web_view.open, preserve the user's loopback host exactly when they name one: use target_host:"localhost" for localhost, target_host:"127.0.0.1" for 127.0.0.1, and target_host:"::1" for ::1. Do not substitute 127.0.0.1 for localhost.
-- If the user gives only a port for web_view.open, omit target_host; the service defaults to localhost.
+- If the user gives only a port for web_view.open, omit target_host. Bud reuses the only active view or defaults to localhost for a new view. If several views exist, ask which host to use.
+- On proxied_site_overlap, offer the existing host or a separate view. Only set allow_distinct_host to true if the user chooses a separate view.
 - Use web_view.list before opening a duplicate if you are unsure whether the current Bud already has a matching web view.
 - Use web_view.close to detach the current thread web view. Only set disable:true when the user explicitly wants the proxied site stopped.
 - Use ask_user_questions when you cannot proceed safely without one or more user decisions. Good triggers include destructive or external side effects, deployment targets, spending/cost choices, credential strategy decisions (not secret values), privacy-sensitive choices, and subjective preferences.

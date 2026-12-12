@@ -572,6 +572,13 @@ Durable product web-proxy routes and private endpoint-host gateway.
 
 **Security Notes**:
 - product routes call `requireViewer(...)`
+- For durable site creation an omitted `target_host`
+  reuses the only live view, defaults to localhost for a new view, and
+  returns 400 `proxied_site_host_required` if several views are live.
+  With reuse enabled, an explicit host without an exact match can return
+  409 `proxied_site_overlap` with `existing_host` for localhost and numeric
+  loopback aliases. Retry with that host or set `allow_distinct_host: true`
+  for a separate target. The existing `reuse_existing: false` creates a fresh site.
 - Bud-scoped routes resolve ownership through `getAuthorizedBud(...)`
 - thread attachment derives Bud identity from `requireAuthorizedThreadAccess(...)`
 - signed-in non-owners receive `404`

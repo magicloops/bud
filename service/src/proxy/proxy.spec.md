@@ -33,8 +33,7 @@ the site-created audit event.
 Product web-proxy resource helpers and route-facing contracts.
 
 - validates product proxy targets as `127.0.0.1`, `::1`, or exact `localhost`
-- defaults product proxied-site creation to exact `localhost` when callers omit
-  `target_host`
+- reuses a single live view for a port-only open, defaulting to `localhost` for creation
 - allocates generated-friendly endpoint hosts beneath the configured proxy base domain
 - creates or reuses owned durable `proxied_site` rows with soft TTL renewal metadata
 - reads, lists, updates, disables, attaches, and detaches proxied sites with SQL owner filters
@@ -411,7 +410,19 @@ cleanup helpers used by disabled/expired sites and Bud-level transport loss.
 
 ## Stable origin links
 
-Site reuse selects the oldest enabled row by exact owner, Bud, target host and port, independent of default path, whose endpoint host is under the current `PROXY_BASE_DOMAIN`; a row made under another base domain is left alone and a new site is created, because this service would not serve its host. Existing aliases remain unchanged. `resolveAuthorizedProxiedSiteHost` filters exact endpoint hostname and acting owner in SQL; no thread attachment is required. Default path remains an opening preference. Viewer-grant paths preserve query/fragment and reject network-path references, backslashes and control characters to keep redirects on the site origin. Regression tests cover owner predicates, stable reuse and safe deep links. See [plan](../../../plan/proxy-origin-links.md).
+Creation holds a transaction advisory lock per owner, machine and port through
+lookup, renewal or insertion. Only enabled private views under the current
+`PROXY_BASE_DOMAIN` qualify. Explicit hosts reuse the oldest exact match,
+including normal expiry cleanup. If there is no exact match, a live
+`localhost` view overlaps with either numeric loopback address and vice
+versa. The caller can retry with the existing host or explicitly request
+a separate host. The two numeric addresses remain distinct.
+
+An omitted host reuses the sole unexpired view. Multiple live views require
+a host. With none, normal localhost renewal or creation applies. Listener
+availability never identifies an app. Paths do not affect identity. Existing
+URLs, shares and credentials stay on their original rows.
+ `resolveAuthorizedProxiedSiteHost` filters exact endpoint hostname and acting owner in SQL; no thread attachment is required. Default path remains an opening preference. Viewer-grant paths preserve query/fragment and reject network-path references, backslashes and control characters to keep redirects on the site origin. Regression tests cover owner predicates, stable reuse and safe deep links. See [plan](../../../plan/proxy-origin-links.md).
 
 ## Machine and Bud split (agent architecture phase 2a)
 

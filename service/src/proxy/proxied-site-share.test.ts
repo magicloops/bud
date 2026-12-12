@@ -29,7 +29,7 @@ import {
   type ShareRow,
 } from "./proxied-site-share.js";
 import {
-  consumeViewerGrant, createOrReuseProxiedSite, createViewerGrant, disableAuthorizedProxiedSite,
+  CreateProxiedSiteBodySchema, consumeViewerGrant, createOrReuseProxiedSite, createViewerGrant, disableAuthorizedProxiedSite,
   getAuthorizedProxiedSite, recordSiteStream, resolveViewerSession, updateAuthorizedProxiedSite, type ProxiedSiteRow,
 } from "./proxied-site.js";
 
@@ -120,6 +120,57 @@ test("share links: one browser per use, revocable, paused by new app data, and e
       values ($1, 'm1', 'Site', $1, $1 || '.' || $4, $2, $3, 'a', now() + interval '90 days', 'owner')`,
     [id, host, port, config.proxyBaseDomain.trim().toLowerCase()]);
   }
+  const open = (port: number, host?: string, separate = false) => createOrReuseProxiedSite({
+    viewer: owner, machineId: "m1" as never,
+    body: CreateProxiedSiteBodySchema.parse({
+      target_port: port, target_host: host, allow_distinct_host: separate, path: "/details",
+    }),
+  });
+  await t.test("same-host opens racing on an empty port create one origin", async () => {
+    const results = await Promise.all(Array.from({ length: 6 }, () => open(3100, "localhost")));
+    assert.equal(results.filter((result) => !result.reused).length, 1);
+    assert.equal(new Set(results.map((result) => result.site.proxiedSiteId)).size, 1);
+    assert.equal((await open(3001, "localhost")).site.proxiedSiteId, "site_b");
+    assert.equal((await open(3001, "127.0.0.1")).site.proxiedSiteId, "site_d");
+  });
+
+  await t.test("a port alone reuses one live view, explicit hosts require a choice", async () => {
+    assert.equal((await open(3101)).site.targetHost, "localhost");
+    for (const [port, first, other] of [
+      [3102, "127.0.0.1", "localhost"], [3103, "localhost", "127.0.0.1"], [3104, "::1", "localhost"],
+    ] as const) {
+      const original = (await open(port, first)).site;
+      await assert.rejects(open(port, other), { code: "proxied_site_overlap", existingHost: first });
+      const reused = await open(port);
+      assert.equal(reused.site.endpointHost, original.endpointHost);
+      assert.equal(reused.site.targetHost, first);
+      const distinct = await open(port, other, true);
+      assert.notEqual(distinct.site.proxiedSiteId, original.proxiedSiteId);
+      assert.equal((await open(port, other, true)).site.proxiedSiteId, distinct.site.proxiedSiteId);
+      assert.equal((await open(port, first)).site.proxiedSiteId, original.proxiedSiteId);
+      await assert.rejects(open(port), { code: "proxied_site_host_required" });
+    }
+  });
+  await t.test("racing aliases never create a second view by default", async () => {
+    const results = await Promise.allSettled([open(3105, "localhost"), open(3105, "127.0.0.1")]);
+    assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+    assert.equal(results.find((r) => r.status === "rejected")?.reason.code, "proxied_site_overlap");
+    assert.equal((await open(3105)).reused, true);
+  });
+  await t.test("only live aliases in the same owner, machine and proxy domain qualify", async () => {
+    for (const [index, change] of [
+      "enabled = false", "expires_at = now() - interval '1 hour'", "created_by_user_id = 'another'",
+      "machine_id = 'm2'", "endpoint_host = 'old.invalid'",
+    ].entries()) {
+      const port = 3110 + index;
+      await open(port, "127.0.0.1");
+      await q(`update @proxied_site set ${change} where target_port = $1`, [port]);
+      assert.equal((await open(port)).site.targetHost, "localhost");
+    }
+    await open(3115, "::1");
+    assert.equal((await open(3115, "127.0.0.1")).reused, false);
+  });
+
   const approveKey = (run: (text: string, params: unknown[]) => Promise<unknown>, n: string, siteId: string) => Promise.all([
     run(`insert into @data_access_request (id, invocation_id, thread_id, bud_id, machine_id, call_id, proxied_site_id, definition,
       definition_hash, status, version, decision_request, decision_idempotency_key, decided_by_user_id, decided_at, expires_at, created_by_user_id)
