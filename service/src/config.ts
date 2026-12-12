@@ -334,6 +334,17 @@ export const config = {
     process.env.PROXIED_SITE_TTL_SECONDS,
     90 * 24 * 60 * 60,
   ),
+  // Share links for web views (plan/web-view-sharing). Off by default; turning it
+  // off also refuses guest sessions already made.
+  proxySharingEnabled: toBool(process.env.PROXY_SHARING_ENABLED),
+  proxyGuestCookieName: proxyPublicScheme === "https" ? "__Host-bud_proxy_guest" : "bud_proxy_guest",
+  proxyShareMaxActivePerOwner: toPositiveInteger(process.env.PROXY_SHARE_MAX_ACTIVE_PER_OWNER, 50),
+  proxyGuestRequestsPerMinute: toPositiveInteger(process.env.PROXY_GUEST_REQUESTS_PER_MINUTE, 600),
+  proxyShareRequestsPerMinute: toPositiveInteger(process.env.PROXY_SHARE_REQUESTS_PER_MINUTE, 1200),
+  proxyShareMaxConcurrentStreams: toPositiveInteger(process.env.PROXY_SHARE_MAX_CONCURRENT_STREAMS, 16),
+  proxyShareMaxWebSockets: toPositiveInteger(process.env.PROXY_SHARE_MAX_WEBSOCKETS, 8),
+  proxyShareMaxBytesPerDay: toPositiveInteger(process.env.PROXY_SHARE_MAX_BYTES_PER_DAY, 1024 * 1024 * 1024),
+  proxyShareLinkAttemptsPerMinute: toPositiveInteger(process.env.PROXY_SHARE_LINK_ATTEMPTS_PER_MINUTE, 30),
   enrollmentHashSecret: process.env.ENROLLMENT_HASH_SECRET ?? "dev-secret",
   devTokenBypass: process.env.DEV_BUD_TOKEN_BYPASS ?? "",
   // The user who owns machines enrolled through the dev bypass. A machine

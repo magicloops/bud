@@ -566,6 +566,7 @@ export class AgentConversationLoader {
         view?: string;
         until?: string;
         target_host?: string;
+        allow_distinct_host?: boolean;
         target_port?: number;
         path?: string;
         title?: string;
@@ -700,6 +701,7 @@ export class AgentConversationLoader {
             type: "tool_call",
             tool: "web_view.open",
             targetHost: this.parseWebViewTargetHost(payload.target_host),
+            ...(payload.allow_distinct_host === true ? { allowDistinctHost: true } : {}),
             targetPort: payload.target_port,
             path: typeof payload.path === "string" ? payload.path : undefined,
             title: typeof payload.title === "string" ? payload.title : undefined,
@@ -718,6 +720,7 @@ export class AgentConversationLoader {
           return {
             type: "tool_call",
             tool: "web_view.list",
+            ...(payload.target_port != null ? { targetPort: payload.target_port } : {}),
             callId,
           };
         case ASK_USER_QUESTIONS_TOOL:

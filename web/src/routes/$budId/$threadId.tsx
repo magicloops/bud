@@ -385,6 +385,7 @@ function ThreadViewContent() {
     shouldAbortForUnauthorized,
   })
   const webView = useWebView({
+    visible: viewMode === 'web',
     machineId: defaultMachineId,
     threadId,
     onError: handleFeatureError,

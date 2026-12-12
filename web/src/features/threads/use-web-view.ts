@@ -24,11 +24,14 @@ export type WebViewStatus =
   | 'error'
 
 export type WebViewOpenInput = {
-  targetHost: '127.0.0.1' | 'localhost' | '::1'
+  targetHost?: '127.0.0.1' | 'localhost' | '::1'
+  allowDistinctHost?: boolean
   targetPort: number
   path: string
   title?: string
 }
+
+export type WebViewOverlap = { existingHost: NonNullable<WebViewOpenInput['targetHost']> }
 
 type ThreadWebViewAttachmentResponse = {
   thread_id: string
@@ -40,6 +43,7 @@ type ThreadWebViewAttachmentResponse = {
 }
 
 type UseWebViewArgs = {
+  visible: boolean
   /** The Bud's default machine, whose local apps are proxied; null when it has none. */
   machineId: string | null
   threadId: string | null
@@ -48,6 +52,7 @@ type UseWebViewArgs = {
 }
 
 export function useWebView({
+  visible,
   machineId,
   threadId,
   onError,
@@ -137,7 +142,7 @@ export function useWebView({
     try {
       const [siteList, threadWebView] = await Promise.all([
         apiFetchJson<ApiProxiedSiteListResponse>(
-          `/api/machines/${machineId}/proxied-sites`,
+          `/api/machines/${machineId}/proxied-sites?thread_id=${encodeURIComponent(threadId)}`,
           { redirectOnUnauthorized: false },
         ),
         apiFetchJson<ApiThreadWebViewResponse>(
@@ -177,6 +182,55 @@ export function useWebView({
     void refreshWebViews()
   }, [refreshWebViews])
 
+  // Refresh metadata only. A listener change must never replay a one-time
+  // bootstrap, mint a viewer grant or navigate a tab to a replacement app.
+  useEffect(() => {
+    if (!visible || !threadId || !machineId) return
+    const controller = new AbortController()
+    let pending = false
+    const refresh = async () => {
+      if (pending || document.hidden) return
+      pending = true
+      const sequence = sequenceRef.current
+      try {
+        const result = await apiFetchJson<ApiProxiedSiteListResponse>(
+          `/api/machines/${machineId}/proxied-sites?thread_id=${encodeURIComponent(threadId)}`,
+          { redirectOnUnauthorized: false, signal: controller.signal },
+        )
+        if (controller.signal.aborted || sequence !== sequenceRef.current) return
+        setSites(result.proxied_sites)
+        setActiveWebView((previous) => {
+          if (!previous || previous.proxied_site.machine_id !== machineId) return previous
+          const updated = result.proxied_sites.find((site) => site.proxied_site_id === previous.proxied_site_id)
+          return { ...previous, proxied_site: updated ?? { ...previous.proxied_site, listener_state: 'unknown' } }
+        })
+      } catch (error) {
+        if (controller.signal.aborted || sequence !== sequenceRef.current) return
+        if (isApiError(error, 401) || isApiError(error, 404)) {
+          sequenceRef.current += 1
+          setActiveWebView(null)
+          setIframeSrc(null)
+          setStandaloneUrl(null)
+          setGrantExpiresAt(null)
+          setSites([])
+          clearInterval(timer)
+          return
+        }
+        setSites((current) => current.map((site) => ({ ...site, listener_state: 'unknown' })))
+        setActiveWebView((previous) => previous && ({
+          ...previous, proxied_site: { ...previous.proxied_site, listener_state: 'unknown' },
+        }))
+      } finally {
+        pending = false
+      }
+    }
+    const timer = window.setInterval(() => void refresh(), 5000)
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+    }
+  }, [visible, threadId, machineId])
+
   const attachSite = useCallback(async (
     site: ApiProxiedSite,
     path = site.path,
@@ -212,7 +266,7 @@ export function useWebView({
     return nextWebView
   }, [threadId])
 
-  const openLocalApp = useCallback(async (input: WebViewOpenInput) => {
+  const openLocalApp = useCallback(async (input: WebViewOpenInput): Promise<WebViewOverlap | void> => {
     if (!machineId || !threadId) {
       const message = threadId ? 'This Bud has no machine yet.' : 'No thread selected'
       setStatus('error')
@@ -235,6 +289,7 @@ export function useWebView({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             target_host: input.targetHost,
+            allow_distinct_host: input.allowDistinctHost,
             target_port: input.targetPort,
             path,
             title: input.title?.trim() || undefined,
@@ -255,12 +310,24 @@ export function useWebView({
       }
       await requestViewerGrant(site, nextWebView.selected_path ?? site.path, sequence)
     } catch (error) {
-      if (isApiError(error, 401)) {
-        return
+      if (sequenceRef.current !== sequence || isApiError(error, 401)) return
+      if (isApiError(error) && error.body && typeof error.body === 'object' && 'error' in error.body) {
+        const body = error.body
+        if (error.status === 409 && body.error === 'proxied_site_overlap' && 'existing_host' in body) {
+          const host = body.existing_host
+          if (host === 'localhost' || host === '127.0.0.1' || host === '::1') {
+            setStatus(activeWebView ? 'ready' : 'idle')
+            return { existingHost: host }
+          }
+        }
+        if (body.error === 'proxied_site_host_required') {
+          applyError(new Error('Multiple web views use this port. Choose a host or select an existing site.'), '')
+          return
+        }
       }
       applyError(error, 'Failed to open web view')
     }
-  }, [applyError, attachSite, machineId, requestViewerGrant, threadId])
+  }, [activeWebView, applyError, attachSite, machineId, requestViewerGrant, threadId])
 
   const selectSite = useCallback(async (proxiedSiteId: string) => {
     const site = sites.find((candidate) => candidate.proxied_site_id === proxiedSiteId)

@@ -60,6 +60,13 @@ export class ProxyWebSocketRuntimeSession {
   private completed = false;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private idleTimeoutHandler: (() => void) | null = null;
+  /** The share whose guest opened this WebSocket, null for the owner (plan/web-view-sharing). */
+  shareId: string | null = null;
+  /**
+   * Counts each message on its way to a guest's browser against the share's daily
+   * bytes. False once the share is over: the message is delivered and the socket closes.
+   */
+  countBytes: ((bytes: number) => boolean) | null = null;
 
   constructor(
     readonly wsSessionId: string,
@@ -72,6 +79,8 @@ export class ProxyWebSocketRuntimeSession {
     private readonly hooks: {
       onDaemonClose?: (frame: ProxyWebSocketCloseFrame) => void;
       onDaemonError?: (frame: ProxyWebSocketErrorFrame) => void;
+      /** Every close the service makes, whoever asked for it: where the durable rows are settled. */
+      onServiceClose?: (reason: string, error: ProxyWebSocketError) => void;
     } = {},
   ) {}
 
@@ -155,8 +164,13 @@ export class ProxyWebSocketRuntimeSession {
       data: isBinary ? buffer.toString("base64") : buffer.toString("utf8"),
     };
     if (!this.sendDaemonFrame(frame)) {
-      this.closeBrowser(1011, "proxy transport unavailable");
-      this.finish();
+      // Through closeFromService, as every close the service makes: its hook
+      // settles the stored rows.
+      this.closeFromService("transport_lost", {
+        code: "DATA_PLANE_UNAVAILABLE",
+        message: "proxy transport unavailable",
+        retryable: true,
+      });
       return false;
     }
     this.refreshIdleTimer();
@@ -179,7 +193,16 @@ export class ProxyWebSocketRuntimeSession {
       });
       return;
     }
+    const withinDailyBytes = this.countBytes?.(byteLength) ?? true;
     this.browserSocket.send(payload, { binary: frame.message_type === "binary" });
+    if (!withinDailyBytes) {
+      this.closeFromService("share_daily_bytes", {
+        code: "PROXY_SHARE_BYTES_EXCEEDED",
+        message: "share link used its bytes for today",
+        retryable: true,
+      }, 1013);
+      return;
+    }
     this.refreshIdleTimer();
   }
 
@@ -235,6 +258,7 @@ export class ProxyWebSocketRuntimeSession {
     this.closeBrowser(closeCode, error.message);
     this.rejectOpen(new Error(error.message));
     this.finish();
+    this.hooks.onServiceClose?.(reason, error);
   }
 
   abortFromBrowser(code?: number, reason?: Buffer): void {
@@ -313,6 +337,16 @@ export function closeProxyWebSocketRuntimeSessionsForMachine(
     (session) => session.machineId === machineId,
     args,
   );
+}
+
+export function countActiveProxyWebSocketRuntimeSessionsForShare(shareId: string): number {
+  let count = 0;
+  for (const session of proxyWebSocketRuntimeSessions.values()) {
+    if (session.shareId === shareId && !session.isComplete()) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 export function countActiveProxyWebSocketRuntimeSessionsForMachine(machineId: MachineId): number {

@@ -15,6 +15,7 @@ import {
   registerProxyWebSocketRuntimeSession,
 } from "../proxy/proxy-ws-runtime.js";
 import { LOCALHOST_WEBSOCKET_PROXY_STREAM_TYPE } from "../proxy/proxy-session.js";
+import { ProxiedSiteOverlapError } from "../proxy/proxied-site.js";
 import { DaemonStateStore } from "../runtime/daemon-state.js";
 import {
   dataPlaneSessions,
@@ -266,15 +267,20 @@ test("proxied site routes register product and gateway contracts", async () => {
       .sort(),
     [
       "DELETE /api/proxied-sites/:proxiedSiteId",
+      "DELETE /api/proxied-sites/:proxiedSiteId/shares",
+      "DELETE /api/proxied-sites/:proxiedSiteId/shares/:shareId",
       "DELETE /api/threads/:threadId/web-view",
       "GET /*",
       "GET /api/machines/:machineId/proxied-sites",
       "GET /api/proxied-sites/:proxiedSiteId",
+      "GET /api/proxied-sites/:proxiedSiteId/shares",
       "GET /api/proxied-sites/resolve",
       "GET /api/threads/:threadId/web-view",
       "HEAD /*",
       "PATCH /api/proxied-sites/:proxiedSiteId",
       "POST /api/machines/:machineId/proxied-sites",
+      "POST /api/proxied-sites/:proxiedSiteId/shares",
+      "POST /api/proxied-sites/:proxiedSiteId/shares/:shareId/confirm",
       "POST /api/proxied-sites/:proxiedSiteId/viewer-grants",
       "POST /api/threads/:threadId/web-view/attach",
       "POST|PUT|PATCH|DELETE|OPTIONS /*",
@@ -1368,13 +1374,14 @@ function mockDbInsert(inserts: unknown[] = []): void {
 function mockDbTransaction(args: { inserts?: unknown[]; updates?: unknown[] } = {}): void {
   mock.method(db, "transaction", async (fn: (tx: unknown) => Promise<unknown>) =>
     fn({
+      select: () => ({ from: () => ({ where: () => ({ for: async () => [PROXIED_SITE_ROW] }) }) }),
       update() {
         return {
           set(value: unknown) {
             args.updates?.push(value);
             return {
               where() {
-                return Promise.resolve([]);
+                return { returning: async () => [VIEWER_GRANT_ROW] };
               },
             };
           },
@@ -1398,7 +1405,7 @@ function mockDbUpdate(updates?: unknown[]): void {
       updates?.push(value);
       return {
         where() {
-          return Promise.resolve([]);
+          return Promise.resolve({ rowCount: 1 });
         },
       };
     },
@@ -1511,4 +1518,47 @@ test("hostname resolution authenticates before lookup and hides unknown/non-owne
   mock.method(db, "select", () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }) as never);
   assert.equal((await invokeRoute(handler, { query: { endpoint_host: "old.bud.show" } })).statusCode, 404);
   assert.equal((await invokeRoute(handler, { query: { endpoint_host: "https://evil.test/path" } })).statusCode, 400);
+});
+
+test("workbench listener polling checks the thread owner and a current machine grant before listing sites", async (t) => {
+  t.after(() => mock.restoreAll());
+  const threadId = "22222222-2222-4222-8222-222222222222";
+  const params = { machineId: "machine-1" };
+  const query = { thread_id: threadId };
+  const server = createServer();
+  await registerProxiedSiteRoutes(server);
+  const handler = server.handlers.get("GET /api/machines/:machineId/proxied-sites")!;
+  mock.method(auth.api, "getSession", async () => SESSION as never);
+  mock.method(db.query.machineTable, "findFirst", async () => ({ machineId: params.machineId }) as never);
+  let owned = false;
+  mock.method(db.query.threadTable, "findFirst", async () => owned ? { threadId } as never : null);
+  let grantReads = 0;
+  mock.method(db, "select", () => ({
+    from() { return this; },
+    innerJoin() { return this; },
+    where() { return this; },
+    limit() { grantReads++; return Promise.resolve([]); },
+  }) as never);
+  assert.equal((await invokeRoute(handler, { params, query: { thread_id: "bad" } })).statusCode, 400);
+  assert.equal((await invokeRoute(handler, { params, query })).statusCode, 404);
+  assert.equal(grantReads, 0);
+  owned = true;
+  assert.equal((await invokeRoute(handler, { params, query })).statusCode, 404);
+  assert.equal(grantReads, 1);
+});
+
+test("an authorized machine open reports the existing loopback host on conflict", async (t) => {
+  t.after(() => mock.restoreAll());
+  const server = createServer();
+  await registerProxiedSiteRoutes(server);
+  mock.method(auth.api, "getSession", async () => SESSION as never);
+  mock.method(db.query.machineTable, "findFirst", async () => ({ machineId: "machine-1" }) as never);
+  const conflict = new ProxiedSiteOverlapError("localhost", 5173);
+  mock.method(db, "transaction", async () => { throw conflict; });
+  const handler = server.handlers.get("POST /api/machines/:machineId/proxied-sites")!;
+  assert.deepEqual(await invokeRoute(handler, {
+    params: { machineId: "machine-1" }, body: { target_host: "127.0.0.1", target_port: 5173 },
+  }), {
+    statusCode: 409, payload: { error: "proxied_site_overlap", existing_host: "localhost", message: conflict.message },
+  });
 });

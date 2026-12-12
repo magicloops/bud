@@ -606,14 +606,64 @@ Presentation component for the thread file viewer right-pane mode.
 - in the existing-thread route, renders as an overlay above the still-mounted terminal pane so xterm is preserved while files are open
 - stays presentation-only: session creation and file fetch flow live in `web/src/features/threads/use-file-viewer.ts`
 
+### `share-web-view-dialog.tsx`
+
+`ShareWebViewDialog`: makes and manages share links for one web view
+([plan](../../../../plan/web-view-sharing/implementation-spec.md)). The form has who
+it's for, an expiry (24 hours by default, 1 hour to 30 days or **Until revoked**),
+"Works once" on by default (off allows multiple uses with a
+forwarding warning), the app's data access in plain words with a required
+acknowledgement, and the exposure notice. A new link is shown once with Copy. The
+list shows each link's state, "Not opened yet" or "Opened <time> · <browser>", uses,
+expiry, Revoke, Resume for a paused link, and Revoke all (shown from the server's
+`live_count`, not from the rows listed). A `409` with
+`data_access` refreshes the data list and clears the acknowledgement. The
+acknowledgement is of the exact keys shown when the owner ticked it, for this
+site: if the list changes after any refresh the tick no longer counts, and Make
+link and Resume send the ticked keys, never the ones now listed. The dialog is
+pinned to the selected site even if the agent switches the active view.
+Create and Resume echo the machine ID, exact loopback host and port shown.
+The dialog names the machine, local address, title and public host. It
+warns about port reuse, repeats that warning for **Until revoked**, and
+explains that the landing path only sets the first page. "Opens at" is
+editable and excludes the query and fragment. When other web views of the same
+app have links that still work (`other_web_views`), a notice lists them, "Revoke
+all" becomes "Revoke all on this web view", and "Revoke every link to this app"
+revokes across them (`?scope=app`).
+
+### `share-web-view-state.ts`
+
+The dialog's rules as plain functions: `landingPathOf` and `hasQueryOrFragment`
+(a link opens at a path, never a query or fragment), and `acknowledgedKeyIds`
+(the tick covers exactly the keys shown when it was ticked, for that site).
+
+### `share-web-view-state.test.ts`
+
+Unit tests for both (`pnpm test`).
+
+### `share-web-view-dialog.test.tsx`
+
+Render tests (`pnpm test:render`): the dialog opened on one web view keeps that
+site's name, link, list and port, and sends Make link, Revoke and Revoke all to
+it, after the pane's active web view changes; the landing path sent has no
+query; and links on another web view of the same app are shown with the
+app-wide revoke. An HTTP view with data access requires explicit acknowledgement
+for an indefinite link and submits the exact keys and target.
+
 ### `web-view-pane.tsx`
 
 Presentation component for the thread Web view right-pane mode.
 
 **Purpose**:
+- shows a Share action (`Share2`) for an open site when the service answers its
+  share list (`useShareableSite`; a 404 while sharing is off hides it), opening
+  `ShareWebViewDialog`
 - renders create/load/ready/error states from `useWebView(...)`
 - lets users enter a loopback port, optional host/path, and display title for
-  an owned proxied site, defaulting the manual host picker to `localhost`
+  an owned proxied site. Auto omits the host to reuse the sole live view.
+  On a host conflict, offer reuse or opening the selected host separately.
+  Changing host or port clears the choice. The pane and hook interaction is
+  covered by `share-web-view-dialog.test.tsx`.
 - syncs host/port/path controls from the active proxied site when the active
   site changes, while keeping the Name field as an optional override for the
   next Open action
@@ -860,3 +910,7 @@ supplemented by timing metadata. No JSON display-content parse is needed.
 
 `thread-panel.tsx` exposes loading, error, older and latest controls for bounded
 list windows; empty-state copy is withheld until the first snapshot settles.
+
+## Web view listener availability
+
+`web-view-pane.tsx` sorts running sites first, labels unknown sites and collapses stopped sites while retaining the selection. A stopped app offers Retry. The share dialog render tests also cover the selector, selection and explicit retry.

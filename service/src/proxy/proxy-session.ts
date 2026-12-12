@@ -130,6 +130,33 @@ export function normalizeProxyAllowedMethods(methods?: string[]): string[] {
   return normalized;
 }
 
+/**
+ * What a proxied request's URL may leave in the operation and audit rows: its
+ * path, and whether it had a query. The query and fragment are the app's own
+ * data (tokens, invitation codes, search terms) and are forwarded to the
+ * machine, never stored.
+ */
+export function pathForRecords(targetPath: string): { path: string; has_query: boolean } {
+  const cut = targetPath.search(/[?#]/);
+  return {
+    path: cut === -1 ? targetPath : targetPath.slice(0, cut),
+    has_query: targetPath.includes("?"),
+  };
+}
+
+/**
+ * What a WebSocket's subprotocols may leave in those rows: how many were offered
+ * and whether one was chosen. Apps pass credentials as subprotocol values.
+ */
+export function subprotocolsForRecords(offered: readonly string[], selected?: string | null): {
+  subprotocol_count: number;
+  subprotocol_selected?: boolean;
+} {
+  return selected === undefined
+    ? { subprotocol_count: offered.length }
+    : { subprotocol_count: offered.length, subprotocol_selected: Boolean(selected) };
+}
+
 export function resolveProxyTransportStatus(machineId: MachineId): ProxyTransportStatus {
   const carrier = selectDataPlaneCarrier({
     machineId,

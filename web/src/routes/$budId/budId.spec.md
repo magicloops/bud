@@ -529,3 +529,7 @@ that thread, and links to other threads go through their own loaders.
   so it never shows in the thread panel; its title then comes from the loader
   row and the live `thread.title` event (`liveTitle`).
 - **Unlisted Bud**: see `routes.spec.md` (`loadBudsForRoute`).
+
+## Web view listener availability
+
+`$threadId.tsx` passes Web pane visibility into `useWebView` to limit site inventory polling to the active pane.

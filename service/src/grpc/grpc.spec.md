@@ -111,3 +111,7 @@ poll response carry both names (`machineIdentity`) so a daemon on either side of
 reads its own. The typed envelope codec (`proto/wire.ts`) keeps the field numbers. Remove the
 old name once every daemon has upgraded. `protocol.test.ts` covers both names per frame.
 The capability `terminal_close_confirmed` is parsed and stored with the machine.
+
+## Web view listener availability
+
+`control-gateway.ts` owns the authenticated listener watch for capable gRPC machines. `envelope-codec.ts` maps `listener_watch` and `listener_status` on the control stream. Superseded trackers cannot update or cancel a newer watch.

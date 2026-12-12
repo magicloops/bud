@@ -1358,9 +1358,17 @@ Create request:
 }
 ```
 
-`target_host` is optional for product proxied sites. When omitted, the service
-defaults to exact `localhost`; callers should preserve an explicit user-provided
-`localhost`, `127.0.0.1`, or `::1` host rather than substituting between them.
+When `reuse_existing` is true (the default), omitting `target_host` reuses
+the sole enabled, unexpired view on that machine and port for the same owner
+and proxy domain. Multiple such views return 400 `proxied_site_host_required`.
+With none, the service opens `localhost`.
+
+An explicit host always keeps its identity. If no exact view exists and
+`localhost` overlaps with an existing `127.0.0.1` or `::1` view, or vice versa,
+the service returns 409 `proxied_site_overlap` with `existing_host`. Retry with
+that host to reuse the view, or choose `allow_distinct_host: true` to open
+the requested host separately. This still reuses any exact match. Explicit
+`reuse_existing: false` continues to request a new view.
 
 Proxied site response:
 
@@ -2518,8 +2526,15 @@ All browser-facing streams must authorize the viewer before attaching listeners 
   - Terminal tool `args` mirror the model-facing schemas: `terminal.run` exposes `{ "command": "whoami" }`; `terminal.send` exposes exactly one gesture — `{ "raw_text": "partial" }` or `{ "key": "ctrl+c" }`; `terminal.observe` exposes `{ "view": "delta" }`-style args; `terminal.wait` exposes `{ "until": "settled" }`-style args. `wait_for` and legacy `text`/`submit`/`command`-on-send fields do not exist.
   - For web-view tools, `args` contains product fields only; examples include
     `target_host`, `target_port`, `path`, `title`, `proxied_site_id`, and
-    `disable`. When `web_view.open` omits `target_host`, the service defaults
-    the proxied site to `localhost`.
+    `disable`. When `web_view.open` omits `target_host`, the service reuses
+    the sole live view or defaults to localhost for creation. Multiple live
+    views require a host. An explicit overlap can be resolved with the
+    existing host or `allow_distinct_host: true`.
+  - `web_view.list` accepts optional integer `target_port` (1–65535).
+    Filter `proxied_sites` by owner, granted default machine and requested
+    port before the 50-row limit. Include all loopback names and saved
+    states. The current `web_view` attachment is independent of the filter.
+    A port check neither reserves a port nor proves availability.
   - For `ask_user_questions`, `name` is `"ask_user_questions"` and `args` is a
     normalized request:
 
@@ -2552,7 +2567,11 @@ All browser-facing streams must authorize the viewer before attaching listeners 
   - terminal tool messages may carry `message.metadata.path_context_before` and `message.metadata.path_context_after` when the service has cached daemon cwd context
   - terminal transport failures are recorded as structured tool results instead of uncaught agent-loop failures. Known offline cases include `error: "machine_offline"`, `code: "MACHINE_DISCONNECTED"`, `retryable: true`, and `ok: false`; timed-out waits use `TIMEOUT`, canceled waits use `CANCELED`, and unavailable sessions use `EXEC_FAILED`.
   - web-view tool results include a `web_view` payload with owned proxied-site
-    and thread-attachment state instead of terminal `output`/`readiness`
+    and thread-attachment state. HTTP and WebSocket proxy availability
+    describe transport capabilities. Each site's `listener_state` reports
+    the last fresh probe or unknown. Neither verifies the application.
+    On successful open the agent tests `local_url` and links the user to
+    `web_view.view_url` for the selected page. The site's default URL can differ.
   - web-view transport unavailability is also exposed as a structured tool result with `code: "MACHINE_DISCONNECTED"`, `retryable: true`, and `ok: false`
   - all tool details above are in `message.tool_payload`; duplicated outer fields are removed
   - `ask_user_questions` results use `message.tool_payload.result` with
@@ -3170,7 +3189,7 @@ approved history; it is not an unfiltered iOS payload. See
 
 ### Owner-authorized proxy link resolution
 
-`GET /api/proxied-sites/resolve?endpoint_host=<hostname>` uses the authenticated app/API viewer. Returns the existing serialized proxied-site shape with 200, 404 for unknown/foreign hosts, 401 without auth, 400 for malformed hostnames; successful responses are not cacheable. No network fetch or thread mutation occurs. Clients then POST the clicked absolute path (including optional query and fragment) to the existing viewer-grant endpoint. Grants are minted only for openable owned sites. Origin-changing paths are rejected. Site reuse is now owner/Bud/host/port based; historical hostname rows are preserved. No daemon protocol changes.
+`GET /api/proxied-sites/resolve?endpoint_host=<hostname>` uses the authenticated app/API viewer. Returns the existing serialized proxied-site shape with 200, 404 for unknown/foreign hosts, 401 without auth, 400 for malformed hostnames; successful responses are not cacheable. No network fetch or thread mutation occurs. Clients then POST the clicked absolute path (including optional query and fragment) to the existing viewer-grant endpoint. Grants are minted only for openable owned sites. Origin-changing paths are rejected. Historical hostname rows are preserved across port-only and explicit-host opens. No daemon protocol changes.
 
 ### Agent output activity
 
@@ -4754,3 +4773,65 @@ Google calls use normal tool results and existing transcript recovery. There is 
 per-action approval endpoint, approval card, pending-review collection or global
 write-policy switch. Deploy matching service/web for the task-access card contract;
 no new daemon message is required. See [Google setup and ownership](./google-calendar.md).
+
+## Web view listener availability
+
+On control protocol `0.1`, a daemon advertising `hello.capabilities.listeners: true`
+can receive a watch after authentication and `hello_ack`. Use the normal
+BudEnvelope `message_id`, `sent_at` and `extensions` with control traffic on
+WebSocket or gRPC. The payload uses the existing JSON frame convention
+(`id`, `ts`, `ext`) inside typed `frame_json` field 99.
+
+Service to daemon, `ListenerWatch` (field 187) replaces the whole watch.
+An empty list cancels it. The service reconciles membership every ten seconds.
+Only enabled, unexpired sites for the authenticated machine and its owner are
+eligible. Send at most 32 distinct exact loopback endpoints, prioritizing
+shared, active and recent sites. Ports are integers from 1 through 65535.
+
+```json
+{"type":"listener_watch","proto":"0.1","id":"msg_1","ts":1797033600000,"ext":{},"watch_id":"w1","endpoints":[{"target_host":"localhost","target_port":5173}]}
+```
+
+Daemon to service, `ListenerStatus` (field 188) starts each watch at sequence
+one with a complete snapshot. Every five seconds, observe the requested
+endpoints with at most eight checks in flight. Use a 400 ms timeout per lookup
+or connect. Check only loopback addresses. Send changes, plus a full snapshot
+every sixth round. Each emitted frame increments the sequence once.
+
+```json
+{"type":"listener_status","proto":"0.1","id":"msg_2","ts":1797033600010,"ext":{},"watch_id":"w1","sequence":1,"snapshot":true,"listeners":[{"target_host":"localhost","target_port":5173,"state":"running","ipv4":"running","ipv6":"stopped"}]}
+```
+
+Only `localhost`, `127.0.0.1` and `::1` are valid. Family values are null
+when absent, `running` on TCP success, `stopped` on refusal and `unknown` on
+other failures. An answering family makes the endpoint running. All observed
+families must refuse for stopped. No observations means unknown. Connections
+carry no application data. No process metadata is exchanged.
+
+Match tracker, machine, watch ID and exact membership. Discard duplicates,
+malformed observations and old sequences. A gap invalidates the watch and
+requests a new snapshot with a fresh ID. Disconnect or 45 seconds without
+fresh evidence makes an endpoint unknown. Deltas refresh only their entries.
+Neither a positive answer nor an unknown state establishes app identity.
+
+Authorized site objects include `listener_state` alongside the independent
+site `state`. A thread listing a machine's sites supplies `thread_id` to
+`GET /api/machines/:machineId/proxied-sites` for a fresh ownership and grant
+check. Web polls while visible. There is no new SSE event. A known stopped
+site refuses a guest before stream admission or consuming a link. Its ordinary
+site expiry remains in force. See [the phase plan](../plan/web-view-apps/phase-1-availability.md).
+
+### Web view share consent
+
+The signed-in owner's share list includes `machine_name`. Creating or resuming
+a link requires `expected_target` with `machine_id`, `target_host` and
+`target_port`. These fields confirm the site the owner saw. The gateway
+always uses the stored target. A mismatch returns `409 share_target_changed`.
+The owner must acknowledge the exact keys in `data_access_ack` for any app
+with access to Bud data. An ordinary HTTP service can hold an approved key.
+
+A valid link presented to `POST /__bud/share/accept` while the machine is
+offline or the listener is confirmed stopped receives state
+`not_available_now` without spending a use. Unknown availability alone
+does not prevent admission. No listener observation authorizes data access.
+See [share requests and rollout](../plan/web-view-sharing/implementation-spec.md).

@@ -1,6 +1,7 @@
 import { subscribeTurnTimings, subscribeInvocationChanges } from "./agent/invocation-timing.js";
 import { invocationEvents } from "./agent/invocation-events.js";
 import { registerAccessLog } from "./access-log.js";
+import { startGuestUsageFlush, stopGuestUsageFlush } from "./proxy/guest-limits.js";
 import { fillHostFromAuthority, httpsListenerOptions } from "./http-listener.js";
 import { registerGoogleRoutes } from "./google/routes.js";
 import { googleConfigured } from "./google/config.js";
@@ -273,6 +274,7 @@ export async function buildServer(): Promise<FastifyInstance> {
     server.log.child({ component: "push_worker" }),
   );
   pushNotificationWorker.start();
+  startGuestUsageFlush();
 
   // Register finalizers before plugin boot. Late onClose registration can run
   // before Fastify's internal preClose runner after an awaited register().
@@ -294,6 +296,7 @@ export async function buildServer(): Promise<FastifyInstance> {
     await grpcDataGateway?.close();
     await grpcControlGateway?.close();
     pushNotificationWorker.stop();
+    await stopGuestUsageFlush();
     terminalSessionManager.stopIdleChecks();
     unsubscribeTiming();
     unsubscribeInvocationChanges();

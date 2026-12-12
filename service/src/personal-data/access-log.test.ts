@@ -103,7 +103,7 @@ test("the access log lists, groups and names reads per owner, and shows what cha
   // No column holds content: only names of operations, counts and times.
   const raw = await pool.query(`select * from data_access_log where created_by_user_id = 'alice'`);
   assert.deepEqual(Object.keys(raw.rows[0]).sort(), ["actor_kind", "actor_ref", "at", "created_by_user_id", "id", "operation", "outcome",
-    "policy_version", "record_count", "source", "tenant_id", "thread_id", "turn_id", "window_from", "window_to"]);
+    "policy_version", "record_count", "source", "tenant_id", "thread_id", "turn_id", "while_shared", "window_from", "window_to"]);
 
   // Recent access in the status document: grouped by actor, an agent's by conversation.
   const document = await sources.document("alice");

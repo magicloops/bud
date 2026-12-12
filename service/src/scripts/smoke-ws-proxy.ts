@@ -153,6 +153,7 @@ function spawnBud(options: {
       BUD_DEBUG: "true",
       BUD_DEVICE_NAME: options.deviceName,
       BUD_ENROLLMENT_TOKEN: options.token,
+      BUD_BASE_DIR: path.dirname(options.identityFile),
       BUD_IDENTITY_FILE: options.identityFile,
       BUD_RECONNECT_BASE_SEC: "60",
       BUD_SERVER_URL: `ws://127.0.0.1:${options.serverPort}/ws`,
@@ -201,6 +202,7 @@ process.env.GRPC_CONTROL_ENABLED = "false";
 process.env.GRPC_DATA_ENABLED = "false";
 delete process.env.BUD_GRPC_CONTROL_URL;
 delete process.env.BUD_GRPC_DATA_URL;
+process.env.PROXY_GATEWAY_ENABLED = "true";
 process.env.DEV_BUD_TOKEN_BYPASS = token;
 // The dev bypass enrolls the machine on behalf of this user; it must be set before config loads.
 process.env.DEV_BUD_TOKEN_BYPASS_OWNER = smokeUserId;
@@ -403,6 +405,11 @@ try {
     name: "WebSocket Proxy Smoke",
   });
 
+  const { createOrReuseProxiedSite, CreateProxiedSiteBodySchema } = await import("../proxy/proxied-site.js");
+  const { listenerState } = await import("../proxy/listener-state.js");
+  const { site } = await createOrReuseProxiedSite({
+    viewer, machineId, body: CreateProxiedSiteBodySchema.parse({ target_host: "127.0.0.1", target_port: target.port }),
+  });
   const proxySession = await createProxySession({
     body: {
       allowed_methods: ["GET", "HEAD"],
@@ -551,6 +558,14 @@ try {
     "Proxy stream did not record inbound WebSocket data bytes",
   );
 
+  const { refreshListeners } = await import("../proxy/listener-watch.js");
+  const { smokePortShare } = await import("./smoke-port-share.js");
+  await refreshListeners(site.machineId);
+  await waitFor(() => listenerState(site) === "running", { label: "daemon listener snapshot" });
+  await smokePortShare(viewer, site, targetMarker);
+  await closeServer(target.server);
+  await waitFor(() => listenerState(site) === "stopped", { label: "daemon listener stopped delta" });
+
   console.log(
     JSON.stringify(
       {
@@ -570,6 +585,7 @@ try {
         },
         stream_ids: durableResult.closed.map((stream) => stream.streamId),
         stream_receive_offsets: durableResult.closed.map((stream) => stream.receiveOffset).sort((a, b) => a - b),
+        listener_transition: "running -> stopped",
         target_port: target.port,
         transport_kind: dataTracker.transportKind,
       },
@@ -580,7 +596,7 @@ try {
 } finally {
   await stopBud(bud);
   await app.close().catch(() => undefined);
-  await closeServer(target.server).catch(() => undefined);
+  if (target.server.listening) await closeServer(target.server).catch(() => undefined);
 
   if (machineId) {
     await db
@@ -595,11 +611,13 @@ try {
     await db
       .delete(budOperationTable)
       .where(eq(budOperationTable.machineId, machineId));
+    await db.delete(schema.proxiedSiteTable).where(eq(schema.proxiedSiteTable.machineId, machineId));
     await db.delete(machineTable).where(eq(machineTable.machineId, machineId));
   }
   if (budId) {
     await db.delete(budTable).where(eq(budTable.budId, budId));
   }
+  await db.delete(schema.dataOwnerStateTable).where(eq(schema.dataOwnerStateTable.createdByUserId, viewer.userId));
   await db.delete(authUserTable).where(eq(authUserTable.id, viewer.userId));
 
   await rm(tmpDir, { force: true, recursive: true });

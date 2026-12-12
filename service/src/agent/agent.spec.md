@@ -183,6 +183,13 @@ Markdown source for the canonical Bud Agent system prompt. This file is the only
 
 Frontend guidance and the browser availability notes are no longer in this file: since phase 4e they are the built-in skills `skills/frontend/` and `skills/browser/`, loaded on demand with `skill_load`. The prompt keeps a "SKILLS" section (what skills are, load before use, how to write one), "YOUR OWN INSTRUCTIONS (BUD.md)", and "BROWSER SAFETY".
 
+The built-in frontend skill covers [preview preparation and verification](../../../plan/web-view-apps/implementation-spec.md#agent-created-previews).
+It asks the agent to check saved ports before launch, preserve deliberate
+reuse, verify startup and artifact generation, propagate failed commands and
+report viewport dimensions, modes and gaps. These are agent instructions.
+The service leaves process management, network binding and browser control
+unchanged.
+
 The frontend skill requires new sites to set device-width viewport metadata, preserve zoom, handle safe areas for edge-to-edge layouts, and verify responsive and touch behavior with mobile device emulation when browser tools are available. The mobile preview may extend behind system UI; for `viewport-fit=cover` it assigns safe-area content spacing to the site, including fixed/sticky controls and landscape edges, while allowing backgrounds to fill the screen.
 
 ### `system-prompt.ts`
@@ -271,9 +278,9 @@ The prompt/tool-definition ownership now lives in the extracted modules:
 | `terminal_send` | `text?`, `submit?`, `key?` (exactly one of `text`/`key`) | The single input tool. Dispatched with `await:"auto"`: at a shell prompt the text runs as a command (`kind:"command"`, real `exit_code`/`duration_ms`/output; `status:"interactive"` + `ready`/`painted` when it launched a program); inside a program the input is gated on readiness and returns the settled screen delta (`kind:"interaction_ack"`, `gated_ms`/`program_ready`) |
 | `terminal_observe` | `view?`, `lines?` | Look at the terminal without input; `view` defaults to `delta`, with explicit `screen`/`history` modes; output tail-capped at 32 KiB |
 | `terminal_wait` | none | Knobless: park the turn until the terminal needs attention (command finished, prompt returned, unseen output went quiet — `stalled` — or the screen stayed static for the daemon's 10s cap — `no_activity`), then return the delta; the model configures nothing |
-| `web_view_open` | `target_port`, `target_host?`, `path?`, `title?` | Create/reuse a Bud-scoped proxied site and attach it to the current thread; omitted `target_host` defaults to `localhost`, and explicit loopback hosts must be preserved exactly |
+| `web_view_open` | `target_port`, `target_host?`, `allow_distinct_host?`, `path?`, `title?` | Open a view on the granted machine. A port alone reuses a single live view. Preserve explicit loopback hosts. |
 | `web_view_close` | `proxied_site_id?`, `disable?` | Detach the current thread web view and optionally disable the proxied site |
-| `web_view_list` | none | List owned proxied sites for the current Bud and current thread attachment |
+| `web_view_list` | `target_port?` | List owned views on the granted default machine, optionally filtered by port across all hosts and states. The current attachment is separate. |
 | `ask_user_questions` | `title?`, `body?`, `submit_label?`, `skip_all_label?`, `questions[]` | Pause the current turn and ask the owning user skippable structured questions; v1 supports boolean, single-choice, multi-choice, text, and number questions |
 
 The retired 0.2 vocabulary (`wait_for`, readiness confidence/hints, `observe_after_ms`, `timeout_ms`) appears nowhere in tool schemas or prompt text. The service owns all terminal wait budgets (`await`ed sends get 2 minutes; `terminal_wait` gets 30 minutes; dispatch-only sends and plain observes get 30s).
@@ -398,14 +405,28 @@ startUserMessage()
 - `agent.tool_call.args` are exactly the model-facing args (`terminal.run { command }`, `terminal.send { raw_text | key }`, `terminal.observe { view?, lines? }`); the retired effective-`wait_for` decoration is gone, and web keep-alive across this shape change is coordinated in Phase 2/3 web work.
 - human terminal interrupts reject the currently pending terminal wait as `interrupted`; `TerminalToolExecutor` turns that into a conservative tool result (`error: "interrupted"`, unresolved `still_running` command status for a submitted line at a shell) so the model regains control without treating the original command as completed.
 - `web_view.open`, `web_view.close`, and `web_view.list` are product-level tools backed by owner-scoped proxied-site helpers; they do not expose viewer grants, cookies, or daemon stream ids to the model.
-- `web_view.open` keeps `target_host` optional for simple port-only requests, but the model-facing schema and prompt define the omitted-host default as `localhost` and instruct the model to preserve explicit user-provided `localhost`, `127.0.0.1`, or `::1` hosts exactly.
-- web-view tool payloads now include `websocket_transport` and `capabilities.websocket` so the model/client can distinguish static HTTP preview support from full WebSocket/HMR support.
-- web-view tool summaries now explicitly call out whether static HTTP preview is available separately from WebSocket/HMR support, including offline/unsupported transport messages when either carrier family is unavailable.
+- `web_view.open` preserves omitted hosts through parsing, replay and execution.
+  A port alone reuses the only live view or defaults to localhost for creation.
+  When multiple views exist ask for a host. On `proxied_site_overlap` offer
+  reuse or a separate view. The agent should pass `allow_distinct_host: true`
+  only after the user chooses a separate view. This is a UX instruction.
+  The agent's machine grant and share permissions are unchanged.
+- `web_view.list` accepts an optional integer `target_port` from 1 to 65535.
+  Filter before the 50-row limit. Omitted or provider-null ports give the
+  normal list. Invalid filters get a paired error. Parsing, stored args and
+  replay retain the filter. A new project should avoid saved ports even when
+  no listener is running. This check cannot reserve a socket.
+- HTTP and WebSocket transport flags describe proxy support. The open
+  summary uses the same listener observation as the serialized site.
+  A local GET can succeed before a stopped sample updates.
 - the main `AgentService` file now delegates conversation loading, model invocation, terminal tool execution, and transcript persistence/runtime emission to dedicated modules instead of bundling those concerns inline
 
 ### `web-view-tool-executor.ts`
 
-Product web-view tool execution ownership extracted from `AgentService`. `web-view-tool-executor.test.ts` covers `loopbackUrl` and the note.
+`web-view-tool-executor.test.ts` covers address formatting and shipped
+guidance. With `BUD_DATA_DB_TEST=1` it also exercises owner and grant checks,
+port history beyond 50 rows, unchanged guest links, selected page URLs,
+listener state transitions and transport errors in an isolated schema.
 
 **Responsibilities**:
 - resolve the owning thread/Bud/user before any web-view mutation
@@ -414,8 +435,12 @@ Product web-view tool execution ownership extracted from `AgentService`. `web-vi
 - detach thread web views by default and only disable proxied sites when explicitly requested
 - shape tool summaries and persisted payloads without exposing viewer grants, cookies, or daemon stream ids
 - include separate WebSocket proxy transport/capability metadata in tool payloads
-- tell the model where to test: `open` results carry `local_url` (the app's loopback address on the machine, `loopbackUrl`), and `open`/`list` results carry `note` (`WEB_VIEW_NOTE`): `view_url` is an authenticated proxy to the user's account, so the agent's browser and curl get `401 proxy_viewer_unauthorized` from it, and the agent checks the app at its local address. The built-in `frontend` and `browser` skills and the system prompt say the same (`debug/web-view-agent-tested-proxy-url.md`)
-- phrase `web_view.open` and `web_view.list` summaries as static HTTP vs WebSocket/HMR availability rather than treating all proxied sites as equivalent
+- give the agent the exact `local_url` for testing and the successful open's
+  `web_view.view_url` for a user-facing Markdown link to the selected page.
+  The site default can differ. Sensitive URLs stay out of replies. A port
+  check carries a note about old traffic and independent socket availability.
+- keep query strings and fragments out of summaries. List results report
+  proxy capabilities once in the summary and listener state on each row.
 - map proxy transport failures, including Bud disconnects, into retryable structured tool results instead of failing the whole agent turn
 
 ### `agent-service.test.ts`
@@ -1100,7 +1125,7 @@ Events are consumed via SSE at `GET /api/threads/:threadId/agent/stream`.
 - `/agent/state.pending_tool.args` and `agent.tool_call.args` are the model-facing tool args: `terminal.send { text, submit? | key }`, `terminal.observe { view?, lines? }`; there is no `wait_for` decoration — clients detect long terminal waits from the pending `terminal.send`/`terminal.wait` tool itself
 - web-view pending/tool-call args expose only product fields such as `target_port`, `path`, `proxied_site_id`, and `disable`
 - user-question pending/tool-call args expose the normalized `ask_user_questions_request_v1` payload, including `request_id`, labels, and skippable question definitions
-- omitted `web_view.open.target_host` means `localhost`; when present, `target_host` is the exact loopback host the model requested
+- omitted `web_view.open.target_host` requests port-only reuse. An explicit host always selects that exact target.
 - `started_at` on `agent.tool_call` is the service-side tool-start timestamp captured immediately before execution begins
 - tool-result payloads now include a compact `summary` plus an explicit `output_truncation_reason` when the raw output was partial
 - terminal-send tool-result payloads include `dispatched`, `raw_text_sent`, `key_sent`, and the post-send `delta` proof
@@ -1987,3 +2012,7 @@ See [the phase 2 plan](/Users/adam/bud/plan/bud-agent-architecture/phase-2-machi
 - `terminal-tool-executor.ts`: `terminal_open` reports `no_machine` /
   `machine_not_granted` as normal tool errors.
 - Provider context (`ProviderInvocationContext`) carries `machineId`, not `budId`.
+
+## Web view listener availability
+
+The shared proxied-site serializer includes `listener_state` in web view open and list results. It describes TCP availability only. No tool can confirm app identity from that value.

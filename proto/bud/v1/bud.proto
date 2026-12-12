@@ -68,6 +68,8 @@ message BudEnvelope {
     ProxyWebSocketMessage proxy_ws_message = 184;
     ProxyWebSocketClose proxy_ws_close = 185;
     ProxyWebSocketError proxy_ws_error = 186;
+    ListenerWatch listener_watch = 187;
+    ListenerStatus listener_status = 188;
     BrowserCommand browser_command = 190;
     BrowserResult browser_result = 191;
   }
@@ -440,6 +442,14 @@ message ProxyWebSocketClose {
 }
 
 message ProxyWebSocketError {
+  bytes frame_json = 99;
+}
+
+message ListenerWatch {
+  bytes frame_json = 99;
+}
+
+message ListenerStatus {
   bytes frame_json = 99;
 }
 

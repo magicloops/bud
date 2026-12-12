@@ -371,6 +371,7 @@ versioned human endpoints and their existing decision/cancellation actors.
 
 ### Proxy hostname resolution
 
+- [ ] Open a port by number and then by a different loopback name. A single live view is reused for a port alone. An explicit overlap offers the existing host before creating a separate view. Another owner receives 404 for that machine and sees no host suggestion. Another machine on the same port gets its own view.
 - [ ] Verify `/api/proxied-sites/resolve?endpoint_host=...` returns 401 without auth, 404 for another owner's or missing site, and metadata only for the owner (including another owned Bud).
 - [ ] Open historical proxy links on web/mobile without changing the current thread attachment; grant ownership and disabled/expired enforcement remain intact.
 
@@ -944,3 +945,58 @@ machine only through its Bud's grant.
 - [ ] With two Bud users signed in, try another viewer's connection ID for inventory-dependent discovery, targeted consent, service revocation and account removal. Expect owner-filtered inventory and 404 for the foreign ID.
 - [ ] Connect two Google identities under one Bud user. Cancel one consent flow while completing the other and verify that each address retains its own service permissions.
 - [ ] With both identities connected to the same service, verify the requested account in chat, then revoke it and repeat a read on the other account.
+
+## Web view share links
+
+- [ ] Verify an existing private URL and installed key across the service upgrade with
+  no daemon watch. Check that the second owner cannot read its machine name or key scopes.
+- [ ] Change the expected machine, host or port on Make link and Resume. Expect 409 and
+  no change. Stop the service or disconnect the machine before accepting a valid link.
+  Check that the one use is still available after reconnect.
+
+[Plan](../web-view-sharing/implementation-spec.md). With `PROXY_SHARING_ENABLED=true`.
+
+- [ ] With two Bud users, call `GET/POST/DELETE /api/proxied-sites/:id/shares`, `DELETE …/shares/:share_id` and `POST …/shares/:share_id/confirm` with the other user's site id and share id. Expect 404; signed out, expect 401.
+- [ ] With sharing off, expect 404 from every share route and from `/__bud/share`, and a guest cookie made while it was on to get 401.
+- [ ] Open a link in a fresh browser: the landing page names the label only (no owner, machine or site name), and the app loads after Continue. Open it in a second browser: "no longer works". Paste it into a chat app first: the preview does not use it up.
+- [ ] Copy the guest cookie to another web view's host: 401, and no request reaches either machine.
+- [ ] Revoke while the guest has the app open: the next navigation shows "no longer works" and the app's WebSocket (HMR) closes.
+- [ ] Disable the site, then remove the machine with another link live: both links show as revoked and their guests are refused.
+- [ ] Share an app with an app key: the dialog lists its data and requires the acknowledgement; the guest sees the data; the access log shows "while shared". Approve another key for it: the guest gets "isn't available right now" until Resume.
+- [ ] Check that no token or guest cookie appears in service logs, audit rows or the share list response.
+- [ ] Make a 1-hour link and leave the guest's app open with its WebSocket (HMR) and a streaming response: both end when the link expires. Revoke another link while its guest has a streaming response open: the response ends.
+- [ ] From a page on another web view's host, open a WebSocket to a web view and `POST` to it with credentials, once with the owner's cookie and once with a guest's: both are refused (`1008`, `403 cross_origin_request`), and nothing reaches the machine.
+- [ ] Open a second web view of an app that has an app key (same machine and port): its share dialog lists the same data and requires the acknowledgement, and approving another key pauses the links of both.
+- [ ] Let a shared web view expire, then open the same port again: the old link and the old guest's cookie are refused, and the list shows the link as revoked.
+- [ ] As a guest, check that the app's responses arrive with `Cache-Control: private, no-cache` (or `private, no-store`), and that an app's service worker does not install.
+- [ ] In the share dialog of an app with an app key, tick the acknowledgement and make a link. With the dialog still open, approve another key for the app, then make or revoke a link so the list refreshes: the new key is listed, the box is unticked, and Make link and Resume are disabled until it is ticked again.
+- [x] Open the share dialog on one web view and make a link. With it open, have the agent open a second web view in the thread: the dialog still names the first, its link and list are the first's, and Revoke all leaves the second's links alone. Automated: `web/src/components/workbench/share-web-view-dialog.test.tsx`.
+- [ ] Open a page with a query in a web view (`/reports?invite=abc`) and share it: "Opens at" shows `/reports`, the note says the rest is left out, and the guest lands on `/reports`. Then have the agent open another path on the same web view: the link still lands on `/reports`.
+- [ ] Open two web views of one local app (`localhost:PORT` and `127.0.0.1:PORT`) and make a link on each. Each dialog names the other's links. "Revoke all on this web view" leaves the other's working; "Revoke every link to this app" ends both, and no other app's.
+- [ ] Use a shared app with a token in a query string and a WebSocket subprotocol; `bud_operation.request` and `audit_event.event_data` for those requests hold the path, `has_query` and `subprotocol_count`, and neither value.
+- [ ] As a guest, start many requests and cancel them at once (close the tab mid-load), repeatedly; the link keeps working afterwards and is not refused with `share_concurrent_streams`.
+- [ ] Disable a web view while a guest uses its link in another browser, repeatedly: the disable never fails, and the guest is refused.
+- [ ] Make a link with no expiry: the dialog warns first, the list says "Never expires", and the guest's cookie lasts 400 days. Revoking it still ends the guest's access at once.
+
+## Web view availability
+
+- [ ] With two owners, verify machine and thread site lists reject another owner's IDs. Remove the current thread's grant during polling. The next poll must return 404 and clear the view.
+- [ ] Replace the machine connection and replay stale reports in the test harness. They cannot change the new watch or any other machine.
+- [ ] A guest cannot see endpoint details or consume a one-use link while the app is known stopped. Check HTTP, WebSocket and retirement with an existing guest.
+- [ ] Verify the 33rd endpoint stays unknown and an unavailable or old daemon never causes a site to be retired for offline time.
+
+## Agent web view previews
+
+- [x] Filter `web_view_list` by a port hidden behind 50 newer rows. Include
+  saved aliases, disabled and expired views. Exclude another owner and a
+  second machine. A mismatched owner or removed grant returns no inventory.
+  Automated in `service/src/agent/web-view-tool-executor.test.ts`.
+- [x] Check that the filtered result exposes no link secrets and preserves
+  the current attachment even if its port differs. Verify unavailable
+  transport and all three listener states in the same test.
+- [ ] With an old guest link, ask for an unrelated project and verify the
+  agent selects a different port before launch. The guest cannot reach
+  the new page. Repeat with explicit reuse and with an external service.
+- [ ] Open the agent's selected-page link from a second signed-in client,
+  then a different owner. Only the first can obtain a viewer grant. Check
+  for stale links after an attachment failure and secrets in replies.

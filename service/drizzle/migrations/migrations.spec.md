@@ -508,13 +508,39 @@ changes. Apply after `0085`, before the service that reads the column.
 
 Applied locally as exact SQL.
 
+### `0087_web_view_share_links.sql`
+
+Generated and additive (plan `web-view-sharing`): the `proxied_site_share`,
+`proxied_site_guest_session` and `proxied_site_share_usage` tables, and
+`data_access_log.while_shared` (default false, so existing rows need no
+backfill). The foreign keys on `share_id` are named explicitly: drizzle's
+default names are over PostgreSQL's 63-byte limit. Apply before the service
+that reads them; the feature stays off until `PROXY_SHARING_ENABLED` is set.
+
+Applied locally as exact SQL (`db:push` stops at an unrelated prompt about
+`thread_creation_receipt` in the local database).
+
+### `0088_share_links_no_expiry.sql`
+
+Generated (plan `web-view-sharing`): drops `NOT NULL` from `expires_at` on
+`proxied_site_share` and `proxied_site_guest_session`, so a link can have no
+expiry. Existing rows keep their dates. Deploys with `0087`.
+
+### `0089_share_landing_path.sql`
+
+Generated (plan `web-view-sharing`): `proxied_site_share.landing_path`, text, not
+null, default `/`. Where a link takes a guest, fixed when it is made. Existing
+links open at `/`, where before they opened at the site's default path. Additive.
+
+Applied locally as exact SQL.
+
 ## Subfolder
 
 ### `meta/`
 
 Drizzle Kit metadata tracking migration state. Contains:
 - `_journal.json` - Migration history
-- Snapshot files, one per generated migration; the latest is `0085_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
+- Snapshot files, one per generated migration; the latest is `0090_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
 
 `meta/` is operationally important, not disposable. `drizzle-kit generate` uses the latest snapshot chain as its diff baseline; if `_journal.json` entries exist without matching `*_snapshot.json` files, future migration generation can drift into bogus rename prompts instead of clean SQL diffs.
 
@@ -897,3 +923,18 @@ distance. Candidates for a visit away from saved places. Existing names get null
 until they're named again.
 
 Applied locally as exact SQL.
+
+## 0090_web_view_listener.sql
+
+Adds the owner and machine scoped web view listener table with exact endpoint primary key, machine ownership constraint, bounded target and state checks, observation timestamps and accumulated stopped milliseconds. Apply after 0089 and before the listener-aware service. No historical web views or shares are rewritten.
+
+The primary key is named `web_view_listener_pk`. A local database created
+from the earlier branch may have PostgreSQL's truncated constraint name.
+For that database only, rename the existing constraint once. Its columns
+and listener history stay intact.
+
+```sql
+ALTER TABLE public.web_view_listener
+  RENAME CONSTRAINT web_view_listener_machine_id_created_by_user_id_target_host_tar
+  TO web_view_listener_pk;
+```

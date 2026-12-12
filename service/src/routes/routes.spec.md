@@ -566,9 +566,19 @@ Durable product web-proxy routes and private endpoint-host gateway.
 | `POST` | `/api/proxied-sites/:proxiedSiteId/viewer-grants` | Mint a short-lived one-time bootstrap URL for the owner |
 | `GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS` | `/*` on configured proxy endpoint hosts | Bootstrap private viewer cookies and proxy authorized HTTP traffic through daemon `proxy_open` |
 | `GET WebSocket upgrade` | `/*` on configured proxy endpoint hosts | Authorize the endpoint-host viewer cookie and bridge browser WebSocket traffic through daemon `proxy_ws_*` frames |
+| `GET/HEAD` | `/__bud/share` on endpoint hosts | Share link landing page (sharing on only) |
+| `POST` | `/__bud/share/peek` on endpoint hosts | `{ token }` → the link's label and state; uses nothing up |
+| `POST` | `/__bud/share/accept` on endpoint hosts | `{ token }` → uses the link, sets the guest cookie, `{ state: "accepted", redirect }` |
 
 **Security Notes**:
 - product routes call `requireViewer(...)`
+- For durable site creation an omitted `target_host`
+  reuses the only live view, defaults to localhost for a new view, and
+  returns 400 `proxied_site_host_required` if several views are live.
+  With reuse enabled, an explicit host without an exact match can return
+  409 `proxied_site_overlap` with `existing_host` for localhost and numeric
+  loopback aliases. Retry with that host or set `allow_distinct_host: true`
+  for a separate target. The existing `reuse_existing: false` creates a fresh site.
 - Bud-scoped routes resolve ownership through `getAuthorizedBud(...)`
 - thread attachment derives Bud identity from `requireAuthorizedThreadAccess(...)`
 - signed-in non-owners receive `404`
@@ -584,6 +594,66 @@ Durable product web-proxy routes and private endpoint-host gateway.
 - WebSocket upgrades require the same endpoint-host viewer cookie before daemon work allocation and use the `localhost_websocket_proxy` carrier family for HMR/app-level sockets
 - proxied-site API responses include separate HTTP proxy `transport` and WebSocket/HMR `websocket_transport` readiness so clients can distinguish static preview from full dev-server fidelity
 - disabling a proxied site closes active proxied WebSocket runtime sessions in addition to blocking future HTTP and WebSocket gateway requests
+- every path under `/__bud/` on an endpoint host is Bud's (`isReservedGatewayPath`): none reaches the app, and unknown ones are `404`
+- share links (plan/web-view-sharing, behind `PROXY_SHARING_ENABLED`): the gateway
+  tries the owner's viewer session, then a guest session from `bud_proxy_guest`
+  (`resolveGatewayAccessor`). Guest requests are checked against the guest limits
+  before any daemon work, keep the site open as the owner's use does, and on a
+  navigation get Bud's own HTML pages instead of JSON errors; their other errors
+  name nothing about the machine (`{ error: "not_available" }`). `accept` requires
+  the endpoint host's `Origin`, is rate-limited per client address, and answers
+  `owner_link` without using the link when the owner's own viewer cookie is
+  present. Turning sharing off refuses existing guest sessions too
+- `holdGuestStreamSlot`: a guest request's concurrent-stream slot. Taken after the asynchronous admission checks, and not at all when the browser has already gone (`browserGone`): its close is emitted once, so a slot taken then would never be given back. The WebSocket gateway likewise stops for a socket no longer open
+- a guest's accessor carries a `GuestStreamGuard` (`guestStreamGuard`), so its response or WebSocket always has one:
+  it ends when the share is revoked, paused or expired, or over its daily bytes,
+  and it is not opened on the machine if the share ended while it was being set up
+- origin (`fromAnotherOrigin`), for the owner and for guests: a WebSocket upgrade,
+  or a request that is not `GET`/`HEAD`/`OPTIONS`, whose `Origin` is not the
+  endpoint host's own is refused (`1008 origin not allowed`;
+  `403 cross_origin_request`) before the site is read. Web views are sibling
+  hosts, one site to a browser, and the owner's cookie is `SameSite=None`, so the
+  cookie alone does not show a request came from the web view's own pages. A
+  request with no `Origin` (curl, a server) is let through on its cookie
+- a guest's request for a service worker script (`Service-Worker: script`) is
+  `403 service_worker_not_available`: a worker would outlive the visit and run
+  on Bud's own share page on that host, where it could read the next link's token
+
+### `proxied-site-shares.ts`
+
+Create and resume compare `expected_target` (`machine_id`, `target_host`,
+`target_port`) with the owner-authorized site. A stale target returns
+`409 share_target_changed`. A valid guest token on an offline machine or
+confirmed stopped port returns `not_available_now` without consuming a use.
+
+The owner's share links for one web view. Registered by `registerProxiedSiteRoutes`.
+Every route resolves `requireViewer` and the site with `getAuthorizedProxiedSite`
+(`404` for anyone else's); all are `404` while `PROXY_SHARING_ENABLED` is off.
+Responses are `no-store`.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/proxied-sites/:proxiedSiteId/shares` | `machine_name` from the authorized machine, `shares` (no tokens): every share that can still be revoked, then the newest 50 that have ended. `live_count`: how many can still be revoked. `data_access`: the app keys a guest could read through, given through any web view of the same app. `other_web_views`: the owner's other web views of the same app with links that still work (`proxied_site_id`, `display_name`, `endpoint_host`, `live_count`) |
+| `POST` | `/api/proxied-sites/:proxiedSiteId/shares` | `{ expected_target, label, expires_in_seconds?, max_sessions?, data_access_ack?, landing_path? }` → `{ share, link }`. `landing_path`: where the link takes a guest, default `/`; a query or fragment is dropped, and a path under `/__bud` or off the site is a `400`. `expires_in_seconds`: 3600–2592000, default 86400, null for never. The only response with the link. `409 share_data_access_changed` (with `data_access`) when the acknowledgement isn't exactly the app's current keys; `409 proxied_site_unavailable`; `429 share_limit` |
+| `POST` | `/api/proxied-sites/:proxiedSiteId/shares/:shareId/confirm` | `{ expected_target, data_access_ack }`: resume a share paused by a newly approved key |
+| `DELETE` | `/api/proxied-sites/:proxiedSiteId/shares/:shareId` | Revoke one share and its guest sessions; ends their open responses and WebSockets |
+| `DELETE` | `/api/proxied-sites/:proxiedSiteId/shares` | Revoke all of the site's shares. `?scope=app`: all of them on every one of the owner's web views of the same app |
+
+### `proxied-site-shares.test.ts`
+
+The reserved `/__bud/` prefix; a stream slot not taken for a browser that left
+during admission, given back once on close, and refused when all are taken;
+ending one share's streams only; a WebSocket
+closing when its share goes over its daily bytes, through the hook that settles
+its rows; the private cache policy; and,
+with `BUD_DATA_DB_TEST=1`, the routes and gateway on PostgreSQL: `404`s while off,
+`401`/`404` ownership, the link returned once, the live count, the landing page's
+headers and that it names nobody, `peek`/`accept` (origin check, the owner's own
+link, used up), guest pages with the machine offline, another origin's request
+and WebSocket refused for a guest and for the owner, a guest's service worker
+refused, a guest refused on another site and over its limit, the WebSocket
+upgrade, revoke, the off switch refusing existing guests, and no daemon work on
+any refusal.
 
 ### `proxied-sites.test.ts`
 
@@ -831,3 +901,7 @@ like a thread's model preference. Revocation is in `../machines/revocation.ts`; 
 finish it after commit. `device-auth.ts` no longer creates a Bud on claim: `approve` takes
 `{ bud_id? }` and an install claim `{ bud_id? }`, granted through `grantMachine`.
 `threads/list-stream.ts` sends `machine_presence` to a machine's owner.
+
+## Web view listener availability
+
+The machine site list accepts `thread_id` for workbench refreshes. It checks the viewer, machine ownership, thread ownership and current grant. Guest HTTP and WebSocket opens on a known stopped endpoint return generic unavailability before reserving streams or contacting the daemon.

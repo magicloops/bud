@@ -263,7 +263,9 @@ Thread-scoped proxied web-view state and hosted-auth bootstrap flow.
   `/api/machines/:machineId/proxied-sites`) and the current thread's web-view
   attachment; with no machine the hook stays idle and opening a local app
   reports "This Bud has no machine yet."
-- create or reuse an owned proxied site by loopback host/port/path
+- create or reuse an owned proxied site by port and optional loopback host.
+  A 409 overlap returns the alternative host to the pane before attachment
+  or grant creation. Keep the selected path when the user chooses a host.
 - attach an existing owned site to the current thread and detach without
   disabling the durable site
 - mint one-time viewer grants for iframe and standalone viewing
@@ -1106,3 +1108,7 @@ the started list, else null) and `budAccentColor(budId)` (a loaded Bud's
 accent, else null). Two more serve rows about the Bud's own files: `budId` (the
 Bud of the thread the rows belong to) and `openBudContent(budId, commit |
 null)` (in-app navigation to `/$budId/content`).
+
+## Web view listener availability
+
+`use-web-view.ts` polls the owner and thread scoped machine list every five seconds while the Web pane and document are visible. It discards superseded responses, stops on access loss and updates metadata without replaying a bootstrap grant.

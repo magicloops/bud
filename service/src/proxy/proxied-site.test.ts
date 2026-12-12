@@ -26,10 +26,10 @@ test("proxied site target validation permits only loopback host names", () => {
   );
 });
 
-test("proxied site creation defaults to localhost", () => {
+test("port-only input stays distinguishable from explicit localhost", () => {
   assert.equal(
     CreateProxiedSiteBodySchema.parse({ target_port: 5173 }).target_host,
-    "localhost",
+    undefined,
   );
 });
 
@@ -144,19 +144,24 @@ test("viewer paths preserve deep links and reject origin-changing redirects", ()
 });
 
 
-test("reuse matches owner/Bud/origin rather than path and only renews the oldest alias", async (t) => {
+test("reuse matches owner/machine/origin rather than path and only renews the oldest alias", async (t) => {
   t.after(() => mock.restoreAll());
   const dialect = new PgDialect();
   let predicate = "";
   let ordering = "";
-  const existing = { proxiedSiteId: "old-root", defaultPath: "/", endpointHost: "old.bud.show" };
+  const existing = {
+    proxiedSiteId: "old-root", defaultPath: "/", endpointHost: "old.bud.show",
+    targetHost: "127.0.0.1", expiresAt: new Date(Date.now() + 60_000),
+  };
+  mock.method(db, "transaction", async (run: (tx: typeof db) => unknown) => run(db));
+  mock.method(db, "execute", async () => []);
   mock.method(db, "select", () => ({ from: () => ({ where: (where: never) => {
     const query = dialect.sqlToQuery(where);
     predicate = query.sql;
-    assert.deepEqual(query.params, ["machine-1", "owner", "127.0.0.1", 5176, "private_owner", true, config.proxyBaseDomain]);
+    assert.deepEqual(query.params.slice(0, 7), ["machine-1", "owner", 5176, "private_owner", true, config.proxyBaseDomain, "127.0.0.1"]);
     return { orderBy: (...order: never[]) => {
       ordering = order.map(value => dialect.sqlToQuery(value).sql).join(",");
-      return { limit: async () => [existing] };
+      return { limit: () => ({ for: async () => [existing] }) };
     } };
   } }) }) as never);
   mock.method(db, "update", () => ({ set: (values: object) => {
@@ -172,7 +177,7 @@ test("reuse matches owner/Bud/origin rather than path and only renews the oldest
   assert.equal(result.reused, true);
   assert.doesNotMatch(predicate, /default_path/);
   // Only a site whose host is under the current proxy base domain is reused.
-  assert.match(predicate, /"endpoint_host" = .*"slug" \|\| '\.' \|\| \$7/);
+  assert.match(predicate, /"endpoint_host" = .*"slug" \|\| '\.' \|\| \$6/);
   assert.match(ordering, /created_at.*asc/);
 });
 

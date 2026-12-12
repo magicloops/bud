@@ -68,7 +68,8 @@ stay valid ([design](../../../debug/machine-delete-foreign-keys.md)). It:
 - closes any terminal still open on it without queuing a close, and drops its pending closes
   (nothing can deliver them);
 - revokes file and proxy sessions the owner opened directly;
-- disables its proxied sites, revokes their viewer sessions and deletes unused viewer grants;
+- disables its proxied sites, revokes their viewer sessions and deletes unused viewer grants, and
+  revokes their share links and guest sessions (`revokeSitesShares`, reason `machine_deleted`);
 - retires its browser resource and closes its workspaces. A turn parked on one of their
   handoffs is canceled (`outcome_code` `machine_deleted`), as a superseding message does;
   the route runs the delete in `invocationTimingTransaction` so the cancel is published;

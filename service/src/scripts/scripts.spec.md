@@ -460,3 +460,14 @@ npx tsx src/scripts/apply-missing-migrations.ts
   a second terminal keeps working with contiguous output offsets.
 - `seed.ts` needs `SEED_OWNER_USER_ID` (or `DEV_BUD_TOKEN_BYPASS_OWNER`) and uses
   `SEED_MACHINE_*` variables.
+
+## Web view listener availability
+
+`smoke-ws-proxy.ts` and `smoke-grpc-proxy.ts` give their child daemon an isolated base directory, create a web view, verify the running snapshot, close the local fixture and wait for a stopped delta before cleanup.
+
+### `smoke-port-share.ts`
+
+Shared by the WebSocket and gRPC proxy smoke scripts. Exercise a guest link
+without expiry on the running HTTP fixture and refuse its cookie after
+revocation. Both scripts request a listener refresh and verify the daemon
+reports the stopped port after shutdown.

@@ -6,14 +6,17 @@ import {
   Play,
   RefreshCw,
   Settings2,
+  Share2,
   ShieldAlert,
   Unplug,
   WifiOff,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import type { ApiProxiedSite, ApiProxyTransport } from '@/lib/api-types'
+import type { ApiProxiedSite, ApiProxiedSiteSharesResponse, ApiProxyTransport } from '@/lib/api-types'
+import { apiFetchJson } from '@/lib/transport'
 import { cn } from '@/lib/utils'
-import type { WebViewOpenInput, WebViewStatus } from '@/features/threads/use-web-view'
+import { ShareWebViewDialog } from './share-web-view-dialog'
+import type { WebViewOpenInput, WebViewOverlap, WebViewStatus } from '@/features/threads/use-web-view'
 
 type WebViewPaneProps = {
   activePath: string
@@ -21,7 +24,7 @@ type WebViewPaneProps = {
   errorMessage: string | null
   iframeSrc: string | null
   onDetach: () => void
-  onOpenLocalApp: (input: WebViewOpenInput) => void
+  onOpenLocalApp: (input: WebViewOpenInput) => Promise<WebViewOverlap | void> | void
   onOpenStandalone: () => void
   onReload: () => void
   onSelectSite: (proxiedSiteId: string) => void
@@ -48,12 +51,20 @@ export function WebViewPane({
   transport,
   websocketTransport,
 }: WebViewPaneProps) {
-  const [targetHost, setTargetHost] = useState<WebViewOpenInput['targetHost']>('localhost')
+  const [targetHost, setTargetHost] = useState<WebViewOpenInput['targetHost']>()
+  const [overlap, setOverlap] = useState<WebViewOverlap | null>(null)
   const [targetPort, setTargetPort] = useState('5173')
   const [targetPath, setTargetPath] = useState('/')
   const [title, setTitle] = useState('')
   const [localError, setLocalError] = useState<string | null>(null)
   const [controlsOpen, setControlsOpen] = useState(false)
+  const [showStopped, setShowStopped] = useState(false)
+  // The web view the share dialog was opened for. The thread's active web view can
+  // change under an open dialog (the agent opens another): the dialog stays with its
+  // own site, so a link shown or revoked there is never another site's.
+  // With the page it was showing: where a new link opens, by default.
+  const [shareSite, setShareSite] = useState<{ site: ApiProxiedSite; path: string } | null>(null)
+  const shareableSiteId = useShareableSite(activeSite)
   const syncedSiteSignatureRef = useRef<string | null>(null)
 
   const isLoading = loadingStatuses.has(status)
@@ -72,9 +83,14 @@ export function WebViewPane({
     : 'Web view'
 
   const selectedSiteId = activeSite?.proxied_site_id ?? ''
-  const visibleSites = useMemo(
-    () => sites.filter((site) => site.enabled && site.state === 'ready'),
-    [sites],
+  const readySites = useMemo(() => {
+    const order = { running: 0, unknown: 1, stopped: 2 }
+    return sites.filter((site) => site.enabled && site.state === 'ready')
+      .sort((a, b) => order[a.listener_state ?? 'unknown'] - order[b.listener_state ?? 'unknown'])
+  }, [sites])
+  const stoppedCount = readySites.filter((site) => site.listener_state === 'stopped').length
+  const visibleSites = readySites.filter((site) =>
+    showStopped || site.listener_state !== 'stopped' || site.proxied_site_id === selectedSiteId,
   )
 
   useEffect(() => {
@@ -93,9 +109,10 @@ export function WebViewPane({
 
     syncedSiteSignatureRef.current = activeSiteSignature
     setLocalError(null)
+    setOverlap(null)
 
     if (!activeSite) {
-      setTargetHost('localhost')
+      setTargetHost(undefined)
       setTargetPort('5173')
       setTargetPath('/')
       setTitle('')
@@ -108,8 +125,7 @@ export function WebViewPane({
     setTitle('')
   }, [activePath, activeSite])
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
+  const open = async (host: WebViewOpenInput['targetHost'], separate = false) => {
     const parsedPort = Number(targetPort)
     if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
       setLocalError('Port must be between 1 and 65535')
@@ -117,12 +133,20 @@ export function WebViewPane({
     }
 
     setLocalError(null)
-    onOpenLocalApp({
-      targetHost,
+    setOverlap(null)
+    const conflict = await onOpenLocalApp({
+      targetHost: host,
+      ...(separate && { allowDistinctHost: true }),
       targetPort: parsedPort,
       path: targetPath,
       title,
     })
+    if (conflict) setOverlap(conflict)
+  }
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    void open(targetHost)
   }
 
   return (
@@ -150,6 +174,20 @@ export function WebViewPane({
           >
             <Settings2 className="h-4 w-4" />
           </Button>
+          {activeSite && shareableSiteId === activeSite.proxied_site_id && (
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              onClick={() => setShareSite({ site: activeSite, path: activePath || activeSite.path })}
+              disabled={isLoading}
+              title="Share with someone"
+              aria-label="Share with someone"
+              className="h-8 w-8 cursor-pointer rounded-md bg-transparent text-foreground hover:bg-black/10 dark:hover:bg-white/10"
+            >
+              <Share2 className="h-4 w-4" />
+            </Button>
+          )}
           <Button
             type="button"
             size="icon-sm"
@@ -186,6 +224,15 @@ export function WebViewPane({
         </div>
       </div>
 
+      {shareSite && (
+        <ShareWebViewDialog
+          key={shareSite.site.proxied_site_id}
+          site={shareSite.site}
+          path={shareSite.path}
+          onClose={() => setShareSite(null)}
+        />
+      )}
+
       {controlsOpen && (
         <div
           id="web-view-controls"
@@ -204,22 +251,34 @@ export function WebViewPane({
                   Select
                 </option>
                 {visibleSites.map((site) => (
-                  <option key={site.proxied_site_id} value={site.proxied_site_id}>
-                    {site.display_name} ({site.target_port})
+                  <option key={site.proxied_site_id} value={site.proxied_site_id}
+                    className={site.listener_state === 'stopped' ? 'text-muted-foreground' : undefined}>
+                    {site.display_name} ({site.target_host}:{site.target_port})
+                    {site.listener_state === 'stopped' ? ' · Stopped' : site.listener_state !== 'running' ? ' · Unknown' : ''}
                   </option>
                 ))}
               </select>
             </label>
           )}
+          {stoppedCount > 0 && (
+            <button type="button" className="h-9 text-xs text-muted-foreground underline"
+              aria-expanded={showStopped} onClick={() => setShowStopped((shown) => !shown)}>
+              {showStopped ? 'Hide' : 'Show'} stopped ({stoppedCount})
+            </button>
+          )}
           <form onSubmit={handleSubmit} className="flex flex-1 flex-wrap items-end gap-2">
             <label className="flex w-28 flex-col gap-1 font-mono text-xs font-semibold uppercase text-muted-foreground">
               Host
               <select
-                value={targetHost}
-                onChange={(event) => setTargetHost(event.target.value as WebViewOpenInput['targetHost'])}
+                value={targetHost ?? ''}
+                onChange={(event) => {
+                  setOverlap(null)
+                  setTargetHost((event.target.value || undefined) as WebViewOpenInput['targetHost'])
+                }}
                 disabled={isLoading}
                 className="h-9 rounded-md border-2 border-black bg-background px-2 text-sm normal-case text-foreground outline-none focus:ring-2 focus:ring-ring"
               >
+                <option value="">Auto</option>
                 <option value="localhost">localhost</option>
                 <option value="127.0.0.1">127.0.0.1</option>
                 <option value="::1">::1</option>
@@ -233,7 +292,10 @@ export function WebViewPane({
                 min={1}
                 max={65535}
                 value={targetPort}
-                onChange={(event) => setTargetPort(event.target.value)}
+                onChange={(event) => {
+                  setOverlap(null)
+                  setTargetPort(event.target.value)
+                }}
                 disabled={isLoading}
                 className="h-9 rounded-md border-2 border-black bg-background px-2 text-sm normal-case text-foreground outline-none focus:ring-2 focus:ring-ring"
               />
@@ -269,12 +331,32 @@ export function WebViewPane({
               Open
             </Button>
           </form>
+          {overlap && targetHost && (
+            <div role="status" className="flex w-full flex-wrap items-center gap-3 text-sm">
+              <span>Port {targetPort} already has a web view on {overlap.existingHost}. These hosts may serve different apps.</span>
+              <Button type="button" size="sm" disabled={isLoading || !transportAvailable}
+                onClick={() => void open(overlap.existingHost)}>
+                Reuse {overlap.existingHost}
+              </Button>
+              <Button type="button" size="sm" variant="outline" disabled={isLoading || !transportAvailable}
+                onClick={() => void open(targetHost, true)}>
+                Open {targetHost} separately
+              </Button>
+            </div>
+          )}
         </div>
       )}
 
       {displayError && (
         <div className="shrink-0 border-b-2 border-black bg-destructive/10 px-3 py-2 font-mono text-xs text-destructive">
           {displayError}
+        </div>
+      )}
+
+      {activeSite?.listener_state === 'stopped' && !activeSiteUnavailable && transportAvailable && (
+        <div role="status" className="flex items-center gap-2 border-b-2 border-black bg-muted px-3 py-2 text-sm">
+          <span>Nothing is listening on {activeSite.target_host}:{activeSite.target_port}.</span>
+          <button type="button" className="font-semibold underline" onClick={onReload} disabled={isLoading}>Retry</button>
         </div>
       )}
 
@@ -342,6 +424,27 @@ export function WebViewPane({
       </div>
     </div>
   )
+}
+
+/**
+ * The site's id when it can be shared: it is open and the service answers its
+ * share list. The service answers 404 while sharing is off, which hides the action.
+ */
+function useShareableSite(site: ApiProxiedSite | null): string | null {
+  const [shareable, setShareable] = useState<string | null>(null)
+  const siteId = site && site.enabled && site.state === 'ready' ? site.proxied_site_id : null
+  useEffect(() => {
+    if (!siteId) {
+      setShareable(null)
+      return
+    }
+    let current = true
+    apiFetchJson<ApiProxiedSiteSharesResponse>(`/api/proxied-sites/${siteId}/shares`, { redirectOnUnauthorized: false })
+      .then(() => { if (current) setShareable(siteId) })
+      .catch(() => { if (current) setShareable(null) })
+    return () => { current = false }
+  }, [siteId])
+  return shareable
 }
 
 function WebViewStateMessage({

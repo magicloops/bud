@@ -326,3 +326,7 @@ preservation remains unchanged. See [Phase 7](../plan/daemon-readiness/phase-7-b
   `stem/stem.spec.md` (`Registry::terminate`). `hello` advertises
   `terminal_close_confirmed`.
 - The busy error code is `MACHINE_BUSY`.
+
+## Web view listener availability
+
+The [proxy watcher](src/proxy/proxy.spec.md) reports TCP availability on requested loopback endpoints through the authenticated control session. It makes no identity claim.

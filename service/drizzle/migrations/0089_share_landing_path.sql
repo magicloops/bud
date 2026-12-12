@@ -1,0 +1,1 @@
+ALTER TABLE "proxied_site_share" ADD COLUMN "landing_path" text DEFAULT '/' NOT NULL;

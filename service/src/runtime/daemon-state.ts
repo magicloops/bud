@@ -324,6 +324,31 @@ export class DaemonStateStore {
     return row ?? null;
   }
 
+  /**
+   * End an operation that failed, from whichever state it is in: `rejected` when
+   * it was never accepted, `failed` when it was. `offered` to `failed` is not a
+   * transition, so one call naming both would be refused and change nothing.
+   */
+  async failOperation(args: {
+    operationId: string;
+    error?: { code: string; message: string; retryable?: boolean; details?: Record<string, unknown> } | null;
+  }): Promise<void> {
+    await this.transitionOperation({ operationId: args.operationId, from: ["offered"], to: "rejected", error: args.error });
+    await this.transitionOperation({ operationId: args.operationId, from: ["accepted", "running"], to: "failed", error: args.error });
+  }
+
+  /** End an operation that succeeded, from whichever state it is in: one still `offered` is accepted first. */
+  async succeedOperation(args: { operationId: string; result?: Record<string, unknown> | null }): Promise<void> {
+    await this.transitionOperation({ operationId: args.operationId, from: ["offered"], to: "accepted" });
+    await this.transitionOperation({ operationId: args.operationId, from: ["accepted", "running"], to: "succeeded", result: args.result });
+  }
+
+  /** Close a stream that ended normally, from whichever state it is in: one still `opening` is opened first. */
+  async closeStream(args: { streamId: string }): Promise<void> {
+    await this.transitionStream({ streamId: args.streamId, from: ["opening"], to: "open" });
+    await this.transitionStream({ streamId: args.streamId, from: ["open", "half_closed_local", "half_closed_remote"], to: "closed" });
+  }
+
   async createStream(args: {
     streamId?: string;
     operationId?: string | null;

@@ -6,11 +6,10 @@ import test, { mock } from "node:test";
 import { config, PROTO_VERSION } from "../config.js";
 import { db } from "../db/client.js";
 import { DaemonStateStore } from "../runtime/daemon-state.js";
+import { mockDurableState } from "./durable-state-fake.js";
 import {
   dataPlaneSessions,
-  registerActiveDataPlaneSessionTracker,
   resetRuntimeStreamsForDataPlaneTracker,
-  type DataPlaneSessionTracker,
 } from "../transport/data-plane-router.js";
 import { websocketDaemonTransportRouter } from "../transport/websocket-daemon-router.js";
 import {
@@ -19,7 +18,8 @@ import {
   filterProxyResponseSetCookies,
   openProxiedSiteEdgeStream,
 } from "./proxy-edge.js";
-import { LOCALHOST_PROXY_STREAM_TYPE } from "./proxy-session.js";
+import { registerHttpDataPlaneForTest } from "./web-view-fixtures.js";
+import { ownerAccessor } from "./proxy-accessor.js";
 import { getProxyRuntimeStream, handleProxyOpenResult } from "./proxy-runtime.js";
 
 test("proxy request body builder preserves buffered bodies for mutation methods", () => {
@@ -166,7 +166,7 @@ test("proxied HTTP edge stream cleans up when data-plane carrier resets after op
     controlFrames.push(payload);
     return true;
   });
-  const tracker = registerHttpDataPlaneForTest(dataFrames);
+  const tracker = registerHttpDataPlaneForTest(PROXIED_SITE_ROW.machineId, dataFrames);
   const request = {
     method: "GET",
     url: "/",
@@ -177,12 +177,12 @@ test("proxied HTTP edge stream cleans up when data-plane carrier resets after op
   const reply = new TestReply();
 
   const responsePromise = openProxiedSiteEdgeStream({
-    viewer: {
+    accessor: ownerAccessor({
       userId: "user-1",
       sessionId: "session-1",
       email: "test@example.com",
       authType: "cookie",
-    },
+    }),
     site: PROXIED_SITE_ROW as never,
     transportStatus: {
       available: true,
@@ -241,6 +241,216 @@ test("proxied HTTP edge stream cleans up when data-plane carrier resets after op
     updates.some((value) => (value as { activeStreamId?: string | null }).activeStreamId === null) ? true : null,
   );
 });
+
+test("a revoked share's open response stops at once, while the audit write is still pending", async (t) => {
+  t.after(() => {
+    dataPlaneSessions.clear();
+    mock.restoreAll();
+  });
+  dataPlaneSessions.clear();
+  mockDbUpdate();
+  const durable = mockDurableState();
+  // The audit of the reset never finishes: closing the response must not wait for it.
+  let auditsHeld = 0;
+  mock.method(DaemonStateStore.prototype, "appendAuditEvent", (event: { eventType: string }) => {
+    durable.records.push(event);
+    if (event.eventType !== "proxy.stream_denied") return Promise.resolve();
+    auditsHeld += 1;
+    return new Promise(() => undefined);
+  });
+  const controlFrames: Record<string, unknown>[] = [];
+  const dataFrames: Record<string, unknown>[] = [];
+  mock.method(websocketDaemonTransportRouter, "sendFrameToMachine", (_machineId: string, payload: Record<string, unknown>) => {
+    controlFrames.push(payload);
+    return true;
+  });
+  const tracker = registerHttpDataPlaneForTest(PROXIED_SITE_ROW.machineId, dataFrames);
+  const reply = new TestReply();
+  let cancel: (reason: string) => void = () => undefined;
+  let forgotten = 0;
+  let allowedBytes = Number.POSITIVE_INFINITY;
+  const open = () => openProxiedSiteEdgeStream({
+    accessor: {
+      kind: "guest",
+      ownerUserId: "user-1",
+      shareId: "pss_1",
+      guestSessionId: "psg_1",
+      guard: {
+        expiresAt: null,
+        track: (end) => { cancel = end; return () => { forgotten += 1; }; },
+        stillAllowed: async () => true,
+        countBytes: (bytes) => (allowedBytes -= bytes) > 0,
+      },
+    },
+    site: PROXIED_SITE_ROW as never,
+    transportStatus: TRANSPORT as never,
+    // The app's own URL data: forwarded to the machine, never stored.
+    request: { method: "GET", url: "/events?token=app-secret-1#frag", headers: {}, body: undefined, raw: new EventEmitter() } as never,
+    reply: reply as never,
+  });
+  const accept = async (responsePromise: Promise<unknown>, after: number) => {
+    const openFrame = await waitFor(() => controlFrames.filter((frame) => frame.type === "proxy_open")[after] ?? null);
+    handleProxyOpenResult({ proto: PROTO_VERSION, type: "proxy_open_result", id: "msg", ts: Date.now(), ext: {},
+      operation_id: openFrame.operation_id, stream_id: openFrame.stream_id, accepted: true, status_code: 200,
+      headers: { "content-type": "text/event-stream", "cache-control": "public, max-age=600" }, set_cookies: [] });
+    await responsePromise;
+    return { streamId: openFrame.stream_id as string, operationId: openFrame.operation_id as string };
+  };
+
+  const { streamId, operationId } = await accept(open(), 0);
+  assert.equal(reply.headers["cache-control"], "private, no-cache");
+  assert.deepEqual([durable.operations.get(operationId), durable.streams.get(streamId)], ["running", "open"]);
+  assert.equal(controlFrames.find((frame) => frame.type === "proxy_open")?.path, "/events?token=app-secret-1");
+  const body = reply.payload as PassThrough;
+  body.on("error", () => undefined);
+  const delivered: string[] = [];
+  body.on("data", (chunk: Buffer) => delivered.push(chunk.toString()));
+  const stream = tracker.runtimeStreams.get(streamId)!;
+  await stream.onData?.(Buffer.from("one"), {} as never);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(delivered, ["one"]);
+
+  // Revoked. In the same tick: closed, forgotten, the machine told; nothing waited for.
+  cancel("share_revoked");
+  assert.equal(body.destroyed, true);
+  assert.equal(getProxyRuntimeStream(streamId), null);
+  assert.equal(tracker.runtimeStreams.has(streamId), false);
+  assert.equal(forgotten, 1);
+  assert.equal(dataFrames.filter((frame) => frame.type === "stream_reset").length, 1);
+  cancel("share_revoked"); // Once only.
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(auditsHeld, 1);
+  assert.equal(dataFrames.filter((frame) => frame.type === "stream_reset").length, 1);
+  assert.deepEqual(delivered, ["one"]);
+  // The stored rows end too, although the audit write never did: the reset does not wait for it.
+  await waitFor(() => durable.operations.get(operationId) === "failed" ? true : null);
+  assert.equal(durable.streams.get(streamId), "reset");
+  assert.deepEqual(durable.refused, []);
+
+  // Over its daily bytes: the response ends at that chunk, and one reset is made, not one per chunk.
+  Object.assign(reply, { payload: undefined, sent: false });
+  allowedBytes = 4;
+  const { streamId: secondId, operationId: secondOperation } = await accept(open(), 1);
+  const secondBody = reply.payload as PassThrough;
+  secondBody.on("error", () => undefined);
+  const secondDelivered: string[] = [];
+  secondBody.on("data", (chunk: Buffer) => secondDelivered.push(chunk.toString()));
+  const secondStream = tracker.runtimeStreams.get(secondId)!;
+  await secondStream.onData?.(Buffer.from("abc"), {} as never);
+  await secondStream.onData?.(Buffer.from("def"), {} as never);
+  assert.equal(secondBody.destroyed, true);
+  assert.equal(tracker.runtimeStreams.has(secondId), false);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(secondDelivered, ["abc"]);
+  assert.equal(dataFrames.filter((frame) => frame.type === "stream_reset").length, 2);
+  assert.equal(auditsHeld, 2);
+  await waitFor(() => durable.operations.get(secondOperation) === "failed" ? true : null);
+  assert.equal(durable.streams.get(secondId), "reset");
+  assert.deepEqual(durable.refused, []);
+
+  // The operation and audit rows carry the path and that there was a query, not the query.
+  const stored = JSON.stringify(durable.records);
+  assert.equal(stored.includes("app-secret-1"), false);
+  assert.equal(stored.includes("frag"), false);
+  const opened = durable.records.find((record) => (record as { eventType?: string }).eventType === "proxy.stream_open") as { eventData: Record<string, unknown> };
+  assert.deepEqual([opened.eventData.path, opened.eventData.has_query], ["/events", true]);
+});
+
+test("an owner HTTP request refused by the site update never reaches the daemon", async (t) => {
+  t.after(() => {
+    dataPlaneSessions.clear();
+    mock.restoreAll();
+  });
+  mockDbUpdate([], 0);
+  const durable = mockDurableState();
+  mock.method(websocketDaemonTransportRouter, "sendFrameToMachine", () => assert.fail("unexpected proxy_open"));
+  registerHttpDataPlaneForTest(PROXIED_SITE_ROW.machineId);
+  const reply = new TestReply();
+  await openProxiedSiteEdgeStream({
+    accessor: ownerAccessor({ userId: "user-1" } as never),
+    site: PROXIED_SITE_ROW as never,
+    transportStatus: TRANSPORT as never,
+    request: { method: "GET", url: "/", headers: {}, raw: new EventEmitter() } as never,
+    reply: reply as never,
+  });
+  assert.equal(reply.statusCode, 503);
+  assert.deepEqual([...durable.operations.values()], ["rejected"]);
+  assert.deepEqual([...durable.streams.values()], ["reset"]);
+  assert.deepEqual(durable.refused, []);
+});
+
+test("a browser that left before the machine was asked opens nothing there", async (t) => {
+  t.after(() => {
+    dataPlaneSessions.clear();
+    mock.restoreAll();
+  });
+  dataPlaneSessions.clear();
+  mockDbUpdate();
+  const durable = mockDurableState();
+  const controlFrames: Record<string, unknown>[] = [];
+  mock.method(websocketDaemonTransportRouter, "sendFrameToMachine", (_machineId: string, payload: Record<string, unknown>) => {
+    controlFrames.push(payload);
+    return true;
+  });
+  registerHttpDataPlaneForTest(PROXIED_SITE_ROW.machineId);
+  const reply = new TestReply();
+  // Gone before the edge listens: its close has been emitted and will not be again.
+  Object.assign(reply.raw, { destroyed: true });
+  await openProxiedSiteEdgeStream({
+    accessor: ownerAccessor({ userId: "user-1" } as never),
+    site: PROXIED_SITE_ROW as never,
+    transportStatus: TRANSPORT as never,
+    request: { method: "GET", url: "/", headers: {}, body: undefined, raw: new EventEmitter() } as never,
+    reply: reply as never,
+  });
+  assert.equal(controlFrames.filter((frame) => frame.type === "proxy_open").length, 0);
+  assert.equal(reply.sent, false);
+  await waitFor(() => [...durable.operations.values()][0] === "canceled" ? true : null);
+  assert.deepEqual([...durable.streams.values()], ["reset"]);
+  assert.deepEqual(durable.refused, []);
+});
+
+test("an operation and its stream settle to a terminal state from any state they were in", async (t) => {
+  t.after(() => mock.restoreAll());
+  const durable = mockDurableState();
+  const store = new DaemonStateStore();
+  const error = { code: "X", message: "x" };
+  const settle = async (state: string, run: () => Promise<void>) => {
+    durable.operations.set("op", state);
+    await run();
+    return durable.operations.get("op");
+  };
+  assert.equal(await settle("offered", () => store.failOperation({ operationId: "op", error })), "rejected");
+  assert.equal(await settle("accepted", () => store.failOperation({ operationId: "op", error })), "failed");
+  assert.equal(await settle("running", () => store.failOperation({ operationId: "op", error })), "failed");
+  assert.equal(await settle("canceled", () => store.failOperation({ operationId: "op", error })), "canceled");
+  for (const state of ["offered", "accepted", "running"]) {
+    assert.equal(await settle(state, () => store.succeedOperation({ operationId: "op" })), "succeeded");
+  }
+  for (const state of ["opening", "open", "half_closed_local", "half_closed_remote"]) {
+    durable.streams.set("st", state);
+    await store.closeStream({ streamId: "st" });
+    assert.equal(durable.streams.get("st"), "closed");
+  }
+  assert.deepEqual(durable.refused, []);
+  // What the edges asked for before: refused outright, so nothing was settled.
+  await assert.rejects(store.transitionOperation({ operationId: "op", from: ["offered", "accepted", "running"], to: "failed" }));
+  await assert.rejects(store.transitionStream({ streamId: "st", from: ["opening", "open"], to: "closed" }));
+});
+
+const TRANSPORT = {
+  available: true,
+  code: null,
+  message: null,
+  deviceSessionId: "ds_test",
+  controlTransportSessionId: "ts_control_data",
+  dataTransportSessionId: "ts_control_data",
+  transportKind: "websocket",
+  role: "control_data",
+  health: { status: "healthy", score: 100, reason: null, checkedAt: null },
+  selectionReason: "test",
+  candidateTransports: [],
+};
 
 class TestReply {
   statusCode = 200;
@@ -307,39 +517,13 @@ const PROXIED_SITE_ROW = {
   updatedAt: new Date("2026-05-01T00:00:00Z"),
 };
 
-function registerHttpDataPlaneForTest(sentFrames: Record<string, unknown>[]): DataPlaneSessionTracker {
-  const tracker: DataPlaneSessionTracker = {
-    machineId: PROXIED_SITE_ROW.machineId,
-    deviceSessionId: "ds_test",
-    controlTransportSessionId: "ts_control_data",
-    transportSessionId: "ts_control_data",
-    transportKind: "websocket",
-    role: "control_data",
-    drainState: "active",
-    lastSeenAt: Date.now(),
-    streams: new Set([LOCALHOST_PROXY_STREAM_TYPE]),
-    framesReceived: 0,
-    bytesReceived: 0,
-    runtimeStreams: new Map(),
-    maxChunkBytes: 16 * 1024,
-    initialCreditBytes: 1024 * 1024,
-    maxInFlightBytes: 1024 * 1024,
-    sendFrame: async (frame) => {
-      sentFrames.push(frame);
-    },
-    isActive: () => true,
-  };
-  registerActiveDataPlaneSessionTracker(tracker);
-  return tracker;
-}
-
-function mockDbUpdate(updates?: unknown[]): void {
+function mockDbUpdate(updates?: unknown[], rowCount = 1): void {
   mock.method(db, "update", () => ({
     set(value: unknown) {
       updates?.push(value);
       return {
         where() {
-          return Promise.resolve([]);
+          return Promise.resolve({ rowCount });
         },
       };
     },

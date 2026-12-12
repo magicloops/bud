@@ -65,3 +65,7 @@ product web-proxy gateway.
 ---
 
 *Referenced by: [../src.spec.md](../src.spec.md)*
+
+## Web view listener availability
+
+`listeners.rs` replaces or cancels one bounded observation task per control connection. It checks only requested loopback endpoints, sends no application bytes and reports family-specific states and periodic snapshots. Tests exercise zero-byte TCP probes, host validation, watch bounds and cancellation. See [the protocol](../../../docs/proto.md#web-view-listener-availability).

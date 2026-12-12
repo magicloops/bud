@@ -36,6 +36,74 @@ review after the SSE crash ([debug note](debug/sse-write-after-end-crash.md)).
 - **Then enforce it:** turn on `@typescript-eslint/no-floating-promises` with `ignoreVoid: false`,
   so a new fire-and-forget call has to say how it handles failure.
 
+## Add `bud.show` to the Public Suffix List — before sign-ups open
+
+`bud.show` is not on the Public Suffix List (checked 2026-12-10; only `show` is), so
+browsers treat every `*.bud.show` web view as one site:
+
+- A page on one web view can set a `Domain=bud.show` cookie from script. The gateway
+  strips `Domain` from the app's `Set-Cookie` headers, but cannot stop that. Every other
+  `*.bud.show` site, and the local app behind it, then receives the cookie.
+- Requests between two web views are same-site, so `SameSite` protections do not apply.
+- Safe Browsing and mail filters can flag all of `bud.show` for one bad page.
+
+This is harmless while every web view opens only for its owner. Sharing links with people
+outside Bud (`design/web-view-sharing.md`) lets any user serve any content to anyone under
+the shared domain. Sharing is on in production (2026-12-10) because only test users can
+sign in, so only trusted people can make links. The entry must be in place before sign-ups
+open to anyone else; until then, turn sharing off (`PROXY_SHARING_ENABLED` in
+`render.yaml`) if sign-ups open first.
+
+- Open the PR to `publicsuffix/list` for `bud.show`, in its private section. It needs the
+  `_psl` DNS TXT record and a registration with enough time left on it. We have done this
+  before for an earlier product.
+- Allow weeks for review, then months for browsers to ship it. Start early.
+- Nothing in Bud sets a cookie for all of `bud.show`; viewer cookies are host-only. So
+  nothing needs to change once the entry is listed.
+- Whether shared links also need a separate domain, to keep abuse reports off private
+  previews, is still open in the design doc.
+- Until the entry is listed, the gateway refuses another origin's WebSocket upgrades and
+  changing requests on a web view, so a sibling web view cannot act with a viewer's or
+  guest's cookie. Keep that after it is listed: the owner's cookie is `SameSite=None`.
+
+### Revisit optional web view enrollment
+
+Today a link reaches the selected port, including a replacement service.
+Owners can choose **Until revoked** and accept that risk. The daemon reports
+availability only. Revisit [optional enrollment](design/web-view-enrollment.md)
+for owners who need continuity across restarts. Keep private views, ordinary
+HTTP sharing and approved data keys working without registration. Review
+port reuse alongside the other release checks before widening access.
+
+### Before more than one gateway process
+
+Ending a guest's open responses and WebSockets on revoke, pause, disable and expiry goes
+through an in-memory registry (`service/src/proxy/guest-streams.ts`,
+`proxy-ws-runtime.ts`): it reaches only the streams of the process that handles the
+revoke. Request-rate and concurrent-stream limits are per process too; the daily byte
+count is already shared. **Required before running a second gateway process:** deliver
+revocations to every process (a PostgreSQL `NOTIFY`, or routing a share's traffic to the
+process that holds its machine's connection), and decide where the per-share limits live.
+
+### Exchange share links on a Bud origin
+
+A share link opens `/__bud/share` on the web view's own host, the origin of the app it
+lets the guest in to. A service worker the app installed would run on that page for a
+returning browser, and could read the link's token. Today the gateway refuses a guest's
+service worker script, so a fresh guest browser never gets one. A worker already in a
+browser, including one installed during an owner session, still controls the page.
+
+**Required before sharing opens to people who are not trusted to write the apps they
+share**, with the Public Suffix List entry above; until then, turn sharing off if
+sign-ups open first.
+
+Moving the exchange to a Bud origin removes the dependence on that: the Bud page takes the
+token and hands the web view's host a single-use grant, as the owner's bootstrap does. It
+changes the link's URL, needs a public page on a Bud origin and a grant table, and the
+owner's-own-link check would read the Bud session instead of the viewer cookie. Decide
+with the separate-domain question above. Options and a recommendation:
+[design/share-link-exchange-origin.md](./design/share-link-exchange-origin.md).
+
 ## Browser hand-offs ended by a stop or reset: record why
 
 When the owner stops or resets the agent's browser, `acknowledgeLifecycle`

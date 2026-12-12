@@ -824,6 +824,7 @@ export type ApiProxiedSite = {
   access_policy: 'private_owner' | string
   enabled: boolean
   state: 'ready' | 'disabled' | 'expired' | string
+  listener_state?: 'running' | 'stopped' | 'unknown'
   expires_at: string
   disabled_at: string | null
   last_accessed_at: string | null
@@ -860,6 +861,64 @@ export type ApiViewerGrantResponse = {
   bootstrap_url: string
   view_url: string
   expires_at: string
+}
+
+/** A link the owner made so someone without an account can use a web view. */
+export type ApiProxiedSiteShare = {
+  share_id: string
+  proxied_site_id: string
+  label: string
+  /** Where the link takes a guest: a path, fixed when the link was made. */
+  landing_path: string
+  state: 'active' | 'used_up' | 'suspended' | 'expired' | 'revoked'
+  /** Null: the link never expires; it works until revoked. */
+  expires_at: string | null
+  /** Null: no limit. */
+  max_sessions: number | null
+  session_count: number
+  data_access_ack: string[]
+  suspended_at: string | null
+  revoked_at: string | null
+  revoked_reason: string | null
+  first_used_at: string | null
+  first_used_by: string | null
+  last_used_at: string | null
+  created_at: string
+}
+
+/** An app key the site's app holds: what a guest could read through the app. */
+export type ApiShareDataAccess = {
+  key_id: string
+  app_label: string | null
+  scopes: string[]
+  contact_fields: string[]
+  health_types: string[]
+  location_precision: string
+  history_days: number
+}
+
+export type ApiProxiedSiteSharesResponse = {
+  machine_name: string | null
+  /** Every link that can still be revoked, then the newest that have ended. */
+  shares: ApiProxiedSiteShare[]
+  /** How many links can still be revoked. */
+  live_count: number
+  data_access: ApiShareDataAccess[]
+  /** The owner's other web views of the same app with links that still work. */
+  other_web_views: ApiSharedWebView[]
+}
+
+export type ApiSharedWebView = {
+  proxied_site_id: string
+  display_name: string
+  endpoint_host: string
+  live_count: number
+}
+
+/** The link is returned only here, once. */
+export type ApiCreateShareResponse = {
+  share: ApiProxiedSiteShare
+  link: string
 }
 
 export function normalizeCapabilities(caps: unknown): {

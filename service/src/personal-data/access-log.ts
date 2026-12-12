@@ -21,6 +21,8 @@ export type AccessEntry = {
   window?: { from?: Date | null; to?: Date | null }; recordCount?: number | null; policyVersion?: number | null;
   /** `ok` (the default), or the code the read was refused or failed with. */
   outcome?: string;
+  /** An app's read while its web view had a live share link (plan/web-view-sharing). */
+  whileShared?: boolean;
 };
 
 /** The third party the service sends location to for place names. */
@@ -64,7 +66,7 @@ export class AccessLog {
       id: ulid(), at, createdByUserId: entry.owner, actorKind: entry.actor.kind, actorRef: entry.actor.ref.slice(0, 200),
       threadId: entry.actor.threadId ?? null, turnId: entry.actor.turnId ?? null, source, operation: entry.operation.slice(0, 80),
       windowFrom: entry.window?.from ?? null, windowTo: entry.window?.to ?? null, recordCount: entry.recordCount ?? null,
-      policyVersion: entry.policyVersion ?? null, outcome: (entry.outcome ?? "ok").slice(0, 80) })));
+      policyVersion: entry.policyVersion ?? null, outcome: (entry.outcome ?? "ok").slice(0, 80), whileShared: entry.whileShared ?? false })));
   }
 
   /** For a refusal or an outbound lookup already made: the log must not turn it into a different failure. */
@@ -108,7 +110,7 @@ export class AccessLog {
         actor: { kind: row.actorKind, ref: row.actorRef, ...names.actor(row) },
         thread: row.threadId ? { id: row.threadId, turn_id: row.turnId, ...names.thread(row.threadId) } : null,
         window: row.windowFrom || row.windowTo ? { from: row.windowFrom, to: row.windowTo } : null,
-        record_count: row.recordCount, policy_version: row.policyVersion })),
+        record_count: row.recordCount, policy_version: row.policyVersion, while_shared: row.whileShared })),
       next_cursor: rows.length > limit && last ? `${last.at.toISOString()}|${last.id}` : null,
     };
   }
@@ -121,6 +123,7 @@ export class AccessLog {
       threadId: sql<string | null>`case when ${log.actorKind} = 'agent' then ${log.threadId} end`,
       reads: sql<number>`count(*) filter (where ${log.outcome} = 'ok')::integer`,
       refused: sql<number>`count(*) filter (where ${log.outcome} <> 'ok')::integer`,
+      sharedReads: sql<number>`count(*) filter (where ${log.outcome} = 'ok' and ${log.whileShared})::integer`,
       lastAt: sql<Date>`max(${log.at})`.mapWith(log.at) }).from(log)
       .where(and(eq(log.createdByUserId, owner), gte(log.at, since)))
       .groupBy(log.source, log.actorKind, log.actorRef, sql`case when ${log.actorKind} = 'agent' then ${log.threadId} end`)
@@ -129,7 +132,7 @@ export class AccessLog {
     return { since, groups: (source: SourceId) => rows.filter(row => row.source === source).slice(0, RECENT_GROUPS).map(row => ({
       actor: { kind: row.actorKind, ref: row.actorRef, ...names.actor(row) },
       thread: row.threadId ? { id: row.threadId, ...names.thread(row.threadId) } : null,
-      reads: row.reads, refused: row.refused, last_at: row.lastAt })) };
+      reads: row.reads, refused: row.refused, while_shared_reads: row.sharedReads, last_at: row.lastAt })) };
   }
 
   /** Reads by each app key that touched a source in the last week. */

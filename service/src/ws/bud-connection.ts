@@ -1,3 +1,4 @@
+import { startListeners, stopListeners, receiveListeners } from "../proxy/listener-watch.js";
 import { Buffer } from "node:buffer";
 import { receiveBrowserResult } from "../browser/transport.js";
 import { resolveConnectedMachineName } from "../machine-name.js";
@@ -183,6 +184,14 @@ export class BudConnection {
     }
 
     switch (envelope.data.type) {
+      case "listener_status": {
+        const tracker = this.getCurrentTracker();
+        // Keep the control channel responsive while retirement waits for a
+        // site lock. A newer report can cancel the pending retirement.
+        if (tracker) void receiveListeners(tracker, parsed).catch((err) =>
+          this.server.log.warn({ err }, "Listener report failed"));
+        break;
+      }
       case "browser_result": {
         const tracker = this.getCurrentTracker();
         if (tracker) receiveBrowserResult(tracker, parsed);
@@ -494,6 +503,7 @@ export class BudConnection {
       },
       { useEnvelopeBinary: helloSupportsEnvelopeBinary(frame) },
     );
+    this.startListenerWatch();
     await this.terminalSessionManager.emitMachineOnlineForSessions(machineId);
   }
 
@@ -596,6 +606,7 @@ export class BudConnection {
         ...machineIdentity(machineId),
       heartbeat_sec: config.heartbeatSec
     });
+    this.startListenerWatch();
     await this.terminalSessionManager.emitMachineOnlineForSessions(machineId);
   }
 
@@ -990,6 +1001,14 @@ export class BudConnection {
     this.state = { kind: "closed" };
   }
 
+  private startListenerWatch(): void {
+    const tracker = this.getCurrentTracker();
+    if (!tracker || this.state.kind !== "connected") return;
+    startListeners(tracker, this.state.hello.capabilities.listeners === true,
+      () => this.getCurrentTracker() === tracker, (body) => this.sendFrame("listener_watch", body),
+      (err) => this.server.log.warn({ err, machineId: tracker.machineId }, "Listener watch failed"));
+  }
+
   private getCurrentTracker(): SessionTracker | null {
     if (this.state.kind !== "connected") {
       return null;
@@ -1027,6 +1046,7 @@ export class BudConnection {
     if (!tracker) {
       return;
     }
+    stopListeners(tracker);
     await finalizeDataPlaneSessionsForControlTracker({
       tracker,
       reason,

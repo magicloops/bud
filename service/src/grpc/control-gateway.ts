@@ -1,3 +1,4 @@
+import { startListeners, stopListeners, receiveListeners } from "../proxy/listener-watch.js";
 import { createHmac, randomBytes } from "node:crypto";
 import { receiveBrowserResult } from "../browser/transport.js";
 import { once } from "node:events";
@@ -251,6 +252,14 @@ class GrpcControlConnection {
     }
 
     switch (envelope.data.type) {
+      case "listener_status": {
+        const tracker = this.getCurrentTracker();
+        // Keep the control channel responsive while retirement waits for a
+        // site lock. A newer report can cancel the pending retirement.
+        if (tracker) void receiveListeners(tracker, frame).catch((err) =>
+          this.logger.warn({ err }, "Listener report failed"));
+        break;
+      }
       case "browser_result": {
         const tracker = this.getCurrentTracker();
         if (tracker) receiveBrowserResult(tracker, frame);
@@ -397,6 +406,7 @@ class GrpcControlConnection {
       device_secret: deviceSecret,
       heartbeat_sec: config.heartbeatSec,
     });
+    this.startListenerWatch();
     await this.terminalSessionManager.emitMachineOnlineForSessions(machineId);
   }
 
@@ -492,6 +502,7 @@ class GrpcControlConnection {
         ...machineIdentity(machineId),
       heartbeat_sec: config.heartbeatSec,
     });
+    this.startListenerWatch();
     await this.terminalSessionManager.emitMachineOnlineForSessions(machineId);
   }
 
@@ -852,6 +863,14 @@ class GrpcControlConnection {
     }
   }
 
+  private startListenerWatch(): void {
+    const tracker = this.getCurrentTracker();
+    if (!tracker || this.state.kind !== "connected") return;
+    startListeners(tracker, this.state.hello.capabilities.listeners === true,
+      () => this.getCurrentTracker() === tracker, (body) => this.sendFrame("listener_watch", body),
+      (err) => this.logger.warn({ err, machineId: tracker.machineId }, "Listener watch failed"));
+  }
+
   private getCurrentTracker(): GrpcSessionTracker | null {
     if (this.state.kind !== "connected") {
       return null;
@@ -906,6 +925,7 @@ class GrpcControlConnection {
     if (!tracker) {
       return;
     }
+    stopListeners(tracker);
     await closeGrpcTrackerDurable(this.daemonStateStore, tracker, reason, {
       ...options,
       logger: this.logger,

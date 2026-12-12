@@ -1,10 +1,9 @@
 import type { FastifyBaseLogger } from "fastify";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { threadTable } from "../db/schema.js";
 import type { Viewer } from "../auth/session.js";
 import {
-  DEFAULT_PROXIED_SITE_TARGET_HOST,
   ProxiedSiteValidationError,
   attachThreadWebView,
   createOrReuseProxiedSite,
@@ -50,7 +49,11 @@ export class WebViewToolExecutor {
   ): Promise<ExecutedWebViewTool> {
     const args = buildToolArgs(directive);
     const thread = await db.query.threadTable.findFirst({
-      where: eq(threadTable.threadId, threadId),
+      where: and(
+        eq(threadTable.threadId, threadId),
+        isNull(threadTable.deletedAt),
+        ownerUserId == null ? undefined : eq(threadTable.createdByUserId, ownerUserId),
+      ),
     });
     if (!thread) {
       return this.buildExecution(
@@ -65,7 +68,7 @@ export class WebViewToolExecutor {
       );
     }
 
-    const userId = ownerUserId ?? thread.createdByUserId;
+    const userId = thread.createdByUserId;
     if (!userId) {
       return this.buildExecution(
         directive,
@@ -134,26 +137,14 @@ export class WebViewToolExecutor {
     viewer: Viewer;
     machineId: MachineId;
   }): Promise<ExecutedWebViewTool> {
-    const targetPort = args.directive.targetPort;
-    if (!Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535) {
-      return this.buildExecution(
-        args.directive,
-        args.args,
-        {
-          kind: "web_view",
-          action: "open",
-          error: "invalid_proxy_port",
-        },
-        "Web view target port must be between 1 and 65535",
-      );
-    }
-
+    const targetPort = checkedPort(args.directive.targetPort);
     const path = normalizeProxiedSitePath(args.directive.path);
     const result = await createOrReuseProxiedSite({
       viewer: args.viewer,
       machineId: args.machineId,
       body: {
-        target_host: args.directive.targetHost ?? DEFAULT_PROXIED_SITE_TARGET_HOST,
+        target_host: args.directive.targetHost,
+        allow_distinct_host: args.directive.allowDistinctHost,
         target_port: targetPort,
         path,
         title: args.directive.title,
@@ -180,20 +171,17 @@ export class WebViewToolExecutor {
           transport: serializeProxyTransportStatus(result.transportStatus),
           error: "web_view_attach_failed",
         },
-        "Created proxied site, but failed to attach it to the thread",
+        "Could not attach this web view to the thread",
       );
     }
 
     const websocketTransportStatus = resolveWebSocketProxyTransportStatus(result.site.machineId);
     const serializedSite = serializeProxiedSite(result.site, result.transportStatus, websocketTransportStatus);
-    const summary = summarizeOpenWebView({
-      reused: result.reused,
-      targetHost: result.site.targetHost,
-      targetPort: result.site.targetPort,
-      path,
-      httpTransport: serializeProxyTransportStatus(result.transportStatus),
-      websocketTransport: serializeProxyTransportStatus(websocketTransportStatus),
-    });
+    const summary = [
+      `${result.reused ? "Reused" : "Opened"} web view on ${result.site.targetHost} port ${targetPort}.`,
+      describeTransports(result.transportStatus, websocketTransportStatus),
+      listenerDescriptions[serializedSite.listener_state],
+    ].join(" ");
     this.debug(summary, {
       threadId: args.thread.threadId,
       proxiedSiteId: result.site.proxiedSiteId,
@@ -283,9 +271,11 @@ export class WebViewToolExecutor {
   }): Promise<ExecutedWebViewTool> {
     const transportStatus = resolveProxyTransportStatus(args.machineId);
     const websocketTransportStatus = resolveWebSocketProxyTransportStatus(args.machineId);
+    const targetPort = args.directive.targetPort === undefined ? undefined : checkedPort(args.directive.targetPort);
     const sites = await listAuthorizedProxiedSitesForMachine({
       viewer: args.viewer,
       machineId: args.machineId,
+      targetPort,
     });
     const current = await getThreadWebViewForThread({
       viewer: args.viewer,
@@ -302,14 +292,12 @@ export class WebViewToolExecutor {
         webView: current ? serializeThreadWebView(current.attachment, current.site) : null,
         transport: serializeProxyTransportStatus(transportStatus),
         websocketTransport: serializeProxyTransportStatus(websocketTransportStatus),
-        note: WEB_VIEW_NOTE,
+        note: targetPort === undefined ? WEB_VIEW_NOTE : PORT_CHECK_NOTE,
         ...buildWebViewTransportFailure(transportStatus),
       },
-      summarizeListedWebViews({
-        count: sites.length,
-        httpTransport: serializeProxyTransportStatus(transportStatus),
-        websocketTransport: serializeProxyTransportStatus(websocketTransportStatus),
-      }),
+      `Listed ${sites.length} saved web view${sites.length === 1 ? "" : "s"}`
+        + (targetPort === undefined ? "" : ` on port ${targetPort}`)
+        + `. ${describeTransports(transportStatus, websocketTransportStatus)}`,
     );
   }
 
@@ -360,23 +348,26 @@ export class WebViewToolExecutor {
   }
 }
 
-/**
- * The view URL (`*.bud.show`) proxies the machine's loopback server to the
- * user's account, behind the user's sign-in: it opens only in the user's Bud
- * client, which gets a viewer grant. The agent's browser and the machine's own
- * curl get no grant, so through it they always see `401
- * proxy_viewer_unauthorized`. The agent checks the app at its local address.
- */
 export const WEB_VIEW_NOTE =
-  "view_url is a proxy from the machine's localhost to the user's account, behind the user's sign-in: " +
-  "it is for the user to open in Bud. Anything else, including browser_exec and curl, gets " +
-  "401 proxy_viewer_unauthorized from it, which is expected and not a fault. To check the app yourself, " +
-  "use its local address (local_url, or http://127.0.0.1:<target_port>) in browser_exec or the terminal.";
+  "After a successful open, give the user a Markdown link to web_view.view_url for the selected page. " +
+  "Keep secrets out of links. Test only the exact local_url in browser_exec or curl. " +
+  "The private view URL requires the user's Bud session and can return 401 proxy_viewer_unauthorized to you.";
+
+const PORT_CHECK_NOTE =
+  "Use proxied_sites for this port check. The current attachment is separate. For a new project choose another port on any match. " +
+  "An existing link can reach a new server immediately. An empty result does not reserve the port or prove it is free.";
 
 /** The app's address on the machine: `http://<loopback host>:<port><path>`. */
 export function loopbackUrl(host: string, port: number, path: string): string {
   const authority = host.includes(":") ? `[${host}]` : host;
   return `http://${authority}:${port}${path.startsWith("/") ? path : `/${path}`}`;
+}
+
+function checkedPort(value: unknown): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 65535) {
+    throw new ProxiedSiteValidationError("invalid_proxy_port", "Web view target port must be between 1 and 65535");
+  }
+  return value;
 }
 
 function buildWebViewTransportFailure(
@@ -393,49 +384,22 @@ function buildWebViewTransportFailure(
   };
 }
 
-function summarizeOpenWebView(args: {
-  reused: boolean;
-  targetHost: string;
-  targetPort: number;
-  path: string;
-  httpTransport: Record<string, unknown>;
-  websocketTransport: Record<string, unknown>;
-}): string {
-  const prefix = `${args.reused ? "Reused" : "Opened"} web view for ${args.targetHost}:${args.targetPort}${args.path}`;
-  const httpAvailable = args.httpTransport.available === true;
-  const websocketAvailable = args.websocketTransport.available === true;
-  if (!httpAvailable) {
-    return `${prefix}; HTTP proxy transport is unavailable: ${transportStatusText(args.httpTransport)}`;
-  }
-  if (!websocketAvailable) {
-    return `${prefix}; static HTTP preview is available, but WebSocket/HMR is unavailable: ${transportStatusText(args.websocketTransport)}`;
-  }
-  return `${prefix}; static HTTP and WebSocket/HMR are available`;
-}
+const listenerDescriptions = {
+  running: "The last check found a listener. Verify the app at local_url.",
+  stopped: "The last check found no listener. If the app just started, check local_url before restarting.",
+  unknown: "Listener state is unknown. Check the app at local_url.",
+};
 
-function summarizeListedWebViews(args: {
-  count: number;
-  httpTransport: Record<string, unknown>;
-  websocketTransport: Record<string, unknown>;
-}): string {
-  const prefix = `Listed ${args.count} web view${args.count === 1 ? "" : "s"}`;
-  if (args.httpTransport.available !== true) {
-    return `${prefix}; HTTP proxy transport is unavailable: ${transportStatusText(args.httpTransport)}`;
+function describeTransports(http: ProxyTransportStatus, ws: ProxyTransportStatus): string {
+  if (http.available && ws.available) {
+    return "HTTP and WebSocket proxy transports are ready.";
   }
-  if (args.websocketTransport.available !== true) {
-    return `${prefix}; WebSocket/HMR is unavailable: ${transportStatusText(args.websocketTransport)}`;
+  if (!http.available && !ws.available && http.message === ws.message && http.code === ws.code) {
+    return `HTTP and WebSocket proxy transports unavailable (${http.message || http.code}).`;
   }
-  return `${prefix}; static HTTP and WebSocket/HMR are available`;
-}
-
-function transportStatusText(transport: Record<string, unknown>): string {
-  const message = typeof transport.message === "string" && transport.message.trim()
-    ? transport.message
-    : null;
-  const code = typeof transport.code === "string" && transport.code.trim()
-    ? transport.code
-    : null;
-  return message ?? code ?? "unknown transport status";
+  const status = (transport: ProxyTransportStatus) =>
+    transport.available ? "ready" : `unavailable (${transport.message || transport.code})`;
+  return `HTTP proxy transport ${status(http)}. WebSocket proxy transport ${status(ws)}.`;
 }
 
 function actionForDirective(directive: WebViewToolCallDirective): WebViewCallResult["action"] {
