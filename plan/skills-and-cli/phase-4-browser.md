@@ -1,0 +1,68 @@
+# Phase 4 · Browser work and durable handoffs
+
+[Parent plan](implementation-spec.md) · Requires phase 3
+
+## Browser commands
+
+Keep `bud browser prepare`, `status` and `remove` for add-on management.
+Add runtime commands for the current browser skill's operations, including
+`bud browser exec --file -` for scripts and a way to request screenshots.
+Preserve the current runtime, session ownership, budgets and result
+semantics. Route all operations through the browser service and its
+control checks. Do not offer a direct local browser control bypass.
+
+Keep screenshots as bounded, authorized attachments associated with the
+CLI action. Ensure the agent can actually see the image on its next model
+step without embedding binary output in terminal history. Count and replay
+the attachment once. Run automated tests and navigation in the background.
+Show Browser on manual selection or a new handoff.
+
+## First durable wait
+
+```sh
+bud browser handoff --reason "Please sign in to continue"
+```
+
+1. Resolve the exact thread, workspace, browser session, invocation, CLI
+   request and control state. Reject unavailable sessions, unsupported
+   origins and conflicting handoffs before any visible effect.
+2. Use the existing [handoff lifecycle](../../service/src/agent/browser-tool-executor.ts).
+   The worker must accept this request while awaiting a terminal response.
+   A background caller can also arrive after the terminal call has already
+   returned. In that case reserve a continuation at the next safe step
+   boundary without rewriting the completed tool result. If the turn has
+   already ended, reject the request. Serialize this decision with stop,
+   completion and other waits. Atomically store the decision and continuation,
+   park the invocation and expire its execution generation. Keep the
+   terminal intact and release the lease.
+   Only the winning park emits the handoff.
+3. Return a pending receipt with nonzero status to the current CLI caller.
+   The receipt is a final acknowledgement to that caller only. It contains
+   no protected result and authorizes no further actions.
+   Teach scripts to stop on pending. The shell can keep running local code.
+   Later input or an exit code cannot settle the parked action. Suppress
+   duplicate model results and trailing calls after the park.
+4. Reveal the session once with the reason. The user takes control explicitly.
+   Respect private mode, user-initiated takeover and cleanup. Resume from a
+   verified return of control with one durable result, even if the original
+   terminal has disappeared. Recheck ownership and current grant. Inspect
+   browser state before acting again.
+
+Make the wait handling reusable for later consent requests. Preserve domain
+differences between a grant, an approved effect and a browser return.
+Never let a command approve its own request.
+
+## Exit evidence
+
+Test ordinary scripted browsing and image delivery, user takeover mid-call,
+two concurrent requests for help, denial, stop, worker failover, CLI exit,
+terminal loss, machine deletion and return after service restart. Check that
+a second browser session, viewer or thread cannot resolve the wait and that
+no terminal output changes pane selection. Prove a single continuation for
+the request, including when its originating terminal call already ended.
+
+Migrate the browser skill and retire `browser_exec` and
+`browser_request_handoff` from the live catalog. Update service and
+[daemon browser](../../bud/src/browser/browser.spec.md) specs, the
+[service browser contract](../../service/src/browser/browser.spec.md)
+and shared UI, invocation, attachment and protocol docs.

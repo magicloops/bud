@@ -1,0 +1,88 @@
+# Skills and CLI validation
+
+[Phase index](skills-and-cli.spec.md) · [Shared contracts](implementation-spec.md)
+
+These are planned checks. Record the build, OS, carrier, provider, fixture
+and evidence with each result. Use isolated test owners, synthetic personal
+data and controlled accounts. Keep this list separate from production data.
+
+## Baseline and presentation · Phase 1
+
+- [ ] Save the eligible tools, initial prompt and schema tokens, cached and
+  uncached usage, first useful action latency, step count and completion
+  result for the same starting tasks used at each migration.
+- [ ] Recreate the local dashboard task from thread
+  `4194dcbe-8241-485f-9e95-fbce5f427987` with a test app. List, test,
+  screenshot and reconnect leave the preview in place. Failed or stale
+  opens do not reveal. A fresh handoff reveals once without takeover.
+- [ ] Verify manual selection, terminal focus, dismissal, tab reload, slow
+  inventory responses, thread switches and mobile recovery.
+
+## Unix and authority · Phase 2
+
+- [ ] Run a real terminal on macOS and Linux with a supported shell.
+  Verify a direct command, help, shell function, pipe, input redirection,
+  command substitution, Python subprocess, parallel requests, an installed
+  script and a nested coding agent. Inspect exit codes and stderr separately.
+- [ ] Repeat with an old holder after daemon upgrade. Check dev and
+  production base directories, disconnected service, changed PATH,
+  missing socket, malformed input, large messages and interrupted pipe.
+- [ ] Use two owners, two Buds for one owner, two threads with `t1` and
+  two machines with identical ports. Test unrelated local shell, copied
+  environment, detached job, stale generation and grant revocation.
+- [ ] Run an `existing_thread` rule twice, including an intervening human
+  turn. Verify the same session ID, working directory and environment.
+  Check an occupied terminal, first use with no terminal and a canceled run.
+- [ ] Run a `new_thread` rule twice. Verify distinct threads and terminal
+  session IDs, lazy first open, no access to the origin's terminals and
+  no teardown on completion. Confirm retry stays in the admitted thread.
+- [ ] Exercise a watcher across idle, human, automation and parked states.
+  Check the current permissions across every terminal in the thread,
+  including a fresh call by a process started during a previous automation.
+  Test that human-only operations preserve independent approval checks.
+- [ ] Delay a request from turn A until turn B has used the same live
+  shell. Reject the old execution generation even on first delivery. Repeat across
+  a reconnect, a worker lease change and a restart under the same ID.
+- [ ] Test both carriers with separate service instances for gateway and
+  worker. Hold a terminal send open while the nested CLI needs a reply.
+  Verify another terminal, cancellation and heartbeats still work.
+- [ ] Duplicate a request, vary its payload, disconnect around commit,
+  expire a lease and restart a worker. Verify one effect or an explicit
+  unknown outcome. A late result never reaches a different caller.
+
+## First migrations · Phases 3–5
+
+- [ ] A nested script checks port history, refuses an unchecked or saved
+  port and opens an existing service on the intended loopback host.
+  Verify preserved owner URLs, guest access rules, detach and disable.
+- [ ] Redirect CLI output to a file. The UI still reflects a committed
+  preview. Print similar text from an unrelated process. No UI change.
+- [ ] Exercise browser images, interactive takeover, private mode,
+  simultaneous handoffs, stop, approval after CLI exit and service restart.
+  Verify a single continuation and no repeated browser action.
+- [ ] Load revision A, publish B and run A. Reload and run B on another
+  machine. Check missing dependencies and grant removal during sync.
+
+## Protected operations · Phases 6–8
+
+- [ ] Verify separate machine disclosure, consent, denial, scope reduction,
+  revoked source, page limits and automation restrictions. Inspect
+  terminal history, activity, model context and diagnostics for unintended
+  data. Exercise a shared app under the documented terminal trust model.
+- [ ] Confirm the exact account and approved inputs for Google. Test a
+  changed attachment, unknown external outcome and repeated receipt.
+  Public web references remain thread-scoped and cite the original page.
+- [ ] Check automation activation, pause, bootstrap, expiry and zero
+  machines. Verify delegated waits deliver once and arbitrary terminal
+  code cannot approve an action. Restore an edited skill from history.
+
+## Completion · Phase 9 and each rollout
+
+- [ ] Test a new Bud, offline default, second online machine, offline local
+  model, lost shell, reconnect and canceled wait. Inspect web and mobile.
+- [ ] Repeat baseline tasks without mentioning tools. Compare discovery,
+  accuracy, time, context and cached usage by provider. Include compaction,
+  forks and replay of old calls. Record unresolved regressions.
+- [ ] Check auth coverage, specs, protocol, generated migrations, clean and
+  populated DBs, unsupported versions, coordinated upgrade and rollback
+  with a pending approval. Confirm no retired live tool remains exposed.

@@ -1,0 +1,44 @@
+# Skills and the Bud CLI
+
+**Status** · Planned. [Implementation spec](implementation-spec.md) ·
+[Execution and authorization](../../design/cli-execution-and-authorization.md) ·
+[Validation checklist](validation-checklist.md)
+
+Most Buds should have a computer. Give the agent terminal tools and a short
+skill catalog. A skill teaches the Bud to use ordinary software, including
+the `bud` executable. When a workflow repeats, the Bud can turn it into a
+script. Software in its terminal can exercise the Bud's permitted actions.
+The service owns credentials, permissions, approvals and durable state.
+
+Automations use the target thread's normal terminals. An existing thread
+keeps its shell state. A new thread gets its own default terminal on first
+use. The service checks the run's permissions in either case.
+
+The first useful workflow is a Bud checking a port, presenting a local app
+and testing it without stealing the user's view. A nested coding agent can
+use the same CLI. If the user needs to sign in, a browser handoff requests
+their attention.
+
+## Phases
+
+| Phase | Outcome | Depends on |
+| --- | --- | --- |
+| [1. Presentation](phase-1-presentation.md) | Reveal a private preview or a requested browser handoff once. | Independent |
+| [2. CLI foundation](phase-2-cli-foundation.md) | Prove ordinary Unix execution, terminal attribution, authorization and recovery. | Independent |
+| [3. Web views](phase-3-web-views.md) | First replacement of a specialized tool family, including port checks and existing services. | 1, 2 |
+| [4. Browser](phase-4-browser.md) | Run browser tests and request a durable handoff through the CLI. | 3 |
+| [5. Skills with scripts](phase-5-scripts.md) | Run revision-pinned workflows across machines using the existing mirror design. | 3 and the mirror |
+| [6. Personal data](phase-6-personal-data.md) | Make approved data useful to local scripts and preserve automation limits. | 4, 5 |
+| [7. Integrations](phase-7-integrations.md) | Move Google and public web research behind skills with account and source checks. | 6 |
+| [8. Agent operations](phase-8-agent-operations.md) | Migrate automations, delegation and Bud content editing. | 4, 5, 6 |
+| [9. Minimal agent](phase-9-minimal-agent.md) | Trim the initial catalog and prove onboarding, recovery and parity. | All migrations |
+
+The phase files describe work to do. The implementation spec covers shared
+contracts, owners, rollout and measures. The checklist tracks evidence across
+phases. No runtime changes have shipped from this plan.
+
+## Related plans
+
+- [Machines, threads and skill mirrors](../bud-agent-architecture/bud-agent-architecture.spec.md)
+- [Existing local apps](../web-view-apps/web-view-apps.spec.md) and [guest sharing](../web-view-sharing/implementation-spec.md)
+- [Offline recovery](../bud-offline-mode/bud-offline-mode.spec.md)
