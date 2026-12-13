@@ -110,6 +110,13 @@ pub enum BudCommand {
         #[arg(long)]
         json: bool,
     },
+    /// List and present private local HTTP apps on this Bud's default machine.
+    WebView {
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        command: crate::cli_web_view::Command,
+    },
     Doctor(DoctorArgs),
     /// Claim this device against the configured server, then exit
     /// (no-op success when an identity already exists).

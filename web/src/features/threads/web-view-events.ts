@@ -1,6 +1,6 @@
 import type { ApiMessage, ApiThreadWebView } from '../../lib/api-types'
 
-type Attachment = Pick<ApiThreadWebView, 'thread_id' | 'machine_id' | 'proxied_site_id' | 'selected_path' | 'updated_at'>
+type Attachment = Pick<ApiThreadWebView, 'thread_id' | 'machine_id' | 'proxied_site_id' | 'updated_at'> & { selected_path?: string | null }
 export type ViewChange = { kind: 'open'; view: Attachment } | { kind: 'detach' }
 
 // A list result can include the current attachment. Only a committed change
@@ -21,7 +21,7 @@ export function matchesAttachment(event: ViewChange, current: Attachment | null)
   const view = event.view
   return current !== null && view.thread_id === current.thread_id &&
     view.machine_id === current.machine_id && view.proxied_site_id === current.proxied_site_id &&
-    view.selected_path === current.selected_path && view.updated_at === current.updated_at
+    (view.selected_path === undefined || view.selected_path === current.selected_path) && view.updated_at === current.updated_at
 }
 
 export class WebViewEvents {
@@ -29,6 +29,22 @@ export class WebViewEvents {
 
   constructor(history: ApiMessage[]) {
     for (const message of history) this.accept(message)
+  }
+
+  acceptNotice(threadId: string, data: unknown): ViewChange | null {
+    if (!data || typeof data !== 'object') return null
+    const { request_id, thread_id, action, proxied_site_id, machine_id, updated_at } = data as Record<string, unknown>
+    if (thread_id !== threadId || typeof request_id !== 'string' || !request_id) return null
+    const key = 'cli:' + request_id
+    if (this.seen.has(key)) return null
+    if (action === 'detach') {
+      this.seen.add(key)
+      return { kind: 'detach' }
+    }
+    if (action !== 'open' || typeof proxied_site_id !== 'string' || typeof machine_id !== 'string' ||
+        typeof updated_at !== 'string' || !proxied_site_id || !machine_id || !updated_at) return null
+    this.seen.add(key)
+    return { kind: 'open', view: { thread_id, machine_id, proxied_site_id, updated_at } }
   }
 
   accept(message: ApiMessage) {

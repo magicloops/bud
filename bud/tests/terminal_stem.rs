@@ -3538,7 +3538,7 @@ async fn cli_context_uses_only_the_live_holder_session() {
         let binding = ready["info"]["cli_binding_id"].as_str().unwrap().to_owned();
         manager
             .handle_cli_frame(
-                json!({"type":"cli_bound","cli_version":2,"binding_id":binding,"session_id":id,"shell_generation":ready["info"]["cli_shell_generation"],"execution_generation":"00000000-0000-4000-a000-000000000000"}),
+                json!({"type":"cli_bound","cli_version":3,"binding_id":binding,"session_id":id,"shell_generation":ready["info"]["cli_shell_generation"],"execution_generation":"00000000-0000-4000-a000-000000000000"}),
             )
             .await;
         bindings.push(binding);
@@ -3562,7 +3562,7 @@ async fn cli_context_uses_only_the_live_holder_session() {
             assert_eq!(req["session_id"],id);
             assert_eq!(req["binding_id"],bindings[i]);
             for j in [1-i,i] {
-                manager.handle_cli_frame(json!({"type":"cli_result","cli_version":2,
+                manager.handle_cli_frame(json!({"type":"cli_result","cli_version":3,
                     "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],"request_id":req["request_id"],"binding_id":bindings[j],"code":"OK",
                     "result":{"machine":format!("machine-{j}"),"terminal":"t1","available":true}})).await;
             }
@@ -3608,7 +3608,7 @@ async fn cli_context_uses_only_the_live_holder_session() {
         })
         .await;
         let next = "00000000-0000-4000-a000-000000000002";
-        manager.handle_cli_frame(json!({"type":"cli_bound", "cli_version":2,
+        manager.handle_cli_frame(json!({"type":"cli_bound", "cli_version":3,
           "binding_id":bindings[1], "session_id":"sess-cli-two", "shell_generation":first["shell_generation"],
           "execution_generation":next})).await;
         let second = wait_frame(&mut rx, Duration::from_secs(8), "new generation", |v| {
@@ -3618,7 +3618,7 @@ async fn cli_context_uses_only_the_live_holder_session() {
         assert_ne!(first["request_id"], second["request_id"]);
         assert_eq!(second["execution_generation"], next);
         for (frame, name) in [(first, "stale"), (second, "fresh")] {
-            manager.handle_cli_frame(json!({"type":"cli_result", "cli_version":2,
+            manager.handle_cli_frame(json!({"type":"cli_result", "cli_version":3,
               "binding_id":bindings[1], "shell_generation":frame["shell_generation"],
               "execution_generation":frame["execution_generation"],"request_id":frame["request_id"],"code":"OK",
               "result":{"machine":name,"terminal":"t1","available":true}})).await;
@@ -3661,7 +3661,7 @@ async fn cli_context_uses_only_the_live_holder_session() {
         .await;
         assert_ne!(ready["info"]["cli_binding_id"], bindings[0]);
         manager
-            .handle_cli_frame(json!({"type":"cli_result","cli_version":2,
+            .handle_cli_frame(json!({"type":"cli_result","cli_version":3,
             "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],"request_id":req["request_id"],"binding_id":bindings[0],"code":"OK",
             "result":{"machine":"stale","terminal":"t1","available":true}}))
             .await;
@@ -3720,9 +3720,9 @@ async fn cli_rejects_unsafe_socket_paths_and_invalid_frames() {
     assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
     assert!(bud::cli::Listener::start(manager.clone()).await.is_err());
     for request in [
-        Some(json!({"version":3, "operation":"context"})),
-        Some(json!({"version":2, "operation":"context","session_id":"other"})),
-        Some(json!({"version":2, "operation":"web_view.open"})),
+        Some(json!({"version":2, "operation":"context"})),
+        Some(json!({"version":3, "operation":"context","session_id":"other"})),
+        Some(json!({"version":3, "operation":"web_view.open"})),
         None,
     ] {
         let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
@@ -3747,6 +3747,12 @@ async fn cli_rejects_unsafe_socket_paths_and_invalid_frames() {
         (vec!["context", "--json", "--thread", "other"], 2),
         (vec!["context", "--help"], 0),
         (vec!["receipt", "--help"], 0),
+        (vec!["web-view", "open", "--help"], 0),
+        (vec!["web-view", "list", "--port", "0", "--json"], 2),
+        (
+            vec!["web-view", "open", "http://external.invalid:80", "--json"],
+            2,
+        ),
         (vec!["receipt", "bogus", "--json"], 2),
     ] {
         let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_bud"))

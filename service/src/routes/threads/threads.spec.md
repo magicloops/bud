@@ -432,3 +432,12 @@ See [handoff](../../../../plan/client-state-performance/mobile-api-handoff.md).
   `424 FILE_MACHINE_UNAVAILABLE`. It never falls back from a recorded machine to another.
 - `shared.ts` `sendLocalModelAvailabilityError` checks a machine-local model against the
   Bud's granted machines, and ds4 against the default machine.
+
+## Live web view changes
+
+`agent.ts` subscribes only after the viewer passes thread authorization.
+The [CLI resolver](../../agent/web-view-cli.ts) rechecks the committed
+request, owner, default machine and attachment. `web_view.changed`
+carries identifiers and the attachment revision for an open, or a detach
+signal. It has no transcript cursor or replay. Disconnect removes the
+listener. The existing authorized attachment endpoint supplies the URL.

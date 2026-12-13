@@ -338,4 +338,10 @@ and handle. JSON includes a request ID. Use `bud receipt REQUEST_ID [--json]`
 to recover the state on that machine in that thread. Local help works offline.
 Exit codes are 0 success, 1 output failure, 2 usage, 3 denial, 4 unavailable,
 5 pending and 6 unknown outcome. Errors go to stderr. Check the status
-and enable pipefail in pipelines. See [CLI v2](../docs/proto.md#terminal-cli-v2).
+and enable pipefail in pipelines. See [CLI v3](../docs/proto.md#terminal-cli-v3).
+
+Use `bud web-view list --port 5173 --json` before starting a new app.
+`bud web-view open 5173` reuses one live target. Supply a full loopback
+HTTP URL for a specific host and page. `close` detaches. `disable SITE_ID`
+requires an active turn and revokes guest links. The commands use the
+default machine only. A missing HTTP carrier leaves the port unchecked.

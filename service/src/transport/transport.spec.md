@@ -171,6 +171,6 @@ that were "per Bud" are per machine (`dataPlaneMaxConcurrent*PerMachine`,
 
 ## Terminal CLI transport
 
-[Terminal CLI v2](../../../docs/proto.md#terminal-cli-v2) uses
+[Terminal CLI v3](../../../docs/proto.md#terminal-cli-v3) uses
 the authenticated control channel on both carriers. Commands stay on the
 originating tracker. A control reconnect requires fresh attachment bindings.

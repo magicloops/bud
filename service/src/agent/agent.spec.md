@@ -72,7 +72,7 @@ The agent service coordinates AI-assisted terminal interactions. When a user sen
 1. Builds conversation context from thread history (canonical format)
 2. Resolves the current Bud environment for the provider request
 3. Calls the LLM provider (OpenAI, Anthropic, direct local ds4, or Bud-local ds4) via `providerRegistry`
-4. Executes terminal tool calls on the connected bud daemon, product web-view tool calls through service-side proxied-site routes/helpers, and structured `ask_user_questions` pauses through the thread response route
+4. Executes terminal tool calls on the connected bud daemon, and structured `ask_user_questions` pauses through the thread response route
 5. Loops until a final response or max steps reached
 
 ## Files
@@ -260,13 +260,13 @@ Thin agent orchestrator over the extracted conversation/model/tool/transcript ow
 
 The prompt/tool-definition ownership now lives in the extracted modules:
 - `default-system-prompt.md` owns the canonical Bud Agent system prompt body used for every turn; `system-prompt.ts` is the single TypeScript module that loads and exports it
-- `tool-definitions.ts` owns the canonical `terminal_send`, `terminal_observe`, `web_view_open`, `web_view_close`, `web_view_list`, and `ask_user_questions` JSON Schema definitions passed to providers, the Bud-offline tool-catalog resolver, plus the normal agent-turn tool-schema token estimate; the `terminal_send` description directs interrupts/exits through `key` gestures (`ctrl+c`) or the program's own quit command — typed shell commands go to the foreground program while one is running
+- `tool-definitions.ts` owns the canonical `terminal_send`, `terminal_observe`, and `ask_user_questions` JSON Schema definitions passed to providers, the Bud-offline tool-catalog resolver, plus the normal agent-turn tool-schema token estimate; the `terminal_send` description directs interrupts/exits through `key` gestures (`ctrl+c`) or the program's own quit command — typed shell commands go to the foreground program while one is running
 
 **System Prompt Highlights**:
 - the terminal surface: `terminal.send` for everything typed (shell commands with real exit codes at a prompt, text/keys inside programs), `terminal.wait` for waiting, `terminal.observe` for looking at the screen
 - the daemon-observed mode model (`shell` / `tui` / `repl` / `unknown`) and the meaning of `integration` (`osc133` / `sentinel` / `none`) and `alt_screen`
 - still-running semantics for long commands: a `status: "still_running"` run result is neither success nor failure; observe progress or interrupt with `ctrl+c`
-- product web-view guidance for opening, listing, and closing thread web views
+- a reminder to load the web-view skill and check saved ports before starting a project
 - structured human-question guidance for asking skippable questions only when a normal answer or assumption would be risky
 - ask-user policy that batches currently needed decisions, converts multiple questions or long question checklists into `ask_user_questions`, avoids secret collection, treats skipped answers as conservative-assumption opportunities, and reserves normal markdown questions for exactly one simple freeform answer
 - direct markdown final-response guidance (no JSON wrapper)
@@ -278,14 +278,11 @@ The prompt/tool-definition ownership now lives in the extracted modules:
 | `terminal_send` | `text?`, `submit?`, `key?` (exactly one of `text`/`key`) | The single input tool. Dispatched with `await:"auto"`: at a shell prompt the text runs as a command (`kind:"command"`, real `exit_code`/`duration_ms`/output; `status:"interactive"` + `ready`/`painted` when it launched a program); inside a program the input is gated on readiness and returns the settled screen delta (`kind:"interaction_ack"`, `gated_ms`/`program_ready`) |
 | `terminal_observe` | `view?`, `lines?` | Look at the terminal without input; `view` defaults to `delta`, with explicit `screen`/`history` modes; output tail-capped at 32 KiB |
 | `terminal_wait` | none | Knobless: park the turn until the terminal needs attention (command finished, prompt returned, unseen output went quiet — `stalled` — or the screen stayed static for the daemon's 10s cap — `no_activity`), then return the delta; the model configures nothing |
-| `web_view_open` | `target_port`, `target_host?`, `allow_distinct_host?`, `path?`, `title?` | Open a view on the granted machine. A port alone reuses a single live view. Preserve explicit loopback hosts. |
-| `web_view_close` | `proxied_site_id?`, `disable?` | Detach the current thread web view and optionally disable the proxied site |
-| `web_view_list` | `target_port?` | List owned views on the granted default machine, optionally filtered by port across all hosts and states. The current attachment is separate. |
 | `ask_user_questions` | `title?`, `body?`, `submit_label?`, `skip_all_label?`, `questions[]` | Pause the current turn and ask the owning user skippable structured questions; v1 supports boolean, single-choice, multi-choice, text, and number questions |
 
 The retired 0.2 vocabulary (`wait_for`, readiness confidence/hints, `observe_after_ms`, `timeout_ms`) appears nowhere in tool schemas or prompt text. The service owns all terminal wait budgets (`await`ed sends get 2 minutes; `terminal_wait` gets 30 minutes; dispatch-only sends and plain observes get 30s).
 
-When the current agent environment is `machine_offline`, provider calls use a Bud-specific denylist that removes terminal (`terminal_send`, `terminal_observe`, `terminal_wait`) and web-view tools while keeping service-level tools, including `ask_user_questions`, available by default.
+When the current agent environment is `machine_offline`, provider calls use a Bud-specific denylist that removes terminal (`terminal_send`, `terminal_observe`, `terminal_wait`) tools while keeping service-level tools, including `ask_user_questions`, available by default.
 
 #### AgentService Class
 
@@ -371,7 +368,7 @@ startUserMessage()
 - Reasoning blocks are preserved in the provider ledger and then reconstructed for same-provider future calls, so reasoning continuity is no longer only in memory.
 - Sanitized visible reasoning is also persisted as `message.role = "reasoning"` for user display and refresh recovery; these rows are intentionally excluded from model-visible transcript reconstruction, thread previews, attention state, and push notifications.
 - Anthropic thinking and redacted-thinking blocks are replayed provider-natively only when the next Anthropic model/reasoning request is compatible; incompatible same-provider ranges fall back to canonical visible transcript rows with explicit degradation metadata.
-- Multiple provider tool calls are parsed and executed serially in provider output order across terminal and web-view tools.
+- Multiple provider tool calls execute serially in provider output order.
 - `ask_user_questions` tool calls are normalized and persisted before `agent.tool_call` is emitted; live answers resolve the waiter and continue the same provider tool-call loop, answers submitted after a service restart become a self-contained follow-up user message, and normal follow-up messages close pending prompts as skipped before starting a fresh turn.
 - While waiting on `ask_user_questions`, `/agent/state.phase` is `waiting_for_user` and `/agent/state.pending_tool` exposes the normalized request with `request_id`.
 - While parked on `terminal.wait`, `/agent/state.phase` is `waiting_for_terminal`. `supersedePendingTerminalWaitForFollowUp` (called by the message route before starting a follow-up turn) rejects the pending daemon wait with `superseded_by_user_message` and awaits the old turn's finalization (`terminalWaitFinalizers`), so two flows never run on one thread; a wait that resolved on its own in the meantime is a no-op (`superseded: 0`). Failed/canceled turns settle the finalizer with the error.
@@ -404,44 +401,18 @@ startUserMessage()
 - observe/wait output is tail-capped at `TERMINAL_OBSERVE_OUTPUT_CAP_BYTES` (32 KiB, `output_truncation_reason: "service_observe_limit"`) because every tool payload is replayed into every later provider call.
 - `agent.tool_call.args` are exactly the model-facing args (`terminal.run { command }`, `terminal.send { raw_text | key }`, `terminal.observe { view?, lines? }`); the retired effective-`wait_for` decoration is gone, and web keep-alive across this shape change is coordinated in Phase 2/3 web work.
 - human terminal interrupts reject the currently pending terminal wait as `interrupted`; `TerminalToolExecutor` turns that into a conservative tool result (`error: "interrupted"`, unresolved `still_running` command status for a submitted line at a shell) so the model regains control without treating the original command as completed.
-- `web_view.open`, `web_view.close`, and `web_view.list` are product-level tools backed by owner-scoped proxied-site helpers; they do not expose viewer grants, cookies, or daemon stream ids to the model.
-- `web_view.open` preserves omitted hosts through parsing, replay and execution.
-  A port alone reuses the only live view or defaults to localhost for creation.
-  When multiple views exist ask for a host. On `proxied_site_overlap` offer
-  reuse or a separate view. The agent should pass `allow_distinct_host: true`
-  only after the user chooses a separate view. This is a UX instruction.
-  The agent's machine grant and share permissions are unchanged.
-- `web_view.list` accepts an optional integer `target_port` from 1 to 65535.
-  Filter before the 50-row limit. Omitted or provider-null ports give the
-  normal list. Invalid filters get a paired error. Parsing, stored args and
-  replay retain the filter. A new project should avoid saved ports even when
-  no listener is running. This check cannot reserve a socket.
-- HTTP and WebSocket transport flags describe proxy support. The open
-  summary uses the same listener observation as the serialized site.
-  A local GET can succeed before a stopped sample updates.
+- Historical `web_view.*` records retain product fields for transcript replay. New commands use the [terminal CLI](#terminal-cli).
 - the main `AgentService` file now delegates conversation loading, model invocation, terminal tool execution, and transcript persistence/runtime emission to dedicated modules instead of bundling those concerns inline
 
-### `web-view-tool-executor.ts`
+### `web-view-cli.ts`
 
-`web-view-tool-executor.test.ts` covers address formatting and shipped
-guidance. With `BUD_DATA_DB_TEST=1` it also exercises owner and grant checks,
-port history beyond 50 rows, unchanged guest links, selected page URLs,
-listener state transitions and transport errors in an isolated schema.
+- Validate typed arguments from the daemon. Require the granted default machine at admission, dispatch and delivery, including for close.
+- Bind mutations to the attachment revision and intended site. Use the shared proxy port lock and owner-scoped helpers. A port alone reuses a single live target. An explicit overlapping host requires a deliberate choice.
+- Create or reuse the private site and attach the selected page in one transaction. Close detaches. Disable requires an active turn and a site ID, revokes guest access and records `agent_requested`.
+- Report separate transport and listener evidence, `local_url` for testing and `web_view.view_url` for the chosen page. List saved ports across states. Filter before limiting to 50 and refuse incomplete port checks.
+- Resolve post-commit notifications against owner, thread, current default machine, action and attachment revision. Send only identifiers to the [thread stream](../routes/threads/threads.spec.md).
 
-**Responsibilities**:
-- resolve the owning thread/Bud/user before any web-view mutation
-- run `web_view.open`, `web_view.close`, and `web_view.list`
-- create/reuse owner-private `proxied_site` rows and attach them through `thread_web_view`
-- detach thread web views by default and only disable proxied sites when explicitly requested
-- shape tool summaries and persisted payloads without exposing viewer grants, cookies, or daemon stream ids
-- include separate WebSocket proxy transport/capability metadata in tool payloads
-- give the agent the exact `local_url` for testing and the successful open's
-  `web_view.view_url` for a user-facing Markdown link to the selected page.
-  The site default can differ. Sensitive URLs stay out of replies. A port
-  check carries a note about old traffic and independent socket availability.
-- keep query strings and fragments out of summaries. List results report
-  proxy capabilities once in the summary and listener state on each row.
-- map proxy transport failures, including Bud disconnects, into retryable structured tool results instead of failing the whole agent turn
+`web-view-cli.test.ts` covers the command contract and skill. With `BUD_DATA_DB_TEST=1` it exercises ownership, grants, listener state, port history, guest links, lost replies, stale changes and rollback in an isolated schema.
 
 ### `agent-service.test.ts`
 
@@ -525,13 +496,13 @@ Direct tests for the extracted model runner.
 - reasoning-effort normalization follows selected model policy, including Claude 4.6/4.7 and GPT-5.4 differences
 - terminal tool schemas advertise the 0.3 surface (`terminal_run { command }` required, `terminal_send { raw_text | key }`, `terminal_observe { view?, lines? }`) with no retired wait/readiness/timeout vocabulary anywhere in the serialized schemas
 - `terminal_send` tool calls parse into `terminal.send` directives (`text`, tolerating the legacy `raw_text` field); `terminal_run` is unknown and yields no directive
-- web-view tool schemas advertise product-level `web_view_open`, `web_view_close`, and `web_view_list`
+- the provider catalog excludes all three retired web-view tools
 - user-question tool schema advertises `ask_user_questions` with skippable question kinds and no hard question-count cap
-- offline environment tool resolution removes Bud-specific terminal/web-view tools while preserving service-level tools such as `ask_user_questions`
+- offline environment tool resolution removes Bud-specific terminal tools while preserving service-level tools such as `ask_user_questions`
 - user-question request normalization treats strict-mode `null` optionals as omitted
 - streamed text blocks around multiple tool calls are retained in provider order
 - legacy `keys` arrays normalize into canonical semantic key strings during tool-call parsing
-- web-view tool calls parse into product `web_view.*` directives
+- web-view tool calls cannot produce an executable directive
 - user-question tool calls parse into normalized `ask_user_questions` directives
 - malformed user-question tool payloads fail closed before client-visible prompts are emitted
 - empty final responses include bounded canonical/provider response diagnostics on the thrown error
@@ -654,7 +625,7 @@ Transcript persistence and runtime-emission ownership extracted from `AgentServi
 - add cached cwd path context to assistant rows and before/after path context to terminal tool rows
 - add metadata-only terminal visibility watermarks to terminal tool rows for later freshness decisions
 - persist sanitized visible provider reasoning as `reasoning` transcript rows with `metadata.model_visible = false`
-- emit web-view tool results with a `web_view` runtime payload instead of terminal output/command fields
+- retain the historical `web_view` payload for conversation replay
 - emit user-question tool results with a `user_questions` runtime payload instead of terminal output/command fields
 - serialize terminal tool-result runtime fields per result kind (`exit_code`/`command_id`/`output` for runs, `dispatched`/`delta` for sends, `output`/`lines_captured` for observations) plus shared `mode` / `integration` / `alt_screen` / `cwd` facts; the top-level `duration_ms` remains service tool-execution timing while the command's own duration lives in the persisted tool payload
 - emit `agent.tool_result`, `agent.message`, and `final` after durable writes
@@ -695,7 +666,7 @@ Normal `POST /api/threads/:threadId/messages` calls ask `AgentService` to close 
   - path context and terminal-visibility metadata on a tool row come from the terminal the call ran in, not from the turn's default terminal
   - the system prompt describes the default terminal plus the multi-terminal tools and says when a second terminal is worth opening; after compaction, the "current terminal context" block lists every open terminal when there is more than one and is unchanged when there is one
   - a turn runs one tool at a time, so a thread still has at most one pending terminal wait; follow-up supersession and cancel reject pending requests across all of the thread's terminals
-- web-view tools use the owning thread user to create/list/attach/detach `proxied_site` and `thread_web_view` rows
+- terminal CLI actions resolve the thread owner before any web view operation
 - question request rows inherit the owning thread user in `agent_question_request.created_by_user_id`; response submissions authorize the thread before reading or accepting the request
 
 ### `transcript-writer.test.ts`
@@ -1124,14 +1095,14 @@ Events are consumed via SSE at `GET /api/threads/:threadId/agent/stream`.
 - `client_id` on `agent.tool_call` / `agent.tool_result` matches `/agent/state.pending_tool.client_id` and the later persisted tool row
 - `/agent/state.pending_tool.started_at` matches `agent.tool_call.started_at`, so reconnecting clients can show elapsed time for long pending waits
 - `/agent/state.pending_tool.args` and `agent.tool_call.args` are the model-facing tool args: `terminal.send { text, submit? | key }`, `terminal.observe { view?, lines? }`; there is no `wait_for` decoration — clients detect long terminal waits from the pending `terminal.send`/`terminal.wait` tool itself
-- web-view pending/tool-call args expose only product fields such as `target_port`, `path`, `proxied_site_id`, and `disable`
+- historical web-view pending/tool-call args expose only product fields such as `target_port`, `path`, `proxied_site_id`, and `disable`
 - user-question pending/tool-call args expose the normalized `ask_user_questions_request_v1` payload, including `request_id`, labels, and skippable question definitions
 - omitted `web_view.open.target_host` requests port-only reuse. An explicit host always selects that exact target.
 - `started_at` on `agent.tool_call` is the service-side tool-start timestamp captured immediately before execution begins
 - tool-result payloads now include a compact `summary` plus an explicit `output_truncation_reason` when the raw output was partial
 - terminal-send tool-result payloads include `dispatched`, `raw_text_sent`, `key_sent`, and the post-send `delta` proof
 - tool-result payloads now also include authoritative `started_at`, `finished_at`, `duration_ms`, and `duration_source` values derived in the service agent loop
-- web-view tool-result payloads include `web_view` data instead of terminal command/output fields
+- historical web-view tool-result payloads include `web_view` data instead of terminal command/output fields
 - terminal-run tool-result payloads carry `status`, `command_id`, `exit_code`, and `output`; still-running reports are normal results with guidance notes, not errors
 - user-question tool-result payloads include `user_questions` data with the structured `ask_user_questions_tool_result_v1` result and Q/A summary
 - canonical persisted tool, reasoning, and assistant rows expose the same work metadata shape under `message.metadata` (`turn_id`, `started_at`, `finished_at`, `duration_ms`, `duration_source`), while `message.content` remains the replay payload or display text and intentionally does not gain timing-only fields
@@ -1178,7 +1149,7 @@ Events are consumed via SSE at `GET /api/threads/:threadId/agent/stream`.
 | `./model-context-drift-recorder.js` | Local-only model-context drift snapshots and canonical diff artifacts |
 | `./tool-definitions.js` | Normal agent tool schema registry and tool-schema token estimate |
 | `./terminal-tool-executor.js` | Terminal tool orchestration |
-| `./web-view-tool-executor.js` | Product web-view tool orchestration |
+| `./web-view-cli.js` | Terminal command validation, web view operations and presentation |
 | `./transcript-writer.js` | Durable assistant/tool persistence + runtime emission |
 | `./user-question-contracts.js` | `ask_user_questions` request/response/result validation and summary building |
 | `./user-question-registry.js` | Live `ask_user_questions` waiter resolution and supersession callbacks |
@@ -2008,8 +1979,7 @@ See [the phase 2 plan](/Users/adam/bud/plan/bud-agent-architecture/phase-2-machi
   environment is not `normal`.
 - `browser-tool-executor.ts`: the context carries `budId` and `machineId`; `authorize` also
   requires the grant.
-- `web-view-tool-executor.ts`: web views run on the default machine; with none the tool
-  returns a normal `no_machine` error.
+- `web-view-cli.ts` requires the current default grant.
 - `terminal-tool-executor.ts`: `terminal_open` reports `no_machine` /
   `machine_not_granted` as normal tool errors.
 - Provider context (`ProviderInvocationContext`) carries `machineId`, not `budId`.
@@ -2020,22 +1990,21 @@ The shared proxied-site serializer includes `listener_state` in web view open an
 
 ## Terminal CLI
 
-- [Protocol](../../../docs/proto.md#terminal-cli-v2). `terminal-cli.ts`
+- [Protocol](../../../docs/proto.md#terminal-cli-v3). `terminal-cli.ts`
   binds the authenticated transport, session and shell. It validates requests,
   coalesces generation changes and drops replies after cancellation or rebind.
 - `terminal-cli-store.ts` resolves owner, tenant, Bud, machine grant,
   terminal, generation and execution policy at admission, dispatch and
-  delivery. Only context and scoped receipt reads are exposed. Idle reads
-  run locally. An active invocation requires its live worker, fence and any
+  delivery. Idle context and receipt reads, inventory, private opens and
+  detaches run at the gateway. Disable requires a leased invocation. An active invocation requires its live worker, fence and any
   automation ceiling. A parked invocation or pending wait cannot establish idle.
   The SQL claim, local effect, safe audit and outcome share a transaction.
 - `terminal-cli-runtime.ts` listens for PostgreSQL wakeups and scans durable
   work independently of agent slots using the ID from `invocation-worker.ts`.
   It can answer while the agent awaits terminal output. It also expires
-  queued work and checks migration 0091 on startup.
+  queued work and checks the 0091 triggers and 0092 action schema on startup.
 - `terminal-cli.test.ts` exercises both codecs, isolated schemas, shared
   terminals, worker recovery, approval and mutation fixtures and revocation.
 
-The [web-view skill](skills/web-view/SKILL.md) teaches the existing
-web view tools. The browser skill separates background interaction from
-a user handoff. All existing tool families remain in their current catalogs.
+The [web-view skill](skills/web-view/SKILL.md) teaches `bud web-view`.
+The browser skill separates background interaction from a user handoff.

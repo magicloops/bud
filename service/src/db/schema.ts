@@ -2800,7 +2800,9 @@ export const terminalCliActionTable = pgTable("terminal_cli_action", {
   invocationId: text("invocation_id"),
   workerId: text("worker_id"),
   fence: integer("fence"),
-  operation: text("operation", { enum: ["context", "receipt"] }).notNull(),
+  operation: text("operation", { enum: ["context", "receipt", "web_view.list", "web_view.open", "web_view.close", "web_view.disable"] }).notNull(),
+  // Exact arguments and target snapshot live only while a web view request is queued.
+  webViewInput: jsonb("web_view_input").$type<Record<string, unknown>>(),
   targetRequestId: text("target_request_id"),
   fingerprint: text("fingerprint").notNull(),
   state: text("state", { enum: ["queued","completed","denied","canceled","expired","pending","unknown"] }).notNull(),
@@ -2820,6 +2822,8 @@ export const terminalCliActionTable = pgTable("terminal_cli_action", {
   lease: check("cli_action_lease", sql`num_nonnulls(${t.invocationId},${t.fence},${t.workerId}) in (0,3)`),
   stateCheck: check("cli_action_state", sql`${t.state} in ('queued','completed','denied','canceled','expired','pending','unknown')
     and (${t.state} = 'queued') = (${t.settledAt} is null)`),
-  operationCheck: check("cli_action_operation", sql`(${t.operation} = 'context' and ${t.targetRequestId} is null)
-    or (${t.operation} = 'receipt' and ${t.targetRequestId} is not null)`),
+  operationCheck: check("cli_action_operation", sql`(${t.operation} = 'context' and ${t.targetRequestId} is null and ${t.webViewInput} is null)
+    or (${t.operation} = 'receipt' and ${t.targetRequestId} is not null and ${t.webViewInput} is null)
+    or (${t.operation} in ('web_view.list','web_view.open','web_view.close','web_view.disable')
+      and ${t.targetRequestId} is null and (${t.state} = 'queued') = (${t.webViewInput} is not null))`),
 }));

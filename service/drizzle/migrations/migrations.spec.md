@@ -540,7 +540,7 @@ Applied locally as exact SQL.
 
 Drizzle Kit metadata tracking migration state. Contains:
 - `_journal.json` - Migration history
-- Snapshot files, one per generated migration; the latest is `0091_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
+- Snapshot files, one per generated migration; the latest is `0092_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
 
 `meta/` is operationally important, not disposable. `drizzle-kit generate` uses the latest snapshot chain as its diff baseline; if `_journal.json` entries exist without matching `*_snapshot.json` files, future migration generation can drift into bogus rename prompts instead of clean SQL diffs.
 
@@ -952,3 +952,11 @@ script installs the same trigger definitions from this file.
 Apply the migration before starting the updated service. The worker verifies
 the tables and triggers at startup. Upgrade the daemon and bundled CLI
 together after the service and leave these additive tables on rollback.
+
+## 0092_terminal_web_views.sql
+
+Adds nullable `terminal_cli_action.web_view_input` and replaces the operation
+check. The input exists exactly while a web view command is queued.
+Existing context and receipt rows are valid with null input. No views,
+links or keys change. Apply after 0091 and before starting the v3 service.
+Keep both migrations on rollback.

@@ -3,10 +3,12 @@ import { and, asc, desc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import { ulid } from "ulid";
 import { db, type Database } from "../db/client.js";
 import {
-  agentDataGrantTable, agentInvocationTable as invocation, auditEventTable, budTable, machineTable, terminalCliActionTable as actions,
+  agentDataGrantTable, agentInvocationTable as invocation, auditEventTable, budTable, machineTable, proxiedSiteTable, terminalCliActionTable as actions,
   terminalCliBindingTable as bindings, terminalCliEpochTable as epochs, terminalSessionTable as terminals,
   threadTable, threadWaitTable, transportSessionTable as transports,
 } from "../db/schema.js";
+import { closeDisabledSiteStreams } from "../proxy/proxied-site.js";
+import { webViewCommand, deliverWebView, executeWebView, isDefaultSource, prepareWebView, type WebViewCommand } from "./web-view-cli.js";
 import { getThreadMachine } from "../machines/grants.js";
 import { loadAutomationDataCeiling } from "../personal-data/automation-policy.js";
 
@@ -14,7 +16,7 @@ type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 export type CliAction = typeof actions.$inferSelect;
 type Binding = typeof bindings.$inferSelect;
 export type CliSource = Pick<Binding, "machineId" | "sessionId" | "bindingId" | "transportId" | "shellGeneration">;
-export type CliInput = CliSource & Pick<CliAction, "generation" | "operation" | "requestId" | "targetRequestId" | "deadline">;
+export type CliInput = CliSource & Pick<CliAction, "generation" | "operation" | "requestId" | "targetRequestId" | "deadline"> & { webView?: WebViewCommand };
 const key = (input: Pick<CliInput, "machineId" | "requestId">) =>
   and(eq(actions.machineId, input.machineId), eq(actions.requestId, input.requestId));
 const attachment = (input: CliSource) => and(eq(bindings.sessionId, input.sessionId),
@@ -52,6 +54,7 @@ async function authorize(tx: Tx, input: CliInput) {
   const scope = await terminal(tx, input);
   if (!scope) return null;
   const { threadId, budId, createdByUserId: owner } = scope;
+  if (input.operation.startsWith("web_view.") && !await isDefaultSource(tx, threadId, budId, input.machineId, owner)) return null;
   // Hold this generation through commit. Transitions rotate it in the same
   // transaction as the invocation change, including transitions back to idle.
   const [current] = await tx.select({ generation: epochs.generation }).from(bindings)
@@ -70,7 +73,7 @@ async function authorize(tx: Tx, input: CliInput) {
     const [wait] = await tx.select({ id: threadWaitTable.id }).from(threadWaitTable).where(and(
       eq(threadWaitTable.waitingThreadId, threadId), eq(threadWaitTable.createdByUserId, owner),
       eq(threadWaitTable.status, "pending"))).limit(1);
-    if (wait || !["context","receipt"].includes(input.operation)) return null;
+    if (wait || !["context","receipt","web_view.list","web_view.open","web_view.close"].includes(input.operation)) return null;
     return { ...scope, invocationId: null, workerId: null, fence: null, ceiling: undefined };
   }
   const { turn, live } = active;
@@ -113,7 +116,7 @@ async function receipt(tx: Tx, input: CliInput, scope: Authority) {
 }
 
 function fingerprint(input: CliInput) {
-  return createHash("sha256").update(JSON.stringify([input.operation, input.targetRequestId])).digest("hex");
+  return createHash("sha256").update(JSON.stringify([input.operation, input.targetRequestId, input.webView ? webViewCommand.parse(input.webView) : null])).digest("hex");
 }
 
 // Serialize admission counts even across concurrent gateways or a reconnect.
@@ -138,9 +141,13 @@ async function capacity(tx: Tx, input: CliInput, scope: Authority) {
 type Outcome = { state: "completed" | "denied" | "pending" | "unknown"; reference?: string };
 type LocalEffect = (tx: Tx, action: CliAction, scope: Authority) => Promise<Outcome>;
 
-// Only the identity and receipt reads are exposed. Test fixtures exercise
-// atomic effects and decision references through the same claim transaction.
-const read: LocalEffect = async (tx, action, scope) => {
+// Effects run inside the claim transaction. No user or carrier wait here.
+const dispatch: LocalEffect = async (tx, action, scope) => {
+  if (action.operation.startsWith("web_view.")) {
+    const command = webViewCommand.safeParse(action.webViewInput?.command);
+    if (!command.success || action.fingerprint !== fingerprint({ ...action, webView: command.data })) return { state: "denied" };
+    return executeWebView(tx, action, command.data);
+  }
   if (action.operation === "context") return { state: "completed" };
   if (action.operation === "receipt" && await receipt(tx, action, scope)) return { state: "completed" };
   return { state: "denied" };
@@ -154,8 +161,8 @@ async function execute(tx: Tx, action: CliAction, effect: LocalEffect) {
     throw new Error("cli_lease_lost");
   }
   const [settled] = await tx.update(actions).set({
-    state: result.state, settledAt: now, outcomeRef: result.reference ?? null,
-  }).where(and(key(action), eq(actions.state, "queued"))).returning();
+    state: result.state, webViewInput: null, settledAt: now, outcomeRef: result.reference ?? null,
+  }).where(and(key(action), eq(actions.state, "queued"), sql`${actions.deadline} > clock_timestamp()`)).returning();
   if (!settled) throw new Error("cli_claim_lost");
   await tx.insert(auditEventTable).values({
     auditEventId: "cli_" + ulid(), machineId: action.machineId, tenantId: action.tenantId,
@@ -169,7 +176,7 @@ async function execute(tx: Tx, action: CliAction, effect: LocalEffect) {
 }
 
 export class TerminalCliStore {
-  constructor(private readonly database: Database = db, private readonly effect: LocalEffect = read) {}
+  constructor(private readonly database: Database = db, private readonly effect: LocalEffect = dispatch) {}
 
   async verifySchema(): Promise<void> {
     // A partial local schema push without the triggers could otherwise
@@ -183,7 +190,7 @@ export class TerminalCliStore {
         ('transport_session'::regclass,'cli_transport_retired')
       )`);
     if (check.rows[0].installed !== 4) throw new Error("terminal_cli_requires_migration_0091");
-    await this.database.execute(sql`select a.generation, b.shell_generation, e.generation
+    await this.database.execute(sql`select a.generation, a.web_view_input, b.shell_generation, e.generation
       from terminal_cli_action a, terminal_cli_binding b, terminal_cli_epoch e limit 0`);
   }
 
@@ -208,6 +215,12 @@ export class TerminalCliStore {
     });
   }
 
+  async isDisabled(id: string): Promise<boolean> {
+    const [site] = await this.database.select({ enabled: proxiedSiteTable.enabled }).from(proxiedSiteTable)
+      .where(eq(proxiedSiteTable.proxiedSiteId, id));
+    return site?.enabled === false;
+  }
+
   async retire(source: CliSource): Promise<void> {
     await this.database.delete(bindings).where(attachment(source));
   }
@@ -224,8 +237,12 @@ export class TerminalCliStore {
       if (!scope || !current()) return "denied" as const;
       if (!await capacity(tx, input, scope)) return "busy" as const;
       if (!current()) return "denied" as const;
+      const { webView, ...source } = input;
+      if (webView ? webView.operation !== input.operation : input.operation.startsWith("web_view.")) return "denied" as const;
+      const webViewInput = webView ? await prepareWebView(tx, { ...scope, machineId: input.machineId }, webView) : null;
+      if (!current()) return "denied" as const;
       const [action] = await tx.insert(actions).values({
-        ...input, createdByUserId: scope.createdByUserId, tenantId: scope.tenantId,
+        ...source, webViewInput, createdByUserId: scope.createdByUserId, tenantId: scope.tenantId,
         threadId: scope.threadId, budId: scope.budId, invocationId: scope.invocationId,
         workerId: scope.workerId, fence: scope.fence, fingerprint: fingerprint(input), state: "queued",
       }).onConflictDoNothing().returning();
@@ -241,7 +258,7 @@ export class TerminalCliStore {
   }
 
   async cancel(input: CliInput): Promise<void> {
-    await this.database.update(actions).set({ state: "canceled", settledAt: now }).where(and(
+    await this.database.update(actions).set({ state: "canceled", webViewInput: null, settledAt: now }).where(and(
       key(input), eq(actions.bindingId, input.bindingId), eq(actions.transportId, input.transportId),
       eq(actions.generation, input.generation), eq(actions.state, "queued")));
   }
@@ -258,24 +275,35 @@ export class TerminalCliStore {
   }
 
   async expire(): Promise<void> {
-    await this.database.update(actions).set({ state: "expired", settledAt: now })
+    await this.database.update(actions).set({ state: "expired", webViewInput: null, settledAt: now })
       .where(and(eq(actions.state, "queued"), lt(actions.deadline, now)));
   }
 
   async outcome(action: CliAction): Promise<CliAction["state"] | undefined> {
-    const [row] = await this.database.select({ state: actions.state }).from(actions).where(key(action));
+    const [row] = await this.database.select({ state: actions.state, ref: actions.outcomeRef }).from(actions).where(key(action));
+    // The gateway can observe completion by polling even if its LISTEN connection dropped.
+    if (action.operation === "web_view.disable" && row?.state === "completed" && row.ref) {
+      const { site } = JSON.parse(row.ref);
+      if (typeof site === "string" && await this.isDisabled(site)) closeDisabledSiteStreams(site);
+    }
     return row?.state;
   }
 
-  deliver(action: CliAction): Promise<{ code: string; result?: Record<string, unknown> } | null> {
+  deliver(action: CliAction, webView?: WebViewCommand): Promise<{ code: string; result?: Record<string, unknown> } | null> {
     return this.transaction(async tx => {
       const [record] = await tx.select().from(actions).where(key(action));
-      if (!record || record.fingerprint !== fingerprint(action) || record.bindingId !== action.bindingId ||
+      if (!record || record.fingerprint !== fingerprint({ ...action, webView }) || record.bindingId !== action.bindingId ||
         record.generation !== action.generation || record.transportId !== action.transportId) return null;
       const scope = await authorize(tx, record);
       if (!sameAuthority(record, scope)) return null;
       if (record.state === "pending" || record.state === "unknown") return { code: record.state.toUpperCase() };
+      if (webView && record.state === "denied" && record.outcomeRef) return { code: record.outcomeRef };
       if (record.state !== "completed") return null;
+      if (webView) {
+        const result = await deliverWebView(tx, record, webView);
+        if (Buffer.byteLength(JSON.stringify(result)) > 60_000) return { code: "web_view_list_too_large" };
+        return { code: "OK", result };
+      }
       const result = record.operation === "receipt" ? await receipt(tx, record, scope)
         : { machine: scope.machine, terminal: scope.handle, available: true };
       return result ? { code: "OK", result } : null;

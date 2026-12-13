@@ -17,3 +17,5 @@ The terminal suite also runs the packaged `bud context` against real sh
 holders, including copied discovery hints, detached sessions, stale replies,
 a child in a new PTY, a watcher across generation changes, shell composition,
 unsafe paths, malformed framing and offline exits for context and receipt.
+
+`terminal_stem.rs` also checks the v3 socket and offline web view commands. The CLI module tests literal loopback targets, selected pages and rejected aliases.

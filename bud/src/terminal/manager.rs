@@ -251,7 +251,7 @@ impl TerminalManager {
     }
 
     pub async fn handle_cli_frame(&self, frame: Value) {
-        if frame["cli_version"] != 2 {
+        if frame["cli_version"] != 3 {
             return;
         }
         let Some(binding) = frame["binding_id"].as_str() else {
@@ -397,12 +397,15 @@ impl TerminalManager {
         };
         let frame = |kind: &str| {
             json!({"proto":PROTO_VERSION,"type":kind,"id":new_message_id(),
-            "ts":now_millis(),"ext":{},"cli_version":2,"binding_id":entry.cli_binding,
+            "ts":now_millis(),"ext":{},"cli_version":3,"binding_id":entry.cli_binding,
             "shell_generation":snapshot.shell,"execution_generation":snapshot.generation,
             "session_id":session_id,"request_id":request_id})
         };
         let mut request = frame("cli_request");
         request["operation"] = json!(command.operation);
+        if let Some(args) = command.args {
+            request["args"] = json!(args);
+        }
         if let Some(target) = command.target_request_id {
             request["target_request_id"] = json!(target);
         }

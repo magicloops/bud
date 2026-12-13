@@ -293,10 +293,10 @@ service-issued thread generation at accept. The manager rejects uncertain
 state, matches replies to the original request and drops outstanding calls
 on generation change. An interruption after dispatch returns the request ID
 for receipt lookup. The stable `v1.sock` path survives upgrades. Both peers
-require version 2 in the message body.
+require version 3 in the message body. Web view requests carry typed arguments. Replies can reach 64 KiB, requests remain limited to 4 KiB.
 
 New sessions receive the discovery variable `BUD_CLI_SOCKET` and a private
 bin directory containing just a link to this daemon's executable. The zsh
 and bash shims reassert this directory after startup files. An earlier
 shell without that environment can stay open. Use a fresh terminal for
-CLI work. [Wire details](../../../docs/proto.md#terminal-cli-v2).
+CLI work. [Wire details](../../../docs/proto.md#terminal-cli-v3).

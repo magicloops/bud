@@ -6,13 +6,13 @@
 
 | Command | Contract |
 | --- | --- |
-| `bud web-view list [--port PORT] --json` | Report saved sites across hosts and states, even stopped ones. Return the current attachment separately. |
+| `bud web-view list [--port PORT | --after SITE_ID] --json` | Report saved sites across hosts and states, even stopped ones. Return the current attachment separately. |
 | `bud web-view open PORT` | Preserve port-only reuse and ambiguity handling. Surface the chosen host. |
 | `bud web-view open URL` | Preserve the supported loopback host, port and selected path. Support title and explicit distinct-host intent under existing policy. |
 | `bud web-view close` | Detach this thread's current view. Keep disabling an explicitly identified site a separate explicit action. |
 
 Match the [existing port model](../web-view-apps/implementation-spec.md).
-Extract shared operations from the [executor](../../service/src/agent/web-view-tool-executor.ts).
+The [command handlers](../../service/src/agent/web-view-cli.ts) use shared proxy operations.
 Check the source machine against the current default, including on close.
 Bind the intended site and attachment when admitting a change. A late
 completion must never detach, disable or reveal a different site. Preserve
@@ -46,3 +46,21 @@ After parity, retire `web_view_list`, `web_view_open` and `web_view_close`
 from model requests. Preserve transcript rendering. Update the
 [proxy spec](../../service/src/proxy/proxy.spec.md) and the shared agent,
 daemon, UI and protocol specs.
+
+## Implementation and rollout
+
+The [v3 command contract](../../docs/proto.md#terminal-cli-v3) adds
+`bud web-view disable SITE_ID` as a separate turn-bound operation. Listing,
+private open and detach also work while idle. Filtered checks fail if
+incomplete. Unfiltered inventory uses `next_after` for continuation.
+
+The [skill](../../service/src/agent/skills/web-view/SKILL.md) replaces
+the three model tools. Existing transcript rows still render. The live
+`web_view.changed` event reveals only the current committed attachment.
+A missed event leaves the attachment available on refresh.
+
+Apply `0092_terminal_web_views.sql` after 0091. Deploy the service and web
+client together and restart the daemon with the matching CLI. Version 2
+does not negotiate these commands. Existing holders can reattach. Retain
+both migrations and restore matching components on rollback. See the
+[validation record](validation-checklist.md#phase-3-evidence).

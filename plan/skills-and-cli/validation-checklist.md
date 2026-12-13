@@ -52,7 +52,7 @@ data and controlled accounts. Keep this list separate from production data.
 
 ## First migrations · Phases 3–5
 
-- [ ] A nested script checks port history, refuses an unchecked or saved
+- [x] A nested script checks port history, refuses an unchecked or saved
   port and opens an existing service on the intended loopback host.
   Verify preserved owner URLs, guest access rules, detach and disable.
 - [ ] Redirect CLI output to a file. The UI still reflects a committed
@@ -149,3 +149,26 @@ on `db9b4be`. No live provider or external account was used.
   automation runs with persistent shell state and provider and mobile
   checks remain open. Use the existing tools until each domain passes
   its migration checks.
+
+## Phase 3 evidence
+
+Local macOS arm64, PostgreSQL 17, v3 CLI, synthetic owners and invocation.
+Reuse the three Phase 2 smoke commands above with a disposable database.
+
+- [x] WebSocket and gRPC data runs checked a port from Python, opened a
+  running localhost dashboard with redirected output, resolved the live
+  notice independently, refused the saved port, reused the site and
+  detached. Explicit disable returned a completed receipt, preserved the
+  running server and left the port in saved history. The control-only
+  gRPC run refused the lookup without a preview.
+- [x] Database tests covered the second terminal, IPv4 and IPv6, ambiguous
+  hosts, stopped and expired sites, page boundaries, owner and machine
+  isolation, grant changes, old links, explicit disable, lost replies,
+  changed selections, altered queued arguments and failed attachment rollback.
+- [x] Web tests covered stale, duplicate and unrelated notices, transcript
+  history and terminal output. The service and web builds passed.
+- [x] Static catalog fell from 23 tools to 20. Estimated schema tokens
+  fell from 6,560 to 5,997 and prompt tokens rose from 8,351 to 8,358,
+  a combined reduction of 556. These are local estimates.
+- [ ] Run Linux, a real nested coding agent, live provider measurements
+  and a signed-in browser walkthrough including dismissal and reconnect.

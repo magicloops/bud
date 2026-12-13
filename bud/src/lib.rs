@@ -3,6 +3,7 @@ pub mod browser;
 pub mod browser_cli;
 pub mod claim;
 pub mod cli;
+pub mod cli_web_view;
 pub mod config;
 pub mod doctor;
 pub mod files;
@@ -52,12 +53,12 @@ pub async fn run(args: BudArgs) -> anyhow::Result<()> {
     };
 
     match args.command.clone() {
-        Some(BudCommand::Context { json } | BudCommand::Receipt { json, .. }) => {
-            let target = match args.command {
-                Some(BudCommand::Receipt { request_id, .. }) => Some(request_id),
-                _ => None,
-            };
-            let code = cli::run(json, target).await;
+        Some(
+            command @ (BudCommand::Context { .. }
+            | BudCommand::Receipt { .. }
+            | BudCommand::WebView { .. }),
+        ) => {
+            let code = cli::run(command).await;
             if code != 0 {
                 std::process::exit(code);
             }

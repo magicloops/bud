@@ -2,7 +2,7 @@ import type { CanonicalTool } from "../llm/index.js";
 
 export const APP_PERMISSION_TOOL: CanonicalTool = {
   name: "data_request_api_key",
-  description: "Request the owning user's approval for a private app backend to query personal data. This pauses the turn until the user decides in Bud. First initialize the backend helper from /api/app-data/backend-helper.mjs on the main Bud API and open the app with web_view_open. Supply only the helper's public installation key and that private proxied site ID. Request only needed fields, history and precision. You cannot approve this request. The result contains public setup metadata, never the credential; use the backend helper to install it without printing secrets. Do not ask the user to paste credentials or put them in browser code.",
+  description: "Request the owning user's approval for a private app backend to query personal data. This pauses the turn until the user decides in Bud. First initialize the backend helper from /api/app-data/backend-helper.mjs on the main Bud API and follow the web-view skill to open the app with bud web-view open. Supply only the helper's public installation key and that private proxied site ID. Request only needed fields, history and precision. You cannot approve this request. The result contains public setup metadata, never the credential; use the backend helper to install it without printing secrets. Do not ask the user to paste credentials or put them in browser code.",
   parameters: {
     type: "object", additionalProperties: false,
     required: ["app_label", "purpose", "data_access", "destination"],

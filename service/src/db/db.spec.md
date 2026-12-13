@@ -883,3 +883,10 @@ binding retirement for authorized receipt lookup and duplicate prevention.
 or credentials. PostgreSQL triggers rotate generations on invocation and
 delegated wait changes and retire stale bindings. Local pushes must use
 `pnpm db:push` to install those triggers. See [migration details](../../drizzle/migrations/migrations.spec.md#0091_terminal_clisql).
+
+[0092](../../drizzle/migrations/0092_terminal_web_views.sql) extends
+`terminal_cli_action` with web view operations. Only queued web view
+commands carry `web_view_input`, which contains validated arguments and
+the intended target and attachment. Settlement, cancellation and expiry
+clear the input. The outcome reference holds identifiers, revision and
+result flags or an error code. Receipts never return saved paths.

@@ -880,7 +880,8 @@ class GrpcControlConnection {
     const tracker = this.getCurrentTracker();
     if (!tracker || !config.terminalEnabled || this.state.kind !== "connected") return null;
     const cli = this.state.hello.capabilities.cli;
-    if (cli?.version !== 2 || !cli.operations.includes("context") || !tracker.transportSessionId) return null;
+    if (cli?.version !== 3 || !["context", "receipt", "web_view.list", "web_view.open", "web_view.close", "web_view.disable"]
+      .every(operation => cli.operations.includes(operation)) || !tracker.transportSessionId) return null;
     return {
       transportId: tracker.transportSessionId,
       machineId: tracker.machineId,

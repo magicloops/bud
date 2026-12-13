@@ -226,8 +226,7 @@ return { messagePage, agentState, thread }
    - When terminal recovery transitions back to connected, the route triggers a
      guarded Web view refresh only if an active Web view has an unavailable HTTP
      transport snapshot
-   - Agent `web_view.*` tool-result rows switch the right pane to Web view and
-     refresh proxied-site/thread attachment state
+   - Live `web_view.changed` events refresh the owned attachment. An open reveals Web only when its revision still matches and the user has not switched panes during refresh. Detach clears the attachment. Historical tool rows remain readable.
 
 10. **Ask User Questions**
    - Pending `ask_user_questions` rows render the `QuestionRequestCard` inside the timeline

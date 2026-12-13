@@ -256,10 +256,12 @@ Thread-scoped file viewer state and fetch flow for user-clicked transcript paths
 
 ### `web-view-events.ts` and `web-view-events.test.ts`
 
-Track committed web view opens and detaches once per thread visit. Ignore
-lists, failures and historical messages. Check the owner-scoped attachment
-including path and revision before changing the iframe. A manual pane change
-while refreshing cancels automatic presentation. Only an open reveals Web.
+Track committed opens and detaches once per thread visit. `use-agent-stream.ts`
+forwards live `web_view.changed` events separately from transcript cursors.
+Check thread, machine, site and attachment revision against the authorized
+refresh before presentation. Historical tool payloads retain their path check.
+Ignore terminal output, list operations, duplicates and historical messages.
+A manual pane change during refresh cancels presentation. Only an open reveals Web.
 
 ### `use-web-view.ts`
 

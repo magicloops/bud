@@ -151,80 +151,6 @@ export const AGENT_CANONICAL_TOOLS: CanonicalTool[] = [
     },
   },
   {
-    name: "web_view_open",
-    description:
-      "Attach a running local HTTP server to this thread. Before launching a new project, check its port with web_view_list. After a successful open, test local_url and give the user a Markdown link to web_view.view_url.",
-    parameters: {
-      type: "object",
-      properties: {
-        target_port: {
-          type: "integer",
-          minimum: 1,
-          maximum: 65535,
-          description: "Loopback port where the local web server is listening.",
-        },
-        target_host: {
-          type: "string",
-          enum: ["127.0.0.1", "localhost", "::1"],
-          description:
-            "Loopback host. A port alone reuses its only active web view. Defaults to localhost for new views. If the user names localhost, 127.0.0.1, or ::1 explicitly, preserve that exact host.",
-        },
-        allow_distinct_host: {
-          type: "boolean",
-          description: "After a proxied_site_overlap, set true only if the user chooses a separate view for the requested host.",
-        },
-        path: {
-          type: "string",
-          description: "Absolute path to open on the local app. Defaults to /.",
-        },
-        title: {
-          type: "string",
-          description: "Short display name for the proxied site.",
-        },
-      },
-      required: ["target_port"],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "web_view_close",
-    description:
-      "Detach the current thread web view. Optionally disable the proxied site when the user asked to stop exposing it.",
-    parameters: {
-      type: "object",
-      properties: {
-        proxied_site_id: {
-          type: "string",
-          description: "Optional proxied site id to close. Defaults to the current thread web view.",
-        },
-        disable: {
-          type: "boolean",
-          description: "When true, disable the proxied site in addition to detaching it.",
-        },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "web_view_list",
-    description:
-      "List up to 50 saved web views on the thread's default machine. Before starting an unrelated project, check its proposed target_port. Any matching view may carry old traffic, even when the server is stopped. The current thread attachment is returned separately.",
-    parameters: {
-      type: "object",
-      properties: {
-        target_port: {
-          type: "integer",
-          minimum: 1,
-          maximum: 65535,
-          description: "Filter saved views by port across all loopback hosts and states. This does not test or reserve the socket.",
-        },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-  },
-  {
     name: ASK_USER_QUESTIONS_TOOL,
     description:
       "Ask the user one or more structured, skippable questions before continuing the current task. Use only when the answer is needed to proceed. "
@@ -338,9 +264,6 @@ const TERMINAL_TOOL_NAMES: ReadonlySet<string> = new Set([
 // These run on the Bud's default machine.
 const DEFAULT_MACHINE_TOOL_NAMES: ReadonlySet<string> = new Set([
   ...BROWSER_TOOL_NAMES,
-  "web_view_open",
-  "web_view_close",
-  "web_view_list",
 ]);
 
 export function resolveAgentToolsForEnvironment(

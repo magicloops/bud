@@ -288,7 +288,7 @@ The LLM agent has these tools (defined in `service/src/agent/`):
 
 A lost terminal (§4.2) is listed by `terminal_list` with `state: "lost"` and `lost_reason`. `terminal_send` to one starts a new shell in its place and **does not send the input**: the result is a failure (`ok: false`, `code: "TERMINAL_RESTARTED"`) that says nothing was typed and that running programs and shell state are gone. `terminal_observe` and `terminal_wait` on one start nothing and fail with `code: "TERMINAL_LOST"`.
 
-The terminal tools are defined in `service/src/agent/tool-definitions.ts`, alongside the non-terminal tools (web view, browser, personal data, automations).
+The terminal tools are defined in `service/src/agent/tool-definitions.ts`, alongside the non-terminal tools (browser, personal data, automations). For local previews load the `web-view` skill and use `bud web-view` on the granted default machine. The retired web view tool names remain in transcripts.
 
 **Retired**: `shell.run`, `terminal.exec`, `terminal.run`, the dotted `terminal.send` / `terminal.observe` names, and `wait_for` mode selection.
 

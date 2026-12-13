@@ -482,3 +482,9 @@ WebSocket offline-close mode repeats this after a daemon restart.
 
 `db-push.ts` installs the trigger definitions from migration 0091 after
 local schema synchronization. Drizzle models the tables and indexes only.
+
+`smoke-terminal-cli.ts` runs a Python subprocess against a local HTTP
+fixture. It checks port safety, redirected opens, committed presentation,
+reuse, detachment, disable receipts and port history after disable.
+In control-only gRPC mode it expects the lookup
+to fail with no attachment. These checks require Python 3.

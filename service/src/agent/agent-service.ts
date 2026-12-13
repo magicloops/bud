@@ -76,7 +76,6 @@ import {
 } from "./environment.js";
 import { TerminalToolExecutor, UnknownTerminalError } from "./terminal-tool-executor.js";
 import { AgentTranscriptWriter } from "./transcript-writer.js";
-import { WebViewToolExecutor } from "./web-view-tool-executor.js";
 import { PersonalDataToolExecutor } from "./personal-data-tool-executor.js";
 import { ThreadToolExecutor, parseThreadWaitArgs, threadToolResult, threadWaitResult, type ExecutedThreadTool } from "./thread-tool-executor.js";
 import { BudToolExecutor, budToolResult } from "./bud-tool-executor.js";
@@ -124,7 +123,6 @@ export class AgentService {
   private readonly conversationLoader = new AgentConversationLoader();
   private readonly modelRunner: AgentModelRunner;
   private readonly toolExecutor: TerminalToolExecutor;
-  private readonly webViewToolExecutor: WebViewToolExecutor;
   private readonly googleToolExecutor = new GoogleAgentExecutor();
   private readonly webRetrievalToolExecutor = new WebRetrievalToolExecutor(undefined,
     metrics => this.logger.info({ component: "web_retrieval", ...metrics }, "Web retrieval completed"));
@@ -171,7 +169,6 @@ export class AgentService {
       openaiDebugEnabled,
       async (threadId, terminal) => this.getOrCreateSession(threadId, undefined, terminal),
     );
-    this.webViewToolExecutor = new WebViewToolExecutor(logger, debugEnabled);
     this.transcriptWriter = new AgentTranscriptWriter(runtime);
     this.contextCompactor = new AgentContextCompactor(logger, debugEnabled);
   }
@@ -1090,7 +1087,7 @@ export class AgentService {
                 toolResult: resolvedQuestionResponse.toolResult,
               });
             } else {
-              execution = await this.webViewToolExecutor.execute(threadId, effectiveToolCall, ownerUserId);
+              throw new Error("unsupported_agent_tool");
             }
 
 	            const finishedAt = new Date();

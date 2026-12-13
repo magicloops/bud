@@ -91,7 +91,7 @@ import type {
   ApiThread,
 } from '@/lib/api-types'
 import type { OpenFileCandidate } from '@/lib/file-paths'
-import { WebViewEvents } from '@/features/threads/web-view-events'
+import { WebViewEvents, type ViewChange } from '@/features/threads/web-view-events'
 import { getToolName } from '@/lib/agent-message-metadata'
 import type { TranscriptMode, ViewMode, WorkbenchStatus } from '@/components/workbench/workspace-top-bar'
 import { useBudRouteContext } from '@/contexts/bud-route-context'
@@ -641,6 +641,14 @@ function ThreadViewContent() {
     setViewMode('terminal')
   }, [setViewMode, closeFileViewer])
 
+  const presentWebView = useCallback((change: ViewChange | null) => {
+    if (!change) return
+    const revision = viewRevision.current
+    void refreshThreadWebView(change).then(current => {
+      if (current && change.kind === 'open' && revision === viewRevision.current) setViewMode('web')
+    })
+  }, [refreshThreadWebView, setViewMode])
+
   const handleToolResultMessage = useCallback((message: Parameters<typeof applyToolResultMessage>[0]) => {
     const resultTool = getToolName(message)
     // A thread tool may have started a thread or changed what one is doing.
@@ -659,14 +667,8 @@ function ThreadViewContent() {
       setQuestionSubmitError(null)
       setStatus((current) => (current === 'dispatching' ? current : 'streaming'))
     }
-    const change = webViewEvents.accept(message)
-    if (change) {
-      const revision = viewRevision.current
-      void refreshThreadWebView(change).then(current => {
-        if (current && change.kind === 'open' && revision === viewRevision.current) setViewMode('web')
-      })
-    }
-  }, [applyTerminalToolPayload, applyToolResultMessage, maybeAutoOpenTerminalForTool, refreshStartedThreads, refreshThreadWaits, refreshThreadWebView, setViewMode, webViewEvents])
+    presentWebView(webViewEvents.accept(message))
+  }, [applyTerminalToolPayload, applyToolResultMessage, maybeAutoOpenTerminalForTool, refreshStartedThreads, refreshThreadWaits, presentWebView, webViewEvents])
 
   const handleAssistantMessageStart = applyAssistantMessageStart
   const handleAssistantMessageDelta = applyAssistantMessageDelta
@@ -773,6 +775,7 @@ function ThreadViewContent() {
     ensureConnected: ensureAgentStreamConnected,
     setStreamCursor: setAgentStreamCursor,
   } = useAgentStream({
+    onWebViewChanged: data => { if (threadId) presentWebView(webViewEvents.acceptNotice(threadId, data)) },
     onPendingRequestsChanged: refreshPendingRequests,
     onInvocationChanged: (invocation) => {
       const next = mergeInvocationEvent(durableStateRef.current, invocation)

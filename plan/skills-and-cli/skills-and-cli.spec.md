@@ -38,7 +38,7 @@ their attention.
 
 The phase files describe work to do. The implementation spec covers shared
 contracts, owners, rollout and measures. The checklist tracks evidence across
-phases. No runtime changes have shipped from this plan.
+phases. The branch implements phases 1–3. Phase 3 replaces the three web view tools with `bud web-view`. See the checklist for outstanding validation.
 
 ## Related plans
 

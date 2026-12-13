@@ -769,36 +769,6 @@ export class AgentModelRunner {
           tool: "terminal.list",
           callId: toolCall.id,
         };
-      case "web_view_open":
-        if (typeof args.target_port !== "number") {
-          return null;
-        }
-        return {
-          type: "tool_call",
-          tool: "web_view.open",
-          targetHost: parseWebViewTargetHost(args.target_host),
-          ...(args.allow_distinct_host === true ? { allowDistinctHost: true } : {}),
-          targetPort: args.target_port,
-          path: typeof args.path === "string" ? args.path : undefined,
-          title: typeof args.title === "string" ? args.title : undefined,
-          callId: toolCall.id,
-        };
-      case "web_view_close":
-        return {
-          type: "tool_call",
-          tool: "web_view.close",
-          proxiedSiteId:
-            typeof args.proxied_site_id === "string" ? args.proxied_site_id : undefined,
-          disable: args.disable === true,
-          callId: toolCall.id,
-        };
-      case "web_view_list":
-        return {
-          type: "tool_call",
-          tool: "web_view.list",
-          ...(args.target_port != null ? { targetPort: args.target_port } : {}),
-          callId: toolCall.id,
-        };
       case ASK_USER_QUESTIONS_TOOL:
         return {
           type: "tool_call",
@@ -941,13 +911,6 @@ function truncateText(value: string, maxChars: number): string {
     return value;
   }
   return `${value.slice(0, maxChars)}... [truncated ${value.length - maxChars} chars]`;
-}
-
-function parseWebViewTargetHost(value: unknown): "127.0.0.1" | "localhost" | "::1" | undefined {
-  if (value === "127.0.0.1" || value === "localhost" || value === "::1") {
-    return value;
-  }
-  return undefined;
 }
 
 function buildProviderDebugRequestSnapshot(

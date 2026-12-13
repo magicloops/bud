@@ -325,7 +325,7 @@ Better Auth runtime integration plus session/profile/ownership helpers used by a
 
 ### `agent/` → [agent.spec.md](./agent/agent.spec.md)
 
-Agent orchestration for tool-calling loops using the LLM provider abstraction, now split into conversation-loading, model-running, terminal-tool execution, product web-view tool execution, transcript-writing, cached cwd path-context stamping, and cancellation ownership units.
+Agent orchestration for tool-calling loops using the LLM provider abstraction, now split into conversation-loading, model-running, terminal-tool execution, terminal CLI web view commands, transcript-writing, cached cwd path-context stamping, and cancellation ownership units.
 
 ### `llm/` → [llm.spec.md](./llm/llm.spec.md)
 
@@ -436,7 +436,7 @@ POST /api/threads/:id/messages
                   │
                   ├─► Extract tool_call or final
                   │
-                  ├─► terminal-tool-executor.ts / web-view-tool-executor.ts
+                  ├─► terminal-tool-executor.ts / terminal-cli.ts → web-view-cli.ts
                   │
                   └─► transcript-writer.ts / agent runtime / notifications outbox
 ```

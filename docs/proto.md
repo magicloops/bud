@@ -1000,7 +1000,7 @@ Rejected file opens and resolves use the same frame-family shape with
 }
 ```
 
-- When `mode` is `machine_offline` or `no_machine`, provider calls use a machine-tool denylist: `terminal_send`, `terminal_observe`, `terminal_wait`, `web_view_open`, `web_view_close`, and `web_view_list` are omitted. Service-level tools that need no machine remain available by default.
+- When `mode` is `machine_offline` or `no_machine`, provider calls use a machine-tool denylist: `terminal_send`, `terminal_observe` and `terminal_wait` are omitted. Service-level tools that need no machine remain available by default.
 - `context_budget` reports the shared service utilization/compaction total. Compatible completed provider input plus estimated appended canonical content drives `estimated_input_tokens`; otherwise it falls back to `message_estimated_tokens + tool_schema_tokens`. Raw output/reasoning usage is not added. `basis` is `provider_token_count` for unchanged measured input, `provider_usage_trigger` for measured input plus estimated additions, or `model_agnostic_estimate` for fallback. Optional `provider_usage_estimate` describes the same validated anchor, not independent accounting. Provenance (`source`, `phase`, `turn_id`, `checked_at`) is unchanged.
 - `breakdown` entries `{kind,tokens,percent_of_estimated_input}` describe **estimated composition** across system_prompt, bud_content (the Bud's own instructions, `BUD.md`, and the skill catalog), runtime_instructions, compaction_summary, user_messages, assistant_text, reasoning, tool_calls, tool_output, images and tool_schemas. Their sum is the heuristic message/tool total, which may differ from primary usage; percentages use that composition sum. `compaction_count` is completed checkpoints or null when not counted. Existing field shapes remain compatible; clients must not treat categories as measured attribution. Model-context top-level/per-message estimates remain heuristic composition; its nested `context_budget` carries shared utilization.
 
@@ -1011,7 +1011,7 @@ Rejected file opens and resolves use the same frame-family shape with
 - `phase` may be `waiting_for_terminal` while the agent is parked on `terminal.wait` (idle until the daemon reports the terminal settled / the command finished); clients should present it as waiting, not loading, keep the composer enabled (a follow-up message supersedes the wait), and keep cancel available
 - For terminal tools, `pending_tool.args` mirrors the model-facing schema (`terminal.run` `{command}`, `terminal.send` `{raw_text|key}`, `terminal.observe` `{view?, lines?}`, `terminal.wait` `{}`); there is no `wait_for` field
 - For `terminal.send`, browser-facing `pending_tool.args` uses the model-facing gesture fields: exactly one of `command`, `raw_text`, or `key`. `command` means text plus Enter; `raw_text` means literal text without an implicit Enter; `key` means one semantic key gesture.
-- For web-view tools, `pending_tool.args` contains only product fields such as
+- For historical web-view tools, `pending_tool.args` contains only product fields such as
   `target_port`, `path`, `title`, `proxied_site_id`, and `disable`; viewer
   grants, cookies, and daemon stream identifiers are never exposed to the model
   or clients through pending-tool state
@@ -2524,7 +2524,7 @@ All browser-facing streams must authorize the viewer before attaching listeners 
 - `agent.tool_call`
   - `{ "turn_id": "01TURN...", "client_id": "uuidv7", "call_id": "call_123", "name": "terminal.send", "args": { ... }, "started_at": "2026-04-21T19:00:01.000Z" }`
   - Terminal tool `args` mirror the model-facing schemas: `terminal.run` exposes `{ "command": "whoami" }`; `terminal.send` exposes exactly one gesture — `{ "raw_text": "partial" }` or `{ "key": "ctrl+c" }`; `terminal.observe` exposes `{ "view": "delta" }`-style args; `terminal.wait` exposes `{ "until": "settled" }`-style args. `wait_for` and legacy `text`/`submit`/`command`-on-send fields do not exist.
-  - For web-view tools, `args` contains product fields only; examples include
+  - For historical web-view tools, `args` contains product fields only; examples include
     `target_host`, `target_port`, `path`, `title`, `proxied_site_id`, and
     `disable`. When `web_view.open` omits `target_host`, the service reuses
     the sole live view or defaults to localhost for creation. Multiple live
@@ -2566,13 +2566,13 @@ All browser-facing streams must authorize the viewer before attaching listeners 
   - completed `terminal.send` results expose gesture metadata in addition to the low-level `submitted` dispatch acknowledgement: `input_dispatched`, `command_sent`, `raw_text_sent`, `key_sent`, and `enter_requested`. Clients should prefer those fields over interpreting `submitted` as "Enter was pressed."
   - terminal tool messages may carry `message.metadata.path_context_before` and `message.metadata.path_context_after` when the service has cached daemon cwd context
   - terminal transport failures are recorded as structured tool results instead of uncaught agent-loop failures. Known offline cases include `error: "machine_offline"`, `code: "MACHINE_DISCONNECTED"`, `retryable: true`, and `ok: false`; timed-out waits use `TIMEOUT`, canceled waits use `CANCELED`, and unavailable sessions use `EXEC_FAILED`.
-  - web-view tool results include a `web_view` payload with owned proxied-site
+  - historical web-view tool results include a `web_view` payload with owned proxied-site
     and thread-attachment state. HTTP and WebSocket proxy availability
     describe transport capabilities. Each site's `listener_state` reports
     the last fresh probe or unknown. Neither verifies the application.
     On successful open the agent tests `local_url` and links the user to
     `web_view.view_url` for the selected page. The site's default URL can differ.
-  - web-view transport unavailability is also exposed as a structured tool result with `code: "MACHINE_DISCONNECTED"`, `retryable: true`, and `ok: false`
+  - older tool results can include structured web-view transport failures
   - all tool details above are in `message.tool_payload`; duplicated outer fields are removed
   - `ask_user_questions` results use `message.tool_payload.result` with
     `schema: "ask_user_questions_tool_result_v1"` and `summary_markdown`.
@@ -3087,8 +3087,8 @@ If the Bud reconnects before a later provider step, the service refreshes enviro
   - bounded `/agent/state` + `/agent/stream` resume is the active browser runtime contract
   - `agent.resync_required.provided_cursor` is explicitly a rejected cursor; clients must refresh `/messages` plus `/agent/state` and reconnect with the fresh state cursor instead of retrying the same `after` URL
   - `/agent/state.environment` now reports the owning Bud's current availability on idle and active snapshots; Bud-offline message sends can start an LLM turn without terminal ensure, and create-message responses include `agent` startup metadata
-  - Bud-offline provider calls use a Bud-specific tool denylist that removes terminal and web-view tools while keeping service-level tools such as `ask_user_questions` available by default
-  - terminal and web-view transport failures during agent tools now persist structured tool results such as `MACHINE_DISCONNECTED`, `TIMEOUT`, `EXEC_FAILED`, or `CANCELED` instead of automatically failing the whole turn
+  - Bud-offline provider calls use a Bud-specific tool denylist that removes terminal tools while keeping service-level tools such as `ask_user_questions` available by default
+  - terminal transport failures during agent tools now persist structured tool results such as `MACHINE_DISCONNECTED`, `TIMEOUT`, `EXEC_FAILED`, or `CANCELED` instead of automatically failing the whole turn
   - `/agent/state.context_budget` and post-compaction budget snapshots expose
     `message_estimated_tokens` and `tool_schema_tokens`; the primary
     `estimated_input_tokens` includes normal agent tool-schema overhead for
@@ -3112,9 +3112,7 @@ If the Bud reconnects before a later provider step, the service refreshes enviro
   - human terminal interrupt is thread-scoped at `POST /api/threads/:thread_id/terminals/:session_id/interrupt` and sends `key:"ctrl+c"` through `terminal_send` while rejecting older pending waits as `interrupted`
   - model-facing `terminal.send` now uses `command`, `raw_text`, or `key` instead of `text` plus optional `submit`; browser-facing tool args follow the same shape while the service still adapts to the existing Bud `terminal_send{text|key, submit?}` wire frame
   - completed `terminal.send` tool results now include `input_dispatched`, `command_sent`, `raw_text_sent`, `key_sent`, and `enter_requested` so clients do not infer Enter behavior from `submitted`
-  - model-facing `web_view_open`, `web_view_close`, and `web_view_list` tools
-    let the agent attach/detach/list product web views without raw proxy-session
-    authority
+  - web views use the [terminal CLI](#terminal-cli-v3). Existing tool rows remain readable.
   - legacy standalone run transport and browser `/api/runs/*` streaming are removed from the supported protocol
 
 
@@ -4836,28 +4834,28 @@ offline or the listener is confirmed stopped receives state
 does not prevent admission. No listener observation authorizes data access.
 See [share requests and rollout](../plan/web-view-sharing/implementation-spec.md).
 
-## Terminal CLI v2
+## Terminal CLI v3
 
 A daemon with a working listener advertises
-`capabilities.cli = {"version":2,"operations":["context","receipt"]}`.
+`capabilities.cli = {"version":3,"operations":["context","receipt","web_view.list","web_view.open","web_view.close","web_view.disable"]}`.
 These four typed protobuf cases carry the base control envelope with
 `frame_json` at field 99 over authenticated WebSocket and gRPC control.
 They use the original control connection even with a separate data stream.
-Terminal proto 0.3, holder IPC, PTY offsets, command events and SSE stay unchanged.
+Terminal proto 0.3, holder IPC, PTY offsets, command events and terminal SSE stay unchanged.
 
 On each new attachment, `terminal_status` ready includes a fresh ULID
 `info.cli_binding_id` and `info.cli_shell_generation`, a lowercase SHA-256
 digest of the holder child PID and OS birth time. Resize keeps the binding.
 The service binds it to the authenticated transport and live terminal in SQL.
 The service supplies a fresh per-thread UUID on execution state changes.
-All four frames carry `cli_version: 2`, `binding_id`, `shell_generation`
+All four frames carry `cli_version: 3`, `binding_id`, `shell_generation`
 and `execution_generation` in addition to the envelope.
 
 | Payload | Direction | Additional fields |
 | --- | --- | --- |
 | `cli_bound` (192) | Service to daemon | `session_id`. Enables the attachment or updates its execution generation. |
-| `cli_request` (193) | Daemon to service | `session_id`, fresh ULID `request_id`, absolute Unix `deadline_ms`, `operation` of `context` or `receipt`. Only receipt requires and accepts `target_request_id`, a ULID. |
-| `cli_result` (194) | Service to daemon | `request_id` and `code` of `OK`, `DENIED`, `UNAVAILABLE`, `PENDING` or `UNKNOWN`. Only OK includes `result`. |
+| `cli_request` (193) | Daemon to service | `session_id`, fresh ULID `request_id`, absolute Unix `deadline_ms`, `operation`. Only `receipt` requires and accepts `target_request_id`, a ULID. Only `web_view.*` commands require and accept an `args` object. |
+| `cli_result` (194) | Service to daemon | `request_id` and `code` of `OK`, `DENIED`, `UNAVAILABLE`, `PENDING`, `UNKNOWN` or a web view validation error. Only OK includes `result`. |
 | `cli_cancel` (195) | Daemon to service | `session_id` and `request_id`. Abandons the reply and cancels queued work. A committed action keeps its outcome. |
 
 A context result contains the machine display name `machine`, local handle
@@ -4867,8 +4865,8 @@ and thread. It never returns previous output or grants authority.
 
 The [daemon socket](../bud/src/terminal/terminal.spec.md#terminal-cli)
 accepts one big-endian u32 length and UTF-8 JSON body per direction, up to
-4096 bytes. Local requests use `{"version":2,"operation":"context"}` or
-`{"version":2,"operation":"receipt","target_request_id":"…"}`.
+4096 bytes per request and 65536 bytes per reply. Read commands use `{"version":3,"operation":"context"}` or
+`{"version":3,"operation":"receipt","target_request_id":"…"}`.
 The daemon snapshots the current binding and generation at accept, checks
 the peer against the live holder and supplies all acting identifiers.
 Before dispatch and delivery the same attachment and generation must
@@ -4882,9 +4880,49 @@ and 32 per invocation, with outstanding limits of 32, 8 and 16 respectively.
 Duplicate machine/request IDs cannot run again. On ambiguous completion use
 `bud receipt REQUEST_ID --json`. A fresh execution gets a different ID.
 
-[Phase 2](../plan/skills-and-cli/phase-2-cli-foundation.md) requires
-`0091_terminal_cli.sql` before service startup. Deploy the service, upgrade
-the daemon and its bundled CLI together and restart the daemon. A missing or
-incompatible capability leaves CLI reads unavailable. Existing terminals
-can reattach. Open another terminal if a shell predates socket discovery.
-Keep the additive migration on rollback. No holder or UI upgrade is required.
+### Web view commands
+
+The local socket uses the same operation names and argument objects as the
+control protocol, for example
+`{"version":3,"operation":"web_view.list","args":{"target_port":5173}}`.
+The CLI derives loopback host, port and path from a literal HTTP URL.
+
+| Operation | Strict arguments | Result with `action` |
+| --- | --- | --- |
+| `web_view.list` | Optional `target_port` or `after`, mutually exclusive | `proxied_sites` across states and hosts, `web_view` separately, `next_after` for inventory pages of 50. A filtered lookup is complete or fails. |
+| `web_view.open` | `target_port`, `path`, optional `target_host` of `localhost`, `127.0.0.1` or `::1`, optional `title` and `allow_distinct_host` | `proxied_site`, `reused`, `local_url`, `web_view` including `selected_path` and the private `view_url`. |
+| `web_view.close` | `{}` | `proxied_site_id`, `detached`, `disabled: false`. |
+| `web_view.disable` | `proxied_site_id` | `proxied_site_id`, `detached`, `disabled: true`. Revokes guest access. Requires an active turn. |
+
+List and open report `transport.available` and `websocket_transport.available`
+separately from site `listener_state`. An unavailable HTTP carrier fails
+with `machine_offline`. Other failures include `proxied_site_overlap`,
+`web_view_changed` and `web_view_list_too_large`. Results over 60,000
+JSON bytes fail. No command mints a guest link.
+
+The source must be the thread's current granted default machine. Admission
+captures the intended site and attachment. The service checks them again
+inside the transaction that applies a change. Queued input is cleared on
+settlement. Receipts carry status only. A list, open or close may also run
+when the thread is idle. A parked or expired turn gives no idle authority.
+
+### Web view presentation
+
+The authenticated thread agent stream at
+`GET /api/threads/:threadId/agent/stream` sends a live `web_view.changed`
+event after commit. It carries `request_id`, `thread_id` and `action`.
+An `open` also carries `machine_id`, `proxied_site_id` and `updated_at`
+for the attachment. A `detach` signals an empty attachment. The service
+checks the owner, current grant and committed result before sending.
+No SSE ID is assigned. There is no replay or change to the transcript
+cursor. The web app deduplicates requests, refreshes the owned attachment
+and respects intervening pane changes. Shell output never triggers a reveal.
+
+### Coordinated upgrade
+
+Apply `0091_terminal_cli.sql` then `0092_terminal_web_views.sql` before
+starting the service. Deploy the service and web client together and
+restart the daemon with its matching v3 CLI. Earlier CLI capabilities
+leave these commands unavailable. Existing holders can reattach. Open a
+new terminal if a shell predates socket discovery. Keep the migrations
+on rollback. See [Phase 3](../plan/skills-and-cli/phase-3-web-views.md).

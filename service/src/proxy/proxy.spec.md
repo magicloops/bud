@@ -42,7 +42,7 @@ Product web-proxy resource helpers and route-facing contracts.
 - resolves proxy gateway endpoint hosts from direct `Host` headers or trusted
   edge-forwarded `x-forwarded-host`, requiring `PROXY_EDGE_SECRET` before
   trusting the forwarded path
-- serializes the stable product response shape consumed by the web view tab and agent web-view tools, including separate HTTP proxy and WebSocket/HMR transport readiness
+- serializes the stable product response shape consumed by the web view tab and terminal CLI, including separate HTTP proxy and WebSocket/HMR transport readiness
 - closes active proxied WebSocket runtime sessions when a durable proxied site is disabled
 - `revokeSitesShares`: revokes the share links of the owner's sites (or of every
   site on a machine) and their guest sessions, in the transaction that disables
@@ -463,3 +463,13 @@ grant to the site's machine. `thread_web_view.machine_id` is the site's machine.
   listener and share tests. Both edges test refusal during setup. The
   PostgreSQL tests cover viewer grant races, renewal, re-enable, agent closes,
   alias permissions and indefinite links.
+
+## Web views from a terminal
+
+`proxied-site.ts` shares target selection under a per-machine port lock
+between manual creation and [CLI commands](../agent/web-view-cli.ts).
+The caller can bind a later open to the admitted site or to the absence
+of a site. Attachment changes take a thread lock and advance the revision
+at millisecond precision. CLI mutations run with the action receipt in the
+same transaction. Disable invalidates viewer access, revokes guest shares
+and records the reason. Gateways close local streams after commit.

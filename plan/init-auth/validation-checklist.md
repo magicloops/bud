@@ -987,10 +987,10 @@ machine only through its Bud's grant.
 
 ## Agent web view previews
 
-- [x] Filter `web_view_list` by a port hidden behind 50 newer rows. Include
+- [x] Filter `bud web-view list` by a port hidden behind 50 newer rows. Include
   saved aliases, disabled and expired views. Exclude another owner and a
   second machine. A mismatched owner or removed grant returns no inventory.
-  Automated in `service/src/agent/web-view-tool-executor.test.ts`.
+  Automated in `service/src/agent/web-view-cli.test.ts`.
 - [x] Check that the filtered result exposes no link secrets and preserves
   the current attachment even if its port differs. Verify unavailable
   transport and all three listener states in the same test.
@@ -1018,3 +1018,13 @@ machine only through its Bud's grant.
   that the receipt contains no protected input or previous result.
 - [ ] Repeat the process identity checks on Linux and exercise credentials
   and turn policy separately before enabling protected command families.
+
+## Terminal web views
+
+- [x] Check the default machine at admission, execution and reply. Exclude
+  foreign sites and deny disable on another machine. Verify another owner
+  and a superseded selection cannot resolve a presentation request. See
+  [the database tests](../../service/src/agent/web-view-cli.test.ts).
+- [ ] Connect two authenticated browsers as different owners. Verify only
+  the authorized thread receives `web_view.changed`. Revoke the grant
+  before delivery and verify no stale preview or URL reaches the viewer.

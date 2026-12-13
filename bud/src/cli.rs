@@ -17,7 +17,9 @@ use tokio::time::timeout;
 use crate::terminal::TerminalManager;
 
 pub const SOCKET_ENV: &str = "BUD_CLI_SOCKET";
-const MAX_FRAME: usize = 4096;
+const MAX_REQUEST: usize = 4096;
+const MAX_RESPONSE: usize = 65536;
+use crate::cli_web_view::{Args, WebOutput};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -26,6 +28,8 @@ pub(crate) struct Request {
     pub operation: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_request_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub args: Option<Args>,
 }
 
 pub(crate) fn request_id(id: &str) -> std::result::Result<String, String> {
@@ -45,6 +49,7 @@ pub(crate) fn request_id(id: &str) -> std::result::Result<String, String> {
 enum Output {
     Context(Context),
     Receipt(Receipt),
+    WebView(WebOutput),
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -75,7 +80,7 @@ pub(crate) struct Response {
 impl Response {
     pub(crate) fn error(code: &str) -> Self {
         Self {
-            version: 2,
+            version: 3,
             request_id: None,
             result: None,
             code: Some(code.into()),
@@ -97,6 +102,11 @@ impl Response {
             Some("DENIED" | "PENDING" | "UNKNOWN")
         ) {
             reply.code = frame["code"].as_str().map(String::from);
+        } else if let Some(code) = frame["code"]
+            .as_str()
+            .filter(|code| crate::cli_web_view::error(code).is_some())
+        {
+            reply.code = Some(code.to_owned());
         } else if frame["code"] == "OK" {
             if let Ok(result) = serde_json::from_value::<Output>(frame["result"].clone()) {
                 reply.result = Some(result);
@@ -107,53 +117,59 @@ impl Response {
     }
 }
 
-async fn read_frame<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> Result<T> {
+async fn read_frame<T: serde::de::DeserializeOwned>(
+    stream: &mut UnixStream,
+    limit: usize,
+) -> Result<T> {
     let size = stream.read_u32().await? as usize;
-    ensure!((1..=MAX_FRAME).contains(&size));
+    ensure!((1..=limit).contains(&size));
     let mut bytes = vec![0; size];
     stream.read_exact(&mut bytes).await?;
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-async fn write_frame(stream: &mut UnixStream, data: &impl Serialize) -> Result<()> {
+async fn write_frame(stream: &mut UnixStream, data: &impl Serialize, limit: usize) -> Result<()> {
     let bytes = serde_json::to_vec(data)?;
-    ensure!(bytes.len() <= MAX_FRAME);
+    ensure!(bytes.len() <= limit);
     stream.write_u32(bytes.len() as u32).await?;
     stream.write_all(&bytes).await?;
     Ok(())
 }
 
-async fn query(target: Option<String>) -> Result<Response> {
+async fn query(request: &Request) -> Result<Response> {
     let path = std::env::var_os(SOCKET_ENV).ok_or_else(|| anyhow::anyhow!("no socket"))?;
     let mut stream = UnixStream::connect(path).await?;
     ensure!(stream.peer_cred()?.uid() == nix::unistd::geteuid().as_raw());
-    write_frame(
-        &mut stream,
-        &Request {
-            version: 2,
-            operation: if target.is_some() {
-                "receipt"
-            } else {
-                "context"
-            }
-            .into(),
-            target_request_id: target,
-        },
-    )
-    .await?;
-    let response: Response = read_frame(&mut stream).await?;
-    ensure!(response.version == 2);
+    write_frame(&mut stream, request, MAX_REQUEST).await?;
+    let response: Response = read_frame(&mut stream, MAX_RESPONSE).await?;
+    ensure!(response.version == 3);
     Ok(response)
 }
 
-pub async fn run(as_json: bool, target: Option<String>) -> i32 {
-    let response = match timeout(Duration::from_secs(10), query(target.clone())).await {
+pub async fn run(command: crate::config::BudCommand) -> i32 {
+    use crate::config::BudCommand;
+    let (as_json, operation, target, args) = match command {
+        BudCommand::Context { json } => (json, "context", None, None),
+        BudCommand::Receipt { json, request_id } => (json, "receipt", Some(request_id), None),
+        BudCommand::WebView { json, command } => match command.arguments() {
+            Some((name, args)) => (json, name, None, Some(args)),
+            None => return report(json, Response::error("invalid_web_view")),
+        },
+        _ => unreachable!(),
+    };
+    let request = Request {
+        version: 3,
+        operation: operation.to_owned(),
+        target_request_id: target,
+        args,
+    };
+    let response = match timeout(Duration::from_secs(10), query(&request)).await {
         Ok(Ok(response)) => response,
         _ => Response::error("UNAVAILABLE"),
     };
-    if let (Some(result), None) = (response.result, &response.code) {
+    if let (Some(result), None) = (&response.result, &response.code) {
         let line = match result {
-            Output::Context(ctx) if target.is_none() => {
+            Output::Context(ctx) if operation == "context" => {
                 if as_json {
                     let mut value = json!(ctx);
                     value["request_id"] = json!(response.request_id);
@@ -166,7 +182,7 @@ pub async fn run(as_json: bool, target: Option<String>) -> i32 {
                     )
                 }
             }
-            Output::Receipt(row) if target.as_ref() == Some(&row.request_id) => {
+            Output::Receipt(row) if request.target_request_id.as_ref() == Some(&row.request_id) => {
                 if as_json {
                     json!(row).to_string()
                 } else {
@@ -178,7 +194,17 @@ pub async fn run(as_json: bool, target: Option<String>) -> i32 {
                     )
                 }
             }
-            _ => return 4,
+            Output::WebView(view) => {
+                let Some(line) = response
+                    .request_id
+                    .as_deref()
+                    .and_then(|id| view.render(operation, as_json, id))
+                else {
+                    return report(as_json, Response::error("UNAVAILABLE"));
+                };
+                line
+            }
+            _ => return report(as_json, Response::error("UNAVAILABLE")),
         };
         return if writeln!(io::stdout().lock(), "{line}").is_ok() {
             0
@@ -186,6 +212,10 @@ pub async fn run(as_json: bool, target: Option<String>) -> i32 {
             1
         };
     }
+    report(as_json, response)
+}
+
+fn report(as_json: bool, response: Response) -> i32 {
     let (exit, code, next) = match response.code.as_deref() {
         Some("PENDING") => (5, "PENDING", "Wait for a decision, then check bud receipt."),
         Some("UNKNOWN") => (6, "UNKNOWN", "Check bud receipt before retrying."),
@@ -194,6 +224,10 @@ pub async fn run(as_json: bool, target: Option<String>) -> i32 {
             "DENIED",
             "Use a live Bud terminal with a current machine grant.",
         ),
+        Some(code) if crate::cli_web_view::error(code).is_some() => {
+            let (exit, next) = crate::cli_web_view::error(code).unwrap();
+            (exit, code, next)
+        }
         _ => (
             4,
             "UNAVAILABLE",
@@ -368,14 +402,17 @@ impl Listener {
                     let _slot = slot;
                     let _ = timeout(Duration::from_secs(9), async {
                         let request: Request =
-                            timeout(Duration::from_secs(1), read_frame(&mut stream)).await??;
-                        ensure!(request.version == 2);
+                            timeout(Duration::from_secs(1), read_frame(&mut stream, MAX_REQUEST))
+                                .await??;
+                        ensure!(request.version == 3);
                         match (
                             request.operation.as_str(),
                             request.target_request_id.as_deref(),
+                            &request.args,
                         ) {
-                            ("context", None) => {}
-                            ("receipt", Some(id)) if request_id(id).is_ok() => {}
+                            ("context", None, None) => {}
+                            ("receipt", Some(id), None) if request_id(id).is_ok() => {}
+                            (op, None, Some(args)) if args.valid(op) => {}
                             _ => anyhow::bail!("invalid CLI operation"),
                         }
                         let response = match (peer, snapshot) {
@@ -387,7 +424,7 @@ impl Listener {
                             (_, Some(Err(code))) => Response::error(code),
                             _ => Response::error("DENIED"),
                         };
-                        write_frame(&mut stream, &response).await
+                        write_frame(&mut stream, &response, MAX_RESPONSE).await
                     })
                     .await;
                 });

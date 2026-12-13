@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { Client } from "pg";
 import { config } from "../config.js";
+import { closeDisabledSiteStreams } from "../proxy/proxied-site.js";
 import { TerminalCliStore } from "./terminal-cli-store.js";
 
 // Hints contain only references. A lost or spurious notification changes
@@ -8,6 +9,12 @@ import { TerminalCliStore } from "./terminal-cli-store.js";
 const hints = new EventEmitter();
 hints.setMaxListeners(0);
 export function subscribeCli(key: string, notify: () => void): () => void {
+  hints.on(key, notify);
+  return () => hints.off(key, notify);
+}
+
+export function subscribeWebViews(threadId: string, notify: (requestId: string) => void): () => void {
+  const key = "view:" + threadId;
   hints.on(key, notify);
   return () => hints.off(key, notify);
 }
@@ -73,7 +80,15 @@ export class TerminalCliRuntime {
       client.on("notification", message => {
         const hint = message.payload;
         if (message.channel !== "bud_terminal_cli" || !hint || hint.length > 100) return;
-        if (hint === "work:" + this.workerId) this.wake();
+        if (hint.startsWith("view:")) {
+          const [, threadId, requestId] = hint.split(":");
+          if (threadId && requestId) hints.emit("view:" + threadId, requestId);
+        } else if (hint.startsWith("disabled:")) {
+          const id = hint.slice("disabled:".length);
+          void this.store.isDisabled(id).then(disabled => {
+            if (disabled) closeDisabledSiteStreams(id);
+          }).catch(this.report);
+        } else if (hint === "work:" + this.workerId) this.wake();
         else if (hint.startsWith("epoch:") || hint.startsWith("done:")) hints.emit(hint);
       });
       await client.query("LISTEN bud_terminal_cli");

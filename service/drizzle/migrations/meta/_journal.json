@@ -645,6 +645,13 @@
       "when": 1797145651929,
       "tag": "0091_terminal_cli",
       "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1797148251831,
+      "tag": "0092_terminal_web_views",
+      "breakpoints": true
     }
   ]
 }

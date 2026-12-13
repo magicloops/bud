@@ -19,7 +19,7 @@ import { TerminalCliRuntime } from "./terminal-cli-runtime.js";
 import { TerminalCliStore, type CliInput } from "./terminal-cli-store.js";
 
 const frame = (type: string) => ({
-  type, id: ulid(), ts: Date.now(), proto: PROTO_VERSION, ext: {}, cli_version: 2,
+  type, id: ulid(), ts: Date.now(), proto: PROTO_VERSION, ext: {}, cli_version: 3,
   shell_generation: 'a'.repeat(64), execution_generation: randomUUID(),
   session_id: "sess_" + ulid(), binding_id: ulid(), request_id: ulid(),
 });
@@ -65,6 +65,7 @@ test("terminal CLI authorization and recovery", {
   }
   const migration = await readFile(new URL("../../drizzle/migrations/0091_terminal_cli.sql", import.meta.url), "utf8");
   await pool.query(migration.replaceAll('"public".', ""));
+  await pool.query(await readFile(new URL("../../drizzle/migrations/0092_terminal_web_views.sql", import.meta.url), "utf8"));
 
   await pool.query("alter table thread_wait disable trigger cli_wait_epoch");
   await assert.rejects(store.verifySchema(), /terminal_cli_requires_migration_0091/);
@@ -139,6 +140,11 @@ test("terminal CLI authorization and recovery", {
     assert.deepEqual((await send(receipt))?.result, { request_id, operation: "context", state: "completed" });
     assert.equal((await send({ ...receipt, request_id }))?.code, "DENIED");
     assert.equal((await send({ ...receipt, ...second.next(), operation: "receipt" }))?.code, "DENIED");
+    for (const args of [{ target_port: 0 }, { target_port: 1, thread_id: first.threadId },
+      { target_port: 3000, target_host: "outside.test", path: "/" }, { operation: "context" }]) {
+      const request = { ...first.next(), operation: "web_view.open", args };
+      assert.equal((await send(request))?.code, "invalid_web_view");
+    }
     const batch = Array.from({ length: 8 }, first.next);
     const active = batch.map(input => cli.receive(channel, input));
     const stop = batch.map(({ operation: _operation, deadline_ms: _deadline, ...input }) => cli.receive(channel, { ...input, type: "cli_cancel" }));

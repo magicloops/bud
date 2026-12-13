@@ -78,6 +78,7 @@ export type AgentToolCallDirective =
     }
   | {
       type: "tool_call";
+      // Historical directives are still reconstructed for transcript replay.
       tool: "web_view.open";
       targetHost?: "127.0.0.1" | "localhost" | "::1";
       allowDistinctHost?: boolean;
@@ -142,11 +143,6 @@ export type TerminalToolCallDirective = Extract<
 export type TerminalManageToolCallDirective = Extract<
   AgentToolCallDirective,
   { tool: "terminal.open" | "terminal.close" | "terminal.list" }
->;
-
-export type WebViewToolCallDirective = Extract<
-  AgentToolCallDirective,
-  { tool: "web_view.open" | "web_view.close" | "web_view.list" }
 >;
 
 export type UserQuestionToolCallDirective = Extract<
@@ -300,34 +296,6 @@ export function isTerminalManageToolDirective(
   return directive.tool === "terminal.open" || directive.tool === "terminal.close" || directive.tool === "terminal.list";
 }
 
-export type WebViewCallResult = {
-  kind: "web_view";
-  action: "open" | "close" | "list";
-  proxiedSite?: Record<string, unknown> | null;
-  proxiedSites?: Record<string, unknown>[];
-  webView?: Record<string, unknown> | null;
-  transport?: Record<string, unknown> | null;
-  websocketTransport?: Record<string, unknown> | null;
-  /** The app's address on the machine, for the agent's own checks (browser_exec, curl). */
-  localUrl?: string;
-  /** What the view URL is for, so the agent does not test through it. */
-  note?: string;
-  disabled?: boolean;
-  detached?: boolean;
-  error?: string;
-  errorCode?: AgentToolErrorCode;
-  retryable?: boolean;
-};
-
-export type ExecutedWebViewTool = {
-  directive: WebViewToolCallDirective;
-  args: Record<string, unknown>;
-  summary: string;
-  outputTruncationReason: null;
-  result: WebViewCallResult;
-  payload: Record<string, unknown>;
-};
-
 export type UserQuestionCallResult = {
   kind: "user_questions";
   requestId: string;
@@ -406,7 +374,6 @@ export type ExecutedAgentTool =
   | ExecutedAutomationTool
   | ExecutedTerminalTool
   | ExecutedTerminalManageTool
-  | ExecutedWebViewTool
   | ExecutedUserQuestionTool
   | ExecutedPersonalDataTool
   | ExecutedThreadTool

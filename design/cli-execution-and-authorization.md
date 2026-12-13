@@ -90,7 +90,7 @@ processes under the same account.
 ## D3. Select the machine and the period of authority
 
 The daemon identifies the source machine through its authenticated
-connection. Bind local resources to it. Initially [web views](../service/src/agent/web-view-tool-executor.ts)
+connection. Bind local resources to it. Initially [web views](../service/src/agent/web-view-cli.ts)
 and [browser sessions](../service/src/agent/browser-tool-executor.ts) require
 the Bud's default machine. Reject a mismatch with actionable guidance.
 Never retry localhost on a different machine, even if the default changes.

@@ -301,10 +301,10 @@ User Message
 - `terminal_observe` - Inspect the rendered terminal screen explicitly
 - `terminal_wait` - Wait until the terminal needs attention, then return what changed
 - `terminal_open` / `terminal_close` / `terminal_list` - Open another terminal in the thread (`cwd?`, `label?`), close one by handle, list the open ones. `terminal_send`, `terminal_observe` and `terminal_wait` take an optional `terminal` handle (`t2`); omitted means the thread's default terminal
-- `web_view.open` / `web_view.close` / `web_view.list` - Product-level tools for owned local web previews through Bud proxy transports
+- `bud web-view` runs in the default machine's terminal. The web-view skill covers port checks, existing servers and private presentation.
 - `ask_user_questions` - Structured user prompts that let the agent pause and resume with explicit human input
 
-Machine availability is treated as an agent environment (`normal`, `machine_offline`, or `no_machine` for a Bud with no machine). When the default machine of a thread's Bud is offline at send time, the message route still starts an assistant turn, exposes `machine_offline` through `/agent/state.environment` and the send response, injects request-time offline guidance, and removes only Bud-specific terminal/web-view tools from the provider catalog. Non-Bud service tools, including `ask_user_questions`, remain available by default, and active turns refresh the environment before provider/tool steps so a reconnect can restore Bud tools mid-turn.
+Machine availability is treated as an agent environment (`normal`, `machine_offline`, or `no_machine` for a Bud with no machine). When the default machine of a thread's Bud is offline at send time, the message route still starts an assistant turn, exposes `machine_offline` through `/agent/state.environment` and the send response, injects request-time offline guidance, and removes only Bud-specific terminal tools from the provider catalog. Non-Bud service tools, including `ask_user_questions`, remain available by default, and active turns refresh the environment before provider/tool steps so a reconnect can restore Bud tools mid-turn.
 
 Current service ownership split:
 - `conversation-loader` builds canonical transcript context from persisted rows and latest completed context checkpoint boundaries
@@ -966,11 +966,12 @@ separates user presentation from background testing. Discovery leaves
 the user's pane alone. A fresh browser handoff or a successful local open
 matching the thread's attachment can present a view. The built-in
 [web-view skill](service/src/agent/skills/web-view/SKILL.md) teaches safe
-local previews using the existing agent tools.
+local previews with `bud web-view`.
 
-[CLI v2](docs/proto.md#terminal-cli-v2) exposes `bud context` and
-`bud receipt` in a normal terminal. The daemon verifies the calling process.
-The service binds the live shell to its granted machine and thread. Idle
-reads run at the gateway. During a turn the leased worker handles them
-under the invocation's current policy. Migration 0091 must precede the
-service and daemon upgrade. Specialized model tools remain available.
+[CLI v3](docs/proto.md#terminal-cli-v3) also supports `bud context` and
+`bud receipt`. The daemon verifies the caller and the service binds its
+shell to a granted machine and thread. Idle commands run at the gateway.
+During a turn the worker applies the invocation's policy. Site disable
+requires a live turn. Committed changes can present the current attachment
+through the authenticated agent stream even when stdout is redirected.
+Apply 0091 and 0092 before upgrading the service, web client and daemon.
