@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { db, pool } from "../db/client.js";
 import { config } from "../config.js";
-import { BrowserToolExecutor, type BrowserAgentContext } from "./browser-tool-executor.js";
+import { BrowserCellExecutor, type BrowserAgentContext } from "./browser-tool-executor.js";
 
 test("browser SQL authority rejects foreign scope, deletion and unclaim, including late reads", {
   skip: process.env.BUD_DATA_DB_TEST !== "1",
@@ -30,20 +30,21 @@ test("browser SQL authority rejects foreign scope, deletion and unclaim, includi
     // connection to this isolated transaction (no mocked query/results).
     const select = t.mock.method(db, "select", tx.select.bind(tx));
     try {
-      const context: BrowserAgentContext = { threadId: id, budId: "bud", machineId: "machine", ownerUserId: "alice", turnId: "turn", signal: new AbortController().signal };
+      const context: BrowserAgentContext = { threadId: id, budId: "bud", machineId: "machine", ownerUserId: "alice", turnId: "turn", signal: new AbortController().signal,
+        cli: {requestId:"r",fingerprint:"f",dispatchId:"d",transportId:"t",codeHash:"h"} };
       let dispatched = 0;
       let removeDuringRead = false;
-      const executor = new BrowserToolExecutor({
+      const executor = new BrowserCellExecutor({
         available: async () => true,
-        park: async () => { throw new Error("unexpected park"); },
-        execute: async () => {
+        executeCell: async () => {
           dispatched++;
           if (removeDuringRead) await tx.execute(sql`update thread set deleted_at = now()`);
           return { ok: true, outcome: "completed", data: { evidence: "fixture" } };
         },
       });
-      const observe = { type: "tool_call", tool: "browser_exec", callId: "call", args: {summary: "Inspect the browser page", code:"await browser.tabs.list()"} } as const;
-      assert.equal((await executor.execute(context, observe)).result.ok, true);
+      const observe = "await browser.tabs.list()";
+      await assert.rejects(executor.execute({ ...context, cli: undefined }, observe), /browser_cli_required/);
+      assert.equal((await executor.execute(context, observe)).ok, true);
       for (const invalid of [{ ownerUserId: "bob" }, { budId: "other-bud" }, { threadId: randomUUID() },
         // Alice's own machine without a grant, another user's machine, and a Bud with no machine.
         { machineId: "ungranted" }, { machineId: "other-machine" }, { machineId: null }]) {

@@ -1,6 +1,6 @@
 # Skills and the Bud CLI
 
-**Status** · Phases 1–3, 4a and 4b are implemented.
+**Status** · Phases 1–4 are implemented.
 CLI v5 covers context, receipts, web views, browser scripts and durable
 browser handoffs. Phase 4c retires the browser tools.
 [Implementation spec](implementation-spec.md) ·
@@ -38,7 +38,7 @@ their attention.
 
 The phase files describe work to do. The implementation spec covers shared
 contracts, owners, rollout and measures. The checklist tracks evidence across
-phases. Phase 3 replaces the three web view tools with `bud web-view`. Both browser model tools remain available through Phase 4b.
+phases. Phase 3 replaces the three web view tools with `bud web-view`. Phase 4 moves interactive browsing and handoffs to the browser skill and CLI.
 
 ## Related plans
 

@@ -195,7 +195,7 @@ async function verifyBrowser(threadId: string, owner: string, run: (line: string
   const { db } = await import("../db/client.js");
   const { agentInvocationTable } = await import("../db/schema.js");
   const { registerCliBrowser, takeBrowserCliImages } = await import("../agent/browser-cli.js");
-  const { BrowserToolExecutor } = await import("../agent/browser-tool-executor.js");
+  const { BrowserCellExecutor } = await import("../agent/browser-tool-executor.js");
   const { BrowserBroker } = await import("../browser/broker.js");
   const { registerAgentCaptures } = await import("../browser/agent-capture.js");
   const { hydrateBrowserImages } = await import("../browser/image-artifacts.js");
@@ -207,7 +207,7 @@ async function verifyBrowser(threadId: string, owner: string, run: (line: string
   const identity = { id: lease.id, workerId: lease.workerId, fence: lease.fence };
   const server = Fastify({ forceCloseConnections: true });
   const broker = new BrowserBroker();
-  const unregister = registerCliBrowser(new BrowserToolExecutor(broker));
+  const unregister = registerCliBrowser(new BrowserCellExecutor(broker));
   try {
     // Local capability lookup only. No provider request.
     providerRegistry.register(new OpenAIProvider("fixture-key"));

@@ -1,23 +1,26 @@
 import { sql } from "drizzle-orm";
 import type { Database } from "../db/client.js";
 import { HYDRATED_IMAGE_LIMIT } from "../browser/image-references.js";
-import type { BrowserToolExecutor, BrowserBackendResult } from "./browser-tool-executor.js";
+import type { BrowserCellExecutor, BrowserBackendResult } from "./browser-tool-executor.js";
 import { browserImages } from "../browser/image-artifacts.js";
 import type { CliAction, TerminalCliStore } from "./terminal-cli-store.js";
-import { parseBrowserInput } from "./browser-tools.js";
+import { z } from "zod";
 
-export type BrowserCliInput = { code: string; summary: string };
+const cell = z.object({
+  code: z.string().refine(s => Boolean(s.trim()) && Buffer.byteLength(s) <= 64 * 1024),
+  summary: z.string().trim().min(1).max(200),
+}).strict();
+export type BrowserCliInput = z.infer<typeof cell>;
 
 export function parseBrowserCli(args: Record<string, unknown>): BrowserCliInput | null {
-  if (Object.keys(args).length !== 2 || typeof args.code !== "string" || !args.code.trim()) return null;
-  try { return parseBrowserInput("browser_exec", args) as BrowserCliInput; }
-  catch { return null; }
+  const parsed = cell.safeParse(args);
+  return parsed.success ? parsed.data : null;
 }
 
 // BrowserControl owns the live controllers. Share the server's executor with
 // both gateways so a CLI request observes the same takeover and recovery state.
-let browser: BrowserToolExecutor | undefined;
-export function registerCliBrowser(executor: BrowserToolExecutor): () => void {
+let browser: BrowserCellExecutor | undefined;
+export function registerCliBrowser(executor: BrowserCellExecutor): () => void {
   if (browser) throw new Error("browser_cli_already_registered");
   browser = executor;
   return () => { if (browser === executor) browser = undefined; };
@@ -32,9 +35,8 @@ export async function runBrowserCli(store: TerminalCliStore, action: CliAction, 
   const executor = browser;
   let result: BrowserBackendResult = { ok: false, outcome: "rejected", error: "browser_unavailable" };
   if (executor && await executor.available(context) && current()) {
-    const { payload } = await executor.execute(context, { type: "tool_call", tool: "browser_exec", callId, args: input });
     // Never send the source, provider metadata or carrier identifiers to the shell.
-    const { ok, outcome, error, data } = payload as BrowserBackendResult;
+    const { ok, outcome, error, data } = await executor.execute(context, input.code);
     result = { ok, outcome, error, data };
   }
   const ids: string[] = [];

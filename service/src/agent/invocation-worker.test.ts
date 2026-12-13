@@ -299,33 +299,25 @@ test("unavailable model records an actionable failure before running", async () 
   assert.ok(!events.includes("running"));
 });
 
-test("a heartbeat blocked behind a browser park commit cannot abort the parked worker", async t => {
+test("a CLI browser park stops heartbeats before committing the new fence", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const events: string[] = [];
-  const repo = repository(events);
-  let held = false;
-  let release: ((error: Error) => void) | undefined;
-  repo.heartbeat = async () => {
-    events.push("fence");
-    // The repository park transaction holds the invocation row lock; the
-    // heartbeat's locked-lease select waits until that commit advances fence.
-    if (held) await new Promise<void>((_, reject) => { release = reject; });
-  };
-  let abortedAfterPark: boolean | undefined;
   const worker = new InvocationWorker({ preflight: async () => "ready", execute: async (_row, signal, hooks) => {
-    await hooks.beforeTool({ ...directive, tool: "browser_exec", args: {code:"await browser.tabs.list()"} } as never);
-    held = true;
-    t.mock.timers.tick(15_000);
-    await new Promise<void>(resolve => setImmediate(resolve));
-    assert.ok(release, "heartbeat fired during the park transaction");
-    hooks.browserWaitParked!();
-    release(new InvocationError("lease_lost"));
-    await new Promise<void>(resolve => setImmediate(resolve));
-    abortedAfterPark = signal.aborted;
+    const wait = await hooks.parkTerminalCliWait!({ tool: "terminal.send", callId: "call", clientId: "client" });
+    assert.equal(wait?.handoff_id, "help");
+    assert.equal(signal.aborted, false);
     return { status: "waiting_for_user" };
-  } }, repo);
+  } }, {
+    ...repository(events),
+    claim: async () => ({ ...invocation, origin: "human" as const }),
+    parkTerminalCliWait: async () => {
+      events.push("parking");
+      t.mock.timers.tick(15_000);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      return { handoff_id: "help", viewer_path: "/browser/session", client_id: "client", call_id: "call",
+        session_id: "session", reason: "Sign in", invocation_id: "inv", wait_kind: "agent" };
+    },
+  });
   assert.equal(await worker.runOnce(), true);
-  assert.equal(abortedAfterPark, false, "committed park must not abort the controller");
-  assert.ok(!events.includes("failed"));
-  assert.ok(!events.includes("needs_review"));
+  assert.deepEqual(events.slice(events.indexOf("parking")), ["parking"]);
 });

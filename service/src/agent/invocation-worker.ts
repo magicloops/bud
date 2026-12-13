@@ -5,7 +5,7 @@ import type { AgentExecutionHooks, AgentTurnOutcome } from "./execution-lifecycl
 import { AutomationManagement } from "../personal-data/automation-management.js";
 import { DataRequestError } from "../personal-data/contracts.js";
 
-type Repository = Partial<Pick<InvocationRepository, "parkBrowserHandoff" | "parkTerminalCliWait" | "parkUserBrowserHandoff" | "parkSourceRequest" | "registerThreadWait">>
+type Repository = Partial<Pick<InvocationRepository, "parkTerminalCliWait" | "parkUserBrowserHandoff" | "parkSourceRequest" | "registerThreadWait">>
   & Pick<InvocationRepository,
     | "claim" | "recoverExpired" | "expireQueued" | "heartbeat" | "start" | "defer" | "recordAction" | "completeAction"
     | "parkQuestion" | "parkAppDataRequest" | "parkAutomationProposal" | "parkBootstrapProposal"
@@ -160,11 +160,6 @@ export class InvocationWorker {
         // An automation run reads the Bud's files but does not change them.
         budContentEdit: invocation.origin !== "automation",
         checkpoint: renew,
-        browserWaitParked: () => {
-          ended = true;
-          parked = true;
-          if (heartbeat) clearTimeout(heartbeat);
-        },
         ...(invocation.origin === "human" && this.repository.parkTerminalCliWait ? {
           parkTerminalCliWait: async (boundary: { callId: string; tool: string; clientId: string }) => {
             ended = true;
@@ -188,14 +183,6 @@ export class InvocationWorker {
         beforeTool: async directive => {
           await renew();
           await this.repository.recordAction(invocation, directive.callId, directive.tool);
-        },
-        parkBrowserHandoff: async (callId, handoffId) => {
-          await renew();
-          ended = true;
-          if (heartbeat) clearTimeout(heartbeat);
-          if (!this.repository.parkBrowserHandoff) throw new Error("browser_handoff_unavailable");
-          await this.repository.parkBrowserHandoff(invocation,callId,handoffId);
-          parked = true;
         },
         parkQuestion: async (directive, questionRequestId) => {
           await renew();

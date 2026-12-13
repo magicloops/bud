@@ -380,7 +380,7 @@ and early disposal; actual connection errors remain visible.
 
 Phase 7g browser discovery uses current inventory and handoff identity. No old
 browser_open result triggers reveal; historical observation cards are removed.
-REPL execution output uses the normal tool renderer. Dismissal and owner/thread
+CLI browser output uses the terminal renderer. Only explicit selection or a fresh service handoff can reveal Browser. The `browser_request_handoff` event survives removal of the provider tool. Dismissal and owner/thread
 visit fences remain unchanged.
 
 ## Workspace lifetime (REPL Phase 8)

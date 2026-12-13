@@ -9,7 +9,6 @@ import {
   dispatchBrowser,
   type BrowserCarrier,
 } from "./transport.js";
-import type { BrowserHandoffContext } from "../agent/browser-tool-executor.js";
 import { InvocationRepository } from "../agent/invocation-repository.js";
 
 
@@ -159,16 +158,6 @@ export class BrowserControl {
         );
       }
     }
-  }
-
-  async park(context: BrowserHandoffContext) {
-    if (!context.parkDurably)
-      throw new BrowserError("browser_durable_handoff_required");
-    const { session, id } = await this.repository.requestAgent(context);
-    await this.exclusive(session.created_by_user_id, session.id, async () => {
-      await context.parkDurably!(context.directive.callId, id);
-    });
-    return { handoff_id: id, viewer_path: `/browser/${session.id}` };
   }
 
   /** Idempotent active-demand coordinator shared by viewer and agent admission. */

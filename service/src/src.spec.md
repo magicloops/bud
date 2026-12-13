@@ -529,7 +529,7 @@ See [rollout plan](../../plan/rolled-out-capability-defaults.md).
 fenced repository, bounded transport correlation and owned cleanup. `server.ts`
 checks workspace identity/order on `browser_session` and shared authority/lifecycle
 on `browser_resource` before starting the invocation worker, supplies
-`BrowserToolExecutor` with that broker, starts cleanup and stops it during close.
+both CLI transports with a `BrowserCellExecutor` backed by that broker, starts cleanup and stops it during close.
 No prototype host/relay is involved. Phase 2 also composes control recovery,
 authorized viewer routes and a separate bounded media WebSocket relay before
 worker startup. Shutdown stops media/capture eligibility before pool disposal.

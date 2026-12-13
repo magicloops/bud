@@ -216,3 +216,19 @@ export BUD_BROWSER_NODE="$(command -v node)"
 - [x] Web unit and render suites cover pane selection and recovery.
 - [ ] Live provider and manual cross-device takeover through the UI.
   Linux remains deferred.
+
+## Phase 4c evidence
+
+- [x] Idle and active catalogs omit both browser schemas even with a
+  connected, capable default machine. New provider calls cannot dispatch
+  retired names. Stored REPL results and images still replay.
+- [x] The built-in browser, frontend and web-view guidance uses CLI commands.
+  The privacy rule remains in the base prompt. The service schema estimator
+  reports 1,935 tokens for the two removed schemas together or 1,786 for exec
+  alone. Skill instructions load on demand. These estimates exclude the
+  prompt, skill text and tool results.
+- [x] Service build and suite passed. On macOS, 179 focused tests passed
+  with PostgreSQL enabled. The Phase 4a and 4b Chrome smokes passed on
+  WebSocket, gRPC data and control fallback. Web unit and render suites passed.
+- [ ] Linux, live provider, nested coding agent and manual cross-device
+  acceptance remain open.

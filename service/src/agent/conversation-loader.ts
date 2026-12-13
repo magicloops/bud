@@ -22,7 +22,7 @@ import {
   buildToolArgs,
   normalizeToolKeyInput,
   toolNameForConversation,
-  type AgentToolCallDirective,
+  type StoredToolDirective,
 } from "./contracts.js";
 import {
   ASK_USER_QUESTIONS_TOOL,
@@ -551,7 +551,7 @@ export class AgentConversationLoader {
     }
   }
 
-  private parseStoredToolDirective(raw: string): AgentToolCallDirective | null {
+  private parseStoredToolDirective(raw: string): StoredToolDirective | null {
     try {
       const payload = JSON.parse(raw) as {
         call_id?: string;

@@ -34,11 +34,20 @@ test("the web-view skill and CLI agree on owner links and local checks", () => {
   assert.match(guidance, /local_url/);
   assert.match(guidance, /Markdown/);
   assert.match(guidance, /web_view\.view_url/);
-  assert.match(guidance, /browser_exec/);
+  assert.match(guidance, /browser skill.*bud browser exec/);
   const frontend = builtInSkill("frontend")!.body;
   assert.match(AGENT_SYSTEM_PROMPT, /web-view skill.*bud web-view list.*guest links/);
   assert.match(frontend, /web-view skill/);
-  assert.match(builtInSkill("browser")!.body, /web-view skill.*local_url/);
+  const browser = builtInSkill("browser")!;
+  assert.match(browser.body, /web-view skill.*local_url/);
+  assert.match(AGENT_SYSTEM_PROMPT, /Load the browser skill/);
+  for (const content of [AGENT_SYSTEM_PROMPT, guidance, frontend, browser.description, browser.body]) {
+    assert.doesNotMatch(content, /browser_exec|browser_request_handoff/);
+  }
+  for (const fragment of ["bud browser exec --file -", "repl.emitImage", "bud browser handoff --reason",
+    "human-initiated", "Exit 5", "Stop the script", "fresh snapshot", "browser_private_or_paused"]) {
+    assert.ok(browser.body.includes(fragment), fragment);
+  }
   assert.match(builtInSkill("web-view")!.body, /Before launching.*bud web-view list --port/);
   assert.match(frontend, /pipefail/);
   assert.match(frontend, /mobile device emulation/);

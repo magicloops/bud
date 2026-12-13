@@ -1,5 +1,4 @@
 import type { GoogleToolName } from "../google/agent-tools.js";
-import { isBrowserToolName, type BrowserToolName } from "./browser-tools.js";
 import { isWebTool, type WebTool } from "../web-retrieval/contracts.js";
 import { isAutomationToolName, type AutomationToolName } from "../personal-data/automation-tool-contracts.js";
 import type {
@@ -19,9 +18,13 @@ import {
   type AskUserQuestionsToolResult,
 } from "./user-question-contracts.js";
 
+// Old provider calls remain readable in stored conversations, never dispatchable.
+type BrowserToolName = "browser_exec" | "browser_request_handoff";
+export type StoredToolDirective = AgentToolCallDirective
+  | { type: "tool_call"; tool: BrowserToolName; args: Record<string, unknown>; callId: string };
+
 export type AgentToolCallDirective =
   | { type: "tool_call"; tool: GoogleToolName; args: Record<string, unknown>; callId: string }
-  | { type: "tool_call"; tool: BrowserToolName; args: Record<string, unknown>; callId: string }
   | { type: "tool_call"; tool: WebTool; args: Record<string, unknown>; callId: string }
   | { type: "tool_call"; tool: AutomationToolName; args: Record<string, unknown>; callId: string }
   | { type: "tool_call"; tool: "data_request_api_key"; args: Record<string, unknown>; callId: string }
@@ -336,15 +339,6 @@ export type ExecutedWebRetrievalTool = {
 export function isWebRetrievalToolDirective(directive: AgentToolCallDirective): directive is WebRetrievalToolCallDirective {
   return isWebTool(directive.tool);
 }
-export type ExecutedBrowserTool = {
-  directive: Extract<AgentToolCallDirective, { tool: BrowserToolName }>;
-  args: Record<string, unknown>; summary: string; outputTruncationReason: null;
-  result: { kind: "browser"; ok: boolean; error?: string; retryable?: boolean };
-  payload: Record<string, unknown>;
-};
-export function isBrowserToolDirective(directive: AgentToolCallDirective): directive is ExecutedBrowserTool["directive"] {
-  return isBrowserToolName(directive.tool);
-}
 export type SourceRequestToolCallDirective = Extract<AgentToolCallDirective, { tool: "data_source_request" }>;
 /** A request for a data source that was answered at once, with no card. */
 export type ExecutedSourceRequestTool = {
@@ -369,7 +363,6 @@ export function isGoogleToolDirective(directive: AgentToolCallDirective): direct
 export type ExecutedAgentTool =
   | ExecutedGoogleTool
   | ExecutedSourceRequestTool
-  | ExecutedBrowserTool
   | ExecutedWebRetrievalTool
   | ExecutedAutomationTool
   | ExecutedTerminalTool
@@ -415,7 +408,7 @@ export type AgentTransportToolError = {
 };
 
 export function toolNameForConversation(
-  tool: AgentToolCallDirective["tool"],
+  tool: StoredToolDirective["tool"],
 ):
   | "terminal_send"
   | "terminal_observe"
@@ -542,7 +535,7 @@ export function normalizeToolKeyInput(
 }
 
 export function buildToolArgs(
-  directive: AgentToolCallDirective,
+  directive: StoredToolDirective,
 ): Record<string, unknown> {
   switch (directive.tool) {
     case "automations_list":

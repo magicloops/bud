@@ -5,9 +5,7 @@ import { googleConfigured } from "../google/config.js";
 import { isGoogleToolDirective } from "./contracts.js";
 import { captureContextBaseline } from "./context-accounting.js";
 import { loadLatestContextUsageAnchor } from "../llm/provider-ledger.js";
-import { BrowserToolExecutor, BrowserToolWait, type BrowserAgentContext } from "./browser-tool-executor.js";
-import { validBrowserInput } from "./browser-tools.js";
-import { isBrowserToolDirective, type AgentToolCallDirective } from "./contracts.js";
+import type { AgentToolCallDirective } from "./contracts.js";
 import { WebRetrievalToolExecutor } from "./web-retrieval-tool-executor.js";
 import { isWebRetrievalToolDirective } from "./contracts.js";
 import { DataRequestError } from "../personal-data/contracts.js";
@@ -157,7 +155,6 @@ export class AgentService {
     private readonly appPermissionsEnabled = false,
     private readonly automationToolsEnabled = false,
     private readonly existingContactReviewsEnabled = false,
-    private readonly browserToolExecutor?: BrowserToolExecutor,
   ) {
     this.terminalSessionManager = terminalSessionManager;
     this.runtime = runtime;
@@ -279,18 +276,12 @@ export class AgentService {
     }
   }
 
-  async getContextTools(environment: AgentEnvironmentSnapshot, threadId: string, ownerUserId: string | null,
+  async getContextTools(environment: AgentEnvironmentSnapshot, _threadId: string, ownerUserId: string | null,
     hooks?: AgentExecutionHooks): Promise<CanonicalTool[]> {
-    const context: BrowserAgentContext = { threadId, turnId: "", budId: environment.bud_id, machineId: environment.machine_id, ownerUserId: ownerUserId ?? "", signal: new AbortController().signal, invocation: hooks?.invocation };
     const durable = Boolean(this.durableInvocations);
-    const browserEligible = hooks ? Boolean(hooks.invocation) : durable;
-    const browser = Boolean(browserEligible && this.browserToolExecutor && ownerUserId && environment.mode === "normal" &&
-      await this.browserToolExecutor.available(context));
-    const browserHandoff = Boolean(browser && this.browserToolExecutor && await this.browserToolExecutor.canHandoff(context));
     return resolveAgentToolsForEnvironment(environment, {
       google: Boolean(ownerUserId && googleConfigured() &&
         (hooks ? hooks.googleEnabled && hooks.invocation : this.durableInvocations)),
-      browser, browserHandoff,
       appPermissions: this.appPermissionsEnabled && (hooks ? Boolean(hooks.parkAppDataRequest) : durable),
       sourceRequests: hooks ? Boolean(hooks.parkSourceRequest) : durable,
       automations: this.automationToolsEnabled && (hooks ? Boolean(hooks.executeAutomationTool && hooks.parkAutomationProposal) : durable),
@@ -574,19 +565,10 @@ export class AgentService {
     let conversation = loadedConversation.messages;
     let reconstruction = loadedConversation.reconstruction;
     const compactedBoundaryKeys = new Set<string>();
-    const browserContext = (): BrowserAgentContext => ({ threadId, turnId,
-      budId: environment.bud_id, machineId: environment.machine_id, ownerUserId: ownerUserId ?? "", signal: controller.signal,
-      invocation: args.executionHooks?.invocation });
-    const browserHandoffAvailable = async () => Boolean(this.browserToolExecutor && ownerUserId &&
-      environment.mode === "normal" &&
-      await this.browserToolExecutor.canHandoff(browserContext()));
-    const browserAvailable = async () => Boolean(this.browserToolExecutor && ownerUserId &&
-      environment.mode === "normal" && await this.browserToolExecutor.available(browserContext()));
     const parkForUserBrowser = async (nextCall?:AgentToolCallDirective) => {
       const handoff=await args.executionHooks?.parkUserBrowserHandoff?.(nextCall);
       if(!handoff)return false;
-      this.transcriptWriter.emitBrowserHandoff(threadId,turnId,{type:"tool_call",tool:"browser_request_handoff",
-        callId:handoff.call_id,args:{reason:handoff.reason}},handoff.client_id,new Date(),handoff);
+      this.transcriptWriter.emitBrowserHandoff(threadId, turnId, handoff);
       this.cancellations.clear(threadId);
       return true;
     };
@@ -842,17 +824,6 @@ export class AgentService {
             await args.executionHooks?.checkpoint();
             const toolClientId = generateMessageClientId();
             const startedAt = new Date();
-            if (await browserHandoffAvailable() && isBrowserToolDirective(toolCall) && toolCall.tool === "browser_request_handoff" && validBrowserInput(toolCall.tool, toolCall.args)) {
-              if (!this.browserToolExecutor || !await browserAvailable()) throw new Error("browser_unavailable");
-              await args.executionHooks?.beforeTool(toolCall);
-              controller.signal.throwIfAborted();
-              const handoff = await this.browserToolExecutor.park({ ...browserContext(), directive: toolCall,
-                clientId: toolClientId, parkDurably: args.executionHooks?.parkBrowserHandoff });
-              controller.signal.throwIfAborted();
-              this.transcriptWriter.emitBrowserHandoff(threadId, turnId, toolCall, toolClientId, startedAt, handoff);
-              this.cancellations.clear(threadId);
-              return { status: "waiting_for_user" };
-            }
             let reviewRequestFailure: DataRequestError | null = null;
             let bootstrapNoWork: Record<string, unknown> | null = null;
             if (toolCall.tool === "automations_request_activation") {
@@ -973,7 +944,7 @@ export class AgentService {
 	              sessionId: currentSessionId,
 	              threadId,
 	              tool: effectiveToolCall.tool,
-              ...((isGoogleToolDirective(effectiveToolCall) || isBrowserToolDirective(effectiveToolCall) || isWebRetrievalToolDirective(effectiveToolCall)
+              ...((isGoogleToolDirective(effectiveToolCall) || isWebRetrievalToolDirective(effectiveToolCall)
                 || isPersonalDataToolDirective(effectiveToolCall) || isAutomationToolDirective(effectiveToolCall))
                 ? {} : { args: clientArgs }),
               callId: effectiveToolCall.callId,
@@ -1023,9 +994,7 @@ export class AgentService {
                 }));
                 if ("wait" in result) {
                   const handoff = result.wait;
-                  this.transcriptWriter.emitBrowserHandoff(threadId, turnId, { type: "tool_call",
-                    tool: "browser_request_handoff", callId: handoff.call_id, args: { reason: handoff.reason } },
-                    toolClientId, startedAt, handoff);
+                  this.transcriptWriter.emitBrowserHandoff(threadId, turnId, handoff, startedAt);
                   this.cancellations.clear(threadId);
                   this.settleTerminalWaitFinalizer(threadId);
                   return { status: "waiting_for_user" };
@@ -1035,19 +1004,6 @@ export class AgentService {
               shouldRefreshContext = effectiveToolCall.tool !== "terminal.observe";
             } else if (isTerminalManageToolDirective(effectiveToolCall)) {
               execution = await this.toolExecutor.executeManage(threadId, effectiveToolCall, { ownerUserId, machines: environment.machines });
-            } else if (isBrowserToolDirective(effectiveToolCall)) {
-              if (!this.browserToolExecutor) throw new Error("browser_unavailable");
-              try {
-                execution = await this.browserToolExecutor.execute({ ...browserContext(),
-                  waitClientId: args.executionHooks?.browserWaitParked ? toolClientId : undefined }, effectiveToolCall);
-              } catch (error) {
-                if (!(error instanceof BrowserToolWait)) throw error;
-                args.executionHooks!.browserWaitParked!();
-                this.transcriptWriter.emitBrowserHandoff(threadId, turnId, effectiveToolCall,
-                  toolClientId, startedAt, error.handoff);
-                this.cancellations.clear(threadId);
-                return { status: "waiting_for_user" };
-              }
             } else if (isSourceRequestToolDirective(effectiveToolCall)) {
               const data = sourceRequestSettled ?? { error: sourceRequestFailure?.code ?? "source_request_failed", message: sourceRequestFailure?.message };
               const ok = sourceRequestSettled?.outcome === "granted";

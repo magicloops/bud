@@ -26,7 +26,7 @@ bud browser handoff --reason "Please sign in to continue"
 1. Resolve the exact thread, workspace, browser session, invocation, CLI
    request and control state. Reject unavailable sessions, unsupported
    origins and conflicting handoffs before any visible effect.
-2. Use the existing [handoff lifecycle](../../service/src/agent/browser-tool-executor.ts).
+2. Use the existing [handoff lifecycle](../../service/src/agent/invocation-repository.ts).
    The worker must accept this request while awaiting a terminal response.
    A background caller can also arrive after the terminal call has already
    returned. In that case reserve a continuation at the next safe step
@@ -96,4 +96,19 @@ rollback. Existing browser controls and the Phase 3 web client suffice.
 See [evidence](validation-checklist.md#phase-4b-evidence) and
 [workspace return checks](../../debug/browser-cli-handoff.md).
 
-**Remaining work** · Phase 4c retires both provider tools after parity checks.
+## Phase 4c implementation
+
+The [browser skill](../../service/src/agent/skills/browser/SKILL.md) teaches
+script execution, the REPL API, output limits, screenshot delivery and human
+handoffs. The system prompt retains the private-control rule. Both provider
+schemas and their model dispatch paths are gone. Historical tool results,
+images and parked waits keep their original identities. The UI still uses
+the service's handoff event to reveal Browser. Ordinary script output cannot
+select a pane.
+
+Drain active provider calls before switching service workers. Machines need
+the Phase 4b daemon, v5 CLI and prepared browser add-on for these workflows.
+Check any Bud-specific overrides of the browser skill for old tool names.
+The Phase 3 web client and migrations through 0094 suffice. Phase 4c adds
+no migration or wire changes. See [evidence](validation-checklist.md#phase-4c-evidence)
+and the [benchmark and prompt notes](../../debug/browser-cli-retirement.md).

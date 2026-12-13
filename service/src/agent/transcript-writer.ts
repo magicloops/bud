@@ -95,10 +95,13 @@ export class AgentTranscriptWriter {
     return { modelArgs, clientArgs, cursor };
   }
 
-  emitBrowserHandoff(threadId: string, turnId: string, directive: AgentToolCallDirective,
-    clientId: string, startedAt: Date, handoff: { handoff_id: string; viewer_path: string }): void {
-    const pendingTool = { client_id: clientId, call_id: directive.callId, name: directive.tool,
-      args: { ...buildToolArgs(directive), ...handoff }, started_at: startedAt.toISOString() };
+  // A pending handoff reveals Browser. It is a UI event, independent of the
+  // terminal call (if any) whose result will be paired on return.
+  emitBrowserHandoff(threadId: string, turnId: string, handoff: {
+    handoff_id: string; viewer_path: string; client_id: string; call_id: string; reason: string;
+  }, startedAt = new Date()): void {
+    const pendingTool = { client_id: handoff.client_id, call_id: handoff.call_id, name: "browser_request_handoff",
+      args: { ...handoff }, started_at: startedAt.toISOString() };
     const cursor = this.runtime.emit(threadId, { event: "agent.tool_call", data: { turn_id: turnId, ...pendingTool } });
     this.runtime.setPendingUserQuestions(threadId, pendingTool, cursor);
   }

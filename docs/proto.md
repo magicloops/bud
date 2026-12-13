@@ -3230,26 +3230,13 @@ the event and retain their previous visual behavior. See
 
 ### Browser agent tool results (Phase 1)
 
-Normal production composition emits existing `agent.tool_call` and
-`agent.tool_result` envelopes for `browser_open`, `browser_observe`, `browser_act`
-and `browser_close` on a capable online Bud. The prototype fifth tool
-`browser_request_handoff` is not advertised; a stale call gets a paired unsupported
-result without parking. Handoff below describes only retained Phase-0 fixtures.
-
-Ordinary results expose `kind: "browser"`, `ok`, optional `error`, and
-`retryable: false` in `message.tool_payload`. The canonical tool payload includes
-`tool`, `call_id`, validated `args`, `kind`, `ok`, `outcome`
-(`completed | rejected | unknown`), optional `error`/`data`, and `summary`.
-Unknown mutation outcomes require inspection; they are not safe-retry claims.
-
-A successful handoff park publishes `agent.tool_call` with the original
-call/client identity and `args: {reason, handoff_id, viewer_path}`, then sets
-`waiting_for_user`. The path alone grants no access. Private input, host tickets,
-CDP endpoints and control epochs do not appear in this payload. The injected
-backend must park before the event; trailing calls cannot execute. The spike
-uses fixture persistence and explicit viewer return with fresh observation;
-durable recovery and first-party handoff UI are not implemented. This is not an
-`ask_user_questions` request and its response endpoint cannot resume a browser.
+Historical provider calls and results remain readable in stored conversations.
+For live turns see [terminal CLI v5](#terminal-cli-v5) and
+[browser handoff](#browser-handoff). Browser script output travels through
+terminal results. The `browser_request_handoff` event name remains part of
+the UI protocol. Only the service can publish a handoff after a durable park.
+Viewer paths grant no access. Private input, tickets and control epochs stay
+out of that event.
 See [scope and limitations](../plan/bud-owned-browser/phase-0-agent-integration.md).
 
 ## Bud-owned browser control version 1
@@ -3266,7 +3253,7 @@ The active connection must advertise:
 {"browser":{"version":1,"available":true,"boot_id":"01BOOT...","managed":true,"profile_mode":"persistent","handoff":true,"workspace_idle_timeout_sec":86400}}
 ```
 
-Absent/false/incompatible capability omits browser tools. A new daemon does not
+Absent or incompatible capability prevents dispatch. A new daemon does not
 emit browser results unsolicited, so old service/new daemon and new service/old
 daemon preserve existing traffic. A daemon upgrade plus explicit configured Chrome
 for Testing runtime is required. The service follows control-carrier preference,
@@ -3436,8 +3423,8 @@ is outstanding. Native mobile viewer auth/integration is deferred to Phase 3.
 
 #### Durable handoff in chat
 
-`browser_request_handoff` parks the original invocation/action, releases its worker
-lease, retains the thread reservation and emits existing `agent.tool_call` with
+A successful `bud browser handoff` parks the invocation, releases its worker
+lease and thread reservation, and emits the existing `agent.tool_call` with
 public `handoff_id`, `reason`, `session_id` and `viewer_path`. `/agent/state` restores
 the same `pending_tool` from durable rows after restart. Human waiting has no work
 spinner. Return restores original call pairing once; subsequent undispatched calls
@@ -3986,22 +3973,14 @@ This document is append-only; the following statements supersede earlier
 sections where they conflict. See
 [Phase 3t](../plan/bud-owned-browser/phase-3t-review-cleanups.md).
 
-- Compact observation budgets ("Compact observations" section): the helper
-  bounds the complete serialized observation to **32 KiB** of UTF-8 JSON
-  (`browser-helper/compact.mjs` `OBSERVATION_BYTES`), not 8 KiB, and the
-  service guards the final persisted/model-facing tool envelope at **36 KiB**
-  (`browser-tool-executor.ts`), not 12 KiB.
+- The old compact observation limits were superseded by the REPL output budgets.
 - `POST /api/browser/sessions/:session_id/control` ("Web API and live media"):
   `operation` is one of `acquire`, `renew`, `release`, `return`, `close`,
   `recover` (with `recovery_ticket`), `reopen`, `show_window` or `hide_window`
   (the last two with optional `target_id`). This is the complete list; the
   Phase-2 list of five and the per-phase additions describe the same route.
-- `browser_request_handoff` ("Browser agent tool results (Phase 1)"): the
-  tool is advertised whenever the selected Bud's carrier reports the `handoff`
-  capability and durable execution hooks are available
-  (`tool-definitions.ts` filters it only when `browserHandoff` is false). The
-  "not advertised" sentence is obsolete; the paired unsupported result applies
-  only to a stale call on a Bud that lost the capability.
+- Browser help requires a handoff-capable carrier and a live, eligible
+  terminal invocation. See [browser handoff](#browser-handoff).
 - Relay demand ("Web API and live media"): the service sends
   `{target_id: string | null, pixel_ratio?: number}`. `target_id` is nullable,
   not omitted: `null` means the daemon's current workspace selection.
@@ -4364,7 +4343,9 @@ polling until reload; no permanent legacy polling mode is introduced.
 
 This section supersedes earlier old-tool catalogs, development-only selection,
 compact-observation negotiation, pagination and historical browser-result hydration.
-Only `browser_exec` and `browser_request_handoff` are exposed in every environment.
+The subsequent [CLI migration](#terminal-cli-v5) retires both REPL provider
+tools, `browser_exec` and `browser_request_handoff`. The browser skill teaches
+`bud browser exec` and `bud browser handoff`.
 `BUD_BROWSER_TOOL_MODE` has no effect. Old open/observe/act/close tool names reject
 before allocation/dispatch, with no translation or fallback. Exec requires the
 existing `repl` capability. Historical pre-REPL results have no compatibility layer.
@@ -4642,7 +4623,7 @@ reconciliation independently every 250ms. Restart invalidates earlier overrides;
 lost cleanup ACKs retry higher-epoch End without replaying human input. This uses
 the existing control receipt channel, not a new unsolicited expiry event.
 
-`browser_request_handoff` parks its task without pausing the browser. Taking control
+`bud browser handoff` parks its task without pausing the browser. Taking control
 associates its pending task with the override. Acknowledged end resolves eligible
 waits once with `resolution_reason`; automatic return has no fictitious human actor
 and continuation reports `task_completion_confirmed:false`. Normal chat redirects
@@ -4992,5 +4973,10 @@ Apply `0091_terminal_cli.sql`, `0092_terminal_web_views.sql`,
 the service and Phase 3 web client, then restart the daemon with its
 matching v5 CLI. Earlier CLI capabilities leave the commands unavailable.
 Existing holders can reattach. Open a new terminal if a shell predates
-socket discovery. Keep the migrations on rollback. [Phase 4b](../plan/skills-and-cli/phase-4-browser.md)
-keeps both browser model tools and existing handoffs available.
+socket discovery. Keep the migrations on rollback.
+
+[Phase 4c](../plan/skills-and-cli/phase-4-browser.md) removes the provider
+tools. For a coordinated cutover, drain active calls and ensure the target
+machines have the matching v5 CLI, daemon and prepared browser before switching
+the service. Existing parked waits can resume. There is no additional migration,
+protocol version change or UI deployment for 4c.

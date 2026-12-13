@@ -37,6 +37,6 @@ For example, run `bud web-view open 'http://localhost:5173/dashboard?tab=active#
 
 ## Verify and deliver
 
-- Check the exact `local_url` with curl or browser_exec. The owner URL requires a signed-in Bud session. A 401 proxy_viewer_unauthorized there is expected.
+- Check the exact `local_url` with curl or load the browser skill for interactive checks with `bud browser exec`. The owner URL requires a signed-in Bud session. A 401 proxy_viewer_unauthorized there is expected.
 - After a successful open, link the selected page in Markdown using the exact `web_view.view_url` from that call. Use the project name as the label. Preserve the scheme, hostname, public port and safe path, query and fragment. The site's default page may differ. A development gateway ending in .localhost resolves on each device locally.
 - Keep credentials, grants and guest links out of chat. For a sensitive page direct the user to the pane. On failure explain the problem and avoid stale links. Give `local_url` only for requested direct access, labeled machine-local. Distinguish local verification from testing the signed-in preview.

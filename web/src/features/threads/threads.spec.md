@@ -1124,3 +1124,10 @@ null)` (in-app navigation to `/$budId/content`).
 
 `use-web-view.test.tsx` mounts the attachment hook and checks overlapping
 reads, stale opens, manual selection and unmount during a refresh.
+
+## Browser CLI presentation
+
+A fresh service-issued `browser_request_handoff` still reveals Browser.
+Terminal output from `bud browser exec` and retained screenshot references
+leave pane selection alone. On reload the existing pending card recovers
+from the thread's authorized state. See the [browser pane](../browser/browser.spec.md).

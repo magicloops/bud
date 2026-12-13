@@ -11,7 +11,7 @@ import { BrowserBroker } from "./browser/broker.js";
 import { BrowserMedia } from "./browser/media.js";
 import { registerBrowserRoutes } from "./browser/routes.js";
 import { registerCliBrowser } from "./agent/browser-cli.js";
-import { BrowserToolExecutor } from "./agent/browser-tool-executor.js";
+import { BrowserCellExecutor } from "./agent/browser-tool-executor.js";
 import { RetrievalRepository } from "./web-retrieval/repository.js";
 import Fastify, { FastifyInstance, FastifyReply, FastifyRequest, FastifyServerOptions } from "fastify";
 import websocketPlugin from "@fastify/websocket";
@@ -177,7 +177,7 @@ export async function buildServer(): Promise<FastifyInstance> {
 
   const agentLogger = server.log.child({ component: "agent" });
   const browserBroker = new BrowserBroker();
-  const browserExecutor = new BrowserToolExecutor(browserBroker);
+  const browserExecutor = new BrowserCellExecutor(browserBroker);
   let unregisterCliBrowser: (() => void) | undefined;
   const browserMediaUrl = new URL("/ws/browser-media",config.betterAuthUrl);
   browserMediaUrl.protocol = browserMediaUrl.protocol === "https:" ? "wss:" : "ws:";
@@ -195,7 +195,6 @@ export async function buildServer(): Promise<FastifyInstance> {
     invocationSettings.appKeysEnabled,
     invocationSettings.automationProposalsEnabled,
     invocationSettings.bootstrapProposalsEnabled,
-    browserExecutor,
   );
   const invocationWorker = invocations ? new InvocationWorker(
     new ServiceInvocationExecutor(agentService, undefined, undefined, undefined,

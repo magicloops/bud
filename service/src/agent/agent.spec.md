@@ -190,7 +190,7 @@ report viewport dimensions, modes and gaps. These are agent instructions.
 The service leaves process management, network binding and browser control
 unchanged.
 
-The frontend skill requires new sites to set device-width viewport metadata, preserve zoom, handle safe areas for edge-to-edge layouts, and verify responsive and touch behavior with mobile device emulation when browser tools are available. The mobile preview may extend behind system UI; for `viewport-fit=cover` it assigns safe-area content spacing to the site, including fixed/sticky controls and landscape edges, while allowing backgrounds to fill the screen.
+The frontend skill requires new sites to set device-width viewport metadata, preserve zoom, handle safe areas for edge-to-edge layouts, and verify responsive and touch behavior with mobile device emulation when the browser is available. The mobile preview may extend behind system UI; for `viewport-fit=cover` it assigns safe-area content spacing to the site, including fixed/sticky controls and landscape edges, while allowing backgrounds to fill the screen.
 
 ### `system-prompt.ts`
 
@@ -728,7 +728,7 @@ and the `dev` script watches them.
 
 | Skill | Holds |
 |---|---|
-| `browser` | What the Bud browser is for, what to do when browser tools are absent, human takeover and hand-off. Formerly "BUD BROWSER AVAILABILITY" in the base prompt |
+| `browser` | Interactive websites and UI checks through the CLI, REPL API, screenshots, private control and explicit help requests |
 | `web-view` | Local port checks, endpoint selection, owner links and verification. Keep the pre-launch port warning in the base prompt. |
 | `frontend` | Frontend guidance: reducing complexity, responsive and mobile layout, viewport and safe-area rules, design instructions, starting a dev server with a preview. Formerly "## Frontend guidance" in the base prompt |
 
@@ -1509,33 +1509,26 @@ stale-call cleanup. See [design](../../../design/assistant-output-activity.md).
 
 ## Bud-owned browser integration
 
-- `browser-tools.ts`: canonical browser schemas with strict action-specific
-  validation, nullable optional normalization and static correction guidance.
-- `browser-tool-executor.ts`: matching owner/thread/Bud SQL authorization before
-  and after execution, abort handling and narrow backend boundary.
-- `browser-tools.test.ts`: catalog/parser/replay/provider encoding, ordinary
-  agent-loop pairing, unsupported handoff without parking, plus opt-in prototype
-  handoff fixtures. `browser-ownership.test.ts` tests the real ownership SQL.
+[Phase 4c](../../../plan/skills-and-cli/phase-4-browser.md) moves interactive
+browser work to the [browser skill](skills/browser/SKILL.md). The default
+prompt routes local presentation to web-view and retains the private-control
+rule even when a Bud overrides the browser skill.
 
-`server.ts` injects the production `BrowserBroker`. `invocation-worker.ts` supplies
-its existing invocation ID/fence/worker through execution hooks; `AgentService`
-passes that identity and each tool call ID to the browser executor. Only capable
-online Buds receive open/observe/act/close. `browser_request_handoff` additionally
-requires the daemon's `handoff` capability and durable execution hooks. A stale
-handoff call on an unsupported Bud gets a paired unsupported result without waiting.
+- `browser-cli.ts` validates each cell and associates authorized images with
+  a terminal result. `browser-tool-executor.ts` provides `BrowserCellExecutor`,
+  which requires a service-issued CLI context, checks the owner, thread, Bud
+  and grant before dispatch and before returning data, and honors cancellation.
+- `browser-tools.test.ts` covers retired provider names, stored calls, script
+  parsing, terminal output and durable handoff races. `browser-ownership.test.ts`
+  exercises the SQL checks including ownership loss during dispatch.
+- `contracts.ts` separates stored calls from live directives. The conversation
+  loader and image hydration still recognize previous browser results. Neither
+  `browser_exec` nor `browser_request_handoff` has a provider schema, model
+  parser or agent execution branch. The latter remains the handoff UI event name.
 
-The default prompt distinguishes external live browsing from localhost previews
-and explains daemon upgrade/runtime configuration when browser tools are absent.
-Unknown outcomes prohibit automatic replay. Browser records and tool transcripts
-inherit invocation ownership. Semantic observations use ordinary canonical tool
-results across providers; screenshots are hydrated into provider image blocks
-before provider invocation (Phase 3d).
-Phase 2 implements real durable parking and a standalone authenticated web viewer.
-See [browser broker](../browser/browser.spec.md) and
-[Phase 1](../../../plan/bud-owned-browser/phase-1-agent-browser.md).
-
-`parkBrowserHandoff` retains the waiting invocation but releases both its worker
-lease and thread reservation, allowing follow-up chat. `parkUserBrowserHandoff` handles takeover before a provider
+See the [browser broker](../browser/browser.spec.md) for dispatch and recovery.
+A successful CLI park releases the worker lease and thread reservation,
+allowing follow-up chat. `parkUserBrowserHandoff` handles takeover before a provider
 request or the next tool dispatch; in-flight work is accounted for before parking.
 Claim serializes chat invocations independently of browser control. Browser
 prepare and post-dispatch evidence checks reject private/paused access, including
@@ -1554,8 +1547,8 @@ and `browser/control.test.ts`; actual signed-in flow acceptance is tracked in
 [Phase 2](../../../plan/bud-owned-browser/phase-2-private-handoff.md).
 
 See [private-control chat](../../../plan/bud-owned-browser/private-control-chat.md).
-Browser rejections explain how to return control; the model can answer normally
-without a retry loop. Handoff catalog availability excludes private/paused sessions.
+Browser rejections allow chat to continue. Handoff admission rejects private
+or paused sessions.
 
 
 ## Phase 3d browser evidence
@@ -1571,8 +1564,8 @@ See [browser implementation](../browser/browser.spec.md) for ownership and stora
 
 ## Browser wait continuation (Phase 3e)
 
-`browserWaitParked` acknowledges an already committed pre-dispatch park and stops
-worker renewal. The loop emits waiting metadata with the original tool/call/client
+The worker suspends renewal while committing a terminal park. The loop emits
+the existing browser event with the service-selected call and client
 identity, then exits without a final refusal. `pendingBrowserWaitsForThread`
 recovers up to 50 owner-scoped waits independently of the active turn.
 Return resumes through existing claim/continuation logic: original and trailing
@@ -1580,20 +1573,12 @@ undispatched provider calls receive paired not-executed results; fresh observati
 is required before acting. Browser continuations deferred for availability release
 thread reservations. Ended/closed/revoked browser waits cancel without fake return.
 
-## REPL-only browser execution (Phase 7g)
+## Browser REPL
 
-Only browser_exec and browser_request_handoff are executable in every environment.
-The old catalog, mode flag, argument validators, directive cases, observation
-summaries and 36 KiB legacy envelope are removed. Old names reject before allocation
-or dispatch. Historical-only reconstruction and observation image hydration are
-removed as explicitly accepted for the pre-launch cutover; stored data is untouched.
-
-Current REPL receipt replay, exact call pairing, owner checks before/after execution,
-private output withholding, cancellation and unknown-effect semantics remain.
-The helper retains full observations locally; snapshot.format and the 8 KiB
-cell-output default control model context. browser-reference-input.test.ts was
-removed with the retired schemas. browser-observation-budget.test.ts retains the
-uncertain-cell regression; browser-tools.test.ts covers catalog and negative dispatch.
+The helper keeps full observations on the machine. The skill teaches compact
+selection with `snapshot.format` and the 8 KiB default output limit.
+`browser-observation-budget.test.ts` verifies one dispatch on transport failure.
+A terminal command with uncertain effects requires inspection before retry.
 
 ## Service-owned turn timing
 
@@ -1614,12 +1599,9 @@ See [contract](../../../plan/service-owned-turn-timing.md).
 
 ### `context-tool-catalog.test.ts`
 
-Regression coverage for the shared provider/accounting tool catalog with the real
-browser broker: durable active and idle catalogs agree, legacy/offline/incapable
-contexts omit browser tools, and discovery never dispatches. `getContextTools`
-forwards live invocation context and gates browser eligibility on execution hooks
-(or durable configuration for read-only previews). Runtime capability discovery
-must not require an invented invocation for idle meter reads.
+Active and idle accounting use the same provider catalog. Neither reads the
+browser carrier or exposes browser tools, including on a capable default
+machine. The CLI checks availability at execution time.
 
 ## Shared browser authority (Phase 3k)
 
@@ -1631,11 +1613,10 @@ Bud reclaim). No new scheduler is introduced. See [browser broker](../browser/br
 
 ### Browser empty workspace recovery (Phase 3p)
 
-Browser tool guidance describes the shared persistent browser and thread-owned
+The browser skill explains the shared persistent browser and thread-owned
 pages. The REPL tabs facade lists current pages and explicitly opens the requested
-URL when empty. It never replays uncertain actions; private authority still parks
-cells for human return. Authorized workspace lifecycle cleanup remains separate
-from closing an individual tab.
+URL when empty. A private browser rejects CLI cells. Only a successful handoff
+parks the invocation. Workspace cleanup remains separate from closing a tab.
 
 Browser deferred continuation results distinguish action non-execution from an
 acknowledged handoff return: `executed:false` plus a `handoff` receipt with
@@ -1659,23 +1640,22 @@ See [automatic recovery](../../../design/browser-automatic-recovery.md).
 
 ## Click targets and observed link URLs — Phase 7
 
-`browser-tools.ts` describes exact URLs, unnamed pointer hints and selection of the
+The browser skill describes exact URLs, unnamed pointer hints and selection of the
 specific observed control. Element handles use native Playwright clicks and offer
 `geometry()` plus optional bounded `click({position:{x,y}})` when layout evidence
 requires precision. No force, sibling substitution or automatic retry/navigation.
 The sampler-specific error and prompt instructions are removed.
 
-`browser-tool-executor.ts` keeps uncertain outcomes honest and retryable=false.
+`browser-tool-executor.ts` reports uncertain outcomes without a retry.
 `browser-observation-budget.test.ts` covers uncertain cell
 results with one dispatch and no invented no-input claim. Existing page-content
 privacy, ownership and output budgets remain unchanged.
 
 ## Browser REPL Phase 1 receipts and continuation
 
-`BrowserBroker.executeCell` (internal in Phase 1, development-default catalog in Phase 2) consumes
-an existing `browser_exec` action intent. `invocation-repository.completeAction`
-preserves the immutable `evidence.browser_cell` receipt while settling other action
-evidence; it must not discard the saved result or allow redispatch.
+Live cells use `terminal_cli_action` receipts. Historical invocation actions
+can contain an immutable `evidence.browser_cell` receipt. Preserve it when
+settling other action evidence.
 `continuation-results.ts` labels parked REPL cells `execution_state:not_executed`,
 with fresh-observation and memory-lifetime guidance. Normal Return preserves
 bindings; confirmed runtime replacement does not promise surviving handles.
@@ -1687,13 +1667,12 @@ cancellation and message owner stamping apply; no new scheduler/table/route.
 
 ## Browser REPL selective observations — Phase 2
 
-`browser-tools.ts` provides strict `browser_exec({summary, code})` (64 KiB UTF-8), detailed
-facade/output guidance and BROWSER_REPL_TOOLS. Every environment exposes exec
-plus the independently defined handoff tool, with no mode switch.
+The browser skill documents the REPL facade and its output limits. A CLI
+cell accepts up to 64 KiB of UTF-8 code.
 Snapshot guidance starts with an unscoped read; optional `scope` is a returned
 container reference, not an observation mode. See the
 [viewer/status investigation](../../../debug/browser-repl-viewer-status.md).
-The executor, contracts and conversation loader use current REPL tool names.
+The conversation loader retains earlier REPL tool names for replay.
 Broker availability requires a REPL-capable daemon.
 `context-budget.ts` shares per-image selection with hydration: at most eight
 newest images, allowing two per cell. No new compaction or provider accounting.
@@ -1703,7 +1682,7 @@ passed; interaction and device acceptance remain in the implementation plan.
 
 ## Browser REPL interactions — Phase 3
 
-The development REPL catalog documents exact semantic/reference handles,
+The browser skill documents exact semantic/reference handles,
 fill/focus/committed text/scroll, and explicit owned-tab create/select/close.
 Handles bind observation evidence at construction; refresh/navigation/Return
 requires new handles. A failed mixed cell may retain earlier effects and is never
@@ -1713,22 +1692,20 @@ these operations are inside the daemon's existing authorized execution path.
 
 ## Browser REPL Phase 4 output guidance
 
-The REPL tool description documents 8 KiB default emitted text, explicit
+The browser skill documents 8 KiB default emitted text, explicit
 `repl.setOutputBudget(bytes)` expansion up to 32 KiB, labeled overflow excerpts and
 bounded artifact recall without repeating actions. Snapshot and visible-DOM reads
 both return objects with `nodes` and replace action references. Examples preserve
 coverage and distinguish samples from complete reads; verification targets the
 changed element/page state rather than unrelated forms or application internals.
-Local page coverage and historical tool replay are unchanged. Production catalog
-cutover remains gated on comparison and lifecycle acceptance in the implementation
-plan. See [validation](../../../debug/browser-repl-phase4.md).
+Local page coverage and historical tool replay are unchanged. See [validation](../../../debug/browser-repl-phase4.md).
 
 
 ## REPL standard output — Phase 5
 
 Successful native completion values and console output now share the existing
 bounded text result. `repl.write` is removed with no alias; images remain explicit.
-The tool guidance teaches retained observations, selective extraction, bounded
+The browser skill teaches retained observations, selective extraction, bounded
 inspection previews and exact JSON when needed. Wire fields, receipts, authority,
 owner stamping, viewer captures and compaction are unchanged. Upgrade the service
 guidance and matching daemon/helper together; restart workers to load the API.
@@ -1754,7 +1731,7 @@ No new extractor, output budget, compaction or authority path is introduced.
 
 ## Compact snapshot discovery — Phase 7b
 
-`browser-tools.ts` teaches `snapshot.format({nodes?,maxBytes?})` as a local compact
+The browser skill teaches `snapshot.format({nodes?,maxBytes?})` as a local compact
 view, with short handles bound through `snapshot.getByReference("eN")` and exact
 URL lookup through `snapshot.url("uN")`. Full nodes remain available for targeted
 JS selection. Source coverage, view omissions and output truncation are distinct.
@@ -1765,7 +1742,7 @@ route, ownership, transcript or image change is introduced. See
 
 ### Phase 7c observation guidance
 
-The REPL catalog distinguishes semantic roles from HTML tags, view limits from
+The browser skill distinguishes semantic roles from HTML tags, view limits from
 the remaining cell budget, and loaded/read coverage from transport truncation.
 Action-only observation refreshes may remain silent. Page scroll is exact-target
 input without an observation dependency; element handles retain freshness checks.
@@ -1783,7 +1760,7 @@ bindings. Receipts and private-control checks are unchanged; old cells never rep
 
 ## Agent-default browser task waits (2026-09-28)
 
-browser_request_handoff parks an invocation without changing browser authority.
+`bud browser handoff` parks an invocation without changing browser authority.
 The prompt offers explicit Take control or alternative chat instructions. Actual
 takeover associates the task with an override; acknowledged cleanup resumes
 eligible waits with its ending reason and task_completion_confirmed=false.
@@ -1838,13 +1815,9 @@ invocation reload/publication; failure explicitly invalidates replay.
 
 ## Browser operation intent summaries
 
-`browser_exec` requires a model-authored `summary` (trimmed, 1–200 characters)
-explaining intended work. It is retained in args for pending calls and results;
-successful result summaries and compact content use it directly. Rejection and
-unknown-outcome summaries retain service guidance. Handoff keeps its existing
-reason. No additional model request, daemon change or migration is needed.
-Drain active old-schema turns before deploying; historical rows are unchanged.
-See [implementation and rollout](../../../plan/browser-operation-summaries.md).
+The CLI supplies a trimmed 1–200 character intent, defaulting to
+`Run browser script`. Terminal results carry browser output. Historical
+provider results retain their [original summaries](../../../plan/browser-operation-summaries.md).
 
 ## Scheduled automation tools
 
@@ -2012,10 +1985,10 @@ interaction from user handoff and covers the CLI path for scripts.
 
 ### Browser CLI
 
-- `browser-cli.ts` validates `browser.exec` with the same REPL input parser.
+- `browser-cli.ts` validates the source and summary of `browser.exec`.
   The gateway holds the source in memory. The worker must authorize a live
   invocation on the default machine before the gateway can dispatch.
-  `server.ts` registers the same browser executor used by model calls.
+  `server.ts` registers the cell executor for both CLI transports.
 - `terminal-cli-store.ts` checks the binding, grant, lease and fingerprint
   before use. The [broker](../browser/browser.spec.md) checks the browser
   control state and consumes one ready receipt before sending. The service

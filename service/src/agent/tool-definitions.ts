@@ -1,5 +1,4 @@
 import { GOOGLE_AGENT_TOOLS } from "../google/agent-tools.js";
-import { BROWSER_REPL_TOOLS, BROWSER_TOOL_NAMES } from "./browser-tools.js";
 import { WEB_CANONICAL_TOOLS } from "./web-retrieval-tools.js";
 import { retrievalAvailable } from "../web-retrieval/config.js";
 import { AUTOMATION_CANONICAL_TOOLS, EXISTING_CONTACTS_REVIEW_TOOL } from "./automation-tools.js";
@@ -261,18 +260,13 @@ const TERMINAL_TOOL_NAMES: ReadonlySet<string> = new Set([
   "terminal_close",
   "terminal_list",
 ]);
-// These run on the Bud's default machine.
-const DEFAULT_MACHINE_TOOL_NAMES: ReadonlySet<string> = new Set([
-  ...BROWSER_TOOL_NAMES,
-]);
 
 export function resolveAgentToolsForEnvironment(
   environment: AgentEnvironmentSnapshot,
-  options: { google?: boolean; browser?: boolean; browserHandoff?: boolean; webRetrieval?: boolean; appPermissions?: boolean; sourceRequests?: boolean; automations?: boolean; existingContactReviews?: boolean; threads?: boolean; budContent?: boolean; budContentEdit?: boolean } = {},
+  options: { google?: boolean; webRetrieval?: boolean; appPermissions?: boolean; sourceRequests?: boolean; automations?: boolean; existingContactReviews?: boolean; threads?: boolean; budContent?: boolean; budContentEdit?: boolean } = {},
 ): CanonicalTool[] {
   const tools = [...AGENT_CANONICAL_TOOLS,
     ...(options.google ? GOOGLE_AGENT_TOOLS : []),
-    ...(options.browser ? BROWSER_REPL_TOOLS.filter(tool => options.browserHandoff || tool.name !== "browser_request_handoff") : []),
     ...((options.webRetrieval ?? retrievalAvailable()) ? WEB_CANONICAL_TOOLS : []),
     ...(options.appPermissions ? [APP_PERMISSION_TOOL] : []),
     ...(options.sourceRequests ? [SOURCE_REQUEST_CANONICAL_TOOL] : []),
@@ -284,13 +278,7 @@ export function resolveAgentToolsForEnvironment(
     ...(options.budContent ? [BUD_READ_CANONICAL_TOOL] : []),
     ...(options.budContent && options.budContentEdit ? [BUD_APPLY_PATCH_CANONICAL_TOOL] : []),
     ...(options.budContent ? [SKILL_LOAD_CANONICAL_TOOL] : [])];
-  // Terminal tools are offered while any granted machine is online; tools tied
-  // to the default machine follow it.
-  return tools.filter((tool) => {
-    if (TERMINAL_TOOL_NAMES.has(tool.name)) return environment.tools.terminal === "available";
-    if (DEFAULT_MACHINE_TOOL_NAMES.has(tool.name)) return environment.tools.web_view === "available";
-    return true;
-  });
+  return tools.filter(tool => !TERMINAL_TOOL_NAMES.has(tool.name) || environment.tools.terminal === "available");
 }
 
 export const AGENT_TOOL_SCHEMA_TOKENS = estimateCanonicalToolsTokens(AGENT_CANONICAL_TOOLS);
