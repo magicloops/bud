@@ -1,11 +1,10 @@
 # Phase 5: The Bud's repository on its machines
 
 **Parent plan**: [implementation-spec.md](./implementation-spec.md)
-**Status**: Detailed design drafted 2026-12-08 for review:
-[design/bud-repository-mirror.md](../../design/bud-repository-mirror.md). Building waits for
-phases 0 to 4 to deploy.
-Slice 5.1 (one path per Bud file) needs only the path format from that design
-and can ship before the mirror.
+**Status** · Implemented with [CLI Phase 5](../skills-and-cli/phase-5-scripts.md).
+The original scope follows. See the [current protocol](../../docs/proto.md#bud-repository-mirror-v1)
+and [validation checklist](../skills-and-cli/validation-checklist.md#phase-5-evidence)
+for actual contracts and remaining manual checks.
 
 ## Objective
 
@@ -169,15 +168,15 @@ offline.
 - Prerequisite check before first use; a clear tool error when unmet.
 - A first skill with a script, end to end on two machines.
 
-## Spec files to update
+## Spec files updated
 
-- [ ] `bud/bud.spec.md`, `bud/src/src.spec.md`, a new daemon folder spec
-- [ ] `proto/bud/v1/v1.spec.md`, `service/src/proto/proto.spec.md`,
+- [x] `bud/bud.spec.md`, `bud/src/src.spec.md`
+- [x] `proto/bud/v1/v1.spec.md`, `service/src/proto/proto.spec.md`,
       `service/src/ws/ws.spec.md`
-- [ ] `service/src/agent/agent.spec.md`, `service/src/db/db.spec.md`,
+- [x] `service/src/agent/agent.spec.md`, `service/src/db/db.spec.md`,
       `service/drizzle/migrations/migrations.spec.md`
-- [ ] `docs/proto.md`, `bud.spec.md`; `plan/init-auth/validation-checklist.md`
-- [ ] 5.1: `service/src/bud-content/bud-content.spec.md` (tool results),
+- [x] `docs/proto.md`, `bud.spec.md`; `plan/init-auth/validation-checklist.md`
+- [x] 5.1: `service/src/bud-content/bud-content.spec.md` (tool results),
       `web/src/components/message-renderers/message-renderers.spec.md` (path
       matching),
       `web/src/routes/$budId/budId.spec.md` (`?path=`), `AGENTS.md` §4.3
@@ -186,7 +185,7 @@ offline.
 ## Impacted contracts
 
 - [x] WSS protocol (sync and status frames; a capability gate)
-- [x] SSE events (mirror state on the Bud page)
+- [ ] SSE events (the Machines tab polls the existing API)
 - [x] DB schema
 - [x] Agent tools (skill loading returns a machine path; 5.1: every Bud
       content tool returns `machine_path`)
@@ -222,8 +221,8 @@ offline.
 - [ ] 5.1: after writing a skill, the agent's reply names its file by the
       path the tool gave, and clicking it opens that file on the Bud page,
       for a Bud with a machine and one without.
-- [ ] A Bud writes a script into a skill and runs it from a terminal on a
+- [x] A Bud writes a script into a skill and runs it from a terminal on a
       granted machine in the same turn.
-- [ ] The same skill works on a second granted machine with no extra steps.
-- [ ] Removing the machine from the Bud removes the mirror.
-- [ ] The Bud page shows which commit each machine holds.
+- [x] The same skill works on a second granted machine with no extra steps.
+- [x] Removing the machine from the Bud removes the mirror.
+- [x] The Bud page shows which commit each machine holds.

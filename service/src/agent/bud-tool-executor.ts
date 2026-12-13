@@ -1,3 +1,4 @@
+import { paths } from "../bud-content/machine-paths.js";
 import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { BlobStoreError } from "../blob/index.js";
@@ -16,7 +17,7 @@ const readSchema = z.object({
   path: optional(z.string().trim().min(1).max(200)),
   commit: optional(z.string().trim().min(1).max(64)),
 }).strict();
-const skillSchema = z.object({ name: z.string().trim().min(1).max(64) }).strict();
+const skillSchema = z.object({ terminal: optional(z.string().regex(/^t[1-9][0-9]*$/)), name: z.string().trim().min(1).max(64) }).strict();
 const patchSchema = z.object({
   patch: z.string().min(1).max(400_000),
   summary: z.string().trim().min(1).max(200),
@@ -65,7 +66,7 @@ class BudToolError extends Error {
  * the thread's owner, on every call.
  */
 export class BudToolExecutor {
-  constructor(private readonly database: Pick<Database, "select"> = db,
+  constructor(private readonly database: Database = db,
     private readonly repository: () => BudRepository = getBudRepository,
     private readonly changes: () => BudContentChanges = getBudContentChanges) {}
 
@@ -124,9 +125,10 @@ export class BudToolExecutor {
     const repository = this.repository();
     const commit = args.commit ?? await repository.head(budId);
     const files = commit ? await repository.listFiles(budId, commit) : [];
-    const listing = files.map(file => ({ path: file.path, size: file.size, ...(file.mode === "100755" ? { executable: true } : {}) }));
+    const {machinePath, summary} = await paths(this.database, context, budId, commit, !!args.commit);
+    const listing = files.map(file => ({ path: file.path, machine_path: machinePath(file.path), size: file.size, ...(file.mode === "100755" ? { executable: true } : {}) }));
     if (!args.path) {
-      return { data: { bud_id: budId, commit, files: listing },
+      return { data: { bud_id: budId, commit, ...summary, files: listing },
         summary: files.length ? `${files.length} file${files.length === 1 ? "" : "s"}` : "This Bud has no files yet." };
     }
     const content = commit ? await repository.readFile(budId, args.path, commit) : null;
@@ -135,7 +137,7 @@ export class BudToolExecutor {
         data: { commit, files: listing } };
     }
     const truncated = content.length > BUD_READ_MAX_CHARS;
-    return { data: { bud_id: budId, commit, path: args.path, content: truncated ? content.slice(0, BUD_READ_MAX_CHARS) : content,
+    return { data: { bud_id: budId, commit, ...summary, path: args.path, machine_path: machinePath(args.path), content: truncated ? content.slice(0, BUD_READ_MAX_CHARS) : content,
       ...(truncated ? { truncated: true, total_chars: content.length } : {}) }, summary: `Read ${args.path}` };
   }
 
@@ -145,7 +147,7 @@ export class BudToolExecutor {
    * thread's revision, so a skill written a moment ago can be loaded.
    */
   private async loadSkill(context: BudToolContext, directive: BudToolDirective): Promise<Outcome> {
-    const { name } = skillSchema.parse(directive.args);
+    const { name, terminal } = skillSchema.parse(directive.args);
     const { budId } = await this.caller(context);
     const repository = this.repository();
     const commit = await repository.head(budId);
@@ -157,11 +159,11 @@ export class BudToolExecutor {
     const mine = own.skills.find(skill => skill.name === name);
     if (mine) {
       const prefix = `skills/${name}/`;
+      const location = await paths(this.database, context, budId, commit, true, mine, terminal);
       const files = (await repository.listFiles(budId, commit)).map(file => file.path)
         .filter(path => path.startsWith(prefix) && path !== `${prefix}${SKILL_FILE}`);
       return { summary: `Loaded the ${name} skill`, data: { bud_id: budId, name, source: "bud", commit, description: mine.description,
-        instructions: mine.body, files,
-        ...(files.length ? { note: "Read the other files with bud_read, passing this commit. Scripts in a skill cannot be run from here yet; treat them as text." } : {}) } };
+        instructions: mine.body, files, ...location.summary } };
     }
     const builtIn = BUILT_IN_SKILLS.find(skill => skill.name === name);
     if (builtIn) {
@@ -183,8 +185,11 @@ export class BudToolExecutor {
     }
     const accepted = await this.changes().patch({ budId, owner: context.ownerUserId, patch: args.patch, summary: args.summary,
       attribution: { actor: "agent", threadId: context.threadId, invocationId: context.invocationId, callId: directive.callId } });
+    const location = await paths(this.database, context, budId, accepted.commit, false);
     return { data: { bud_id: budId, commit: accepted.commit, changed_paths: accepted.changedPaths,
-      note: "Saved. New threads on this Bud use it now. Threads already running, including this one, keep the earlier content until they compact." },
+      ...location.summary, machines: location.machines,
+      files: accepted.changedPaths.map(path => ({path, machine_path: location.machinePath(path)})),
+      note: "Saved. New threads on this Bud use it now. Threads already running, including this one, keep the earlier content until they compact. Reload a changed skill before running it." },
       summary: `Changed ${accepted.changedPaths.join(", ")}` };
   }
 }

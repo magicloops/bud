@@ -1,3 +1,4 @@
+import { terminalContentDir } from "../../bud-content/machine-paths.js";
 import type { FastifyBaseLogger } from "fastify";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, ne, sql } from "drizzle-orm";
 import { ulid } from "ulid";
@@ -241,6 +242,7 @@ export class TerminalSessionStore {
       return { ok: true, resumed: true };
     }
 
+    const contentDir = !session.startedAt && session.threadId ? await terminalContentDir(db, sessionId) : null;
     const resumeFromOffset =
       typeof options.resumeFromOffset === "number" &&
       Number.isFinite(options.resumeFromOffset) &&
@@ -261,6 +263,7 @@ export class TerminalSessionStore {
       // A restart clears `started_at`, so it is a start again.
       mode: session.startedAt ? "attach" : "start",
       config: {
+        ...(contentDir ? { env: { BUD_CONTENT_DIR: contentDir } } : {}),
         cols: session.cols,
         rows: session.rows,
         // Start directory for a terminal that does not exist on the machine

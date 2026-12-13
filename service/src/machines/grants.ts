@@ -3,7 +3,7 @@ import { db, type Database } from "../db/client.js";
 import { budMachineTable, budTable, machineTable, threadTable, type BudId, type MachineId } from "../db/schema.js";
 
 type Reader = Pick<Database, "select">;
-export type GrantedMachine = typeof machineTable.$inferSelect & { isDefault: boolean };
+export type GrantedMachine = typeof machineTable.$inferSelect & { isDefault: boolean; mirrorState?: string };
 
 /**
  * A Bud reaches a machine only through a grant (`bud_machine`). Every query
@@ -11,14 +11,14 @@ export type GrantedMachine = typeof machineTable.$inferSelect & { isDefault: boo
  * left behind by a bug could not hand out another user's machine.
  */
 export async function listGrantedMachines(budId: BudId, database: Reader = db): Promise<GrantedMachine[]> {
-  const rows = await database.select({ machine: machineTable, isDefault: budMachineTable.isDefault })
+  const rows = await database.select({ machine: machineTable, isDefault: budMachineTable.isDefault, mirror: budMachineTable.mirror, head: budTable.contentCommit })
     .from(budMachineTable)
     .innerJoin(budTable, eq(budTable.budId, budMachineTable.budId))
     .innerJoin(machineTable, and(eq(machineTable.machineId, budMachineTable.machineId),
       eq(machineTable.createdByUserId, budTable.createdByUserId), isNull(machineTable.deletedAt)))
     .where(eq(budMachineTable.budId, budId))
     .orderBy(desc(budMachineTable.isDefault), asc(budMachineTable.createdAt), asc(budMachineTable.machineId));
-  return rows.map(row => ({ ...row.machine, isDefault: row.isDefault }));
+  return rows.map(row => ({ ...row.machine, isDefault: row.isDefault, ...(row.mirror ? { mirrorState: row.mirror.state === "ready" && row.mirror.current !== row.head ? "syncing" : row.mirror.state } : {}) }));
 }
 
 /** The machine a Bud's tools use when a call names none. Null when the Bud has no machine. */

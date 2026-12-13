@@ -1048,3 +1048,12 @@ machine only through its Bud's grant.
   result cannot authorize return. See the [browser tests](../../service/src/browser/continuation.test.ts).
 - [ ] With two signed-in accounts confirm only the owning thread reveals
   its handoff and only the controlling viewer can return via the pane.
+
+## Bud repository mirror
+
+- [x] Exercise valid and invalid ticket reads in `routes/bud-content.test.ts`.
+  Check a different owner's Bud, another commit, an unlisted digest, expiry,
+  tampering, stale status, acknowledgement and removal of the grant.
+- [ ] As a different signed-in user open current and pinned Bud paths from
+  chat and confirm the owner's content API returns 404. Confirm the Bud
+  inventory exposes only mirror state and commit, never a ticket or sync key.

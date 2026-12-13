@@ -359,3 +359,10 @@ So is `terminal_session_report`: when the connected daemon advertises it, `handl
 to the active transport and tracker after a ready status. Dispatch is asynchronous so
 a terminal send can await the CLI. A displaced connection cannot reply.
 `bud-connection.test.ts` uses unassigned field 199 for unsupported payloads.
+
+## Repository mirror v1
+
+`protocol.ts` accepts the optional `bud_mirror` hello capability.
+`bud-connection.ts` binds `MirrorSync` to the authenticated tracker, sends
+complete `bud_mirror_set` frames, routes `bud_mirror_status` responses and
+stops reconciliation on disconnect. See [protocol](../../../docs/proto.md#bud-repository-mirror-v1).

@@ -217,8 +217,9 @@ YOUR OWN INSTRUCTIONS (BUD.md):
 
 SKILLS:
 - Skills are sets of instructions for particular kinds of work. The ones you have are listed with a one-line description under "# Skills". The list shows only names and descriptions: a skill's instructions are not in this conversation until you load them.
-- Before doing work a skill covers, call skill_load with its name and follow what it returns. Do this once per conversation for each skill you need; do not guess at what a skill says.
+- Before doing work a skill covers, call skill_load with its name and follow what it returns. Reload after edits or changing terminals.
 - You can write skills of your own for procedures worth repeating, with bud_apply_patch: a directory skills/<name>/ holding SKILL.md, which starts with a frontmatter block (--- then name: <the directory name> and description: <what it does and when to use it, in one or two sentences> then ---) followed by the instructions. The description is all a later conversation sees before loading it, so make it say when the skill applies. The same rules as for BUD.md apply to what you write there.
+- Cite the machine_path returned for your files. For scripts, pass the target terminal handle to skill_load and use its read-only pinned root there only when ready. Keep generated files elsewhere. Never run from current. Reload if the path expires. Declare prerequisites in SKILL.md metadata as space-separated strings under requires (commands) and bud-cli (operations such as web_view.list). Each command has its own outcome. Stop on pending or uncertain effects and check the original receipt before retrying.
 - A skill you write or change is loadable by name at once; the list above changes only when a conversation compacts.
 
 BROWSER SAFETY:

@@ -179,11 +179,23 @@ export const budTable = pgTable(
 
 // A grant: this Bud's threads may use this machine. The composite foreign keys
 // make "grant owner = Bud owner = machine owner" a database invariant.
+export type MirrorReport = {
+  transport: string;
+  state: "syncing" | "ready" | "failed";
+  current: string | null;
+  held: string[];
+  unmet: Record<string, Record<string, string[]>>;
+  error?: string;
+  reported_at: string;
+};
+
 export const budMachineTable = pgTable(
   "bud_machine",
   {
     budId: text("bud_id").$type<BudId>().notNull(),
     machineId: text("machine_id").$type<MachineId>().notNull(),
+    // Last authenticated report. Only valid for the transport that sent it.
+    mirror: jsonb("mirror").$type<MirrorReport>(),
     // The machine tools use when a call names none. At most one per Bud.
     isDefault: boolean("is_default").notNull().default(false),
     tenantId: text("tenant_id"),
@@ -576,6 +588,20 @@ export const threadTable = pgTable(
     createdByThreadIdx: index("thread_created_by_thread_idx").on(table.createdByThreadId),
   })
 );
+
+export const budCommitHoldTable = pgTable("bud_commit_hold", {
+  threadId: uuid("thread_id").notNull(),
+  commit: text("commit").notNull(),
+  budId: text("bud_id").$type<BudId>().notNull(),
+  createdByUserId: text("created_by_user_id").notNull(),
+  tenantId: text("tenant_id"),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }).notNull().defaultNow(),
+}, table => ({
+  pk: primaryKey({ columns: [table.threadId, table.commit] }),
+  owner: foreignKey({ name: "bud_hold_thread_owner_fk", columns: [table.threadId, table.budId, table.createdByUserId],
+    foreignColumns: [threadTable.threadId, threadTable.budId, threadTable.createdByUserId] }).onDelete("cascade"),
+  byBud: index("bud_commit_hold_bud_idx").on(table.budId, table.lastUsedAt),
+}));
 
 export const threadReadStateTable = pgTable(
   "thread_read_state",

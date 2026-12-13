@@ -590,3 +590,9 @@ SSE first-frame timing remains separate. See the client-state-performance runboo
 during durable service startup. The [agent CLI](agent/agent.spec.md#browser-cli)
 and [browser broker](browser/browser.spec.md) share the live control manager.
 Shutdown unregisters CLI access before stopping browser control.
+
+## Machine mirror
+
+`server.ts` registers the [Bud content](bud-content/bud-content.spec.md)
+manifest and file endpoints. Each request needs a scoped daemon sync ticket
+and a live grant on the current authenticated transport.

@@ -906,3 +906,12 @@ snapshot. A park writes the handoff ID to `outcome_ref`, clears the snapshot
 and links the invocation action to the CLI request in one transaction.
 Subsequent receipt reads derive completion or cancellation from the
 owner-scoped browser handoff. The original acknowledgement stays pending.
+
+## Machine mirror storage
+
+Migration 0095 adds `bud_machine.mirror` (JSONB report scoped to one grant,
+including a private key only while syncing) and `bud_commit_hold` keyed by
+thread and commit. A composite foreign key binds the thread, Bud and
+creator. Holds inherit tenant and owner from the thread. The Bud and
+last-use index supports retention queries. Browser data projects only
+state and current commit.

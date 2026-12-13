@@ -356,3 +356,11 @@ are uncertain. Inspect the receipt and browser before retrying.
 For human help in that browser, run `bud browser handoff --reason "Please sign in" --json`.
 Exit 5 reports PENDING on stderr. Stop the script. The owning turn resumes
 separately after verified return of control. Check the page and terminal.
+
+## Skill scripts
+
+Daemons advertise repository mirror v1 and their absolute base directory.
+They synchronize read-only Bud trees for active grants, report prerequisites
+and remove released trees. A script runs only through a normal terminal.
+See [wire contract](../docs/proto.md#bud-repository-mirror-v1) and
+[rollout](../plan/skills-and-cli/phase-5-scripts.md#rollout).

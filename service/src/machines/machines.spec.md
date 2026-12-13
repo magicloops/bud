@@ -100,3 +100,9 @@ canceled; the secret and installation id are cleared; the machine is a 404, cann
 deleted twice, is not reached through a stray grant, and its daemon is refused at the
 challenge; a new machine can take its installation id and name. A catalog test checks the
 tables the delete removes rows from have no blocking children.
+
+## Skill availability
+
+`grants.ts` projects per-grant mirror state for the agent's machine context.
+Script readiness is rechecked against the selected terminal, active transport
+and pinned commit in `bud-content/machine-paths.ts`.

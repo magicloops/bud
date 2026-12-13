@@ -64,7 +64,7 @@ export type ApiMachine = {
   created_at: string
 }
 
-export type ApiBudMachine = ApiMachine & { is_default: boolean }
+export type ApiBudMachine = ApiMachine & { is_default: boolean; mirror?: { state: string; commit: string | null } }
 
 /** `GET /api/machines`: the owner's inventory, with the Buds granted each machine. */
 export type ApiMachineInventoryEntry = ApiMachine & { bud_ids: string[] }

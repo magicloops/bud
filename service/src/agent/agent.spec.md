@@ -2024,3 +2024,15 @@ interaction from user handoff and covers the CLI path for scripts.
   current default grant and agent control independently of the terminal.
   `browser-tools.test.ts` covers event and result races. See also
   [continuation tests](../browser/continuation.test.ts).
+
+## Skill scripts
+
+`bud-tools.ts` and `bud-tool-executor.ts` support a terminal handle on
+`skill_load`. A Bud skill resolves the latest revision independently of
+the prompt catalog and returns instructions, pinned root, machine path,
+mirror state, missing CLI operations, unmet prerequisites and `ready`.
+Read and patch results carry paths without waiting for a mirror.
+`invocation-repository.ts` refreshes live thread holds when work begins.
+`agent-service.ts` and `environment.ts` report machine mirror availability.
+The default prompt directs the agent to run only ready scripts through
+the selected terminal. Existing CLI invocation and default-machine checks apply.

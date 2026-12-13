@@ -1,3 +1,4 @@
+import { MirrorSync, registerMirrorRoutes } from "../bud-content/mirror.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -169,7 +170,9 @@ test("Bud content: the Bud's tools and the owner's routes", { skip: process.env.
   const mine = await load("deploy");
   assert.deepEqual([mine.payload.source, mine.payload.description, mine.payload.instructions, mine.payload.files, mine.payload.commit],
     ["bud", "Deploy the app.", "Run the deploy script.", ["skills/deploy/scripts/run.sh"], added.payload.commit]);
-  assert.match(String(mine.payload.note), /cannot be run from here yet/);
+  assert.equal(mine.payload.on_machine, false);
+  assert.equal(mine.payload.mirror_state, "no_machine");
+  assert.equal(mine.payload.root, "~/.bud/buds/" + bud + "/commits/" + added.payload.commit + "/skills/deploy");
   // A skill written a moment ago loads by name, and one of the same name replaces a built-in for this Bud only.
   const override = await tools.execute(context, call("bud_apply_patch", { summary: "Our own frontend rules",
     patch: patch(...skill("frontend", "House rules for user interfaces. Load before any UI work.")) }));
@@ -222,6 +225,64 @@ test("Bud content: the Bud's tools and the owner's routes", { skip: process.env.
     "*** Delete File: skills/frontend/SKILL.md", "*** Delete File: skills/late/SKILL.md", "*** Delete File: skills/deploy/scripts/run.sh") }));
   assert.equal(removed.result.ok, true, JSON.stringify(removed.payload));
   assert.equal((await load("frontend")).payload.source, "built_in", "deleting its own skill gives the Bud the built-in one back");
+
+  // The machine uses only its authenticated control grant and download tickets.
+  // The earlier loaded commit has fallen outside head + parent.
+  const machineId = "m_" + randomUUID(), transport = randomUUID();
+  await database.insert(schema.machineTable).values({machineId,name:"studio",createdByUserId:owner,os:"test",arch:"arm",
+    capabilities:{bud_mirror:{version:1,base_dir:"/custom"}}});
+  await database.insert(schema.budMachineTable).values({machineId,budId:bud,createdByUserId:owner,isDefault:true});
+  assert.equal((await load("deploy")).payload.mirror_state, "offline");
+  await database.insert(schema.transportSessionTable).values({machineId,transportSessionId:transport,transportKind:"websocket",createdByUserId:owner});
+  const frames: Record<string,unknown>[] = [];
+  const sync = new MirrorSync(machineId,transport,()=>true,async body=>{ frames.push(body); },database,()=>repository);
+  await sync.refresh();
+  const frame = frames[0]!;
+  const [desired] = frame.buds as {current:string; keep:string[]; commits:{commit:string;ticket:string;manifest_url:string}[]}[];
+  assert.ok(desired.keep.includes(String(mine.payload.commit)));
+  assert.equal(desired.current,removed.payload.commit);
+  const download = Fastify();
+  registerMirrorRoutes(download,database,()=>repository);
+  const ref = desired.commits[0]!;
+  const url = new URL(ref.manifest_url).pathname;
+  const get = (target = url, ticket = ref.ticket) => download.inject({method:"GET",url:target,headers:{authorization:"Bearer " + ticket}});
+  const result = await get();
+  assert.equal(result.statusCode,200);
+  const manifest = JSON.parse(result.body);
+  assert.equal(manifest.bud_id,bud);
+  assert.equal((await get(url.replace("manifest","files/"+manifest.files[0].sha256))).statusCode,200);
+  assert.equal((await get(url.replace("manifest","files/"+"0".repeat(64)))).statusCode,404);
+  assert.equal((await get(url.replace(bud,strangerBud))).statusCode,404);
+  assert.equal((await get(url.replace(ref.commit,String(mine.payload.commit)))).statusCode,404);
+  assert.equal((await get(url,ref.ticket.replace(/\.\d+\./,".1000000000000."))).statusCode,404);
+  assert.equal((await get(url,ref.ticket.slice(0,-2)+"!x")).statusCode,404);
+  const ready = {state:"ready",bud_id:bud,current:desired.current,held:desired.keep,
+    unmet:Object.fromEntries(desired.keep.map(sha=>[sha,{deploy:["jq"]}]))};
+  await sync.receive({...ready,set_id:randomUUID()});
+  assert.equal((await get()).statusCode,200,"stale report cannot finish a sync");
+  await sync.receive({...ready,set_id:frame.set_id});
+  assert.equal((await get()).statusCode,404,"acknowledgement invalidates downloads");
+  const loaded = await load("deploy");
+  assert.equal(loaded.payload.root,"/custom/buds/"+bud+"/commits/"+desired.current+"/skills/deploy");
+  assert.equal(loaded.payload.on_machine,true);
+  assert.equal(loaded.payload.ready,false);
+  assert.deepEqual(loaded.payload.unmet_requirements,["jq"]);
+  assert.equal((await tools.execute(context,call("skill_load",{name:"deploy",terminal:"t99"}))).payload.mirror_state,"terminal_unavailable");
+  // Simulate an idle thread outliving retention. The repository is still
+  // readable, but the next sync must release its old machine tree.
+  await pool.query("update bud_commit_hold set last_used_at=now()-interval '25 hours' where bud_id=$1 and \"commit\"=$2",
+    [bud, mine.payload.commit]);
+  const again = new MirrorSync(machineId,transport,()=>true,async body=>{ frames.push(body); },database,()=>repository);
+  await again.refresh();
+  const [next] = frames.at(-1)!.buds as typeof desired[];
+  assert.equal(next.keep.includes(String(mine.payload.commit)), false);
+  assert.ok(next.keep.includes(desired.current));
+  assert.equal((await get(url,next.commits[0]!.ticket)).statusCode,200);
+  await database.delete(schema.budMachineTable).where(eq(schema.budMachineTable.machineId,machineId));
+  assert.equal((await get(url,next.commits[0]!.ticket)).statusCode,404);
+  await again.refresh();
+  assert.deepEqual(frames.at(-1)!.buds,[]);
+  await download.close();
 
   // ----- The owner's routes -----
   let signedIn: string | null = owner;

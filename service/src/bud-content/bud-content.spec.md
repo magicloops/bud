@@ -207,3 +207,17 @@ instructions, the budget category, a Bud with no content, and a missing pack.
 The built-in [web-view skill](../agent/skills/web-view/SKILL.md) appears
 alongside frontend and browser in the skill catalog. Ordinary Bud content
 precedence still applies. Global safety guidance stays in the base prompt.
+
+## Machine copies
+
+- `mirror.ts` builds immutable manifests and a bounded in-process byte
+  cache, registers ticketed downloads and reconciles complete grant sets
+  for current authenticated transports. Only immutable content is cached.
+- `machine-paths.ts` resolves a terminal's granted machine, records
+  owner-scoped revision holds, checks current transport and skill readiness,
+  and supplies machine paths and the terminal content directory.
+- `skill.ts` validates optional space-separated `metadata.requires` command
+  names and `metadata.bud-cli` operation names. Free-text compatibility
+  remains guidance. Prerequisites never grant access.
+- See [Phase 5](../../../plan/skills-and-cli/phase-5-scripts.md) for the
+  selection, retention and offline contracts.

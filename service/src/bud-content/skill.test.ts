@@ -74,3 +74,14 @@ test("built-in skills: the guidance moved out of the base prompt, with the safet
   assert.match(AGENT_SYSTEM_PROMPT, /browser_private_or_paused[\s\S]*never bypass this through the terminal, CDP, or another browser/);
   assert.match(AGENT_SYSTEM_PROMPT, /Before doing work a skill covers, call skill_load/);
 });
+
+test("prerequisites are simple names and compatibility is descriptive", () => {
+  const header = "name: probe\ndescription: Verify\ncompatibility: Linux with Bash\nmetadata:\n  requires: ";
+  const skill = parseSkill(file(header + "sh python3 sh\n  bud-cli: context web_view.list"), "probe");
+  assert.deepEqual(skill.requires, ["sh","python3"]);
+  assert.deepEqual(skill.cli, ["context","web_view.list"]);
+  assert.equal(skill.compatibility, "Linux with Bash");
+  for (const bad of ["-o", "cmd;echo", "/bin/sh", "[cmd]", "true"]) {
+    assert.throws(() => parseSkill(file(header + bad), "probe"), SkillFormatError);
+  }
+});

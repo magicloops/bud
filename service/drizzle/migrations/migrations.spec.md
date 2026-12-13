@@ -976,3 +976,9 @@ Extends the operation constraint for `browser.handoff`. The nullable
 `handoff_input` snapshot exists only on queued, invocation-bound handoffs.
 Existing receipts remain valid. Apply after 0093 and before service startup
 for CLI v5. Retain on rollback.
+
+## 0095_bud_repository_mirror.sql
+
+Adds nullable grant mirror state and owner-bound thread revision holds
+with a cascading foreign key and retention index. Apply after 0094 before
+deploying the service. Existing grants synchronize on connection. No backfill.

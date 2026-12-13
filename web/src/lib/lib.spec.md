@@ -616,3 +616,8 @@ the service clears an address omitted from a move of more than 50 m. Tested in
 ## Web view listener availability
 
 `ApiProxiedSite.listener_state` carries running, stopped or unknown availability independently of site authorization. Missing reports render as unknown.
+
+## Bud grant state
+
+`api-types.ts` includes optional `ApiBudMachine.mirror` with state and a
+nullable commit. This is the public projection of the grant report.

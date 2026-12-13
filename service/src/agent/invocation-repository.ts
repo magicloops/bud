@@ -431,6 +431,14 @@ export class InvocationRepository {
         jsonb_build_object('model_context_at', coalesce(${messageTable.metadata}->>'model_context_at',
           ${contextClock.at.toISOString()}::text))` })
         .where(and(eq(messageTable.messageId, row.inputMessageId), eq(messageTable.createdByUserId, row.createdByUserId)));
+      // Drop expired pins before the running lease protects this thread's
+      // holds. Later skill loads must not expire a long-running turn's pins.
+      await tx.execute(sql`with expired as (
+        delete from bud_commit_hold where thread_id=${row.threadId} and bud_id=${row.budId}
+          and created_by_user_id=${row.createdByUserId} and last_used_at <= now()-interval '24 hours'
+      ) update bud_commit_hold set last_used_at=clock_timestamp()
+        where thread_id=${row.threadId} and bud_id=${row.budId} and created_by_user_id=${row.createdByUserId}
+          and last_used_at > now()-interval '24 hours'`);
       await tx.update(inv).set({ ...beginWorkTiming(), status: "running", updatedAt: sql`clock_timestamp()` }).where(eq(inv.id, lease.id));
     });
   }

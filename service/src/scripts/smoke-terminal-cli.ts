@@ -3,16 +3,31 @@ import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { eq } from "drizzle-orm";
-import { readFile, unlink } from "node:fs/promises";
+import { chmod, readFile, readdir, rm, unlink } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { TerminalSessionManager } from "../runtime/terminal-session-manager.js";
 
+// Mirror trees are read-only. Restore directory permissions only in the
+// test's private base, after its daemon has exited, without following links.
+export async function removeSmokeBase(dir: string) {
+  async function unlock(root: string) {
+    await chmod(root, 0o700);
+    for (const entry of await readdir(root,{withFileTypes:true})) {
+      if (entry.isDirectory()) await unlock(path.join(root,entry.name));
+    }
+  }
+  if (process.env.SMOKE_SKILL === "1") await unlock(dir);
+  await rm(dir, {recursive:true, force:true});
+}
+
 // Opt in so the transport smokes can still run against earlier daemon releases.
 // A real redirected file and exit code cannot be satisfied by PTY input echo.
+type SecondMachine = (context: {threadId: string; ownerUserId: string; invocationId: string}, budId: string, commit: string) => Promise<void>;
+
 export async function verifyTerminalCli(
   manager: TerminalSessionManager, session: { sessionId: string; handle: string | null },
-  dir: string, userId: string, machine: string,
+  dir: string, userId: string, machine: string, second?: SecondMachine,
 ): Promise<void> {
   if (process.env.SMOKE_CLI !== "1") return;
   const file = path.join(dir, session.sessionId + ".json");
@@ -56,7 +71,8 @@ export async function verifyTerminalCli(
     if (context.machine !== machine || context.terminal !== session.handle || !context.available) {
       throw new Error("CLI returned the wrong terminal context");
     }
-    await verifyWebViews(threadId, userId, run);
+    const helper = process.env.SMOKE_SKILL === "1" ? await verifySkill(threadId, userId, run, second) : undefined;
+    await verifyWebViews(threadId, userId, run, helper);
     if (process.env.SMOKE_CLI_BROWSER === "1") await verifyBrowser(threadId, userId, run, quoted);
     return context.request_id;
   });
@@ -136,7 +152,58 @@ if (process.send && process.argv[2] === "--smoke-worker") {
 
 // Start a real local app outside the terminal. The CLI only presents it.
 // The gateway receives a committed notice independently of redirected stdout.
-async function verifyWebViews(threadId: string, owner: string, run: (line: string) => Promise<Record<string, unknown>>) {
+async function verifySkill(threadId: string, owner: string, run: (line: string) => Promise<Record<string, unknown>>, second?: SecondMachine) {
+  const {db} = await import("../db/client.js");
+  const {agentInvocationTable,threadTable} = await import("../db/schema.js");
+  const {BudToolExecutor} = await import("../agent/bud-tool-executor.js");
+  const {InvocationRepository} = await import("../agent/invocation-repository.js");
+  const {registerMirrorRoutes} = await import("../bud-content/mirror.js");
+  const {config} = await import("../config.js");
+  const server = (await import("fastify")).default();
+  registerMirrorRoutes(server);
+  const url = new URL(config.betterAuthUrl);
+  await server.listen({host: "127.0.0.1", port: Number(url.port)});
+  const [turn] = await db.select().from(agentInvocationTable).where(eq(agentInvocationTable.threadId,threadId));
+  const tools = new BudToolExecutor();
+  const load = async (name = "probe") => {
+    const result = await tools.execute({threadId, ownerUserId:owner, invocationId:turn!.id},
+      {type:"tool_call", tool:"skill_load",args:{name},callId:randomUUID()});
+    if (!result.payload.ready) throw Error("Mirror unavailable " + JSON.stringify(result.payload));
+    return result.payload;
+  };
+  const [other] = await db.insert(threadTable).values({budId:turn!.budId,createdByUserId:owner}).returning();
+  try {
+    const add = async (file:string) => {
+      const source = await readFile(new URL("../../../plan/skills-and-cli/preview/"+file,import.meta.url),"utf8");
+      return "*** Add File: skills/preview/"+file+"\n"+source.trimEnd().split("\n").map(line=>"+"+line).join("\n");
+    };
+    const result=await tools.execute({threadId,ownerUserId:owner,invocationId:turn!.id},
+      {type:"tool_call",tool:"bud_apply_patch",args:{summary:"Preview",patch:["*** Begin Patch",await add("SKILL.md"),
+        await add("preview.py"),
+        "*** Add File: skills/probe/SKILL.md","+---","+name: probe","+description: Check this revision",
+        "+metadata: { requires: sh, bud-cli: context }","+---","+Run version.sh",
+        "*** Add File: skills/probe/version.sh","+echo '{\"version\":\"A\"}'","*** End Patch"].join("\n")},callId:randomUUID()});
+    if (!result.result.ok) throw Error(result.summary);
+    const a = await load();
+    const edit = await new InvocationRepository().admit({ owner, threadId: other!.threadId, origin: "human", idempotencyKey: randomUUID(),
+      clientId: randomUUID(), text: "Edit the skill", model: "fixture", reasoningEffort: "low" });
+    const changed = await tools.execute({threadId:other!.threadId,ownerUserId:owner,invocationId:edit.invocation.id},
+      {type:"tool_call",tool:"bud_apply_patch",callId:randomUUID(),args:{summary:"Revision B",
+        patch:"*** Begin Patch\n*** Update File: skills/probe/version.sh\n-echo '{\"version\":\"A\"}'\n+echo '{\"version\":\"B\"}'\n*** End Patch"}});
+    if (!changed.result.ok) throw Error(changed.summary);
+    const b = await load();
+    if(a.commit===b.commit || (await run("sh "+a.root_in_terminal+"/version.sh")).version!=="A" ||
+        (await run("sh "+b.root_in_terminal+"/version.sh")).version!=="B") throw Error("Lost pinned revision");
+    await second?.({threadId, ownerUserId: owner, invocationId: turn!.id}, turn!.budId, String(b.commit));
+    return "python3 " + (await load("preview")).root_in_terminal + "/preview.py";
+  } finally {
+    await server.close();
+    await db.delete(agentInvocationTable).where(eq(agentInvocationTable.threadId,other!.threadId));
+    await db.delete(threadTable).where(eq(threadTable.threadId,other!.threadId));
+  }
+}
+
+async function verifyWebViews(threadId: string, owner: string, run: (line: string) => Promise<Record<string, unknown>>, helper?:string) {
   const { subscribeWebViews } = await import("../agent/terminal-cli-runtime.js");
   const { webViewNotice } = await import("../agent/web-view-cli.js");
   const notices = new Set<string>();
@@ -160,7 +227,11 @@ print(json.dumps({"safe":r.returncode==0 and json.loads(r.stdout)["proxied_sites
     }
     if (!empty.safe || (await check(0)).safe) throw new Error("Unsafe CLI port check");
     const url = `http://localhost:${port}/dashboard#today`;
-    const opened = await run(`python3 -c 'import subprocess; subprocess.run(["bud","web-view","open","${url}","--title","Dashboard","--json"],check=True)'`);
+    if (helper) {
+      const ports = await run("printf '%s\\n' "+port+" "+(port-1)+" | "+helper+" check");
+      if (!Array.isArray(ports) || ports.length!==2 || ports[0].saved.length) throw Error("Incomplete port check");
+    }
+    const opened = helper ? await run(helper+" show '"+url+"' --expect dashboard") : await run(`python3 -c 'import subprocess; subprocess.run(["bud","web-view","open","${url}","--title","Dashboard","--json"],check=True)'`);
     const id = String(opened.request_id);
     for (let i = 0; !notices.has(id) && i < 100; i++) await sleep(10);
     const notice = await webViewNotice(threadId, owner, id);

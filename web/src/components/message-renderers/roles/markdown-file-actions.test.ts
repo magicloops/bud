@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  budFileLink,
   createFileOpenClickHandler,
   getInlineCodeFileCandidate,
   getMarkdownLinkAction,
@@ -100,3 +101,12 @@ function createActions(opened: FilePathCandidate[] = []): MessageFileActionConte
     },
   }
 }
+
+test('machine paths open the service file at the selected revision', () => {
+  const commit = 'a'.repeat(40)
+  assert.equal(budFileLink('~/.bud/buds/bud_a/current/BUD.md'), '/bud_a/content?path=BUD.md')
+  assert.equal(budFileLink('/private/custom/buds/bud_a/commits/' + commit + '/skills/show/a%20b.py'),
+    '/bud_a/content?path=skills%2Fshow%2Fa+b.py&commit=' + commit)
+  for (const input of ['https://example.org/buds/a/current/BUD.md', '/x/buds/a/commits/short/BUD.md',
+    '/x/buds/a/current/skills/name/../file', '//other/buds/a/current/BUD.md']) assert.equal(budFileLink(input), null)
+})

@@ -989,3 +989,12 @@ references. During a human turn, `bud browser handoff --reason "Sign in"`
 can park the invocation until browser control returns. The worker commits
 the wait and releases the lease together. Both browser model tools remain.
 Apply migrations 0091–0094 before upgrading the service, web client and daemon.
+
+## Bud skill scripts
+
+The service mirrors each Bud repository to its granted machines over the
+[mirror v1 protocol](docs/proto.md#bud-repository-mirror-v1). A loaded skill
+identifies one commit and terminal machine. Its scripts run as ordinary
+terminal programs with the existing CLI authorization. The service remains
+the source for edits and chat links. See [Phase 5](plan/skills-and-cli/phase-5-scripts.md)
+for retention, shared-machine access, deployment and validation.

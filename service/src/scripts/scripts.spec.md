@@ -499,3 +499,11 @@ and receipt lookup. The model provider is used only for local capability lookup.
 The browser smoke finishes with a real CLI handoff. A separate worker
 holds a synthetic terminal intent, parks it through the production wait
 handler and checks the pending receipt and recovered help prompt.
+
+## Skill mirror smoke
+
+`smoke-terminal-cli.ts` supplies the skill fixture and shell checks for
+`smoke-ws-terminal.ts` and `smoke-grpc-data-terminal.ts`. Set
+`SMOKE_CLI=1 SMOKE_SKILL=1` in a dedicated run. WebSocket coverage includes
+a second daemon, offline grant, reconnect and revocation. See
+[Phase 5 evidence](../../../plan/skills-and-cli/validation-checklist.md#phase-5-evidence).

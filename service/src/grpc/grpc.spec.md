@@ -123,3 +123,9 @@ The capability `terminal_close_confirmed` is parsed and stored with the machine.
 cancellations to the same connection-local TerminalCli used by WebSocket.
 Bindings include the active transport ID. Closing the gateway releases
 subscriptions and pending callers with or without a data stream.
+
+## Repository mirror v1
+
+`control-gateway.ts` uses the same authenticated tracker lifecycle, hello
+capability and `MirrorSync` implementation as WebSocket. Control frames
+use the existing JSON fallback. File bytes travel by ticketed HTTP(S).

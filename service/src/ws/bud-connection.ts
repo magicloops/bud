@@ -1,3 +1,4 @@
+import { startMirror, receiveMirror, stopMirror } from "../bud-content/mirror.js";
 import { TerminalCli } from "../agent/terminal-cli.js";
 import { startListeners, stopListeners, receiveListeners } from "../proxy/listener-watch.js";
 import { Buffer } from "node:buffer";
@@ -189,6 +190,11 @@ export class BudConnection {
       case "cli_cancel": {
         const channel = this.cliChannel();
         if (channel) void this.cli.receive(channel, parsed).catch(() => {});
+        break;
+      }
+      case "bud_mirror_status": {
+        const tracker = this.getCurrentTracker();
+        if (tracker) void receiveMirror(tracker, parsed)?.catch(() => {});
         break;
       }
       case "listener_status": {
@@ -1032,6 +1038,9 @@ export class BudConnection {
   private startListenerWatch(): void {
     const tracker = this.getCurrentTracker();
     if (!tracker || this.state.kind !== "connected") return;
+    if (this.state.hello.capabilities.bud_mirror?.version === 1) {
+      startMirror(tracker, () => this.getCurrentTracker() === tracker, body => this.sendFrame("bud_mirror_set", body));
+    }
     startListeners(tracker, this.state.hello.capabilities.listeners === true,
       () => this.getCurrentTracker() === tracker, (body) => this.sendFrame("listener_watch", body),
       (err) => this.server.log.warn({ err, machineId: tracker.machineId }, "Listener watch failed"));
@@ -1074,6 +1083,7 @@ export class BudConnection {
     if (!tracker) {
       return;
     }
+    stopMirror(tracker);
     stopListeners(tracker);
     await finalizeDataPlaneSessionsForControlTracker({
       tracker,

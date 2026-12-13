@@ -627,3 +627,12 @@ regression covers worst-case escaping and rejection of oversized other commands.
 - `cli.rs` implements context, receipt and web view clients, bounded Unix listener and process identity checks. It manages `term/.cli/v1.sock` and the per-installation executable link.
 - `config.rs`, `main.rs` and `lib.rs` parse and run the commands without starting daemon services. `app.rs` owns listener lifetime and advertises availability.
 - [Terminal manager](terminal/terminal.spec.md#terminal-cli) owns attachment checks and pending requests. `proto_wire.rs` maps [control fields 192–195](../../docs/proto.md#terminal-cli-v5).
+
+## Repository mirror
+
+`lib.rs` registers `mirror.rs`. `app.rs` advertises the capability, dispatches
+complete sets and cancels obsolete work. `mirror.rs` verifies ticketed pulls,
+hard-links objects by digest and mode, publishes sealed commit trees with
+an atomic current link, probes declared commands in the login shell, reports
+readiness and removes released trees. A marker distinguishes managed Bud
+directories. Tests cover confinement, integrity, cleanup and prerequisites.

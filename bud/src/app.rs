@@ -48,6 +48,7 @@ use crate::transport::{send_transport_frame, send_transport_message, TransportSe
 use crate::util::{compute_hmac, default_shell, new_message_id, now_millis};
 
 pub struct BudApp {
+    mirror: crate::mirror::Mirror,
     args: BudArgs,
     /// Resolved display name (explicit BUD_DEVICE_NAME or the machine's
     /// short hostname) — sent as `hello.name` / claim metadata; the service
@@ -224,12 +225,14 @@ impl BudApp {
             identity_path.clone(),
             installation_id_path.clone(),
         ];
+        let mirror = crate::mirror::Mirror::new(resolved_paths.base_dir.clone());
         let browser_manager = crate::browser::BrowserManager::configured_for(
             resolved_paths.base_dir,
             args.server.clone(),
         )
         .await;
         Self {
+            mirror,
             args,
             device_name,
             identity_path,
@@ -849,6 +852,7 @@ impl BudApp {
     }
 
     async fn cleanup_transport_bound_tasks(&self, reason: &str) {
+        self.mirror.stop().await;
         self.browser_manager.disconnect();
         let proxy_summary = self
             .proxy_manager
@@ -1202,6 +1206,7 @@ impl BudApp {
                         .await;
                 }
             }
+            "bud_mirror_set" => self.mirror.receive(text, sender.clone()).await,
             "listener_watch" => {
                 self.proxy_manager
                     .watch_listeners(text, sender.clone())
@@ -1683,6 +1688,7 @@ impl BudApp {
             // session list means nothing.
             "terminal_session_report": terminal_available,
             "listeners": true,
+            "bud_mirror": self.mirror.capability(),
             "bud_envelope": {
                 "version": 1,
                 "websocket_binary": true,

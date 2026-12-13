@@ -1,10 +1,10 @@
 # Design: The Bud's repository on its machines
 
-**Status**: Draft for review (2026-12-08). Phase 5, slice 5.0 of
-[`plan/bud-agent-architecture/phase-5-machine-mirror.md`](../plan/bud-agent-architecture/phase-5-machine-mirror.md).
-Direction: [overview §5](./agents-machines-and-skills-overview.md) (P5-1 to P5-8, blockers P5-B1 to
-P5-B6). Builds on phase 4 ([`bud-content-and-skills.md`](./bud-content-and-skills.md)) and phase 2
-(grants). Building is planned after phases 0 to 4 are deployed and the daemon is released.
+**Historical proposal** · The [implemented behavior](../plan/skills-and-cli/phase-5-scripts.md#implemented-behavior)
+and [wire contract](../docs/proto.md#bud-repository-mirror-v1) supersede
+this draft. The implementation uses complete sets, per-grant JSONB reports,
+short-lived sync keys, a hello capability for the base directory and polling
+for grant and revision changes. The browser add-on stays separate.
 
 ## Summary
 

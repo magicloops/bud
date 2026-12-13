@@ -14,6 +14,7 @@ pub mod identity;
 pub mod instance;
 pub mod lifecycle;
 pub mod local_llm;
+mod mirror;
 pub mod proto_wire;
 pub mod protocol;
 pub mod proxy;

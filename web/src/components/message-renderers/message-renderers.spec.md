@@ -110,3 +110,9 @@ To add a new renderer:
 ---
 
 *Referenced by: [../components.spec.md](../components.spec.md)*
+
+## Bud content links
+
+The [role renderers](roles/roles.spec.md) route mirror paths in links and
+inline code to the viewer-authorized Bud content page. The service
+repository supplies the file even when its machine is offline.

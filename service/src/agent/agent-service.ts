@@ -342,7 +342,7 @@ export class AgentService {
 	      machines: machines.map(machine => ({
 	        machineId: machine.machineId, name: machine.name, os: machine.os, isDefault: machine.isDefault,
 	        online: manager.isMachineOnline?.(machine.machineId) ?? machine.status === "online",
-	        lastSeenAt: machine.lastSeenAt,
+	        lastSeenAt: machine.lastSeenAt, mirrorState: machine.mirrorState,
 	      })),
 	    });
 	  }

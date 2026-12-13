@@ -232,3 +232,30 @@ export BUD_BROWSER_NODE="$(command -v node)"
   WebSocket, gRPC data and control fallback. Web unit and render suites passed.
 - [ ] Linux, live provider, nested coding agent and manual cross-device
   acceptance remain open.
+
+## Phase 5 evidence
+
+- [x] On macOS with a disposable PostgreSQL database, built service, web
+  and daemon. Ran the service suite, database authorization tests, daemon
+  library tests serially and the web unit and render suites.
+- [x] Run the following separately against an isolated migrated service DB
+  with a debug daemon build and a short temporary directory path.
+
+```sh
+TMPDIR=/tmp SMOKE_CLI=1 SMOKE_SKILL=1 pnpm --dir service exec tsx src/scripts/smoke-ws-terminal.ts
+TMPDIR=/tmp SMOKE_CLI=1 SMOKE_SKILL=1 pnpm --dir service exec tsx src/scripts/smoke-grpc-data-terminal.ts
+```
+
+- [x] Load A, edit from another thread, run A and freshly loaded B.
+  Exercise the preview helper through a shell pipe, parallel CLI reads and
+  a marker-checked local page. In the WebSocket smoke, grant a second
+  offline daemon, reconnect, run B and revoke the grant. Confirm cleanup.
+- [x] Check an overridden built-in, missing command, unknown terminal,
+  offline load, grant removal and rejected tickets in automated tests.
+- [ ] Run the helper from a real nested coding agent in an active terminal.
+  Check its CLI context and receipts against the originating thread and
+  verify denial outside an active invocation. The subprocess smoke uses
+  Python and the real CLI and does not call a model provider.
+- [ ] Click current, historical, missing and cross-owner paths in a signed-in
+  browser. Check the Machines tab through reconnect. Repeat on Linux and
+  coordinate the separate mobile client's link handling.

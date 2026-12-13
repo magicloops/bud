@@ -532,3 +532,9 @@ that thread, and links to other threads go through their own loaders.
 ## Web view listener availability
 
 `$threadId.tsx` passes Web pane visibility into `useWebView` to limit site inventory polling to the active pane.
+
+## Content links
+
+`content.tsx` accepts optional `path` and `commit` search parameters.
+The content screen opens the selected file at the current or historical
+revision through the normal owner-scoped Bud content API.

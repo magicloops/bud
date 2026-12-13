@@ -1,8 +1,9 @@
 # Skills and the Bud CLI
 
-**Status** · Phases 1–4 are implemented.
+**Status** · Phases 1–5 are implemented. Phase 5 has [manual checks pending](validation-checklist.md#phase-5-evidence).
 CLI v5 covers context, receipts, web views, browser scripts and durable
-browser handoffs. Phase 4c retires the browser tools.
+browser handoffs. Phase 4c retires the browser tools. Phase 5 adds the
+repository mirror and an installable [preview skill](preview/preview.spec.md).
 [Implementation spec](implementation-spec.md) ·
 [Execution and authorization](../../design/cli-execution-and-authorization.md) ·
 [Validation checklist](validation-checklist.md)

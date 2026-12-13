@@ -4980,3 +4980,42 @@ tools. For a coordinated cutover, drain active calls and ensure the target
 machines have the matching v5 CLI, daemon and prepared browser before switching
 the service. Existing parked waits can resume. There is no additional migration,
 protocol version change or UI deployment for 4c.
+
+## Bud repository mirror v1
+
+The daemon advertises `hello.capabilities.bud_mirror = {version: 1, base_dir}`
+with its absolute base directory. The authenticated WebSocket and gRPC
+control connections use the JSON envelope (`proto: "0.1"`, `type`, `id`,
+`ts`, `ext`) via the existing `legacy_json` fallback. Terminal frames and
+CLI v5 are unchanged.
+
+- Service → daemon `bud_mirror_set` carries `set_id` (UUID), `complete: true`
+  and `buds`. Each entry carries `bud_id`, `current` (commit or null),
+  `keep` (commit IDs) and `commits` (same order). A commit descriptor has
+  `commit` (40 lowercase hex), `manifest_sha256`, `manifest_size` in bytes,
+  `manifest_url`, `files_url`, `ticket` and `ticket_expires_at` in Unix ms.
+  An entry with `unavailable: true` preserves its last good copy during a
+  source failure. Omission releases that Bud's managed directory. A new
+  complete set supersedes work in progress.
+- Daemon → service `bud_mirror_status` carries `set_id`, `bud_id`,
+  `state` (`ready` or `failed`), `current`, `held` (commit IDs) and
+  `unmet` (commit → skill name → missing command names). Each ready commit
+  has an entry, possibly empty. Failure codes in `error` are
+  `ticket_expired`, `download_failed`, `digest_mismatch`, `invalid_manifest`
+  and `io_error`. The service accepts only pending reports for the current
+  transport and set. Readiness requires exact current and held revisions.
+- GET `/api/machine-mirror/:bud/:commit/manifest` returns JSON bytes
+  `{bud_id, commit, files: [{path, size, sha256, executable}], skills: [{name, requires}]}`.
+  Append a listed SHA-256 digest to `files_url` to GET
+  `/api/machine-mirror/:bud/:commit/files/:digest`. Use HTTPS (HTTP only
+  on loopback), no redirects, and `Authorization: Bearer <ticket>`.
+  HMAC-SHA256 binds machine, Bud, commit and 15-minute expiry to a fresh
+  per-grant sync key. Both reads check current transport, ownership and
+  live grant before reading and before serving. Acknowledgement or a new
+  sync invalidates the key. Invalid access returns 404. Never log tickets.
+- Verify sizes and digests (manifest ≤1 MiB, file ≤256 KiB), build each
+  read-only tree at `<base_dir>/buds/<bud_id>/commits/<commit>` and
+  atomically replace the relative `current` link after successful assembly.
+  No skill executes on receipt. Reconcile on connect and check desired state
+  every three seconds. Retry reported failure after 15 seconds, missing
+  reports after five minutes, and refresh acknowledged sets hourly.

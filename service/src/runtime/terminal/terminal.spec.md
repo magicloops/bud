@@ -152,3 +152,10 @@ threads keep their shells and newly admitted threads open their own on demand.
 a send or awaited observe. A committed CLI handoff can detach just that
 pending response and clear its timeout. Late replies cannot complete it.
 `request-dispatcher.test.ts` checks that unrelated waits remain active.
+
+## Bud content directory
+
+`session-store.ts` supplies `BUD_CONTENT_DIR` to new shells after resolving
+the session's machine grant and mirror capability. This path names the Bud
+directory. Use the skill load's pinned root for execution. Existing holders
+retain their environment across reconnects.

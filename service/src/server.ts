@@ -1,3 +1,4 @@
+import { registerMirrorRoutes } from "./bud-content/mirror.js";
 import { subscribeTurnTimings, subscribeInvocationChanges } from "./agent/invocation-timing.js";
 import { invocationEvents } from "./agent/invocation-events.js";
 import { registerAccessLog } from "./access-log.js";
@@ -342,6 +343,7 @@ export async function buildServer(): Promise<FastifyInstance> {
   }));
   await registerBudRoutes(server, terminalSessionManager);
   await registerBudContentRoutes(server);
+  registerMirrorRoutes(server);
   await registerMachineRoutes(server, terminalSessionManager);
   await registerProxyRoutes(server);
   await registerFileRoutes(server);

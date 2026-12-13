@@ -532,3 +532,11 @@ MapKit loading lives in `lib/mapkit.ts`; search helpers in
 unavailable; `place-pin-search.test.tsx` mounts it on a fake MapKit to cover
 the seed search, filling the address from a pick, the `near` bias, and the
 rate-limited and unavailable messages.
+
+## Bud repository views
+
+`bud-machines-tab.tsx` polls the owner's inventory every five seconds
+while visible to show each grant's mirror state and revision. Offline
+states are labeled as last reported. `bud-content-screen.tsx` opens a
+requested path from the service, including read-only historical versions,
+and identifies missing paths in the selected version.

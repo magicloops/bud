@@ -1,3 +1,4 @@
+import { startMirror, receiveMirror, stopMirror } from "../bud-content/mirror.js";
 import { TerminalCli } from "../agent/terminal-cli.js";
 import { startListeners, stopListeners, receiveListeners } from "../proxy/listener-watch.js";
 import { createHmac, randomBytes } from "node:crypto";
@@ -257,6 +258,11 @@ class GrpcControlConnection {
       case "cli_cancel": {
         const channel = this.cliChannel();
         if (channel) void this.cli.receive(channel, frame).catch(() => {});
+        break;
+      }
+      case "bud_mirror_status": {
+        const tracker = this.getCurrentTracker();
+        if (tracker) void receiveMirror(tracker, frame)?.catch(() => {});
         break;
       }
       case "listener_status": {
@@ -893,6 +899,9 @@ class GrpcControlConnection {
   private startListenerWatch(): void {
     const tracker = this.getCurrentTracker();
     if (!tracker || this.state.kind !== "connected") return;
+    if (this.state.hello.capabilities.bud_mirror?.version === 1) {
+      startMirror(tracker, () => this.getCurrentTracker() === tracker, body => this.sendFrame("bud_mirror_set", body));
+    }
     startListeners(tracker, this.state.hello.capabilities.listeners === true,
       () => this.getCurrentTracker() === tracker, (body) => this.sendFrame("listener_watch", body),
       (err) => this.logger.warn({ err, machineId: tracker.machineId }, "Listener watch failed"));
@@ -953,6 +962,7 @@ class GrpcControlConnection {
     if (!tracker) {
       return;
     }
+    stopMirror(tracker);
     stopListeners(tracker);
     await closeGrpcTrackerDurable(this.daemonStateStore, tracker, reason, {
       ...options,

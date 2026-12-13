@@ -23,6 +23,7 @@ export type AgentEnvironmentMachine = {
   os: string;
   status: "online" | "offline";
   is_default: boolean;
+  mirror_state?: string;
   last_seen_at: string | null;
 };
 
@@ -41,11 +42,12 @@ export type AgentEnvironmentSnapshot = {
 
 export function buildAgentEnvironmentSnapshot(args: {
   budId: BudId;
-  machines: ReadonlyArray<{ machineId: MachineId; name: string; os: string; online: boolean; isDefault: boolean; lastSeenAt?: Date | null }>;
+  machines: ReadonlyArray<{ machineId: MachineId; name: string; os: string; online: boolean; isDefault: boolean; mirrorState?: string; lastSeenAt?: Date | null }>;
 }): AgentEnvironmentSnapshot {
   const machines: AgentEnvironmentMachine[] = args.machines.map(machine => ({
     machine_id: machine.machineId, name: machine.name, os: machine.os,
     status: machine.online ? "online" : "offline", is_default: machine.isDefault,
+    ...(machine.mirrorState ? { mirror_state: machine.online ? machine.mirrorState : 'offline' } : {}),
     last_seen_at: machine.lastSeenAt?.toISOString() ?? null,
   }));
   const fallback = machines.find(machine => machine.is_default) ?? null;
@@ -78,7 +80,7 @@ export function buildAgentEnvironmentTools(
 }
 
 function describeMachine(machine: AgentEnvironmentMachine): string {
-  return `${machine.name} (${machine.os}, ${machine.status}${machine.is_default ? ", default" : ""})`;
+  return `${machine.name} (${machine.os}, ${machine.status}${machine.is_default ? ", default" : ""}${machine.mirror_state ? ", skill mirror " + machine.mirror_state : ""})`;
 }
 
 export function buildAgentEnvironmentInstruction(
@@ -116,9 +118,10 @@ export function buildAgentEnvironmentInstruction(
       "If the request does not require the machine, answer normally.",
     ].join(" ");
   }
-  // One machine, online: nothing to say, and the prompt stays as it always was.
+  // Avoid a separate runtime note for a healthy single machine.
   if (others.length === 0) {
-    return null;
+    const state = environment.machines[0]?.mirror_state;
+    return state && state !== "ready" ? "Skill mirror " + state + ". Check skill_load before running scripts." : null;
   }
   return [
     `This Bud can use several machines: ${environment.machines.map(describeMachine).join("; ")}.`,
