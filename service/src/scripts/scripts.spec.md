@@ -495,3 +495,7 @@ The WS and gRPC scripts reserve a loopback capture server and temporary
 artifact directory. `smoke-terminal-cli.ts` checks persistent cells, bounded
 source and output, file and stdin, screenshot hydration, partial failures
 and receipt lookup. The model provider is used only for local capability lookup.
+
+The browser smoke finishes with a real CLI handoff. A separate worker
+holds a synthetic terminal intent, parks it through the production wait
+handler and checks the pending receipt and recovered help prompt.

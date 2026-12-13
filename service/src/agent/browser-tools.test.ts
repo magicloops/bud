@@ -1,3 +1,5 @@
+import { notifyCliWait } from "./terminal-cli-runtime.js";
+import type { AgentExecutionHooks } from "./execution-lifecycle.js";
 import { serializeMessageView } from "./message-view.js";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -151,17 +153,67 @@ async function loopFixture(t: any, browser: BrowserToolExecutor, responses: Arra
   const events: any[] = [];
   runtime.attachCallback("thread", event => events.push(event));
   runtime.startTurn("thread", "turn", environment);
-  const run = (browserWaitParked?: () => void) => Reflect.get(service, "runAgentFlow").call(service, { ...context, sessionId: null,
+  const run = (browserWaitParked?: () => void, hooks?: Partial<AgentExecutionHooks>) => Reflect.get(service, "runAgentFlow").call(service, { ...context, sessionId: null,
     model: "browser-fixture", modelReasoning: { providerModel: "browser-fixture", reasoningLevel: "none", reasoning: { enabled: false } },
     modelSelection: { model: "browser-fixture", reasoningEffort: "none", source: "explicit_request" },
     environment, controller: new AbortController(), executionHooks: {
-      browserWaitParked, checkpoint: async () => {}, beforeTool: async () => {}, afterTool: async () => {},
+      browserWaitParked, checkpoint: async () => {}, beforeTool: async () => {}, afterTool: async () => {}, ...hooks,
     } });
   const reload = (messages: CanonicalMessage[]) => Reflect.set(service, "conversationLoader", {
     loadWithDiagnostics: async () => ({ messages: structuredClone(messages), reconstruction: { mode: "canonical_only" } }),
   });
-  return { run, requests, writes, events, runtime, reload };
+  return { run, requests, writes, events, runtime, reload, service };
 }
+
+test("a parked terminal dispatch wins over racing output and suppresses trailing model calls", async t => {
+  const executor = new BrowserToolExecutor(backend(), async () => true);
+  const fixture = await loopFixture(t, executor, [[{ name: "terminal_send", input: { text: "script" } },
+    { name: "browser_exec", input: { code: "unsafe()", summary: "trailing" } }]]);
+  let claims = 0;
+  Reflect.set(fixture.service, "toolExecutor", {
+    async execute(_thread: string, _call: unknown, options: { onDispatched: (detach: () => void) => void }) {
+      notifyCliWait("turn"); // No request is on the wire yet.
+      assert.equal(claims, 0);
+      options.onDispatched(() => {});
+      notifyCliWait("turn");
+      notifyCliWait("turn");
+      return { result: { exitCode: 0 } };
+    },
+  });
+  const outcome = await fixture.run(undefined, {
+    invocation: { id: "turn", workerId: "worker", fence: 1 },
+    parkTerminalCliWait: async boundary => {
+      claims++;
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(boundary.tool, "terminal.send");
+      return { handoff_id: "only", viewer_path: "/browser/browser_fixture", client_id: boundary.clientId,
+        call_id: boundary.callId, session_id: "browser_fixture", reason: "Sign in", invocation_id: "turn", wait_kind: "agent" };
+    },
+  });
+  assert.equal(outcome.status, "waiting_for_user");
+  assert.equal(claims, 1);
+  assert.equal(fixture.requests.length, 1);
+  assert.equal(fixture.writes.filter(row => row.role === "tool").length, 0);
+  const calls = fixture.events.filter(e => e.event === "agent.tool_call").map(e => e.data);
+  assert.deepEqual(calls.map(e => e.name), ["terminal.send", "browser_request_handoff"]);
+  assert.equal(calls[1].client_id, calls[0].client_id);
+  assert.equal(calls[1].args.reason, "Sign in");
+  assert.equal(fixture.runtime.getSnapshot("thread").phase, "waiting_for_user");
+});
+
+test("background handoff can park before the final provider response is committed", async t => {
+  const executor = new BrowserToolExecutor(backend(), async () => true);
+  let queued = false;
+  const fixture = await loopFixture(t, executor, [() => { queued = true; return []; }]);
+  const outcome = await fixture.run(undefined, {
+    parkUserBrowserHandoff: async () => queued ? { handoff_id: "wait", viewer_path: "/browser/browser_fixture",
+      client_id: "new", call_id: "late", reason: "Confirm choice" } : null,
+  });
+  assert.equal(outcome.status, "waiting_for_user");
+  assert.equal(fixture.events.filter(e => e.event === "final").length, 0);
+  assert.equal(fixture.writes.filter(row => row.role === "assistant").length, 0);
+  assert.equal(fixture.runtime.getSnapshot("thread").pending_tool?.client_id, "new");
+});
 
 test("canonical agent loop records results and parks before trailing calls or another model step", async t => {
   const applied: string[] = [];

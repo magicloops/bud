@@ -3538,7 +3538,7 @@ async fn cli_context_uses_only_the_live_holder_session() {
         let binding = ready["info"]["cli_binding_id"].as_str().unwrap().to_owned();
         manager
             .handle_cli_frame(
-                json!({"type":"cli_bound","cli_version":4,"binding_id":binding,"session_id":id,"shell_generation":ready["info"]["cli_shell_generation"],"execution_generation":"00000000-0000-4000-a000-000000000000"}),
+                json!({"type":"cli_bound","cli_version":5,"binding_id":binding,"session_id":id,"shell_generation":ready["info"]["cli_shell_generation"],"execution_generation":"00000000-0000-4000-a000-000000000000"}),
             )
             .await;
         bindings.push(binding);
@@ -3562,7 +3562,7 @@ async fn cli_context_uses_only_the_live_holder_session() {
             assert_eq!(req["session_id"],id);
             assert_eq!(req["binding_id"],bindings[i]);
             for j in [1-i,i] {
-                manager.handle_cli_frame(json!({"type":"cli_result","cli_version":4,
+                manager.handle_cli_frame(json!({"type":"cli_result","cli_version":5,
                     "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],"request_id":req["request_id"],"binding_id":bindings[j],"code":"OK",
                     "result":{"machine":format!("machine-{j}"),"terminal":"t1","available":true}})).await;
             }
@@ -3597,6 +3597,46 @@ async fn cli_context_uses_only_the_live_holder_session() {
         "3"
     );
 
+    // The park rotates the generation before the final acknowledgement.
+    // Even a malformed service reply cannot carry data across this boundary.
+    let send = manager.handle_send(send_frame(
+        "sess-cli-one",
+        "handoff",
+        r#"bud browser handoff --reason "Sign in" --json 2>pending; echo $? >handoff-status"#,
+        Some(TerminalSendAwait::Command),
+    ));
+    let ack = async {
+        let req = wait_frame(&mut rx, Duration::from_secs(8), "handoff", |v| {
+            is_type(v, "cli_request")
+        })
+        .await;
+        assert_eq!(req["operation"], "browser.handoff");
+        assert_eq!(req["args"], json!({"reason":"Sign in"}));
+        manager.handle_cli_frame(json!({"type":"cli_bound", "cli_version":5,
+            "binding_id":bindings[0], "session_id":"sess-cli-one", "shell_generation":req["shell_generation"],
+            "execution_generation":"00000000-0000-4000-a000-000000000001"})).await;
+        manager
+            .handle_cli_frame(json!({"type":"cli_result","cli_version":5,
+            "binding_id":bindings[0],"shell_generation":req["shell_generation"],
+            "execution_generation":req["execution_generation"],"request_id":req["request_id"],
+            "code":"PENDING","result":{"secret":"discard"}}))
+            .await;
+        req
+    };
+    let (sent, req) = tokio::join!(send, ack);
+    sent.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("handoff-status"))
+            .unwrap()
+            .trim(),
+        "5"
+    );
+    let receipt: Value =
+        serde_json::from_slice(&std::fs::read(tmp.path().join("pending")).unwrap()).unwrap();
+    assert_eq!(receipt["code"], "PENDING");
+    assert_eq!(receipt["request_id"], req["request_id"]);
+    assert!(!receipt.to_string().contains("discard"));
+
     // One long-lived script can issue a new request after a turn changes.
     // A late result from its first child must not reach either child.
     let send = manager.handle_send(send_frame("sess-cli-two", "watcher",
@@ -3608,7 +3648,7 @@ async fn cli_context_uses_only_the_live_holder_session() {
         })
         .await;
         let next = "00000000-0000-4000-a000-000000000002";
-        manager.handle_cli_frame(json!({"type":"cli_bound", "cli_version":4,
+        manager.handle_cli_frame(json!({"type":"cli_bound", "cli_version":5,
           "binding_id":bindings[1], "session_id":"sess-cli-two", "shell_generation":first["shell_generation"],
           "execution_generation":next})).await;
         let second = wait_frame(&mut rx, Duration::from_secs(8), "new generation", |v| {
@@ -3618,7 +3658,7 @@ async fn cli_context_uses_only_the_live_holder_session() {
         assert_ne!(first["request_id"], second["request_id"]);
         assert_eq!(second["execution_generation"], next);
         for (frame, name) in [(first, "stale"), (second, "fresh")] {
-            manager.handle_cli_frame(json!({"type":"cli_result", "cli_version":4,
+            manager.handle_cli_frame(json!({"type":"cli_result", "cli_version":5,
               "binding_id":bindings[1], "shell_generation":frame["shell_generation"],
               "execution_generation":frame["execution_generation"],"request_id":frame["request_id"],"code":"OK",
               "result":{"machine":name,"terminal":"t1","available":true}})).await;
@@ -3661,7 +3701,7 @@ async fn cli_context_uses_only_the_live_holder_session() {
         .await;
         assert_ne!(ready["info"]["cli_binding_id"], bindings[0]);
         manager
-            .handle_cli_frame(json!({"type":"cli_result","cli_version":4,
+            .handle_cli_frame(json!({"type":"cli_result","cli_version":5,
             "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],"request_id":req["request_id"],"binding_id":bindings[0],"code":"OK",
             "result":{"machine":"stale","terminal":"t1","available":true}}))
             .await;
@@ -3722,10 +3762,13 @@ async fn cli_rejects_unsafe_socket_paths_and_invalid_frames() {
     for request in [
         Some(json!({"version":3, "operation":"context"})),
         Some(
-            json!({"version":4, "operation":"browser.exec","args":{"code":"1","summary":"test","thread_id":"other"}}),
+            json!({"version":5, "operation":"browser.exec","args":{"code":"1","summary":"test","thread_id":"other"}}),
         ),
-        Some(json!({"version":4, "operation":"context","session_id":"other"})),
-        Some(json!({"version":4, "operation":"web_view.open"})),
+        Some(
+            json!({"version":5, "operation":"browser.handoff","args":{"reason":"test","session_id":"other"}}),
+        ),
+        Some(json!({"version":5, "operation":"context","session_id":"other"})),
+        Some(json!({"version":5, "operation":"web_view.open"})),
         None,
     ] {
         let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();

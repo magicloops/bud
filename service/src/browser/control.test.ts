@@ -71,7 +71,7 @@ function fixture() {
       if (owner !== "alice") throw new BrowserError("browser_not_found");
       return { ...session };
     },
-    async pending() { return returned ? null : {id:"handoff"}; },
+    async pending() { return returned ? null : {id:"handoff",kind:"agent"}; },
     async hasRunningInvocation() {
       return running;
     },
@@ -525,6 +525,8 @@ test("chat return never acquires a controller to return it", async () => {
   await assert.rejects(f.control.returnFromChat("alice","browser","handoff",f.session.revision),/expired/);
   assert.equal(f.requests.length,0);
   await f.control.acquire("alice","browser","viewer",1);
+  await assert.rejects(f.control.returnFromChat("alice","sibling","handoff",f.session.revision),/handoff_unavailable/);
+  await assert.rejects(f.control.returnToAgent("alice","sibling","viewer",f.session.revision,f.session.override_id!),/expired/);
   await f.control.returnFromChat("alice","browser","handoff",f.session.revision);
   await settle();
   assert.deepEqual(f.requests.map(r=>r.command.operation),["pause","acquire","end"]);

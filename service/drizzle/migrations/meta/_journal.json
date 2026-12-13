@@ -659,6 +659,13 @@
       "when": 1797151014498,
       "tag": "0093_terminal_browser_exec",
       "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1797152080008,
+      "tag": "0094_terminal_browser_handoff",
+      "breakpoints": true
     }
   ]
 }

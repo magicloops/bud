@@ -162,6 +162,7 @@ struct State {
         String,
         (
             CliSnapshot,
+            bool, // Only a handoff can acknowledge its own generation change.
             tokio::sync::oneshot::Sender<crate::cli::Response>,
         ),
     >,
@@ -251,7 +252,7 @@ impl TerminalManager {
     }
 
     pub async fn handle_cli_frame(&self, frame: Value) {
-        if frame["cli_version"] != 4 {
+        if frame["cli_version"] != 5 {
             return;
         }
         let Some(binding) = frame["binding_id"].as_str() else {
@@ -274,8 +275,8 @@ impl TerminalManager {
             {
                 if entry.cli_binding == binding && entry.cli_shell.as_deref() == Some(shell) {
                     *entry.cli_generation.lock().unwrap() = Some(generation.to_owned());
-                    inner.cli_requests.retain(|_, (expected, _)| {
-                        expected.binding != binding || expected.generation == generation
+                    inner.cli_requests.retain(|_, (expected, handoff, _)| {
+                        *handoff || expected.binding != binding || expected.generation == generation
                     });
                 }
             }
@@ -283,12 +284,12 @@ impl TerminalManager {
             let Some(id) = frame["request_id"].as_str() else {
                 return;
             };
-            if inner.cli_requests.get(id).is_some_and(|(expected, _)| {
+            if inner.cli_requests.get(id).is_some_and(|(expected, _, _)| {
                 expected.binding == binding
                     && expected.shell == shell
                     && expected.generation == generation
             }) {
-                if let Some((_, tx)) = inner.cli_requests.remove(id) {
+                if let Some((_, _, tx)) = inner.cli_requests.remove(id) {
                     let _ = tx.send(crate::cli::Response::from_service(&frame));
                 }
             }
@@ -389,15 +390,16 @@ impl TerminalManager {
             if entry.cli_generation.lock().unwrap().as_ref() != Some(&snapshot.generation) {
                 return Response::error("DENIED");
             }
-            inner.cli_requests.retain(|_, (_, tx)| !tx.is_closed());
-            inner
-                .cli_requests
-                .insert(request_id.clone(), (snapshot.clone(), tx));
+            inner.cli_requests.retain(|_, (_, _, tx)| !tx.is_closed());
+            inner.cli_requests.insert(
+                request_id.clone(),
+                (snapshot.clone(), command.operation == "browser.handoff", tx),
+            );
             sender
         };
         let frame = |kind: &str| {
             json!({"proto":PROTO_VERSION,"type":kind,"id":new_message_id(),
-            "ts":now_millis(),"ext":{},"cli_version":4,"binding_id":entry.cli_binding,
+            "ts":now_millis(),"ext":{},"cli_version":5,"binding_id":entry.cli_binding,
             "shell_generation":snapshot.shell,"execution_generation":snapshot.generation,
             "session_id":session_id,"request_id":request_id})
         };
@@ -409,7 +411,7 @@ impl TerminalManager {
         if let Some(target) = command.target_request_id {
             request["target_request_id"] = json!(target);
         }
-        let budget = if command.operation == "browser.exec" {
+        let budget = if command.operation.starts_with("browser.") {
             65_000
         } else {
             5_000
@@ -439,7 +441,8 @@ impl TerminalManager {
                 .entry(session_id)
                 .await
                 .is_some_and(|e| Arc::ptr_eq(&e, &entry))
-            || entry.cli_generation.lock().unwrap().as_ref() != Some(&snapshot.generation)
+            || (entry.cli_generation.lock().unwrap().as_ref() != Some(&snapshot.generation)
+                && !(command.operation == "browser.handoff" && response.pending_ack()))
             || !peer.live()
         {
             return Response::interrupted(request_id);

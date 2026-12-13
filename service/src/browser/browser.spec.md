@@ -636,20 +636,18 @@ Update daemon before service/web, refresh viewers, then rebuild native; see
 ## Explicit native return from chat
 
 Bearer-only POST `/api/browser/sessions/:id/return-from-chat` accepts strict
-`{handoff_id,revision}` (1 KiB) and returns `{ok:true}` only after acknowledged
-return. Scoped visit cookies are rejected, even with a bearer; supplied Origin
+`{handoff_id,revision}` (1 KiB) and returns `{ok:true}` after retiring
+the active override. Scoped visit cookies are rejected, even with a bearer; supplied Origin
 must be trusted. Owner-scoped workspace and pending handoff lookup precedes
 resource serialization and dispatch; foreign owners remain 404, stale decisions
 409. No rows are added; existing return stamps `returned_by_user_id` from owner.
 
-The coordinator resolves the controlling workspace across threads, fences prior
-controllers and uses pause/acquire with a server-only temporary controller before
-existing hide/prepare_return/finish_return. No client gains private media/input
-access. This supports dismissed/expired leases and service restart without a
-viewer or daemon protocol change. Uncertain failures retain private intent;
-completed handoffs cannot return a later takeover. Durable acknowledgement wakes
-eligible waits and never replays blocked actions. Runtime mismatch rejects rather
-than pretending private work was returned. Deploy service before mobile rebuild.
+The coordinator requires a live override. An explicit agent request must
+match the controller's workspace and the override associated at takeover.
+Resource-wide implicit waits still refer to the shared controller. Normal
+viewer releases must match the controlling session, viewer and override.
+The existing end acknowledgement clears private state and wakes eligible
+waits. Neither chat nor terminal requests can acquire control implicitly.
 
 ## Experimental private binary stream
 
@@ -830,3 +828,14 @@ the CLI artifact against the owning user, thread and service-generated
 `cli_<request_id>` call and rechecks the source machine grant. Only the
 top-level service field `browser_cli_images` on terminal results can
 reference CLI captures. Terminal output text has no effect.
+
+### CLI help requests
+
+The [invocation worker](../agent/agent.spec.md#durable-cli-browser-handoff)
+creates an ordinary agent handoff in the same transaction as the CLI
+decision. The browser stays in agent control until explicit takeover.
+`control-repository.ts` associates the override with help on that session.
+`control.ts` checks the exact session for releases and explicit chat returns.
+`control.test.ts` and `continuation.test.ts` cover sibling sessions, revoked
+machines, simultaneous waits, terminal loss, redirect, restart and one
+continuation after cleanup. See [validation](../../../debug/browser-cli-handoff.md).

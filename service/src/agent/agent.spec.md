@@ -1990,7 +1990,7 @@ The shared proxied-site serializer includes `listener_state` in web view open an
 
 ## Terminal CLI
 
-- [Protocol](../../../docs/proto.md#terminal-cli-v4). `terminal-cli.ts`
+- [Protocol](../../../docs/proto.md#terminal-cli-v5). `terminal-cli.ts`
   binds the authenticated transport, session and shell. It validates requests,
   coalesces generation changes and drops replies after cancellation or rebind.
 - `terminal-cli-store.ts` resolves owner, tenant, Bud, machine grant,
@@ -2002,7 +2002,7 @@ The shared proxied-site serializer includes `listener_state` in web view open an
 - `terminal-cli-runtime.ts` listens for PostgreSQL wakeups and scans durable
   work independently of agent slots using the ID from `invocation-worker.ts`.
   It can answer while the agent awaits terminal output. It also expires
-  queued and ready requests and checks the 0091 triggers and 0093 action schema on startup.
+  queued and ready requests and checks the 0091 triggers and 0094 action schema on startup.
 - `terminal-cli.test.ts` exercises both codecs, isolated schemas, shared
   terminals, worker recovery, approval and mutation fixtures and revocation.
 
@@ -2026,3 +2026,28 @@ interaction from user handoff and covers the CLI path for scripts.
   preserves the references. No new model call, handoff or pane event is
   synthesized. `terminal-cli.test.ts` covers changed script, replay, grant,
   control and lease checks, including takeover just before delivery.
+
+### Durable CLI browser handoff
+
+- `cli-wait.ts` binds the target and checks the session, machine, boot,
+  workspace generation, control epochs, competing waits and private state.
+  `terminal-cli.ts` accepts only a reason from the shell and requires a
+  live handoff-capable browser on the same transport.
+- `terminal-cli-store.ts` queues human-origin handoffs for the owning worker.
+  The generic command pump cannot dispatch them. `terminal-cli-runtime.ts`
+  uses notifications and a shared fallback scan for dispatched terminal
+  sends and waits. `terminal-tool-executor.ts` passes the request-specific
+  detach callback through the terminal manager.
+- `agent-service.ts`, `execution-lifecycle.ts` and `invocation-worker.ts`
+  serialize the worker decision with terminal result recording and check
+  late requests at step boundaries. `invocation-repository.ts` locks the
+  lease, reauthorizes the binding and target, commits the handoff, action
+  and pending receipt, settles work timing, drops the lease and rotates
+  the generation. Only the winner emits the existing browser help event.
+- A dispatched call's continuation reports an unknown terminal outcome.
+  Later requests preserve stored results. A queued provider call and its
+  trailing batch receive unexecuted results, or a service message records
+  the return when no provider call is open. Return checks ownership, the
+  current default grant and agent control independently of the terminal.
+  `browser-tools.test.ts` covers event and result races. See also
+  [continuation tests](../browser/continuation.test.ts).

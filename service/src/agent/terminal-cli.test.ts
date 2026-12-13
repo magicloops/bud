@@ -22,7 +22,7 @@ import { TerminalCliRuntime } from "./terminal-cli-runtime.js";
 import { TerminalCliStore, type CliInput } from "./terminal-cli-store.js";
 
 const frame = (type: string) => ({
-  type, id: ulid(), ts: Date.now(), proto: PROTO_VERSION, ext: {}, cli_version: 4,
+  type, id: ulid(), ts: Date.now(), proto: PROTO_VERSION, ext: {}, cli_version: 5,
   shell_generation: 'a'.repeat(64), execution_generation: randomUUID(),
   session_id: "sess_" + ulid(), binding_id: ulid(), request_id: ulid(),
 });
@@ -62,7 +62,7 @@ test("terminal CLI authorization and recovery", {
   });
   // Install the actual deployment SQL, including its lifecycle triggers.
   for (const name of ["machine", "bud", "bud_machine", "thread", "terminal_session", "audit_event",
-    "transport_session", "browser_session", "browser_resource", "agent_invocation", "thread_wait", "message", "automation", "automation_revision",
+    "transport_session", "browser_session", "browser_resource", "browser_handoff", "agent_invocation_action", "llm_call", "llm_call_item", "agent_invocation", "thread_wait", "message", "automation", "automation_revision",
     "automation_delivery", "agent_data_grant", "data_domain_event", "automation_bootstrap_group", "automation_bootstrap"]) {
     await pool.query(`create table "${name}" (like public."${name}" including all)`);
   }
@@ -71,6 +71,7 @@ test("terminal CLI authorization and recovery", {
   await pool.query(await readFile(new URL("../../drizzle/migrations/0092_terminal_web_views.sql", import.meta.url), "utf8"));
 
   await pool.query(await readFile(new URL("../../drizzle/migrations/0093_terminal_browser_exec.sql", import.meta.url), "utf8"));
+  await pool.query(await readFile(new URL("../../drizzle/migrations/0094_terminal_browser_handoff.sql", import.meta.url), "utf8"));
   await pool.query("alter table thread_wait disable trigger cli_wait_epoch");
   await assert.rejects(store.verifySchema(), /terminal_cli_requires_migration_0091/);
   await pool.query("alter table thread_wait enable trigger cli_wait_epoch");
@@ -259,6 +260,25 @@ test("terminal CLI authorization and recovery", {
     assert.notEqual(human.invocationId, turn.id);
     assert.equal(await worker.work(workerId), true);
     assert.equal((await worker.deliver(human))?.code, "OK");
+  });
+
+  await t.test("browser handoff rejects untrusted fields, missing sessions and non-human turns", async () => {
+    const shell = await open("handoff");
+    for (const args of [{ reason: "" }, { reason: "  " }, { reason: "a".repeat(501) },
+      { reason: "Help", session_id: "other" }, { reason: "Help", owner: null }, { reason: "Help", approve: true }]) {
+      const request = { ...shell.next(), operation: "browser.handoff", args };
+      assert.equal((await send(request))?.code, "browser_invalid_arguments");
+    }
+    const admit = async () => store.admit({ ...await shell.input(), operation: "browser.handoff",
+      handoff: { reason: "Help", boot: "boot" } }, () => true);
+    assert.equal(await admit(), "denied");
+    const change = await start(shell);
+    assert.equal(await admit(), "denied");
+    await change({origin: "agent"});
+    assert.equal(await admit(), "denied");
+    await change({origin: "automation"});
+    assert.equal(await admit(), "denied");
+    assert.equal((await pool.query("select count(*)::int n from terminal_cli_action where thread_id=$1",[shell.threadId])).rows[0].n, 0);
   });
 
   await t.test("browser dispatch requires one worker approval and an unchanged default, binding and lease", async () => {

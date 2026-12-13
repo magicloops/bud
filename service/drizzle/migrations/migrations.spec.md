@@ -540,7 +540,7 @@ Applied locally as exact SQL.
 
 Drizzle Kit metadata tracking migration state. Contains:
 - `_journal.json` - Migration history
-- Snapshot files, one per generated migration; the latest is `0093_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
+- Snapshot files, one per generated migration; the latest is `0094_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
 
 `meta/` is operationally important, not disposable. `drizzle-kit generate` uses the latest snapshot chain as its diff baseline; if `_journal.json` entries exist without matching `*_snapshot.json` files, future migration generation can drift into bogus rename prompts instead of clean SQL diffs.
 
@@ -969,3 +969,10 @@ can reach `ready`. Both queued and ready rows have no settlement timestamp.
 Completed or uncertain cells may retain one or two image references.
 Existing actions and browser sessions are preserved. Apply after 0092 and
 before deploying CLI v4. Keep the migration on rollback.
+
+## 0094_terminal_browser_handoff.sql
+
+Extends the operation constraint for `browser.handoff`. The nullable
+`handoff_input` snapshot exists only on queued, invocation-bound handoffs.
+Existing receipts remain valid. Apply after 0093 and before service startup
+for CLI v5. Retain on rollback.

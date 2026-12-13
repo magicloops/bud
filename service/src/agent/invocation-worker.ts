@@ -5,7 +5,7 @@ import type { AgentExecutionHooks, AgentTurnOutcome } from "./execution-lifecycl
 import { AutomationManagement } from "../personal-data/automation-management.js";
 import { DataRequestError } from "../personal-data/contracts.js";
 
-type Repository = Partial<Pick<InvocationRepository, "parkBrowserHandoff" | "parkUserBrowserHandoff" | "parkSourceRequest" | "registerThreadWait">>
+type Repository = Partial<Pick<InvocationRepository, "parkBrowserHandoff" | "parkTerminalCliWait" | "parkUserBrowserHandoff" | "parkSourceRequest" | "registerThreadWait">>
   & Pick<InvocationRepository,
     | "claim" | "recoverExpired" | "expireQueued" | "heartbeat" | "start" | "defer" | "recordAction" | "completeAction"
     | "parkQuestion" | "parkAppDataRequest" | "parkAutomationProposal" | "parkBootstrapProposal"
@@ -165,6 +165,17 @@ export class InvocationWorker {
           parked = true;
           if (heartbeat) clearTimeout(heartbeat);
         },
+        ...(invocation.origin === "human" && this.repository.parkTerminalCliWait ? {
+          parkTerminalCliWait: async (boundary: { callId: string; tool: string; clientId: string }) => {
+            ended = true;
+            if (heartbeat) clearTimeout(heartbeat);
+            await renew();
+            const result = await this.repository.parkTerminalCliWait!(invocation, boundary);
+            if (result) parked = true;
+            else { ended = false; scheduleHeartbeat(); }
+            return result;
+          },
+        } : {}),
         parkUserBrowserHandoff: async nextCall=>{
           if(!this.repository.parkUserBrowserHandoff)return null;
           await renew();

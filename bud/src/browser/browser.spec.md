@@ -930,4 +930,6 @@ The [terminal client](../cli_browser.rs) sends `browser.exec` through the
 service. The daemon receives ordinary broker-issued REPL commands, subject
 to the existing workspace, control and capture checks. The CLI cannot
 choose a workspace or supply a capture ticket. Browser add-on management
-and interactive handoffs are unchanged.
+is unchanged. `browser.handoff` asks the service to park the invocation.
+The daemon still requires explicit user takeover through the existing
+controller protocol. A terminal command has no control privilege.

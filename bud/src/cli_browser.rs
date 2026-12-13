@@ -7,6 +7,29 @@ use std::path::PathBuf;
 
 const SOURCE_BYTES: usize = 64 * 1024;
 
+#[derive(Debug, Args, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[command(
+    after_help = "Exit 5 (PENDING) means the turn is parked. Stop the script. Bud resumes separately after browser control returns."
+)]
+pub struct Handoff {
+    /// Tell the user what you need. Never include credentials or codes.
+    #[arg(long)]
+    pub reason: String,
+    /// Emit the receipt as JSON on stderr.
+    #[arg(long)]
+    #[serde(skip)]
+    pub json: bool,
+}
+
+impl Handoff {
+    pub(crate) fn valid(&self) -> bool {
+        !self.reason.trim().is_empty()
+            && self.reason.encode_utf16().count() <= 500
+            && !self.reason.contains('\0')
+    }
+}
+
 #[derive(Debug, Args, Clone)]
 #[command(
     after_help = "Example: printf 'await browser.tabs.list()' | bud browser exec --file - --json\nScreenshot: await repl.emitImage(await tab.screenshot())\nExits: 0 complete, 1 failed, 2 usage, 3 denied, 4 unavailable, 6 unknown. Check bud receipt before retrying an uncertain action."

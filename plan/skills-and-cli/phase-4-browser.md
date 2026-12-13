@@ -69,7 +69,7 @@ and shared UI, invocation, attachment and protocol docs.
 
 ## Phase 4a implementation
 
-[CLI v4](../../docs/proto.md#terminal-cli-v4) now supports
+[CLI v5](../../docs/proto.md#terminal-cli-v5) now supports
 `bud browser exec --file PATH` and stdin, with an optional summary and
 JSON output. Scripts share the existing REPL, browser controls and capture
 limits. Run screenshot cells in the foreground. The next terminal result
@@ -81,6 +81,19 @@ then restart the upgraded daemon with its matching CLI. Keep the migrations
 on rollback. There is no new UI event. [Evidence](validation-checklist.md#phase-4a-evidence)
 includes real headless Chrome and separate gateway and worker processes.
 
-**Remaining work** · Phase 4b owns durable handoffs and continuation races.
-Phase 4c retires both provider tools after parity checks. Both tools remain
-available during 4a.
+## Phase 4b implementation
+
+[CLI v5](../../docs/proto.md#browser-handoff) adds the handoff command
+for human-origin turns. The gateway captures the ready browser and the
+worker checks it again during a dispatched terminal send or wait, before
+a tool call, between steps or before committing a final answer. A committed
+park returns exit 5 and releases the lease. Only verified browser return
+can resume this work. The original terminal can disappear.
+
+Apply `0094_terminal_browser_handoff.sql` after 0093 before service startup.
+Restart the daemon with its matching CLI. Keep the additive migration on
+rollback. Existing browser controls and the Phase 3 web client suffice.
+See [evidence](validation-checklist.md#phase-4b-evidence) and
+[workspace return checks](../../debug/browser-cli-handoff.md).
+
+**Remaining work** · Phase 4c retires both provider tools after parity checks.

@@ -2800,9 +2800,12 @@ export const terminalCliActionTable = pgTable("terminal_cli_action", {
   invocationId: text("invocation_id"),
   workerId: text("worker_id"),
   fence: integer("fence"),
-  operation: text("operation", { enum: ["context", "receipt", "web_view.list", "web_view.open", "web_view.close", "web_view.disable", "browser.exec"] }).notNull(),
+  operation: text("operation", { enum: ["context", "receipt", "web_view.list", "web_view.open", "web_view.close", "web_view.disable", "browser.exec", "browser.handoff"] }).notNull(),
   // Exact arguments and target snapshot live only while a web view request is queued.
   webViewInput: jsonb("web_view_input").$type<Record<string, unknown>>(),
+  // Bound by the gateway, erased on settlement. Never supplied by the shell.
+  handoffInput: jsonb("handoff_input").$type<{ reason: string; boot: string; session: string; generation: string;
+    control: number; browser: string; epoch: number }>(),
   // Consumed in the same transaction that persists the terminal tool result.
   browserImages: jsonb("browser_images").$type<string[]>(),
   targetRequestId: text("target_request_id"),
@@ -2827,9 +2830,11 @@ export const terminalCliActionTable = pgTable("terminal_cli_action", {
     and (${t.state} <> 'ready' or ${t.operation} = 'browser.exec')
     and (${t.browserImages} is null or (${t.operation} = 'browser.exec' and ${t.state} in ('completed','unknown')
       and jsonb_array_length(${t.browserImages}) between 1 and 2))`),
-  operationCheck: check("cli_action_operation", sql`(${t.operation} = 'context' and ${t.targetRequestId} is null and ${t.webViewInput} is null)
+  operationCheck: check("cli_action_operation", sql`(${t.operation} = 'browser.handoff' and ${t.invocationId} is not null
+      and ${t.targetRequestId} is null and ${t.webViewInput} is null and (${t.state} = 'queued') = (${t.handoffInput} is not null))
+    or (${t.handoffInput} is null and ((${t.operation} = 'context' and ${t.targetRequestId} is null and ${t.webViewInput} is null)
     or (${t.operation} = 'receipt' and ${t.targetRequestId} is not null and ${t.webViewInput} is null)
     or (${t.operation} = 'browser.exec' and ${t.invocationId} is not null and ${t.targetRequestId} is null and ${t.webViewInput} is null)
     or (${t.operation} in ('web_view.list','web_view.open','web_view.close','web_view.disable')
-      and ${t.targetRequestId} is null and (${t.state} = 'queued') = (${t.webViewInput} is not null))`),
+      and ${t.targetRequestId} is null and (${t.state} = 'queued') = (${t.webViewInput} is not null))))`),
 }));

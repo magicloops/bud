@@ -147,3 +147,8 @@ no terminal or invocation. A new attachment requires a new acknowledgement.
 Automations keep the destination thread's default and named terminals.
 The execution generation changes separately from the shell. Existing
 threads keep their shells and newly admitted threads open their own on demand.
+
+`request-dispatcher.ts` offers a service-only callback after dispatch of
+a send or awaited observe. A committed CLI handoff can detach just that
+pending response and clear its timeout. Late replies cannot complete it.
+`request-dispatcher.test.ts` checks that unrelated waits remain active.

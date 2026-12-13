@@ -58,7 +58,7 @@ pub async fn run(args: BudArgs) -> anyhow::Result<()> {
             command @ (BudCommand::Context { .. }
             | BudCommand::Receipt { .. }
             | BudCommand::WebView { .. }
-            | BudCommand::Browser(BrowserCommand::Exec(_))),
+            | BudCommand::Browser(BrowserCommand::Exec(_) | BrowserCommand::Handoff(_))),
         ) => {
             let code = cli::run(command).await;
             if code != 0 {
@@ -96,7 +96,9 @@ pub async fn run(args: BudArgs) -> anyhow::Result<()> {
             .await
         }
         Some(BudCommand::Browser(browser_cmd)) => match browser_cmd {
-            BrowserCommand::Exec(_) => unreachable!("handled as a terminal command"),
+            BrowserCommand::Exec(_) | BrowserCommand::Handoff(_) => {
+                unreachable!("handled as a terminal command")
+            }
             BrowserCommand::Prepare(prepare) => browser_cli::prepare(&args, &prepare).await,
             BrowserCommand::Status(status) => browser_cli::status(&args, &status).await,
             BrowserCommand::Remove(remove) => browser_cli::remove(&args, &remove),

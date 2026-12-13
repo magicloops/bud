@@ -199,4 +199,20 @@ export BUD_BROWSER_NODE="$(command -v node)"
   delivery, duplicate dispatch, transcript persistence and replay. See
   [validation notes](../../debug/browser-cli-exec.md).
 - [ ] Linux, nested coding agent and live provider checks remain open.
-  CLI handoff and resume tests belong to Phase 4b.
+
+## Phase 4b evidence
+
+- [x] macOS arm64, PostgreSQL 17 and CLI v5. The Phase 4a smoke commands
+  now finish with a real handoff in Chrome on WS, gRPC data and gRPC
+  control fallback. A separate worker parks the synthetic human turn.
+  The CLI exits 5 and reports only a pending receipt on stderr.
+- [x] Rust PTY test rotates the generation before the reply. Service
+  tests cover competing calls, stale control, terminal loss, cancellation,
+  machine deletion, viewer mismatch, explicit help and a fresh worker.
+  A repeated return produces no second continuation.
+- [x] Agent loop tests race terminal output and a background request
+  against finalization. The deferred provider batch records unexecuted
+  calls. The late request preserves a completed terminal action.
+- [x] Web unit and render suites cover pane selection and recovery.
+- [ ] Live provider and manual cross-device takeover through the UI.
+  Linux remains deferred.

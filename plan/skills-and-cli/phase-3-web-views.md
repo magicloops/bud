@@ -49,7 +49,7 @@ daemon, UI and protocol specs.
 
 ## Implementation and rollout
 
-The original v3 contract (now [v4](../../docs/proto.md#terminal-cli-v4)) adds
+The original v3 contract (now [v5](../../docs/proto.md#terminal-cli-v5)) adds
 `bud web-view disable SITE_ID` as a separate turn-bound operation. Listing,
 private open and detach also work while idle. Filtered checks fail if
 incomplete. Unfiltered inventory uses `next_after` for continuation.

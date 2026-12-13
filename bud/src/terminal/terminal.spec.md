@@ -290,16 +290,18 @@ session can issue a fresh command under the current turn's policy.
 
 The listener snapshots the attachment, shell PID and birth digest and
 service-issued thread generation at accept. The manager rejects uncertain
-state, matches replies to the original request and drops outstanding calls
+state, matches replies to the original request and drops protected replies
 on generation change. An interruption after dispatch returns the request ID
 for receipt lookup. The stable `v1.sock` path survives upgrades. Both peers
-require version 4 in the message body. A browser cell has a 65-second
-round trip budget and up to 400 KiB of JSON framing for 64 KiB of UTF-8.
-Other commands have five seconds and 4 KiB of serialized input. Replies
-are bounded at 256 KiB. Generation changes invalidate outstanding calls.
+require version 5 in the message body. Browser calls have 65 seconds.
+Other commands have five seconds. Only browser cells may exceed the 4 KiB
+serialized input cap, with 400 KiB of framing for 64 KiB of UTF-8. Replies
+are bounded at 256 KiB. Only the original handoff caller can receive its
+payload-free PENDING after the worker rotates its generation. The manager
+still validates the live peer, entry, binding, shell and original reply.
 
 New sessions receive the discovery variable `BUD_CLI_SOCKET` and a private
 bin directory containing just a link to this daemon's executable. The zsh
 and bash shims reassert this directory after startup files. An earlier
 shell without that environment can stay open. Use a fresh terminal for
-CLI work. [Wire details](../../../docs/proto.md#terminal-cli-v4).
+CLI work. [Wire details](../../../docs/proto.md#terminal-cli-v5).

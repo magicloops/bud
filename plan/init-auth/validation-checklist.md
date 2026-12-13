@@ -1038,3 +1038,13 @@ machine only through its Bud's grant.
 - [x] Deny another owner and a stale invocation fence access to pending
   image references. Verify a redirected cell produces one authorized
   provider image. Ignore image-like text in terminal output.
+
+## CLI browser handoffs
+
+- [x] Reject forged viewer, session and approval fields. Only the active
+  human turn on the granted default machine may park for browser help.
+- [x] Check stale control epochs, a different viewer, a sibling session,
+  another owner's pending-state lookup and a deleted machine. A terminal
+  result cannot authorize return. See the [browser tests](../../service/src/browser/continuation.test.ts).
+- [ ] With two signed-in accounts confirm only the owning thread reveals
+  its handoff and only the controlling viewer can return via the pane.

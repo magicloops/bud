@@ -1707,7 +1707,7 @@ impl BudApp {
             },
         });
         if self.terminal_manager.cli_enabled() {
-            capabilities["cli"] = json!({"version": 4, "operations": ["context","receipt","web_view.list","web_view.open","web_view.close","web_view.disable","browser.exec"]});
+            capabilities["cli"] = json!({"version": 5, "operations": ["context","receipt","web_view.list","web_view.open","web_view.close","web_view.disable","browser.exec","browser.handoff"]});
         }
         if stream_frames_supported {
             if let Some(llm) = self.local_llm_manager.capability() {

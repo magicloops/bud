@@ -27,6 +27,7 @@ use crate::cli_web_view::WebOutput;
 pub(crate) enum Args {
     Web(crate::cli_web_view::Args),
     Browser(crate::cli_browser::Cell),
+    Handoff(crate::cli_browser::Handoff),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -89,11 +90,15 @@ pub(crate) struct Response {
 impl Response {
     pub(crate) fn error(code: &str) -> Self {
         Self {
-            version: 4,
+            version: 5,
             request_id: None,
             result: None,
             code: Some(code.into()),
         }
+    }
+
+    pub(crate) fn pending_ack(&self) -> bool {
+        self.code.as_deref() == Some("PENDING") && self.result.is_none()
     }
 
     pub(crate) fn interrupted(id: String) -> Self {
@@ -151,7 +156,7 @@ async fn query(request: &Request) -> Result<Response> {
     ensure!(stream.peer_cred()?.uid() == nix::unistd::geteuid().as_raw());
     write_frame(&mut stream, request, MAX_REQUEST).await?;
     let response: Response = read_frame(&mut stream, MAX_RESPONSE).await?;
-    ensure!(response.version == 4);
+    ensure!(response.version == 5);
     Ok(response)
 }
 
@@ -164,6 +169,17 @@ pub async fn run(command: crate::config::BudCommand) -> i32 {
             Some((name, args)) => (json, name, None, Some(Args::Web(args))),
             None => return report(json, Response::error("invalid_web_view")),
         },
+        BudCommand::Browser(crate::config::BrowserCommand::Handoff(help)) => {
+            if !help.valid() {
+                return report(help.json, Response::error("invalid_reason"));
+            }
+            (
+                help.json,
+                "browser.handoff",
+                None,
+                Some(Args::Handoff(help)),
+            )
+        }
         BudCommand::Browser(crate::config::BrowserCommand::Exec(exec)) => {
             let json = exec.json;
             match exec.cell() {
@@ -174,13 +190,17 @@ pub async fn run(command: crate::config::BudCommand) -> i32 {
         _ => unreachable!(),
     };
     let request = Request {
-        version: 4,
+        version: 5,
         operation: operation.to_owned(),
         target_request_id: target,
         args,
     };
     let response = match timeout(
-        Duration::from_secs(if operation == "browser.exec" { 72 } else { 10 }),
+        Duration::from_secs(if operation.starts_with("browser.") {
+            72
+        } else {
+            10
+        }),
         query(&request),
     )
     .await
@@ -245,7 +265,8 @@ pub async fn run(command: crate::config::BudCommand) -> i32 {
 fn report(as_json: bool, response: Response) -> i32 {
     let (exit, code, next) = match response.code.as_deref() {
         Some("browser_invalid_arguments") => (2, "browser_invalid_arguments","Use --file PATH or --file - with a nonempty UTF-8 cell up to 64 KiB and a short summary."),
-        Some("PENDING") => (5, "PENDING", "Wait for a decision, then check bud receipt."),
+        Some("invalid_reason") => (2, "invalid_reason", "Supply a nonempty --reason of at most 500 characters."),
+        Some("PENDING") => (5, "PENDING", "Stop the script. Bud resumes separately after browser control returns."),
         Some("UNKNOWN") => (6, "UNKNOWN", "Check bud receipt before retrying."),
         Some("DENIED") => (
             3,
@@ -432,7 +453,7 @@ impl Listener {
                         let request: Request =
                             timeout(Duration::from_secs(1), read_frame(&mut stream, MAX_REQUEST))
                                 .await??;
-                        ensure!(request.version == 4);
+                        ensure!(request.version == 5);
                         ensure!(
                             request.operation == "browser.exec"
                                 || serde_json::to_vec(&request)?.len() <= 4096
@@ -446,6 +467,8 @@ impl Listener {
                             ("receipt", Some(id), None) if request_id(id).is_ok() => {}
                             (op, None, Some(Args::Web(args))) if args.valid(op) => {}
                             ("browser.exec", None, Some(Args::Browser(cell))) if cell.valid() => {}
+                            ("browser.handoff", None, Some(Args::Handoff(help)))
+                                if help.valid() => {}
                             _ => anyhow::bail!("invalid CLI operation"),
                         }
                         let response = match (peer, snapshot) {

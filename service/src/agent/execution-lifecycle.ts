@@ -19,6 +19,7 @@ export interface AgentExecutionHooks {
   beforeTool(directive: AgentToolCallDirective): Promise<void>;
   parkBrowserHandoff?(callId: string, handoffId: string): Promise<void>;
   browserWaitParked?(): void;
+  parkTerminalCliWait?(boundary: { callId: string; tool: string; clientId: string }): ReturnType<InvocationRepository["parkTerminalCliWait"]>;
   parkUserBrowserHandoff?(nextCall?:AgentToolCallDirective): ReturnType<InvocationRepository["parkUserBrowserHandoff"]>;
   parkQuestion?(directive: AgentToolCallDirective, questionRequestId: string): Promise<void>;
   parkAppDataRequest?(callId: string, clientId: string, input: unknown): ReturnType<InvocationRepository["parkAppDataRequest"]>;

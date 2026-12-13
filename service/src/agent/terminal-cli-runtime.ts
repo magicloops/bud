@@ -1,3 +1,5 @@
+import type { CliHandoff } from "./cli-wait.js";
+import type { OnTerminalDispatch } from "../runtime/terminal/request-dispatcher.js";
 import { EventEmitter } from "node:events";
 import { Client } from "pg";
 import { config } from "../config.js";
@@ -19,6 +21,10 @@ export function subscribeWebViews(threadId: string, notify: (requestId: string) 
   return () => hints.off(key, notify);
 }
 
+export function notifyCliWait(invocationId: string): void {
+  hints.emit("wait:" + invocationId);
+}
+
 export function waitForCli(requestId: string, signal: AbortSignal): Promise<void> {
   return new Promise(resolve => {
     function finish() {
@@ -34,6 +40,32 @@ export function waitForCli(requestId: string, signal: AbortSignal): Promise<void
   });
 }
 
+// Only start listening after the frame is on the wire. If the terminal
+// replies during a claim, join that transaction before recording any result.
+// A winning park detaches only this caller, never the running program.
+export async function duringTerminal<T>(id: string, execute: (sent: OnTerminalDispatch) => Promise<T>,
+  claim: () => Promise<CliHandoff | null>): Promise<{ wait: CliHandoff } | { value: T }> {
+  let checking: Promise<CliHandoff | null> | undefined;
+  let unsubscribe: (() => void) | undefined;
+  const sent: OnTerminalDispatch = detach => {
+    unsubscribe?.();
+    unsubscribe = subscribeCli("wait:" + id, () => {
+      if (checking) return;
+      checking = claim();
+      void checking.then(wait => {
+        if (wait) detach();
+        else checking = undefined;
+      }, detach);
+    });
+  };
+  const result = await execute(sent).then(value => ({ value }), (error: unknown) => ({ error }))
+    .finally(() => unsubscribe?.());
+  const wait = await checking;
+  if (wait) return { wait };
+  if ("error" in result) throw result.error;
+  return result;
+}
+
 /** Runs beside the invocation pump, including while every agent slot is
  * occupied awaiting terminal output. The durable lease is checked in SQL. */
 export class TerminalCliRuntime {
@@ -43,6 +75,7 @@ export class TerminalCliRuntime {
   private pump?: Promise<void>;
   private requested = false;
   private nextCleanup = 0;
+  private nextWaitScan = 0;
   private nextConnect = 0;
 
   constructor(private readonly workerId: string, private readonly report: () => void,
@@ -89,7 +122,7 @@ export class TerminalCliRuntime {
             if (disabled) closeDisabledSiteStreams(id);
           }).catch(this.report);
         } else if (hint === "work:" + this.workerId) this.wake();
-        else if (hint.startsWith("epoch:") || hint.startsWith("done:")) hints.emit(hint);
+        else if (hint.startsWith("wait:") || hint.startsWith("epoch:") || hint.startsWith("done:")) hints.emit(hint);
       });
       await client.query("LISTEN bud_terminal_cli");
       if (!this.timer) { await client.end(); return; }
@@ -115,6 +148,12 @@ export class TerminalCliRuntime {
     if (Date.now() >= this.nextCleanup) {
       this.nextCleanup = Date.now() + 5000;
       await this.store.expire();
+    }
+    // One indexed scan per worker for all long terminal waits. Covers a
+    // request racing registration and a disconnected LISTEN client.
+    if (Date.now() >= this.nextWaitScan && hints.eventNames().some(name => String(name).startsWith("wait:"))) {
+      this.nextWaitScan = Date.now() + 1000;
+      for (const id of await this.store.waitingInvocations(this.workerId)) if (id) notifyCliWait(id);
     }
     for (let n = 0; this.timer && n < 32; n++) {
       if (!await this.store.work(this.workerId)) break;

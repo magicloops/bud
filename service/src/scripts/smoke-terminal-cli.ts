@@ -89,7 +89,7 @@ async function inTurn(sessionId: string, owner: string, probe: (threadId: string
         reservesThread: true, fence: 1, leaseExpiresAt: new Date(Date.now() + 60_000), createdByUserId: owner });
     });
     try {
-      const child = fork(new URL(import.meta.url), ["--smoke-worker", workerId], { execArgv: ["--import", "tsx"] });
+      const child = fork(new URL(import.meta.url), ["--smoke-worker", workerId, id, owner], { execArgv: ["--import", "tsx"] });
       const exited = once(child, "exit");
       try {
         await once(child, "message", { signal: AbortSignal.timeout(10_000) });
@@ -121,6 +121,15 @@ if (process.send && process.argv[2] === "--smoke-worker") {
   const { TerminalCliRuntime } = await import("../agent/terminal-cli-runtime.js");
   const runtime = new TerminalCliRuntime(process.argv[3], () => { throw new Error("worker failed"); });
   await runtime.start();
+  if (process.env.SMOKE_CLI_BROWSER === "1") {
+    const { InvocationRepository } = await import("../agent/invocation-repository.js");
+    const { duringTerminal } = await import("../agent/terminal-cli-runtime.js");
+    const repo = new InvocationRepository();
+    const lease = { id: process.argv[4], createdByUserId: process.argv[5], workerId: process.argv[3], fence: 1 };
+    const boundary = { callId: randomUUID(), tool: "terminal.send", clientId: randomUUID() };
+    await repo.recordAction(lease, boundary.callId, boundary.tool);
+    void duringTerminal(lease.id, sent => new Promise<void>(resolve => sent(resolve)), () => repo.parkTerminalCliWait(lease, boundary));
+  }
   process.on("disconnect", () => process.exit());
   process.send("ready");
 }
@@ -242,6 +251,12 @@ async function verifyBrowser(threadId: string, owner: string, run: (line: string
     const partialRefs = await take();
     if (partial.outcome !== "unknown" || partialRefs.length !== 1 || partialRefs[0].request_id !== partial.request_id)
       throw Error("Lost partial cell evidence");
+    const pending = await run('bud browser handoff --reason "Please sign in" --json 2>&1; test $? -eq 5');
+    const { InvocationRepository } = await import("../agent/invocation-repository.js");
+    const wait = await new InvocationRepository().pendingBrowserHandoffForThread(owner, threadId);
+    if (pending.code !== "PENDING" || !pending.request_id || pending.result || wait?.invocation_id !== lease.id ||
+        wait.pending_tool.args.reason !== "Please sign in" || wait.pending_tool.name !== "browser_request_handoff")
+      throw Error("Missing durable browser wait or incorrect receipt");
   } finally {
     unregister();
     providerRegistry.unregister("openai");

@@ -899,3 +899,10 @@ browser output. A committed dispatch is uncertain until settled. The
 temporary outcome reference binds it to the browser command and epochs.
 Up to two image IDs from a completed or partially failed cell are consumed
 atomically with the terminal result.
+
+[0094](../../drizzle/migrations/0094_terminal_browser_handoff.sql) adds
+`browser.handoff` with a transient `handoff_input` reason and workspace
+snapshot. A park writes the handoff ID to `outcome_ref`, clears the snapshot
+and links the invocation action to the CLI request in one transaction.
+Subsequent receipt reads derive completion or cancellation from the
+owner-scoped browser handoff. The original acknowledgement stays pending.

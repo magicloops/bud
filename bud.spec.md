@@ -968,7 +968,7 @@ matching the thread's attachment can present a view. The built-in
 [web-view skill](service/src/agent/skills/web-view/SKILL.md) teaches safe
 local previews with `bud web-view`.
 
-[CLI v4](docs/proto.md#terminal-cli-v4) also supports `bud context` and
+[CLI v5](docs/proto.md#terminal-cli-v5) also supports `bud context` and
 `bud receipt`. The daemon verifies the caller and the service binds its
 shell to a granted machine and thread. Idle commands run at the gateway.
 During a turn the worker applies the invocation's policy. Site disable
@@ -976,5 +976,7 @@ requires a live turn. Committed changes can present the current attachment
 through the authenticated agent stream even when stdout is redirected.
 During an active turn `bud browser exec` runs a script in the existing
 browser workspace. Screenshots enter the terminal result as authorized
-references. Browser handoffs still use the existing model tool.
-Apply migrations 0091–0093 before upgrading the service, web client and daemon.
+references. During a human turn, `bud browser handoff --reason "Sign in"`
+can park the invocation until browser control returns. The worker commits
+the wait and releases the lease together. Both browser model tools remain.
+Apply migrations 0091–0094 before upgrading the service, web client and daemon.

@@ -1,3 +1,5 @@
+import { duringTerminal } from "./terminal-cli-runtime.js";
+import type { OnTerminalDispatch } from "../runtime/terminal/request-dispatcher.js";
 import { GoogleAgentExecutor } from "../google/agent-executor.js";
 import { googleConfigured } from "../google/config.js";
 import { isGoogleToolDirective } from "./contracts.js";
@@ -584,7 +586,7 @@ export class AgentService {
       const handoff=await args.executionHooks?.parkUserBrowserHandoff?.(nextCall);
       if(!handoff)return false;
       this.transcriptWriter.emitBrowserHandoff(threadId,turnId,{type:"tool_call",tool:"browser_request_handoff",
-        callId:handoff.call_id,args:{reason:"You requested browser control."}},handoff.client_id,new Date(),handoff);
+        callId:handoff.call_id,args:{reason:handoff.reason}},handoff.client_id,new Date(),handoff);
       this.cancellations.clear(threadId);
       return true;
     };
@@ -749,6 +751,8 @@ export class AgentService {
           assistantTiming = null,
         } = modelResult;
         const toolCalls = this.modelRunner.extractToolCalls(response);
+        // A background request may have arrived during the final model step.
+        if (!toolCalls.length && await parkForUserBrowser()) return { status: "waiting_for_user" };
         const responseForReplay = response.providerData?.provider === "openai" || providerName === "openai"
           ? {
               ...response,
@@ -1009,7 +1013,25 @@ export class AgentService {
               return { status: "waiting_for_user" };
             }
             if (isTerminalToolDirective(effectiveToolCall)) {
-              execution = await this.toolExecutor.execute(threadId, effectiveToolCall, { machines: environment.machines });
+              const terminal = (onDispatched?: OnTerminalDispatch) =>
+                this.toolExecutor.execute(threadId, effectiveToolCall, { machines: environment.machines, onDispatched });
+              const claim = args.executionHooks?.parkTerminalCliWait;
+              const lease = args.executionHooks?.invocation;
+              if (lease && claim) {
+                const result = await duringTerminal(lease.id, terminal, () => claim({
+                  callId: effectiveToolCall.callId, tool: effectiveToolCall.tool, clientId: toolClientId,
+                }));
+                if ("wait" in result) {
+                  const handoff = result.wait;
+                  this.transcriptWriter.emitBrowserHandoff(threadId, turnId, { type: "tool_call",
+                    tool: "browser_request_handoff", callId: handoff.call_id, args: { reason: handoff.reason } },
+                    toolClientId, startedAt, handoff);
+                  this.cancellations.clear(threadId);
+                  this.settleTerminalWaitFinalizer(threadId);
+                  return { status: "waiting_for_user" };
+                }
+                execution = result.value;
+              } else execution = await terminal();
               shouldRefreshContext = effectiveToolCall.tool !== "terminal.observe";
             } else if (isTerminalManageToolDirective(effectiveToolCall)) {
               execution = await this.toolExecutor.executeManage(threadId, effectiveToolCall, { ownerUserId, machines: environment.machines });

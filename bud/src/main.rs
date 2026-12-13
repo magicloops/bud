@@ -30,7 +30,10 @@ fn main() -> Result<()> {
     let command = std::env::args_os().nth(1).unwrap_or_default();
     let command = command.to_string_lossy();
     if matches!(command.as_ref(), "context" | "receipt" | "web-view")
-        || (command == "browser" && std::env::args_os().nth(2).is_some_and(|op| op == "exec"))
+        || (command == "browser"
+            && std::env::args_os()
+                .nth(2)
+                .is_some_and(|op| op == "exec" || op == "handoff"))
     {
         use clap::Parser;
         let args = BudArgs::try_parse().unwrap_or_else(|err| {

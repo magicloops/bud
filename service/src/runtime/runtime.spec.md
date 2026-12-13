@@ -362,3 +362,8 @@ with `info.close_confirmed`, records the error on `close_failed`, and answers an
 `closed` with a `terminal_close`; these are handled before the session lookup, because the
 terminal row may be gone. `afterSessionsClosed(sessions, reason)` finishes terminals whose
 rows a revocation transaction already closed.
+
+`terminal-session-manager.ts` passes the optional dispatch callback to
+the [request dispatcher](terminal/terminal.spec.md). A durable browser
+handoff can release the service's response wait without sending input or
+interrupting the shell.
