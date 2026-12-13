@@ -1117,6 +1117,7 @@ export class AgentService {
               threadId,
               turnId,
               execution,
+              terminalInvocation: isTerminalToolDirective(execution.directive) ? args.executionHooks?.invocation : undefined,
               clientId: toolClientId,
               timing,
               modelSelection,

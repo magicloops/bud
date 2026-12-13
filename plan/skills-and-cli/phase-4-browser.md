@@ -66,3 +66,21 @@ Migrate the browser skill and retire `browser_exec` and
 [daemon browser](../../bud/src/browser/browser.spec.md) specs, the
 [service browser contract](../../service/src/browser/browser.spec.md)
 and shared UI, invocation, attachment and protocol docs.
+
+## Phase 4a implementation
+
+[CLI v4](../../docs/proto.md#terminal-cli-v4) now supports
+`bud browser exec --file PATH` and stdin, with an optional summary and
+JSON output. Scripts share the existing REPL, browser controls and capture
+limits. Run screenshot cells in the foreground. The next terminal result
+in the live invocation collects committed image references. A script
+finishing after the invocation cannot start a new turn.
+
+Apply `0093_terminal_browser_exec.sql` after 0092, deploy the service,
+then restart the upgraded daemon with its matching CLI. Keep the migrations
+on rollback. There is no new UI event. [Evidence](validation-checklist.md#phase-4a-evidence)
+includes real headless Chrome and separate gateway and worker processes.
+
+**Remaining work** · Phase 4b owns durable handoffs and continuation races.
+Phase 4c retires both provider tools after parity checks. Both tools remain
+available during 4a.

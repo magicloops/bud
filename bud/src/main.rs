@@ -29,7 +29,9 @@ fn main() -> Result<()> {
     // A service command needs neither daemon configuration nor credentials.
     let command = std::env::args_os().nth(1).unwrap_or_default();
     let command = command.to_string_lossy();
-    if matches!(command.as_ref(), "context" | "receipt" | "web-view") {
+    if matches!(command.as_ref(), "context" | "receipt" | "web-view")
+        || (command == "browser" && std::env::args_os().nth(2).is_some_and(|op| op == "exec"))
+    {
         use clap::Parser;
         let args = BudArgs::try_parse().unwrap_or_else(|err| {
             if err.use_stderr() && std::env::args_os().any(|arg| arg == "--json") {

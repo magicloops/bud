@@ -1028,3 +1028,13 @@ machine only through its Bud's grant.
 - [ ] Connect two authenticated browsers as different owners. Verify only
   the authorized thread receives `web_view.changed`. Revoke the grant
   before delivery and verify no stale preview or URL reaches the viewer.
+
+## Terminal browser execution
+
+- [x] Reject idle cells, caller-supplied identity, changed script, default
+  grant loss, expired authority and second dispatch. Withhold the result
+  on private takeover even if the daemon has completed. See
+  [terminal-cli.test.ts](../../service/src/agent/terminal-cli.test.ts).
+- [x] Deny another owner and a stale invocation fence access to pending
+  image references. Verify a redirected cell produces one authorized
+  provider image. Ignore image-like text in terminal output.

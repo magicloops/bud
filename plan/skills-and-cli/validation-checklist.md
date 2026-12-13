@@ -172,3 +172,31 @@ Reuse the three Phase 2 smoke commands above with a disposable database.
   a combined reduction of 556. These are local estimates.
 - [ ] Run Linux, a real nested coding agent, live provider measurements
   and a signed-in browser walkthrough including dismissal and reconnect.
+
+## Phase 4a evidence
+
+macOS arm64, local PostgreSQL 17, CLI v4, headless Chrome and a synthetic
+invocation. Use a disposable database. Run the three Phase 2 smoke commands
+above with these additional environment variables set from the repository root.
+
+```sh
+export SMOKE_CLI_BROWSER=1 BUD_BROWSER_HEADED=0
+export BUD_BROWSER_EXECUTABLE="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+export BUD_BROWSER_HELPER="$PWD/bud/browser-helper/main.mjs"
+export BUD_BROWSER_NODE="$(command -v node)"
+```
+
+- [x] Real PTYs on WebSocket, gRPC data and gRPC control-only connections
+  loaded a loopback page through stdin and reused its tab from a file.
+  WebSocket also exercised the surviving holder after a daemon restart.
+- [x] A 64,000-byte padded source, 6,000-character output and redirected
+  screenshot succeeded. A script throwing after capture preserved authorized
+  evidence and returned exit 6. The receipt contains no script or output.
+- [x] The service collected each image once, charged the shared budget and
+  hydrated the provider input. No external provider request was made.
+  A stale fence and another owner could not collect the references.
+- [x] Database tests cover browser authorization, takeover just before
+  delivery, duplicate dispatch, transcript persistence and replay. See
+  [validation notes](../../debug/browser-cli-exec.md).
+- [ ] Linux, nested coding agent and live provider checks remain open.
+  CLI handoff and resume tests belong to Phase 4b.

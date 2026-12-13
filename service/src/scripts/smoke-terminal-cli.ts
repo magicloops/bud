@@ -21,7 +21,7 @@ export async function verifyTerminalCli(
     const command = `(${commandLine}) >${quoted} 2>${quoted}.err; echo $? >${quoted}.done\n`;
     const sent = await manager.sendInput(session.sessionId, Buffer.from(command), { source: "system", userId });
     if (!sent.ok) throw new Error("CLI input failed");
-    const deadline = Date.now() + 12_000;
+    const deadline = Date.now() + (commandLine.includes("browser exec") ? 70_000 : 12_000);
     for (;;) {
       const exit = (await readFile(file + ".done", "utf8").catch(() => "")).trim();
       if (exit === "0") break;
@@ -57,6 +57,7 @@ export async function verifyTerminalCli(
       throw new Error("CLI returned the wrong terminal context");
     }
     await verifyWebViews(threadId, userId, run);
+    if (process.env.SMOKE_CLI_BROWSER === "1") await verifyBrowser(threadId, userId, run, quoted);
     return context.request_id;
   });
 }
@@ -84,7 +85,7 @@ async function inTurn(sessionId: string, owner: string, probe: (threadId: string
       await tx.insert(messageTable).values({ threadId, messageId: inputMessageId, clientId: randomUUID(), role: "user",
         createdByUserId: owner, content: "CLI smoke" });
       await tx.insert(agentInvocationTable).values({ threadId, budId, id, inputMessageId, turnId: randomUUID(), workerId,
-        origin: "human", idempotencyKey: id, model: "fixture", reasoningEffort: "low", status: "running",
+        origin: "human", idempotencyKey: id, model: process.env.SMOKE_CLI_BROWSER === "1" ? "gpt-5.6-luna" : "fixture", reasoningEffort: "low", status: "running",
         reservesThread: true, fence: 1, leaseExpiresAt: new Date(Date.now() + 60_000), createdByUserId: owner });
     });
     try {
@@ -100,6 +101,11 @@ async function inTurn(sessionId: string, owner: string, probe: (threadId: string
         await exited;
       }
     } finally {
+      if (process.env.SMOKE_CLI_BROWSER === "1") {
+        const { browserSessionTable, browserResourceTable } = await import("../db/schema.js");
+        await db.delete(browserSessionTable).where(eq(browserSessionTable.createdByUserId, owner));
+        await db.delete(browserResourceTable).where(eq(browserResourceTable.createdByUserId, owner));
+      }
       await db.delete(agentInvocationTable).where(eq(agentInvocationTable.id, id));
       await db.delete(messageTable).where(eq(messageTable.messageId, inputMessageId));
       await db.delete(proxiedSiteTable).where(eq(proxiedSiteTable.createdByUserId, owner));
@@ -172,5 +178,74 @@ print(json.dumps({"safe":r.returncode==0 and json.loads(r.stdout)["proxied_sites
   } finally {
     unsubscribe();
     server.close();
+  }
+}
+
+async function verifyBrowser(threadId: string, owner: string, run: (line: string) => Promise<Record<string, unknown>>, file: string) {
+  const { config } = await import("../config.js");
+  const { db } = await import("../db/client.js");
+  const { agentInvocationTable } = await import("../db/schema.js");
+  const { registerCliBrowser, takeBrowserCliImages } = await import("../agent/browser-cli.js");
+  const { BrowserToolExecutor } = await import("../agent/browser-tool-executor.js");
+  const { BrowserBroker } = await import("../browser/broker.js");
+  const { registerAgentCaptures } = await import("../browser/agent-capture.js");
+  const { hydrateBrowserImages } = await import("../browser/image-artifacts.js");
+  const { hydratedImageIds } = await import("../browser/image-references.js");
+  const { OpenAIProvider, providerRegistry } = await import("../llm/index.js");
+  const { default: Fastify } = await import("fastify");
+  const [lease] = await db.select().from(agentInvocationTable).where(eq(agentInvocationTable.threadId, threadId));
+  if (!lease.workerId || lease.createdByUserId !== owner) throw Error("Missing fixture lease");
+  const identity = { id: lease.id, workerId: lease.workerId, fence: lease.fence };
+  const server = Fastify({ forceCloseConnections: true });
+  const broker = new BrowserBroker();
+  const unregister = registerCliBrowser(new BrowserToolExecutor(broker));
+  try {
+    // Local capability lookup only. No provider request.
+    providerRegistry.register(new OpenAIProvider("fixture-key"));
+    await registerAgentCaptures(server);
+    server.get("/", (_req, reply) => reply.type("text/html").send("<title>Bud fixture</title><h1>CLI dashboard</h1>"));
+    const base = new URL(config.betterAuthUrl);
+    if (base.hostname !== "127.0.0.1" || !base.port) throw Error("Expected temporary capture server");
+    await server.listen({host: base.hostname, port: Number(base.port)});
+    const code = `var tab = await browser.tabs.open("${base.href}"); console.log(await tab.title());`;
+    const opened = await run(`printf '%s' '${code}' | bud browser exec --file - --json`);
+    if (!(opened.data as { text: string }).text.includes("Bud fixture")) throw Error("Missing browser title");
+    const large = await run("printf '%s' '\"x\".repeat(6000)' | bud browser exec --file - --json");
+    if ((large.data as { text: string }).text.length < 6000) throw Error("Large CLI response lost");
+    const padded = await run(`python3 -c 'print(" " * 64000 + "42")' | bud browser exec --file - --json`);
+    if (!(padded.data as { text: string }).text.includes("42")) throw Error("Large CLI source lost");
+    const failed = await run(`printf '%s' 'throw Error("fixture failure")' | bud browser exec --file - --json 2>&1; test $? -eq 6`);
+    if (!(failed.data as { error: string }).error.includes("fixture failure") || failed.outcome !== "unknown")
+      throw Error("Missing partial cell failure diagnostic");
+    const shot = await run(`printf '%s' 'await repl.emitImage(await tab.screenshot())' >${file}.js && bud browser exec --file ${file}.js --json`);
+    const images = (shot.data as { images: { id: string }[] }).images;
+    if (images.length !== 1 || JSON.stringify(shot).length > 2048) throw Error("Expected one screenshot reference");
+    const take = () => db.transaction(tx => takeBrowserCliImages(tx, identity, threadId, owner));
+    await db.transaction(async tx => {
+      if ((await takeBrowserCliImages(tx, { ...identity, fence: identity.fence + 1 }, threadId, owner)).length)
+        throw Error("Stale lease received an image");
+      if ((await takeBrowserCliImages(tx, identity, threadId, "different-owner")).length)
+        throw Error("Different owner received an image");
+    });
+    const refs = await take();
+    if (refs[0]?.request_id !== shot.request_id || refs[0]?.id !== images[0].id || (await take()).length)
+      throw Error("Expected a single attachment");
+    const messages: import("../llm/types.js").CanonicalMessage[] = [{ role: "user", content: [{
+      type: "tool_result", tool_use_id: "terminal", content: JSON.stringify({tool:"terminal.send",browser_cli_images:refs}),
+    }] }];
+    const hydrated = await hydrateBrowserImages(messages, { threadId, ownerUserId: owner, machineId: null }, true);
+    if (hydratedImageIds(messages).length !== 1 || !Array.isArray(hydrated[0].content) ||
+      hydrated[0].content.filter(block => block.type === "image").length !== 1) throw Error("Missing provider image");
+    const receipt = await run(`bud receipt ${shot.request_id} --json`);
+    if (receipt.state !== "completed" || receipt.operation !== "browser.exec") throw Error("Missing browser receipt");
+    const partial = await run(`printf '%s' 'await repl.emitImage(await tab.screenshot()); throw Error("after capture")' | bud browser exec --file - --json 2>&1; test $? -eq 6`);
+    const partialRefs = await take();
+    if (partial.outcome !== "unknown" || partialRefs.length !== 1 || partialRefs[0].request_id !== partial.request_id)
+      throw Error("Lost partial cell evidence");
+  } finally {
+    unregister();
+    providerRegistry.unregister("openai");
+    await broker.stop();
+    await server.close();
   }
 }

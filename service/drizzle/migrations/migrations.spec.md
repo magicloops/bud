@@ -540,7 +540,7 @@ Applied locally as exact SQL.
 
 Drizzle Kit metadata tracking migration state. Contains:
 - `_journal.json` - Migration history
-- Snapshot files, one per generated migration; the latest is `0092_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
+- Snapshot files, one per generated migration; the latest is `0093_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
 
 `meta/` is operationally important, not disposable. `drizzle-kit generate` uses the latest snapshot chain as its diff baseline; if `_journal.json` entries exist without matching `*_snapshot.json` files, future migration generation can drift into bogus rename prompts instead of clean SQL diffs.
 
@@ -960,3 +960,12 @@ check. The input exists exactly while a web view command is queued.
 Existing context and receipt rows are valid with null input. No views,
 links or keys change. Apply after 0091 and before starting the v3 service.
 Keep both migrations on rollback.
+
+## 0093_terminal_browser_exec.sql
+
+Adds nullable `terminal_cli_action.browser_images` and revises the operation
+and state constraints for browser cells. Only a turn-bound browser command
+can reach `ready`. Both queued and ready rows have no settlement timestamp.
+Completed or uncertain cells may retain one or two image references.
+Existing actions and browser sessions are preserved. Apply after 0092 and
+before deploying CLI v4. Keep the migration on rollback.

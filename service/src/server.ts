@@ -10,6 +10,7 @@ import { retrievalAvailable } from "./web-retrieval/config.js";
 import { BrowserBroker } from "./browser/broker.js";
 import { BrowserMedia } from "./browser/media.js";
 import { registerBrowserRoutes } from "./browser/routes.js";
+import { registerCliBrowser } from "./agent/browser-cli.js";
 import { BrowserToolExecutor } from "./agent/browser-tool-executor.js";
 import { RetrievalRepository } from "./web-retrieval/repository.js";
 import Fastify, { FastifyInstance, FastifyReply, FastifyRequest, FastifyServerOptions } from "fastify";
@@ -176,6 +177,8 @@ export async function buildServer(): Promise<FastifyInstance> {
 
   const agentLogger = server.log.child({ component: "agent" });
   const browserBroker = new BrowserBroker();
+  const browserExecutor = new BrowserToolExecutor(browserBroker);
+  let unregisterCliBrowser: (() => void) | undefined;
   const browserMediaUrl = new URL("/ws/browser-media",config.betterAuthUrl);
   browserMediaUrl.protocol = browserMediaUrl.protocol === "https:" ? "wss:" : "ws:";
   const browserMedia = new BrowserMedia(browserBroker.control,browserMediaUrl.toString());
@@ -192,7 +195,7 @@ export async function buildServer(): Promise<FastifyInstance> {
     invocationSettings.appKeysEnabled,
     invocationSettings.automationProposalsEnabled,
     invocationSettings.bootstrapProposalsEnabled,
-    new BrowserToolExecutor(browserBroker),
+    browserExecutor,
   );
   const invocationWorker = invocations ? new InvocationWorker(
     new ServiceInvocationExecutor(agentService, undefined, undefined, undefined,
@@ -261,6 +264,7 @@ export async function buildServer(): Promise<FastifyInstance> {
     await pool.query("select id, session_id, invocation_id, call_id, status from browser_handoff limit 0");
     await browserBroker.control.repository.recover();
     await cliRuntime?.start();
+    if (cliRuntime) unregisterCliBrowser = registerCliBrowser(browserExecutor);
     invocationWorker?.start();
     browserBroker.start(() => server.log.warn({component:"browser",code:"cleanup_failed"},"Browser cleanup failed"));
     server.log.info({ admission_mode: invocationSettings.mode,
@@ -286,6 +290,7 @@ export async function buildServer(): Promise<FastifyInstance> {
   let grpcDataGateway: Awaited<ReturnType<typeof startGrpcDataGateway>>;
   let stopPersonalData = async () => {};
   server.addHook("preClose", async () => {
+    unregisterCliBrowser?.();
     browserMedia.stop();
     await browserBroker.stop();
     await cliRuntime?.stop();

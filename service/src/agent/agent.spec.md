@@ -1990,7 +1990,7 @@ The shared proxied-site serializer includes `listener_state` in web view open an
 
 ## Terminal CLI
 
-- [Protocol](../../../docs/proto.md#terminal-cli-v3). `terminal-cli.ts`
+- [Protocol](../../../docs/proto.md#terminal-cli-v4). `terminal-cli.ts`
   binds the authenticated transport, session and shell. It validates requests,
   coalesces generation changes and drops replies after cancellation or rebind.
 - `terminal-cli-store.ts` resolves owner, tenant, Bud, machine grant,
@@ -2002,9 +2002,27 @@ The shared proxied-site serializer includes `listener_state` in web view open an
 - `terminal-cli-runtime.ts` listens for PostgreSQL wakeups and scans durable
   work independently of agent slots using the ID from `invocation-worker.ts`.
   It can answer while the agent awaits terminal output. It also expires
-  queued work and checks the 0091 triggers and 0092 action schema on startup.
+  queued and ready requests and checks the 0091 triggers and 0093 action schema on startup.
 - `terminal-cli.test.ts` exercises both codecs, isolated schemas, shared
   terminals, worker recovery, approval and mutation fixtures and revocation.
 
 The [web-view skill](skills/web-view/SKILL.md) teaches `bud web-view`.
-The browser skill separates background interaction from a user handoff.
+The [browser skill](skills/browser/browser.spec.md) separates background
+interaction from user handoff and covers the CLI path for scripts.
+
+### Browser CLI
+
+- `browser-cli.ts` validates `browser.exec` with the same REPL input parser.
+  The gateway holds the source in memory. The worker must authorize a live
+  invocation on the default machine before the gateway can dispatch.
+  `server.ts` registers the same browser executor used by model calls.
+- `terminal-cli-store.ts` checks the binding, grant, lease and fingerprint
+  before use. The [broker](../browser/browser.spec.md) checks the browser
+  control state and consumes one ready receipt before sending. The service
+  checks the workspace and browser epochs again at output delivery.
+- `transcript-writer.ts` consumes authorized CLI image IDs when writing
+  the next terminal result in the invocation. The persisted message, live
+  provider input and ledger share that payload. A transaction rollback
+  preserves the references. No new model call, handoff or pane event is
+  synthesized. `terminal-cli.test.ts` covers changed script, replay, grant,
+  control and lease checks, including takeover just before delivery.

@@ -19,3 +19,5 @@ a child in a new PTY, a watcher across generation changes, shell composition,
 unsafe paths, malformed framing and offline exits for context and receipt.
 
 `terminal_stem.rs` also checks the v3 socket and offline web view commands. The CLI module tests literal loopback targets, selected pages and rejected aliases.
+
+`terminal_stem.rs` exercises CLI v4 framing, rejects extra browser authority fields and checks offline help and invalid files. `cli_browser.rs` tests UTF-8 source limits and safe terminal display.

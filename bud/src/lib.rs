@@ -3,6 +3,7 @@ pub mod browser;
 pub mod browser_cli;
 pub mod claim;
 pub mod cli;
+pub mod cli_browser;
 pub mod cli_web_view;
 pub mod config;
 pub mod doctor;
@@ -56,7 +57,8 @@ pub async fn run(args: BudArgs) -> anyhow::Result<()> {
         Some(
             command @ (BudCommand::Context { .. }
             | BudCommand::Receipt { .. }
-            | BudCommand::WebView { .. }),
+            | BudCommand::WebView { .. }
+            | BudCommand::Browser(BrowserCommand::Exec(_))),
         ) => {
             let code = cli::run(command).await;
             if code != 0 {
@@ -94,6 +96,7 @@ pub async fn run(args: BudArgs) -> anyhow::Result<()> {
             .await
         }
         Some(BudCommand::Browser(browser_cmd)) => match browser_cmd {
+            BrowserCommand::Exec(_) => unreachable!("handled as a terminal command"),
             BrowserCommand::Prepare(prepare) => browser_cli::prepare(&args, &prepare).await,
             BrowserCommand::Status(status) => browser_cli::status(&args, &status).await,
             BrowserCommand::Remove(remove) => browser_cli::remove(&args, &remove),

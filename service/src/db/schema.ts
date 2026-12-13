@@ -2800,12 +2800,14 @@ export const terminalCliActionTable = pgTable("terminal_cli_action", {
   invocationId: text("invocation_id"),
   workerId: text("worker_id"),
   fence: integer("fence"),
-  operation: text("operation", { enum: ["context", "receipt", "web_view.list", "web_view.open", "web_view.close", "web_view.disable"] }).notNull(),
+  operation: text("operation", { enum: ["context", "receipt", "web_view.list", "web_view.open", "web_view.close", "web_view.disable", "browser.exec"] }).notNull(),
   // Exact arguments and target snapshot live only while a web view request is queued.
   webViewInput: jsonb("web_view_input").$type<Record<string, unknown>>(),
+  // Consumed in the same transaction that persists the terminal tool result.
+  browserImages: jsonb("browser_images").$type<string[]>(),
   targetRequestId: text("target_request_id"),
   fingerprint: text("fingerprint").notNull(),
-  state: text("state", { enum: ["queued","completed","denied","canceled","expired","pending","unknown"] }).notNull(),
+  state: text("state", { enum: ["queued","ready","completed","denied","canceled","expired","pending","unknown"] }).notNull(),
   outcomeRef: text("outcome_ref"),
   deadline: timestamp("deadline", { withTimezone: true }).notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -2820,10 +2822,14 @@ export const terminalCliActionTable = pgTable("terminal_cli_action", {
   terminal: index("cli_terminal_idx").on(t.sessionId, t.createdAt),
   machine: index("cli_machine_idx").on(t.machineId, t.createdAt),
   lease: check("cli_action_lease", sql`num_nonnulls(${t.invocationId},${t.fence},${t.workerId}) in (0,3)`),
-  stateCheck: check("cli_action_state", sql`${t.state} in ('queued','completed','denied','canceled','expired','pending','unknown')
-    and (${t.state} = 'queued') = (${t.settledAt} is null)`),
+  stateCheck: check("cli_action_state", sql`${t.state} in ('queued','ready','completed','denied','canceled','expired','pending','unknown')
+    and (${t.state} in ('queued','ready')) = (${t.settledAt} is null)
+    and (${t.state} <> 'ready' or ${t.operation} = 'browser.exec')
+    and (${t.browserImages} is null or (${t.operation} = 'browser.exec' and ${t.state} in ('completed','unknown')
+      and jsonb_array_length(${t.browserImages}) between 1 and 2))`),
   operationCheck: check("cli_action_operation", sql`(${t.operation} = 'context' and ${t.targetRequestId} is null and ${t.webViewInput} is null)
     or (${t.operation} = 'receipt' and ${t.targetRequestId} is not null and ${t.webViewInput} is null)
+    or (${t.operation} = 'browser.exec' and ${t.invocationId} is not null and ${t.targetRequestId} is null and ${t.webViewInput} is null)
     or (${t.operation} in ('web_view.list','web_view.open','web_view.close','web_view.disable')
       and ${t.targetRequestId} is null and (${t.state} = 'queued') = (${t.webViewInput} is not null))`),
 }));

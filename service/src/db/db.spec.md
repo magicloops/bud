@@ -890,3 +890,12 @@ commands carry `web_view_input`, which contains validated arguments and
 the intended target and attachment. Settlement, cancellation and expiry
 clear the input. The outcome reference holds identifiers, revision and
 result flags or an error code. Receipts never return saved paths.
+
+[0093](../../drizzle/migrations/0093_terminal_browser_exec.sql) adds
+`browser.exec`, its worker-authorized `ready` state and nullable
+`browser_images` on `terminal_cli_action`. Browser cells require a live
+invocation. The queue contains a fingerprint, never script source or
+browser output. A committed dispatch is uncertain until settled. The
+temporary outcome reference binds it to the browser command and epochs.
+Up to two image IDs from a completed or partially failed cell are consumed
+atomically with the terminal result.

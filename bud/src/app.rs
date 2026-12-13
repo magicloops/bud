@@ -1196,7 +1196,7 @@ impl BudApp {
         validate_inbound_envelope_proto(&envelope)?;
         match envelope.kind.as_str() {
             "cli_bound" | "cli_result" => {
-                if text.len() <= 4096 {
+                if text.len() <= crate::cli::MAX_RESPONSE {
                     self.terminal_manager
                         .handle_cli_frame(serde_json::from_str(text)?)
                         .await;
@@ -1707,7 +1707,7 @@ impl BudApp {
             },
         });
         if self.terminal_manager.cli_enabled() {
-            capabilities["cli"] = json!({"version": 3, "operations": ["context","receipt","web_view.list","web_view.open","web_view.close","web_view.disable"]});
+            capabilities["cli"] = json!({"version": 4, "operations": ["context","receipt","web_view.list","web_view.open","web_view.close","web_view.disable","browser.exec"]});
         }
         if stream_frames_supported {
             if let Some(llm) = self.local_llm_manager.capability() {

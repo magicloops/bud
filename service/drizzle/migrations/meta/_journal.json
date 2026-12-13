@@ -652,6 +652,13 @@
       "when": 1797148251831,
       "tag": "0092_terminal_web_views",
       "breakpoints": true
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1797151014498,
+      "tag": "0093_terminal_browser_exec",
+      "breakpoints": true
     }
   ]
 }

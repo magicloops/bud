@@ -59,6 +59,9 @@ export class BrowserRepository {
     command: Record<string, unknown>,
     ensureOnly: boolean | "receipt_only" = false,
   ): Promise<BrowserCommand> {
+    if (context.cli && (command.action !== "exec" || typeof command.code !== "string" ||
+        context.cli.codeHash !== createHash("sha256").update(command.code).digest("hex") ||
+        context.callId !== "cli_" + context.cli.requestId)) throw new BrowserError("browser_cell_conflict");
     const identity = context.invocation;
     if (!identity || !context.callId)
       throw new BrowserError("browser_invocation_required");
@@ -119,22 +122,44 @@ export class BrowserRepository {
         if (typeof command.code !== "string" || !command.code.length ||
             Buffer.byteLength(command.code) > 64 * 1024 || Object.keys(command).length !== 2)
           throw new BrowserError("browser_invalid_arguments");
-        const action = (await client.query(`select status,evidence from agent_invocation_action
-          where invocation_id=$1 and call_id=$2 and fence=$3 and created_by_user_id=$4
-            and kind='browser_exec' for update`,
-          [identity.id, context.callId, identity.fence, context.ownerUserId])).rows[0];
-        if (!action) throw new BrowserError("browser_invocation_required");
-        const receipt = action.evidence?.browser_cell;
-        if (receipt) {
-          if (receipt.code_hash !== createHash("sha256").update(command.code).digest("hex"))
-            throw new BrowserError("browser_cell_conflict");
-          throw new BrowserReplay(receipt.request, receipt.result ?? {
-            ok: false, outcome: "unknown", error: "browser_outcome_unknown",
-            data: { execution_state: "unknown" },
-          });
+        if (context.cli) {
+          // The worker authorized this exact shell command. Lock its single-use
+          // receipt through dispatch admission, including on the second prepare
+          // after workspace recovery. No browser wait or network I/O under lock.
+          const permit = await client.query(`select a.request_id from terminal_cli_action a
+            join terminal_cli_binding b on b.session_id=a.session_id and b.binding_id=a.binding_id
+              and b.transport_id=a.transport_id and b.shell_generation=a.shell_generation
+              and b.machine_id=a.machine_id and b.thread_id=a.thread_id and b.created_by_user_id=a.created_by_user_id
+            join terminal_cli_epoch e on e.thread_id=a.thread_id and e.generation=a.generation
+            join bud_machine g on g.machine_id=a.machine_id and g.bud_id=a.bud_id and g.is_default
+              and g.created_by_user_id=a.created_by_user_id
+            where a.machine_id=$1 and a.request_id=$2 and a.fingerprint=$3 and a.state='ready' and a.transport_id=$10
+              and a.operation='browser.exec' and a.deadline>clock_timestamp()
+              and a.invocation_id=$4 and a.worker_id=$5 and a.fence=$6 and a.thread_id=$7
+              and a.created_by_user_id=$8 and a.bud_id=$9
+            for update of a for share of b,e,g`,
+            [machineId, context.cli.requestId, context.cli.fingerprint, identity.id, identity.workerId, identity.fence,
+              context.threadId, context.ownerUserId, context.budId, context.cli.transportId]);
+          if (!permit.rowCount || context.signal.aborted) throw new BrowserError("browser_authority_lost");
+          if (resource.control_state !== "agent" || resource.private_content) throw new BrowserError("browser_private_or_paused");
+        } else {
+          const action = (await client.query(`select status,evidence from agent_invocation_action
+            where invocation_id=$1 and call_id=$2 and fence=$3 and created_by_user_id=$4
+              and kind='browser_exec' for update`,
+            [identity.id, context.callId, identity.fence, context.ownerUserId])).rows[0];
+          if (!action) throw new BrowserError("browser_invocation_required");
+          const receipt = action.evidence?.browser_cell;
+          if (receipt) {
+            if (receipt.code_hash !== createHash("sha256").update(command.code).digest("hex"))
+              throw new BrowserError("browser_cell_conflict");
+            throw new BrowserReplay(receipt.request, receipt.result ?? {
+              ok: false, outcome: "unknown", error: "browser_outcome_unknown",
+              data: { execution_state: "unknown" },
+            });
+          }
+          if (action.status !== "intent" || action.evidence?.browser_dispatched)
+            throw new BrowserError("browser_call_already_dispatched");
         }
-        if (action.status !== "intent" || action.evidence?.browser_dispatched)
-          throw new BrowserError("browser_call_already_dispatched");
       }
       // Receipt lookup needs no daemon connection and must never allocate or
       // consume a new dispatch when the carrier is offline.
@@ -190,11 +215,11 @@ export class BrowserRepository {
       if (ensureOnly) {
         // Validate the same lease and undispatched intent before recovery I/O.
         // Recovery does not consume the action; normal admission rechecks both.
-        const intent = await client.query(`select id from agent_invocation_action
+        const intent = !context.cli && await client.query(`select id from agent_invocation_action
           where invocation_id=$1 and call_id=$2 and fence=$3 and created_by_user_id=$4
           and status='intent' and not coalesce((evidence->>'browser_dispatched')::boolean,false)`,
           [identity.id,context.callId,identity.fence,context.ownerUserId]);
-        if (!intent.rowCount) throw new BrowserError("browser_call_already_dispatched");
+        if (intent && !intent.rowCount) throw new BrowserError("browser_call_already_dispatched");
         if (session.desired_state !== "open") throw new BrowserError("browser_close_pending");
         await client.query("commit");
         open = false;
@@ -207,7 +232,11 @@ export class BrowserRepository {
       }
       // The existing action intent is the durable no-replay receipt. Retrying
       // after a process failure cannot mint a second dispatch for this call.
-      const receipt = await client.query(
+      const receipt = context.cli
+        ? await client.query(`update terminal_cli_action set state='unknown',settled_at=clock_timestamp()
+            where machine_id=$1 and request_id=$2 and state='ready' and deadline>clock_timestamp() returning request_id`,
+          [machineId, context.cli.requestId])
+        : await client.query(
         `update agent_invocation_action set evidence=jsonb_build_object('browser_dispatched',true)
         where invocation_id=$1 and call_id=$2 and fence=$3 and created_by_user_id=$4
         and status='intent' and not coalesce((evidence->>'browser_dispatched')::boolean,false) returning id`,
@@ -273,7 +302,7 @@ export class BrowserRepository {
         browser_epoch: resource.control_epoch,
         private_content: resource.private_content,
         browser_paused: resource.control_state !== "agent",
-        request_id: ulid(),
+        request_id: context.cli?.dispatchId ?? ulid(),
         session_id: updated.id,
         generation: updated.generation,
         thread_id: context.threadId,
@@ -285,7 +314,12 @@ export class BrowserRepository {
         expires_at_ms: expires,
         command,
       };
-      if (command.action === "exec") {
+      if (context.cli) {
+        const proof = { dispatch: request.request_id, session: request.session_id, generation: request.generation,
+          control: request.control_epoch, browser: request.browser_id, epoch: request.browser_epoch };
+        await client.query(`update terminal_cli_action set outcome_ref=$3 where machine_id=$1 and request_id=$2`,
+          [machineId, context.cli.requestId, JSON.stringify(proof)]);
+      } else if (command.action === "exec") {
         // Commit identity with intent, before any send. Keep generated code out
         // of the receipt; the hash detects accidental reuse with different code.
         const receipt = { code_hash: createHash("sha256").update(command.code as string).digest("hex"),
@@ -307,8 +341,9 @@ export class BrowserRepository {
   async complete(
     request: BrowserCommand,
     result: BrowserBackendResult,
+    cli = false,
   ): Promise<void> {
-    if (request.command.action === "exec") {
+    if (request.command.action === "exec" && !cli) {
       // The first bounded, correlated outcome is immutable. Record even after
       // takeover/cancellation has fenced delivery. Losing this write leaves the
       // dispatch intent ambiguous, never executable again.

@@ -17,6 +17,8 @@ export type BrowserAgentContext = {
   invocation?: { id: string; fence: number; workerId: string };
   callId?: string;
   waitClientId?: string;
+  /** Service-created proof for a worker-authorized terminal call. Never parsed from script input. */
+  cli?: { requestId: string; fingerprint: string; dispatchId: string; transportId: string; codeHash: string };
 };
 /** Internal control flow: emitted only after an atomic, pre-dispatch durable park. */
 export class BrowserToolWait extends Error {

@@ -151,6 +151,8 @@ pub enum BudCommand {
 
 #[derive(Debug, Subcommand, Clone)]
 pub enum BrowserCommand {
+    /// Execute one cell in the current thread's managed browser during a Bud turn.
+    Exec(crate::cli_browser::Exec),
     /// Detect or install a browser, install the pinned Node runtime and helper,
     /// probe the result and write `<base_dir>/browser/manifest.json`.
     Prepare(BrowserPrepareArgs),

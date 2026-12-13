@@ -583,3 +583,10 @@ aggregation/quantile checks. `access-log.ts` observes finite HTTP completions
 independent of log severity, exporting INFO intervals every 60s and on close.
 Counts, duration buckets and measured response bytes exclude identities/content.
 SSE first-frame timing remains separate. See the client-state-performance runbook.
+
+## Terminal browser execution
+
+`server.ts` registers the same browser executor for CLI and provider calls
+during durable service startup. The [agent CLI](agent/agent.spec.md#browser-cli)
+and [browser broker](browser/browser.spec.md) share the live control manager.
+Shutdown unregisters CLI access before stopping browser control.

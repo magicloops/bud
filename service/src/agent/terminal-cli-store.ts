@@ -1,3 +1,5 @@
+import type { BrowserAgentContext, BrowserBackendResult } from "./browser-tool-executor.js";
+import type { BrowserCliInput } from "./browser-cli.js";
 import { createHash } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import { ulid } from "ulid";
@@ -16,7 +18,7 @@ type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 export type CliAction = typeof actions.$inferSelect;
 type Binding = typeof bindings.$inferSelect;
 export type CliSource = Pick<Binding, "machineId" | "sessionId" | "bindingId" | "transportId" | "shellGeneration">;
-export type CliInput = CliSource & Pick<CliAction, "generation" | "operation" | "requestId" | "targetRequestId" | "deadline"> & { webView?: WebViewCommand };
+export type CliInput = CliSource & Pick<CliAction, "generation" | "operation" | "requestId" | "targetRequestId" | "deadline"> & { webView?: WebViewCommand; browser?: BrowserCliInput };
 const key = (input: Pick<CliInput, "machineId" | "requestId">) =>
   and(eq(actions.machineId, input.machineId), eq(actions.requestId, input.requestId));
 const attachment = (input: CliSource) => and(eq(bindings.sessionId, input.sessionId),
@@ -54,7 +56,7 @@ async function authorize(tx: Tx, input: CliInput) {
   const scope = await terminal(tx, input);
   if (!scope) return null;
   const { threadId, budId, createdByUserId: owner } = scope;
-  if (input.operation.startsWith("web_view.") && !await isDefaultSource(tx, threadId, budId, input.machineId, owner)) return null;
+  if ((input.operation.startsWith("web_view.") || input.operation === "browser.exec") && !await isDefaultSource(tx, threadId, budId, input.machineId, owner)) return null;
   // Hold this generation through commit. Transitions rotate it in the same
   // transaction as the invocation change, including transitions back to idle.
   const [current] = await tx.select({ generation: epochs.generation }).from(bindings)
@@ -90,7 +92,7 @@ async function authorize(tx: Tx, input: CliInput) {
   // Policy and evidence reads can wait on other transactions. A lease can
   // time out without a write or notification while those queries run.
   if (!await liveLease(tx, turn.id, input.deadline)) return null;
-  return { ...scope, invocationId: turn.id, workerId: turn.workerId, fence: turn.fence, ceiling };
+  return { ...scope, turnId: turn.turnId, invocationId: turn.id, workerId: turn.workerId, fence: turn.fence, ceiling };
 }
 
 async function liveLease(tx: Tx, id: string, deadline: Date) {
@@ -116,7 +118,9 @@ async function receipt(tx: Tx, input: CliInput, scope: Authority) {
 }
 
 function fingerprint(input: CliInput) {
-  return createHash("sha256").update(JSON.stringify([input.operation, input.targetRequestId, input.webView ? webViewCommand.parse(input.webView) : null])).digest("hex");
+  const args = input.browser ? [input.browser.summary, input.browser.code]
+    : input.webView ? webViewCommand.parse(input.webView) : null;
+  return createHash("sha256").update(JSON.stringify([input.operation, input.targetRequestId, args])).digest("hex");
 }
 
 // Serialize admission counts even across concurrent gateways or a reconnect.
@@ -131,18 +135,21 @@ async function capacity(tx: Tx, input: CliInput, scope: Authority) {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${"terminal-cli:" + kind + ":" + id},0))`);
     const [count] = await tx.select({
       recent: sql<number>`count(*) filter (where ${actions.createdAt} > now() - interval '1 second')::int`,
-      queued: sql<number>`count(*) filter (where ${actions.state} = 'queued')::int`,
-    }).from(actions).where(and(eq(column, id), sql`${actions.createdAt} > now() - interval '11 seconds'`));
+      queued: sql<number>`count(*) filter (where ${actions.state} in ('queued','ready'))::int`,
+    }).from(actions).where(and(eq(column, id), sql`${actions.createdAt} > now() - interval '75 seconds'`));
     if (count.recent >= rate || count.queued >= outstanding) return false;
   }
   return true;
 }
 
-type Outcome = { state: "completed" | "denied" | "pending" | "unknown"; reference?: string };
+type Outcome = { state: "ready" | "completed" | "denied" | "pending" | "unknown"; reference?: string };
 type LocalEffect = (tx: Tx, action: CliAction, scope: Authority) => Promise<Outcome>;
 
 // Effects run inside the claim transaction. No user or carrier wait here.
 const dispatch: LocalEffect = async (tx, action, scope) => {
+  // Only the leased worker may release a browser command to the gateway.
+  // The script stays on its originating connection, never in the queue.
+  if (action.operation === "browser.exec") return { state: "ready" };
   if (action.operation.startsWith("web_view.")) {
     const command = webViewCommand.safeParse(action.webViewInput?.command);
     if (!command.success || action.fingerprint !== fingerprint({ ...action, webView: command.data })) return { state: "denied" };
@@ -161,18 +168,22 @@ async function execute(tx: Tx, action: CliAction, effect: LocalEffect) {
     throw new Error("cli_lease_lost");
   }
   const [settled] = await tx.update(actions).set({
-    state: result.state, webViewInput: null, settledAt: now, outcomeRef: result.reference ?? null,
+    state: result.state, webViewInput: null, settledAt: result.state === "ready" ? null : now, outcomeRef: result.reference ?? null,
   }).where(and(key(action), eq(actions.state, "queued"), sql`${actions.deadline} > clock_timestamp()`)).returning();
   if (!settled) throw new Error("cli_claim_lost");
+  if (result.state !== "ready") await audit(tx, action, result.state);
+  // PostgreSQL publishes only on commit. Listeners use the key to reload.
+  await tx.execute(sql`select pg_notify('bud_terminal_cli', ${"done:" + action.requestId})`);
+  return settled;
+}
+
+async function audit(tx: Tx, action: CliAction, state: CliAction["state"]) {
   await tx.insert(auditEventTable).values({
     auditEventId: "cli_" + ulid(), machineId: action.machineId, tenantId: action.tenantId,
     createdByUserId: action.createdByUserId, eventType: "terminal_cli." + action.operation,
     eventData: { thread_id: action.threadId, session_id: action.sessionId, binding_id: action.bindingId,
-      request_id: action.requestId, invocation_id: action.invocationId, state: result.state },
+      request_id: action.requestId, invocation_id: action.invocationId, state },
   });
-  // PostgreSQL publishes only on commit. Listeners use the key to reload.
-  await tx.execute(sql`select pg_notify('bud_terminal_cli', ${"done:" + action.requestId})`);
-  return settled;
 }
 
 export class TerminalCliStore {
@@ -190,7 +201,7 @@ export class TerminalCliStore {
         ('transport_session'::regclass,'cli_transport_retired')
       )`);
     if (check.rows[0].installed !== 4) throw new Error("terminal_cli_requires_migration_0091");
-    await this.database.execute(sql`select a.generation, a.web_view_input, b.shell_generation, e.generation
+    await this.database.execute(sql`select a.generation, a.web_view_input, a.browser_images, b.shell_generation, e.generation
       from terminal_cli_action a, terminal_cli_binding b, terminal_cli_epoch e limit 0`);
   }
 
@@ -237,7 +248,8 @@ export class TerminalCliStore {
       if (!scope || !current()) return "denied" as const;
       if (!await capacity(tx, input, scope)) return "busy" as const;
       if (!current()) return "denied" as const;
-      const { webView, ...source } = input;
+      const { webView, browser, ...source } = input;
+      if (!!browser !== (input.operation === "browser.exec")) return "denied" as const;
       if (webView ? webView.operation !== input.operation : input.operation.startsWith("web_view.")) return "denied" as const;
       const webViewInput = webView ? await prepareWebView(tx, { ...scope, machineId: input.machineId }, webView) : null;
       if (!current()) return "denied" as const;
@@ -260,7 +272,7 @@ export class TerminalCliStore {
   async cancel(input: CliInput): Promise<void> {
     await this.database.update(actions).set({ state: "canceled", webViewInput: null, settledAt: now }).where(and(
       key(input), eq(actions.bindingId, input.bindingId), eq(actions.transportId, input.transportId),
-      eq(actions.generation, input.generation), eq(actions.state, "queued")));
+      eq(actions.generation, input.generation), inArray(actions.state, ["queued","ready"])));
   }
 
   async work(workerId: string): Promise<boolean> {
@@ -276,7 +288,53 @@ export class TerminalCliStore {
 
   async expire(): Promise<void> {
     await this.database.update(actions).set({ state: "expired", webViewInput: null, settledAt: now })
-      .where(and(eq(actions.state, "queued"), lt(actions.deadline, now)));
+      .where(and(inArray(actions.state, ["queued","ready"]), lt(actions.deadline, now)));
+  }
+
+  browserContext(action: CliAction, input: BrowserCliInput, signal: AbortSignal): Promise<BrowserAgentContext | null> {
+    return this.transaction(async tx => {
+      const [row] = await tx.select().from(actions).where(and(key(action), eq(actions.state, "ready")));
+      if (!row || row.operation !== "browser.exec" || row.fingerprint !== fingerprint({ ...action, browser: input })) return null;
+      const scope = await authorize(tx, row);
+      if (!sameAuthority(action, scope) || !scope.invocationId || signal.aborted) return null;
+      return { threadId: row.threadId, ownerUserId: row.createdByUserId, machineId: row.machineId,
+        budId: row.budId, turnId: scope.turnId, signal,
+        invocation: { id: scope.invocationId, fence: scope.fence, workerId: scope.workerId },
+        cli: { requestId: row.requestId, fingerprint: row.fingerprint, dispatchId: ulid(), transportId: row.transportId,
+          codeHash: createHash("sha256").update(input.code).digest("hex") } };
+    });
+  }
+
+  finishBrowser(action: CliAction, dispatchId: string, result: BrowserBackendResult, images: string[], current: () => boolean): Promise<boolean> {
+    return this.transaction(async tx => {
+      const [row] = await tx.select().from(actions).where(and(key(action), eq(actions.operation, "browser.exec"))).for("update");
+      if (!row || row.fingerprint !== action.fingerprint || !sameAuthority(action, await authorize(tx, row)) || !current()) return false;
+      // Before a send the broker consumes ready and writes an unknown outcome.
+      // Only a correlated dispatch can release output or screenshot references.
+      const dispatched = row.state === "unknown" && row.outcomeRef !== null;
+      if (dispatched) {
+        // Control may have changed while reading artifacts after the broker returned.
+        // Lock the original workspace and resource through settlement.
+        const proof = JSON.parse(row.outcomeRef!);
+        if (proof.dispatch !== dispatchId) return false;
+        const evidence = await tx.execute(sql`select s.id from browser_session s
+          join browser_resource r on r.id=s.browser_id and r.machine_id=s.machine_id
+          where s.id=${proof.session} and s.thread_id=${row.threadId} and s.machine_id=${row.machineId}
+            and s.created_by_user_id=${row.createdByUserId} and r.created_by_user_id=${row.createdByUserId}
+            and s.generation=${proof.generation} and s.control_epoch=${proof.control}
+            and s.closed_at is null and s.desired_state='open' and r.id=${proof.browser}
+            and r.control_epoch=${proof.epoch} and r.control_state='agent' and not r.private_content
+            and r.retired_at is null and r.desired_state='open' for share of s,r`);
+        if (!evidence.rowCount || !current() || !await liveLease(tx, row.invocationId!, row.deadline)) return false;
+      }
+      if (!dispatched && (row.state !== "ready" || result.outcome === "completed")) return false;
+      const state = result.outcome === "rejected" ? "denied" : result.outcome;
+      await tx.update(actions).set({ state, settledAt: now,
+        browserImages: dispatched && state !== "denied" && !result.data?.output_withheld && images.length ? images : null,
+        outcomeRef: null }).where(key(action));
+      await audit(tx, row, state);
+      return true;
+    });
   }
 
   async outcome(action: CliAction): Promise<CliAction["state"] | undefined> {

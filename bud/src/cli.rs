@@ -17,9 +17,17 @@ use tokio::time::timeout;
 use crate::terminal::TerminalManager;
 
 pub const SOCKET_ENV: &str = "BUD_CLI_SOCKET";
-const MAX_REQUEST: usize = 4096;
-const MAX_RESPONSE: usize = 65536;
-use crate::cli_web_view::{Args, WebOutput};
+// JSON escaping can expand each source byte to six ASCII characters.
+const MAX_REQUEST: usize = 400 * 1024;
+pub(crate) const MAX_RESPONSE: usize = 256 * 1024;
+use crate::cli_web_view::WebOutput;
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+pub(crate) enum Args {
+    Web(crate::cli_web_view::Args),
+    Browser(crate::cli_browser::Cell),
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -49,6 +57,7 @@ pub(crate) fn request_id(id: &str) -> std::result::Result<String, String> {
 enum Output {
     Context(Context),
     Receipt(Receipt),
+    Browser(crate::cli_browser::BrowserOutput),
     WebView(WebOutput),
 }
 
@@ -80,7 +89,7 @@ pub(crate) struct Response {
 impl Response {
     pub(crate) fn error(code: &str) -> Self {
         Self {
-            version: 3,
+            version: 4,
             request_id: None,
             result: None,
             code: Some(code.into()),
@@ -99,7 +108,7 @@ impl Response {
         reply.request_id = frame["request_id"].as_str().map(String::from);
         if matches!(
             frame["code"].as_str(),
-            Some("DENIED" | "PENDING" | "UNKNOWN")
+            Some("DENIED" | "PENDING" | "UNKNOWN" | "browser_invalid_arguments")
         ) {
             reply.code = frame["code"].as_str().map(String::from);
         } else if let Some(code) = frame["code"]
@@ -142,7 +151,7 @@ async fn query(request: &Request) -> Result<Response> {
     ensure!(stream.peer_cred()?.uid() == nix::unistd::geteuid().as_raw());
     write_frame(&mut stream, request, MAX_REQUEST).await?;
     let response: Response = read_frame(&mut stream, MAX_RESPONSE).await?;
-    ensure!(response.version == 3);
+    ensure!(response.version == 4);
     Ok(response)
 }
 
@@ -152,18 +161,30 @@ pub async fn run(command: crate::config::BudCommand) -> i32 {
         BudCommand::Context { json } => (json, "context", None, None),
         BudCommand::Receipt { json, request_id } => (json, "receipt", Some(request_id), None),
         BudCommand::WebView { json, command } => match command.arguments() {
-            Some((name, args)) => (json, name, None, Some(args)),
+            Some((name, args)) => (json, name, None, Some(Args::Web(args))),
             None => return report(json, Response::error("invalid_web_view")),
         },
+        BudCommand::Browser(crate::config::BrowserCommand::Exec(exec)) => {
+            let json = exec.json;
+            match exec.cell() {
+                Ok(cell) => (json, "browser.exec", None, Some(Args::Browser(cell))),
+                Err(_) => return report(json, Response::error("browser_invalid_arguments")),
+            }
+        }
         _ => unreachable!(),
     };
     let request = Request {
-        version: 3,
+        version: 4,
         operation: operation.to_owned(),
         target_request_id: target,
         args,
     };
-    let response = match timeout(Duration::from_secs(10), query(&request)).await {
+    let response = match timeout(
+        Duration::from_secs(if operation == "browser.exec" { 72 } else { 10 }),
+        query(&request),
+    )
+    .await
+    {
         Ok(Ok(response)) => response,
         _ => Response::error("UNAVAILABLE"),
     };
@@ -194,6 +215,12 @@ pub async fn run(command: crate::config::BudCommand) -> i32 {
                     )
                 }
             }
+            Output::Browser(cell) if operation == "browser.exec" => {
+                if let Some(id) = &response.request_id {
+                    return cell.render(as_json, id);
+                }
+                return report(as_json, Response::error("UNAVAILABLE"));
+            }
             Output::WebView(view) => {
                 let Some(line) = response
                     .request_id
@@ -217,6 +244,7 @@ pub async fn run(command: crate::config::BudCommand) -> i32 {
 
 fn report(as_json: bool, response: Response) -> i32 {
     let (exit, code, next) = match response.code.as_deref() {
+        Some("browser_invalid_arguments") => (2, "browser_invalid_arguments","Use --file PATH or --file - with a nonempty UTF-8 cell up to 64 KiB and a short summary."),
         Some("PENDING") => (5, "PENDING", "Wait for a decision, then check bud receipt."),
         Some("UNKNOWN") => (6, "UNKNOWN", "Check bud receipt before retrying."),
         Some("DENIED") => (
@@ -400,11 +428,15 @@ impl Listener {
                 let daemon = daemon.clone();
                 tokio::spawn(async move {
                     let _slot = slot;
-                    let _ = timeout(Duration::from_secs(9), async {
+                    let _ = timeout(Duration::from_secs(70), async {
                         let request: Request =
                             timeout(Duration::from_secs(1), read_frame(&mut stream, MAX_REQUEST))
                                 .await??;
-                        ensure!(request.version == 3);
+                        ensure!(request.version == 4);
+                        ensure!(
+                            request.operation == "browser.exec"
+                                || serde_json::to_vec(&request)?.len() <= 4096
+                        );
                         match (
                             request.operation.as_str(),
                             request.target_request_id.as_deref(),
@@ -412,7 +444,8 @@ impl Listener {
                         ) {
                             ("context", None, None) => {}
                             ("receipt", Some(id), None) if request_id(id).is_ok() => {}
-                            (op, None, Some(args)) if args.valid(op) => {}
+                            (op, None, Some(Args::Web(args))) if args.valid(op) => {}
+                            ("browser.exec", None, Some(Args::Browser(cell))) if cell.valid() => {}
                             _ => anyhow::bail!("invalid CLI operation"),
                         }
                         let response = match (peer, snapshot) {

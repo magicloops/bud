@@ -811,3 +811,22 @@ See [the phase 2 plan](/Users/adam/bud/plan/bud-agent-architecture/phase-2-machi
 deployed constraint names, applies the browser migrations and then `0072`, so the
 PostgreSQL browser tests run against the schema the migration actually produces.
 It covers 0072's browser statements only.
+
+## Terminal browser cells
+
+`broker.ts` uses the same executor, browser carrier and capture tickets for
+`bud browser exec`. Only the originating control transport is eligible.
+`repository.ts` validates the CLI receipt, source hash, thread, default
+grant, terminal binding, execution generation and live worker during both
+workspace recovery and cell admission. The dispatch transaction consumes
+the worker's ready permit and stores the browser session and control epochs
+for the final delivery check. CLI cells use `terminal_cli_action` for
+deduplication. Direct model calls retain their invocation actions. Private
+control rejects CLI calls without requesting a handoff.
+
+`image-references.ts` selects direct and CLI captures under the same
+eight-image limit for accounting and replay. `image-artifacts.ts` resolves
+the CLI artifact against the owning user, thread and service-generated
+`cli_<request_id>` call and rechecks the source machine grant. Only the
+top-level service field `browser_cli_images` on terminal results can
+reference CLI captures. Terminal output text has no effect.

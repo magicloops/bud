@@ -923,3 +923,11 @@ URLs, target/document/frame/focus/controller tokens, tickets or raw errors are
 logged. Deadlines, credit, authority and retry behavior are unchanged. Rebuild
 and restart the daemon to collect these events; see
 [production investigation](../../../debug/production-browser-media-delivery-stall.md).
+
+## Terminal execution
+
+The [terminal client](../cli_browser.rs) sends `browser.exec` through the
+service. The daemon receives ordinary broker-issued REPL commands, subject
+to the existing workspace, control and capture checks. The CLI cannot
+choose a workspace or supply a capture ticket. Browser add-on management
+and interactive handoffs are unchanged.

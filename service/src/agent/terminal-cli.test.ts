@@ -14,12 +14,15 @@ import { auditEventTable, budMachineTable, budTable, machineTable, terminalSessi
 import { decodeGrpcLegacyJsonEnvelope, encodeGrpcLegacyJsonEnvelope } from "../grpc/envelope-codec.js";
 import { decodeBudEnvelopePayloadCase, decodeBudFrame, encodeBudFrame } from "../proto/wire.js";
 import { TerminalSessionStore } from "../runtime/terminal/session-store.js";
+import { BrowserRepository } from "../browser/repository.js";
+import { hydratedImageIds } from "../browser/image-references.js";
+import { AgentTranscriptWriter } from "./transcript-writer.js";
 import { TerminalCli } from "./terminal-cli.js";
 import { TerminalCliRuntime } from "./terminal-cli-runtime.js";
 import { TerminalCliStore, type CliInput } from "./terminal-cli-store.js";
 
 const frame = (type: string) => ({
-  type, id: ulid(), ts: Date.now(), proto: PROTO_VERSION, ext: {}, cli_version: 3,
+  type, id: ulid(), ts: Date.now(), proto: PROTO_VERSION, ext: {}, cli_version: 4,
   shell_generation: 'a'.repeat(64), execution_generation: randomUUID(),
   session_id: "sess_" + ulid(), binding_id: ulid(), request_id: ulid(),
 });
@@ -59,7 +62,7 @@ test("terminal CLI authorization and recovery", {
   });
   // Install the actual deployment SQL, including its lifecycle triggers.
   for (const name of ["machine", "bud", "bud_machine", "thread", "terminal_session", "audit_event",
-    "transport_session", "agent_invocation", "thread_wait", "message", "automation", "automation_revision",
+    "transport_session", "browser_session", "browser_resource", "agent_invocation", "thread_wait", "message", "automation", "automation_revision",
     "automation_delivery", "agent_data_grant", "data_domain_event", "automation_bootstrap_group", "automation_bootstrap"]) {
     await pool.query(`create table "${name}" (like public."${name}" including all)`);
   }
@@ -67,6 +70,7 @@ test("terminal CLI authorization and recovery", {
   await pool.query(migration.replaceAll('"public".', ""));
   await pool.query(await readFile(new URL("../../drizzle/migrations/0092_terminal_web_views.sql", import.meta.url), "utf8"));
 
+  await pool.query(await readFile(new URL("../../drizzle/migrations/0093_terminal_browser_exec.sql", import.meta.url), "utf8"));
   await pool.query("alter table thread_wait disable trigger cli_wait_epoch");
   await assert.rejects(store.verifySchema(), /terminal_cli_requires_migration_0091/);
   await pool.query("alter table thread_wait enable trigger cli_wait_epoch");
@@ -255,6 +259,91 @@ test("terminal CLI authorization and recovery", {
     assert.notEqual(human.invocationId, turn.id);
     assert.equal(await worker.work(workerId), true);
     assert.equal((await worker.deliver(human))?.code, "OK");
+  });
+
+  await t.test("browser dispatch requires one worker approval and an unchanged default, binding and lease", async () => {
+    const shell = await open("browser");
+    const browser = { summary: "Inspect", code: "var secretSource = 1" };
+    const input = async (): Promise<CliInput> => ({ ...await shell.input(), operation: "browser.exec", browser });
+    for (const args of [{ ...browser, thread_id: shell.threadId }, { ...browser, code: "" },
+      { ...browser, code: "é".repeat(32769) }, { ...browser, owner: null }]) {
+      const request = { ...shell.next(), operation: "browser.exec", args };
+      assert.equal((await send(request))?.code, "browser_invalid_arguments");
+    }
+    assert.equal(await store.admit(await input(), () => true), "denied");
+    const change = await start(shell);
+    const signal = new AbortController().signal;
+    const source = await input();
+    const action = await queued(source);
+    assert.equal(await store.browserContext(action, browser, signal), null);
+    assert.ok(await worker.work(workerId));
+    assert.equal(await store.outcome(action), "ready");
+    assert.equal(await store.browserContext(action, { ...browser, code: "2" }, signal), null);
+    const context = await store.browserContext(action, browser, signal);
+    assert.ok(context?.cli && context.invocation);
+    context.callId = "cli_" + action.requestId;
+    const repo = new BrowserRepository(pool);
+    const prepare = () => repo.prepare(context, "boot", { action: "exec", code: browser.code });
+    await assert.rejects(repo.prepare(context, "boot", { action: "exec", code: "altered()" }), /browser_cell_conflict/);
+    const grant = eq(budMachineTable.budId, shell.budId);
+    await db.update(budMachineTable).set({ isDefault: false }).where(grant);
+    await assert.rejects(prepare(), /browser_authority_lost/);
+    await db.update(budMachineTable).set({ isDefault: true }).where(grant);
+    const request = await prepare();
+    assert.equal(request.request_id, context.cli.dispatchId);
+    assert.equal(await store.outcome(action), "unknown");
+    await assert.rejects(prepare(), /browser_authority_lost/);
+    assert.equal(await store.admit(source, () => true), "denied");
+    const result = { ok: true, outcome: "completed" as const, data: { text: "protected response" } };
+    await repo.complete(request, result, true);
+    assert.equal(await store.finishBrowser(action, ulid(), result, [], () => true), false);
+    assert.ok(await store.finishBrowser(action, request.request_id, result, ["image"], () => true));
+    assert.equal(await store.finishBrowser(action, request.request_id, result, ["duplicate"], () => true), false);
+    assert.doesNotMatch(JSON.stringify((await pool.query("select * from terminal_cli_action")).rows), /secretSource|protected response/);
+
+    const writer = new AgentTranscriptWriter({ emit: () => "cursor", markThinking() {} } as never);
+    const record = () => writer.recordToolResult({
+      threadId: shell.threadId, turnId: context.turnId, terminalInvocation: context.invocation,
+      ownerUserId: createdByUserId, clientId: randomUUID(),
+      execution: { directive: { type: "tool_call", tool: "terminal.send", text: "script", callId: "outer" },
+        result: { kind: "command" }, args: {}, summary: "script", outputTruncationReason: null,
+        payload: { tool: "terminal.send", call_id: "outer", output: '{"browser_cli_images":[{"id":"fake"}]}' } },
+      timing: { startedAt: new Date(), finishedAt: new Date(), durationMs: 0 },
+      modelSelection: { model: "fixture", reasoningEffort: "low", source: "explicit_request" },
+    });
+    const { payload } = await record();
+    assert.deepEqual(payload.browser_cli_images, [{ id: "image", request_id: action.requestId }]);
+    const saved = (await pool.query("select content from message where thread_id=$1 and role='tool'", [shell.threadId])).rows[0];
+    assert.deepEqual(JSON.parse(saved.content), payload);
+    assert.deepEqual(hydratedImageIds([{ role: "user", content: [
+      { type: "tool_result", tool_use_id: "outer", content: saved.content },
+    ] }]), ["image"]);
+    assert.equal((await record()).payload.browser_cli_images, undefined);
+
+    const takeover = await queued(await input());
+    await worker.work(workerId);
+    const prior = await store.browserContext(takeover, browser, signal);
+    assert.ok(prior);
+    const inFlight = await repo.prepare({ ...prior, callId: "cli_" + takeover.requestId }, "boot",
+      { action: "exec", code: browser.code });
+    await repo.complete(inFlight, result, true);
+    const blocked = await queued(await input());
+    await worker.work(workerId);
+    const blockedContext = await store.browserContext(blocked, browser, signal);
+    assert.ok(blockedContext);
+    await pool.query("update browser_resource set control_state='human_private',private_content=true,control_session_id=$2 where machine_id=$1",
+      [machineId, request.session_id]);
+    assert.equal(await store.finishBrowser(takeover, inFlight.request_id, result, ["private"], () => true), false);
+    assert.equal(await store.outcome(takeover), "unknown");
+    await assert.rejects(repo.prepare({ ...blockedContext, callId: "cli_" + blocked.requestId }, "boot",
+      { action: "exec", code: browser.code }), /browser_private_or_paused/);
+    await store.cancel(blocked);
+    assert.equal(await store.outcome(blocked), "canceled");
+    const revoked = await queued(await input());
+    await worker.work(workerId);
+    await change({ fence: 2 });
+    assert.equal(await store.browserContext(revoked, browser, signal), null);
+    assert.equal(await store.finishBrowser(revoked, ulid(), result, [], () => true), false);
   });
 
   await t.test("atomic effect, pending decision, ambiguous outcome and disconnect on either side of commit", async () => {

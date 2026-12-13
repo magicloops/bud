@@ -64,6 +64,8 @@ export class BrowserBroker implements BrowserAgentBackend {
       }
       return { ok: false, outcome: "rejected", error: "browser_unavailable" };
     }
+    if (context.cli && carrier.tracker.transportSessionId !== context.cli.transportId)
+      return { ok: false, outcome: "rejected", error: "browser_unavailable" };
     if (!carrier.repl)
       return { ok:false, outcome:"rejected", error:"browser_repl_unsupported" };
     const command = { action: "exec", code };
@@ -95,7 +97,7 @@ export class BrowserBroker implements BrowserAgentBackend {
       result = await dispatchBrowser(carrier, { ...request,
         repl_images: cellTransfers.map(t => ({ endpoint: t.command.endpoint, ticket: t.command.ticket })) }, context.signal);
     } finally { for (const t of cellTransfers) t.dispose(); }
-    await this.repository.complete(request, result);
+    await this.repository.complete(request, result, !!context.cli);
     return this.deliver(request, result);
   }
   private async deliver(request: Parameters<BrowserRepository["complete"]>[0], result: BrowserBackendResult) {

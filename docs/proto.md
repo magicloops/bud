@@ -3112,7 +3112,7 @@ If the Bud reconnects before a later provider step, the service refreshes enviro
   - human terminal interrupt is thread-scoped at `POST /api/threads/:thread_id/terminals/:session_id/interrupt` and sends `key:"ctrl+c"` through `terminal_send` while rejecting older pending waits as `interrupted`
   - model-facing `terminal.send` now uses `command`, `raw_text`, or `key` instead of `text` plus optional `submit`; browser-facing tool args follow the same shape while the service still adapts to the existing Bud `terminal_send{text|key, submit?}` wire frame
   - completed `terminal.send` tool results now include `input_dispatched`, `command_sent`, `raw_text_sent`, `key_sent`, and `enter_requested` so clients do not infer Enter behavior from `submitted`
-  - web views use the [terminal CLI](#terminal-cli-v3). Existing tool rows remain readable.
+  - web views use the [terminal CLI](#terminal-cli-v4). Existing tool rows remain readable.
   - legacy standalone run transport and browser `/api/runs/*` streaming are removed from the supported protocol
 
 
@@ -4834,10 +4834,10 @@ offline or the listener is confirmed stopped receives state
 does not prevent admission. No listener observation authorizes data access.
 See [share requests and rollout](../plan/web-view-sharing/implementation-spec.md).
 
-## Terminal CLI v3
+## Terminal CLI v4
 
 A daemon with a working listener advertises
-`capabilities.cli = {"version":3,"operations":["context","receipt","web_view.list","web_view.open","web_view.close","web_view.disable"]}`.
+`capabilities.cli = {"version":4,"operations":["context","receipt","web_view.list","web_view.open","web_view.close","web_view.disable","browser.exec"]}`.
 These four typed protobuf cases carry the base control envelope with
 `frame_json` at field 99 over authenticated WebSocket and gRPC control.
 They use the original control connection even with a separate data stream.
@@ -4848,14 +4848,14 @@ On each new attachment, `terminal_status` ready includes a fresh ULID
 digest of the holder child PID and OS birth time. Resize keeps the binding.
 The service binds it to the authenticated transport and live terminal in SQL.
 The service supplies a fresh per-thread UUID on execution state changes.
-All four frames carry `cli_version: 3`, `binding_id`, `shell_generation`
+All four frames carry `cli_version: 4`, `binding_id`, `shell_generation`
 and `execution_generation` in addition to the envelope.
 
 | Payload | Direction | Additional fields |
 | --- | --- | --- |
 | `cli_bound` (192) | Service to daemon | `session_id`. Enables the attachment or updates its execution generation. |
-| `cli_request` (193) | Daemon to service | `session_id`, fresh ULID `request_id`, absolute Unix `deadline_ms`, `operation`. Only `receipt` requires and accepts `target_request_id`, a ULID. Only `web_view.*` commands require and accept an `args` object. |
-| `cli_result` (194) | Service to daemon | `request_id` and `code` of `OK`, `DENIED`, `UNAVAILABLE`, `PENDING`, `UNKNOWN` or a web view validation error. Only OK includes `result`. |
+| `cli_request` (193) | Daemon to service | `session_id`, fresh ULID `request_id`, absolute Unix `deadline_ms`, `operation`. Only `receipt` requires and accepts `target_request_id`, a ULID. Only `web_view.*` and `browser.exec` commands require and accept an `args` object. |
+| `cli_result` (194) | Service to daemon | `request_id` and `code` of `OK`, `DENIED`, `UNAVAILABLE`, `PENDING`, `UNKNOWN` or an operation validation error. Only OK includes `result`. |
 | `cli_cancel` (195) | Daemon to service | `session_id` and `request_id`. Abandons the reply and cancels queued work. A committed action keeps its outcome. |
 
 A context result contains the machine display name `machine`, local handle
@@ -4865,17 +4865,19 @@ and thread. It never returns previous output or grants authority.
 
 The [daemon socket](../bud/src/terminal/terminal.spec.md#terminal-cli)
 accepts one big-endian u32 length and UTF-8 JSON body per direction, up to
-4096 bytes per request and 65536 bytes per reply. Read commands use `{"version":3,"operation":"context"}` or
-`{"version":3,"operation":"receipt","target_request_id":"…"}`.
+400 KiB per request and 256 KiB per reply to accommodate JSON escaping.
+Non-browser requests retain a 4 KiB limit after parsing. Read commands use `{"version":4,"operation":"context"}` or
+`{"version":4,"operation":"receipt","target_request_id":"…"}`.
 The daemon snapshots the current binding and generation at accept, checks
 the peer against the live holder and supplies all acting identifiers.
 Before dispatch and delivery the same attachment and generation must
 still be valid. Reattachment, disconnect and generation changes invalidate
 old requests. A surviving process can start a new call with current permissions.
 
-The daemon allows five seconds for a response. The gateway rejects unknown
-fields, unsupported operations and deadlines in the past or over ten seconds
-ahead. Per second the service admits at most 64 per machine, 16 per terminal
+The daemon allows 65 seconds for a browser reply and five seconds for
+other operations. The gateway rejects unknown fields, unsupported operations,
+past deadlines and deadlines more than 70 seconds ahead for browser cells
+or ten seconds ahead otherwise. Per second the service admits at most 64 per machine, 16 per terminal
 and 32 per invocation, with outstanding limits of 32, 8 and 16 respectively.
 Duplicate machine/request IDs cannot run again. On ambiguous completion use
 `bud receipt REQUEST_ID --json`. A fresh execution gets a different ID.
@@ -4884,7 +4886,7 @@ Duplicate machine/request IDs cannot run again. On ambiguous completion use
 
 The local socket uses the same operation names and argument objects as the
 control protocol, for example
-`{"version":3,"operation":"web_view.list","args":{"target_port":5173}}`.
+`{"version":4,"operation":"web_view.list","args":{"target_port":5173}}`.
 The CLI derives loopback host, port and path from a literal HTTP URL.
 
 | Operation | Strict arguments | Result with `action` |
@@ -4918,11 +4920,43 @@ No SSE ID is assigned. There is no replay or change to the transcript
 cursor. The web app deduplicates requests, refreshes the owned attachment
 and respects intervening pane changes. Shell output never triggers a reveal.
 
+### Browser execution
+
+`bud browser exec --file - --json` reads a UTF-8 JavaScript cell. The local
+socket and control frame use `operation: "browser.exec"` and strict
+`args: {code, summary}`. Source is nonblank and at most 64 KiB. The CLI
+supplies a short summary by default. An explicit summary has 1–200 UTF-16
+code units. No authority, tab, image upload destination or session identifier
+is accepted as a command option.
+
+Only a live invocation on the granted default machine can use this command.
+The gateway retains the script in memory. The worker checks the request and
+changes its receipt from `queued` to `ready`. The gateway uses the existing
+browser broker on the originating transport. The browser transaction checks
+the lease, shell binding, execution generation, request fingerprint and
+browser control. It consumes the permit and records `unknown` before the
+single dispatch. Recovery never resends a cell. A confirmed result settles
+as `completed`, `denied` or `unknown`. Cancellation can retire a queued or
+ready permit. Workspace recovery and cell execution each retain their own
+30-second bound, subject to the lease and deadline.
+
+A transport `OK` carries the domain result `{action:"exec",ok,outcome,error?,data}`.
+The CLI includes `request_id` and uses the domain outcome for the exit code.
+On failure the diagnostic goes to stderr. A failed or interrupted cell can
+have partial effects and exits 6. Private or fenced output is withheld.
+`data.images` contains at most two authorized IDs. Only the service attaches
+`browser_cli_images: [{id, request_id}]` to the next terminal tool result
+of that invocation. The same transaction consumes the references and writes
+the message. The provider hydrates them under the shared eight-image budget
+after checking owner, thread, machine grant and CLI call. No image bytes
+are added to shell output or SSE. No pane change or wait is implied.
+
 ### Coordinated upgrade
 
-Apply `0091_terminal_cli.sql` then `0092_terminal_web_views.sql` before
-starting the service. Deploy the service and web client together and
-restart the daemon with its matching v3 CLI. Earlier CLI capabilities
-leave these commands unavailable. Existing holders can reattach. Open a
-new terminal if a shell predates socket discovery. Keep the migrations
-on rollback. See [Phase 3](../plan/skills-and-cli/phase-3-web-views.md).
+Apply `0091_terminal_cli.sql`, `0092_terminal_web_views.sql` and
+`0093_terminal_browser_exec.sql` in order before service startup. Deploy
+the service and Phase 3 web client, then restart the daemon with its
+matching v4 CLI. Earlier CLI capabilities leave the commands unavailable.
+Existing holders can reattach. Open a new terminal if a shell predates
+socket discovery. Keep the migrations on rollback. [Phase 4a](../plan/skills-and-cli/phase-4-browser.md)
+keeps both browser model tools and existing handoffs available.

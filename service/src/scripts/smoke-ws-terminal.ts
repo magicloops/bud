@@ -26,6 +26,10 @@ const marker = `bud-ws-terminal-smoke-${smokeId}`;
 const tmpDir = await mkdtemp(path.join(os.tmpdir(), "bud-ws-terminal-smoke-"));
 const identityFile = path.join(tmpDir, "identity.json");
 const terminalBaseDir = path.join(tmpDir, "terminal");
+if (process.env.SMOKE_CLI_BROWSER === "1") {
+  process.env.BETTER_AUTH_URL = `http://127.0.0.1:${await reservePort()}`;
+  process.env.BUD_BROWSER_ARTIFACT_DIR = path.join(tmpDir, "captures");
+}
 
 process.env.GRPC_CONTROL_ENABLED = "false";
 process.env.GRPC_DATA_ENABLED = "false";

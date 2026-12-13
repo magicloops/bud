@@ -488,3 +488,10 @@ fixture. It checks port safety, redirected opens, committed presentation,
 reuse, detachment, disable receipts and port history after disable.
 In control-only gRPC mode it expects the lookup
 to fail with no attachment. These checks require Python 3.
+
+Set `SMOKE_CLI_BROWSER=1` with `SMOKE_CLI=1` and the browser development
+runtime variables in the [checklist](../../../plan/skills-and-cli/validation-checklist.md#phase-4a-evidence).
+The WS and gRPC scripts reserve a loopback capture server and temporary
+artifact directory. `smoke-terminal-cli.ts` checks persistent cells, bounded
+source and output, file and stdin, screenshot hydration, partial failures
+and receipt lookup. The model provider is used only for local capability lookup.

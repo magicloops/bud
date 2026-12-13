@@ -338,10 +338,17 @@ and handle. JSON includes a request ID. Use `bud receipt REQUEST_ID [--json]`
 to recover the state on that machine in that thread. Local help works offline.
 Exit codes are 0 success, 1 output failure, 2 usage, 3 denial, 4 unavailable,
 5 pending and 6 unknown outcome. Errors go to stderr. Check the status
-and enable pipefail in pipelines. See [CLI v3](../docs/proto.md#terminal-cli-v3).
+and enable pipefail in pipelines. See [CLI v4](../docs/proto.md#terminal-cli-v4).
 
 Use `bud web-view list --port 5173 --json` before starting a new app.
 `bud web-view open 5173` reuses one live target. Supply a full loopback
 HTTP URL for a specific host and page. `close` detaches. `disable SITE_ID`
 requires an active turn and revokes guest links. The commands use the
 default machine only. A missing HTTP carrier leaves the port unchecked.
+
+In a live turn on the default machine, pipe JavaScript to
+`bud browser exec --file - --json` or pass a UTF-8 file. An optional
+`--summary` describes the intended action. Use
+`await repl.emitImage(await tab.screenshot())` to attach a screenshot for
+a vision-capable model. Error details go to stderr and exit 6 means effects
+are uncertain. Inspect the receipt and browser before retrying.

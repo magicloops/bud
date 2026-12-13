@@ -1019,7 +1019,7 @@ export class BudConnection {
     const tracker = this.getCurrentTracker();
     if (!tracker || !config.terminalEnabled || this.state.kind !== "connected") return null;
     const cli = this.state.hello.capabilities.cli;
-    if (cli?.version !== 3 || !["context", "receipt", "web_view.list", "web_view.open", "web_view.close", "web_view.disable"]
+    if (cli?.version !== 4 || !["context", "receipt", "web_view.list", "web_view.open", "web_view.close", "web_view.disable", "browser.exec"]
       .every(operation => cli.operations.includes(operation)) || !tracker.transportSessionId) return null;
     return {
       transportId: tracker.transportSessionId,

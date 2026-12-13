@@ -251,7 +251,7 @@ impl TerminalManager {
     }
 
     pub async fn handle_cli_frame(&self, frame: Value) {
-        if frame["cli_version"] != 3 {
+        if frame["cli_version"] != 4 {
             return;
         }
         let Some(binding) = frame["binding_id"].as_str() else {
@@ -397,7 +397,7 @@ impl TerminalManager {
         };
         let frame = |kind: &str| {
             json!({"proto":PROTO_VERSION,"type":kind,"id":new_message_id(),
-            "ts":now_millis(),"ext":{},"cli_version":3,"binding_id":entry.cli_binding,
+            "ts":now_millis(),"ext":{},"cli_version":4,"binding_id":entry.cli_binding,
             "shell_generation":snapshot.shell,"execution_generation":snapshot.generation,
             "session_id":session_id,"request_id":request_id})
         };
@@ -409,14 +409,19 @@ impl TerminalManager {
         if let Some(target) = command.target_request_id {
             request["target_request_id"] = json!(target);
         }
-        request["deadline_ms"] = json!(now_millis() + 5000);
+        let budget = if command.operation == "browser.exec" {
+            65_000
+        } else {
+            5_000
+        };
+        request["deadline_ms"] = json!(now_millis() + budget);
         let mut buf = [0u8; 1];
         let dispatched = send_transport_frame(&sender, request).is_ok();
         let response = if dispatched {
             tokio::select! {
                 reply = rx => reply.ok(),
                 _ = stream.read(&mut buf) => None,
-                _ = tokio::time::sleep(Duration::from_secs(5)) => None,
+                _ = tokio::time::sleep(Duration::from_millis(budget)) => None,
             }
         } else {
             None
