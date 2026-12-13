@@ -475,6 +475,10 @@ reports the stopped port after shutdown.
 ### `smoke-terminal-cli.ts`
 
 Set `SMOKE_CLI=1` for `smoke-ws-terminal.ts` or `smoke-grpc-data-terminal.ts`
-to run `bud context --json` through a real PTY. The helper checks the
-redirected result and status independently of PTY echo. WebSocket
-offline-close mode repeats it in the surviving holder after daemon restart.
+to run idle and parallel turn-bound context reads and a receipt in a real PTY.
+Use an isolated local database. The helper creates a synthetic leased invocation,
+forks a worker and verifies the recorded attribution and redirected JSON.
+WebSocket offline-close mode repeats this after a daemon restart.
+
+`db-push.ts` installs the trigger definitions from migration 0091 after
+local schema synchronization. Drizzle models the tables and indexes only.

@@ -21,9 +21,38 @@ const MAX_FRAME: usize = 4096;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Request {
+pub(crate) struct Request {
     version: u8,
+    pub operation: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_request_id: Option<String>,
+}
+
+pub(crate) fn request_id(id: &str) -> std::result::Result<String, String> {
+    if id.len() == 26
+        && id
+            .bytes()
+            .all(|c| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&c))
+    {
+        Ok(id.to_string())
+    } else {
+        Err("Expected a Bud request ID".into())
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+enum Output {
+    Context(Context),
+    Receipt(Receipt),
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Receipt {
+    request_id: String,
     operation: String,
+    state: String,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -39,27 +68,37 @@ pub(crate) struct Context {
 pub(crate) struct Response {
     version: u8,
     request_id: Option<String>,
-    result: Option<Context>,
+    result: Option<Output>,
     code: Option<String>,
 }
 
 impl Response {
     pub(crate) fn error(code: &str) -> Self {
         Self {
-            version: 1,
+            version: 2,
             request_id: None,
             result: None,
             code: Some(code.into()),
         }
     }
 
+    pub(crate) fn interrupted(id: String) -> Self {
+        Self {
+            request_id: Some(id),
+            ..Self::error("UNKNOWN")
+        }
+    }
+
     pub(crate) fn from_service(frame: &Value) -> Self {
         let mut reply = Self::error("UNAVAILABLE");
         reply.request_id = frame["request_id"].as_str().map(String::from);
-        if frame["code"] == "DENIED" {
-            reply.code = Some("DENIED".into());
+        if matches!(
+            frame["code"].as_str(),
+            Some("DENIED" | "PENDING" | "UNKNOWN")
+        ) {
+            reply.code = frame["code"].as_str().map(String::from);
         } else if frame["code"] == "OK" {
-            if let Ok(result) = serde_json::from_value::<Context>(frame["result"].clone()) {
+            if let Ok(result) = serde_json::from_value::<Output>(frame["result"].clone()) {
                 reply.result = Some(result);
                 reply.code = None;
             }
@@ -84,37 +123,62 @@ async fn write_frame(stream: &mut UnixStream, data: &impl Serialize) -> Result<(
     Ok(())
 }
 
-async fn query() -> Result<Response> {
+async fn query(target: Option<String>) -> Result<Response> {
     let path = std::env::var_os(SOCKET_ENV).ok_or_else(|| anyhow::anyhow!("no socket"))?;
     let mut stream = UnixStream::connect(path).await?;
     ensure!(stream.peer_cred()?.uid() == nix::unistd::geteuid().as_raw());
     write_frame(
         &mut stream,
         &Request {
-            version: 1,
-            operation: "context".into(),
+            version: 2,
+            operation: if target.is_some() {
+                "receipt"
+            } else {
+                "context"
+            }
+            .into(),
+            target_request_id: target,
         },
     )
     .await?;
     let response: Response = read_frame(&mut stream).await?;
-    ensure!(response.version == 1);
+    ensure!(response.version == 2);
     Ok(response)
 }
 
-pub async fn context(as_json: bool) -> i32 {
-    let response = match timeout(Duration::from_secs(10), query()).await {
+pub async fn run(as_json: bool, target: Option<String>) -> i32 {
+    let response = match timeout(Duration::from_secs(10), query(target.clone())).await {
         Ok(Ok(response)) => response,
         _ => Response::error("UNAVAILABLE"),
     };
     if let (Some(result), None) = (response.result, &response.code) {
-        let line = if as_json {
-            json!(result).to_string()
-        } else {
-            format!(
-                "{} ({})",
-                result.machine.escape_default(),
-                result.terminal.escape_default()
-            )
+        let line = match result {
+            Output::Context(ctx) if target.is_none() => {
+                if as_json {
+                    let mut value = json!(ctx);
+                    value["request_id"] = json!(response.request_id);
+                    value.to_string()
+                } else {
+                    format!(
+                        "{} ({})",
+                        ctx.machine.escape_default(),
+                        ctx.terminal.escape_default()
+                    )
+                }
+            }
+            Output::Receipt(row) if target.as_ref() == Some(&row.request_id) => {
+                if as_json {
+                    json!(row).to_string()
+                } else {
+                    format!(
+                        "{} {} {}",
+                        row.request_id,
+                        row.operation.escape_default(),
+                        row.state.escape_default()
+                    )
+                }
+            }
+            _ => return 4,
         };
         return if writeln!(io::stdout().lock(), "{line}").is_ok() {
             0
@@ -123,6 +187,8 @@ pub async fn context(as_json: bool) -> i32 {
         };
     }
     let (exit, code, next) = match response.code.as_deref() {
+        Some("PENDING") => (5, "PENDING", "Wait for a decision, then check bud receipt."),
+        Some("UNKNOWN") => (6, "UNKNOWN", "Check bud receipt before retrying."),
         Some("DENIED") => (
             3,
             "DENIED",
@@ -140,7 +206,10 @@ pub async fn context(as_json: bool) -> i32 {
             json!({"code":code, "next":next, "request_id":response.request_id})
         );
     } else {
-        eprintln!("{code}: {next}");
+        eprintln!(
+            "{code}: {next} {}",
+            response.request_id.as_deref().unwrap_or_default()
+        );
     }
     exit
 }
@@ -152,6 +221,18 @@ pub(crate) struct Peer {
     pid: i32,
     pub(crate) session: i32,
     birth: u128,
+}
+
+pub(crate) fn shell_generation(pid: i32) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let process = Peer::read(pid)?;
+    if process.session != pid {
+        return None;
+    }
+    Some(format!(
+        "{:x}",
+        Sha256::digest(format!("{pid}:{}", process.birth))
+    ))
 }
 
 impl Peer {
@@ -274,19 +355,36 @@ impl Listener {
                 let Ok(slot) = slots.clone().try_acquire_owned() else {
                     continue;
                 };
+                // Snapshot on accept, before scheduling or reading local input.
+                let peer = stream
+                    .peer_cred()
+                    .ok()
+                    .filter(|c| c.uid() == uid)
+                    .and_then(|c| c.pid())
+                    .and_then(Peer::read);
+                let snapshot = peer.map(|p| daemon.cli_snapshot(p));
                 let daemon = daemon.clone();
                 tokio::spawn(async move {
                     let _slot = slot;
                     let _ = timeout(Duration::from_secs(9), async {
-                        let cred = stream.peer_cred()?;
-                        let peer = cred.pid().and_then(Peer::read);
                         let request: Request =
                             timeout(Duration::from_secs(1), read_frame(&mut stream)).await??;
-                        ensure!(request.version == 1 && request.operation == "context");
-                        let response = match peer {
-                            Some(peer) if cred.uid() == uid && peer.live() => {
-                                daemon.cli_context(peer, &mut stream).await
+                        ensure!(request.version == 2);
+                        match (
+                            request.operation.as_str(),
+                            request.target_request_id.as_deref(),
+                        ) {
+                            ("context", None) => {}
+                            ("receipt", Some(id)) if request_id(id).is_ok() => {}
+                            _ => anyhow::bail!("invalid CLI operation"),
+                        }
+                        let response = match (peer, snapshot) {
+                            (Some(peer), Some(Ok(snapshot))) if peer.live() => {
+                                daemon
+                                    .cli_request(peer, snapshot, request, &mut stream)
+                                    .await
                             }
+                            (_, Some(Err(code))) => Response::error(code),
                             _ => Response::error("DENIED"),
                         };
                         write_frame(&mut stream, &response).await

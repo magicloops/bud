@@ -286,10 +286,17 @@ time using macOS proc_pidinfo or Linux /proc stat. This assumes one trusted
 OS account. Software in a live terminal can act for that terminal. This
 does not isolate processes against malicious code able to control the
 account, the daemon, or the holder. A surviving background job in that
-session can issue a new identity check between turns.
+session can issue a fresh command under the current turn's policy.
+
+The listener snapshots the attachment, shell PID and birth digest and
+service-issued thread generation at accept. The manager rejects uncertain
+state, matches replies to the original request and drops outstanding calls
+on generation change. An interruption after dispatch returns the request ID
+for receipt lookup. The stable `v1.sock` path survives upgrades. Both peers
+require version 2 in the message body.
 
 New sessions receive the discovery variable `BUD_CLI_SOCKET` and a private
 bin directory containing just a link to this daemon's executable. The zsh
 and bash shims reassert this directory after startup files. An earlier
 shell without that environment can stay open. Use a fresh terminal for
-CLI work. [Wire details](../../../docs/proto.md#terminal-cli-context-v1).
+CLI work. [Wire details](../../../docs/proto.md#terminal-cli-v2).

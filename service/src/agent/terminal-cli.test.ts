@@ -1,17 +1,26 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { eq } from "drizzle-orm";
+import { readFile } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
+import { Pool } from "pg";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { eq, sql } from "drizzle-orm";
 import { ulid } from "ulid";
 import { config, PROTO_VERSION } from "../config.js";
 import { db, pool } from "../db/client.js";
+import * as tables from "../db/schema.js";
 import { auditEventTable, budMachineTable, budTable, machineTable, terminalSessionTable, threadTable } from "../db/schema.js";
 import { decodeGrpcLegacyJsonEnvelope, encodeGrpcLegacyJsonEnvelope } from "../grpc/envelope-codec.js";
 import { decodeBudEnvelopePayloadCase, decodeBudFrame, encodeBudFrame } from "../proto/wire.js";
+import { TerminalSessionStore } from "../runtime/terminal/session-store.js";
 import { TerminalCli } from "./terminal-cli.js";
+import { TerminalCliRuntime } from "./terminal-cli-runtime.js";
+import { TerminalCliStore, type CliInput } from "./terminal-cli-store.js";
 
 const frame = (type: string) => ({
-  type, id: ulid(), ts: Date.now(), proto: PROTO_VERSION, ext: {}, cli_version: 1,
+  type, id: ulid(), ts: Date.now(), proto: PROTO_VERSION, ext: {}, cli_version: 2,
+  shell_generation: 'a'.repeat(64), execution_generation: randomUUID(),
   session_id: "sess_" + ulid(), binding_id: ulid(), request_id: ulid(),
 });
 
@@ -27,92 +36,267 @@ test("both CLI control codecs preserve typed frames", () => {
   }
 });
 
-test("CLI context checks connection, attachment, machine, owner and grant on every request", {
+test("terminal CLI authorization and recovery", {
   skip: process.env.BUD_DATA_DB_TEST !== "1",
 }, async t => {
   assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(new URL(config.databaseUrl).hostname));
   const schema = "cli_" + randomUUID().replaceAll("-", "");
   pool.on("connect", client => { void client.query(`set search_path to "${schema}"`); });
   await pool.query(`create schema "${schema}"`);
+  const workers = new Pool({ connectionString: config.databaseUrl, options: "-c search_path=" + schema });
+  const worker = new TerminalCliStore(drizzle(workers, { schema: tables }));
+  const store = new TerminalCliStore();
+  const cli = new TerminalCli(store);
+  const workerId = randomUUID();
+  const errors: string[] = [];
+  const runtime = new TerminalCliRuntime(workerId, () => errors.push("runtime failed"), worker);
   t.after(async () => {
+    cli.close();
+    await runtime.stop();
+    await workers.end();
     try { await pool.query(`drop schema "${schema}" cascade`); }
     finally { await pool.end(); }
   });
-  for (const name of ["machine", "bud", "bud_machine", "thread", "terminal_session", "audit_event"]) {
+  // Install the actual deployment SQL, including its lifecycle triggers.
+  for (const name of ["machine", "bud", "bud_machine", "thread", "terminal_session", "audit_event",
+    "transport_session", "agent_invocation", "thread_wait", "message", "automation", "automation_revision",
+    "automation_delivery", "agent_data_grant", "data_domain_event", "automation_bootstrap_group", "automation_bootstrap"]) {
     await pool.query(`create table "${name}" (like public."${name}" including all)`);
   }
+  const migration = await readFile(new URL("../../drizzle/migrations/0091_terminal_cli.sql", import.meta.url), "utf8");
+  await pool.query(migration.replaceAll('"public".', ""));
 
-  const createdByUserId = "owner", machineId = "machine", tenantId = "tenant";
+  await pool.query("alter table thread_wait disable trigger cli_wait_epoch");
+  await assert.rejects(store.verifySchema(), /terminal_cli_requires_migration_0091/);
+  await pool.query("alter table thread_wait enable trigger cli_wait_epoch");
+  await store.verifySchema();
+
+  const createdByUserId = "owner", machineId = "machine", tenantId = "tenant", transportId = "transport";
   await db.insert(machineTable).values({ machineId, createdByUserId, name: "Test", os: "test", arch: "test" });
-  const cli = new TerminalCli();
+  await db.insert(tables.transportSessionTable).values({ transportSessionId: transportId, transportKind: "websocket", machineId });
   const replies: Record<string, unknown>[] = [];
-  let connected = true;
-  const channel = { machineId, current: () => connected,
+  const channel = { machineId, transportId, current: () => true,
     send: async (type: string, body: Record<string, unknown>) => { replies.push({ type, ...body }); } };
-  for (const budId of ["first", "second"]) {
-    const threadId = randomUUID();
-    await db.insert(budTable).values({ budId, createdByUserId, name: budId, originMachineId: machineId });
-    await db.insert(budMachineTable).values({ budId, machineId, createdByUserId, isDefault: true });
-    await db.insert(threadTable).values({ threadId, budId, createdByUserId });
-    const req = { ...frame("cli_request"), operation: "context", deadline_ms: Date.now() + 5000 };
-    const { session_id, binding_id } = req;
-    await db.insert(terminalSessionTable).values({
-      sessionId: session_id, machineId, threadId, handle: "t1", state: "active", createdByUserId, tenantId,
-    });
-    const ready = { session_id, state: "ready", info: { cli_binding_id: binding_id } };
-    await cli.receive(channel, req);
-    assert.equal(replies.length, 0);
+  const terminals = new TerminalSessionStore({ info() {} } as never);
+  async function open(budId: string, handle = "t1", threadId: string = randomUUID()) {
+    await db.insert(budTable).values({ budId, createdByUserId, name: budId, originMachineId: machineId }).onConflictDoNothing();
+    await db.insert(budMachineTable).values({ budId, machineId, createdByUserId, isDefault: true }).onConflictDoNothing();
+    await db.insert(threadTable).values({ threadId, budId, createdByUserId, tenantId }).onConflictDoNothing();
+    const { session } = await terminals.openTerminal({ threadId, createdByUserId, mode: handle === "t1" ? "default" : "explicit" });
+    assert.equal(session.handle, handle);
+    const req = { ...frame("cli_request"), session_id: session.sessionId };
+    const { session_id, binding_id, shell_generation } = req;
+    await db.update(terminalSessionTable).set({ state: "active" }).where(eq(terminalSessionTable.sessionId, session_id));
+    const ready = { session_id, state: "ready", info: { cli_binding_id: binding_id, cli_shell_generation: shell_generation } };
     await cli.status(channel, ready);
-    assert.equal(replies.pop()?.type, "cli_bound");
-    for (const changes of [{ operation: "web_view.open" }, { owner: "other" }, { thread_id: threadId },
-      { binding_id: ulid() }, { deadline_ms: Date.now() - 1 }, { cli_version: 2 }]) {
+    const generation = () => {
+      const ack = [...replies].reverse().find(row => row.type === "cli_bound" && row.session_id === session_id);
+      assert.equal(ack?.binding_id, binding_id);
+      return String(ack?.execution_generation);
+    };
+    const next = () => ({ ...req, request_id: ulid(), execution_generation: generation(), operation: "context", deadline_ms: Date.now() + 5000 });
+    const input = async (): Promise<CliInput> => {
+      const current = (await store.generations(transportId)).find(row => row.bindingId === binding_id);
+      assert.ok(current);
+      return { machineId, transportId, sessionId: session_id, bindingId: binding_id, shellGeneration: shell_generation,
+        requestId: ulid(), generation: current.generation, operation: "context", targetRequestId: null, deadline: new Date(Date.now() + 5000) };
+    };
+    return { threadId, budId, ready, next, input, generation };
+  }
+  async function send(req: ReturnType<Awaited<ReturnType<typeof open>>["next"]>) {
+    await cli.receive(channel, req);
+    return [...replies].reverse().find(row => row.request_id === req.request_id);
+  }
+  const start = async ({ threadId, budId }: { threadId: string; budId: string }, origin: "human" | "automation" = "human") => {
+    const id = ulid();
+    await db.insert(tables.agentInvocationTable).values({ threadId, budId, origin, id, turnId: ulid(), createdByUserId, tenantId,
+      workerId, status: "running", fence: 1, reservesThread: true, leaseExpiresAt: new Date(Date.now() + 60_000),
+      inputMessageId: randomUUID(), idempotencyKey: id, model: "model", reasoningEffort: "low" });
+    return (patch: Partial<typeof tables.agentInvocationTable.$inferInsert>) =>
+      db.update(tables.agentInvocationTable).set(patch).where(eq(tables.agentInvocationTable.id, id)).returning();
+  };
+  async function queued(input: CliInput) {
+    const action = await store.admit(input, () => true);
+    assert.ok(typeof action !== "string");
+    assert.equal(action.state, "queued");
+    return action;
+  }
+
+  await t.test("idle identity, scoped receipt, saturation, invalid frames and grant loss", async () => {
+    const first = await open("first"), second = await open("second");
+    const req = first.next();
+    const { binding_id, session_id, request_id } = req;
+    for (const changes of [{ operation: "web_view.open" }, { owner: "other" }, { thread_id: first.threadId },
+      { binding_id: ulid() }, { shell_generation: "b".repeat(64) }, { deadline_ms: Date.now() - 1 }, { cli_version: 1 }]) {
       await cli.receive(channel, { ...req, ...changes });
     }
-    assert.equal(replies.length, 0);
-    await cli.receive(channel, req);
-    assert.deepEqual(replies.pop()?.result, { machine: "Test", terminal: "t1", available: true });
-    await cli.receive(channel, req);
-    assert.equal(replies.pop()?.code, "DENIED");
-    const next = () => ({ ...req, request_id: ulid() });
-    const batch = Array.from({ length: 8 }, next);
+    await cli.receive({ ...channel, machineId: "other" }, req);
+    await cli.receive({ ...channel, transportId: "other" }, req);
+    assert.equal(replies.filter(row => row.type === "cli_result").length, 0);
+    assert.deepEqual((await send(req))?.result, { machine: "Test", terminal: "t1", available: true });
+    assert.equal((await send(req))?.code, "DENIED");
+    const receipt = { ...first.next(), operation: "receipt", target_request_id: request_id };
+    assert.deepEqual((await send(receipt))?.result, { request_id, operation: "context", state: "completed" });
+    assert.equal((await send({ ...receipt, request_id }))?.code, "DENIED");
+    assert.equal((await send({ ...receipt, ...second.next(), operation: "receipt" }))?.code, "DENIED");
+    const batch = Array.from({ length: 8 }, first.next);
     const active = batch.map(input => cli.receive(channel, input));
-    const stop = batch.map(input => cli.receive(channel, {
-      ...frame("cli_cancel"), session_id, binding_id, request_id: input.request_id,
-    }));
-    await cli.receive(channel, next());
-    assert.equal(replies.pop()?.code, "UNAVAILABLE");
+    const stop = batch.map(({ operation: _operation, deadline_ms: _deadline, ...input }) => cli.receive(channel, { ...input, type: "cli_cancel" }));
+    assert.equal((await send(first.next()))?.code, "UNAVAILABLE");
     await Promise.all([...active, ...stop]);
-    assert.equal(replies.length, 0);
-    const canceled = next();
-    const running = cli.receive(channel, canceled);
-    await cli.receive(channel, { ...frame("cli_cancel"), session_id, binding_id, request_id: canceled.request_id });
-    await running;
-    const disconnected = cli.receive(channel, next());
-    connected = false;
-    await disconnected;
-    connected = true;
-    assert.equal(replies.length, 0);
-    await cli.receive({ ...channel, machineId: "other" }, next());
-    assert.equal(replies.pop()?.code, "DENIED");
+    assert.ok(!batch.some(x => replies.some(r => r.request_id === x.request_id)));
+    const [audit] = await db.select().from(auditEventTable).where(eq(auditEventTable.eventType, "terminal_cli.context"));
+    assert.equal(audit.createdByUserId, createdByUserId);
+    assert.equal(audit.tenantId, tenantId);
+    assert.deepEqual(audit.eventData, { session_id, thread_id: first.threadId, binding_id, request_id, invocation_id: null, state: "completed" });
     const where = eq(terminalSessionTable.sessionId, session_id);
-    for (const changes of [{ createdByUserId: "another" }, { createdByUserId, state: "lost" },
-      { state: "closed", closedAt: new Date() }]) {
-      await db.update(terminalSessionTable).set(changes).where(where);
-      await cli.receive(channel, next());
-      assert.equal(replies.pop()?.code, "DENIED");
-    }
-    await db.update(terminalSessionTable).set({ state: "ready", closedAt: null }).where(where);
-    await db.delete(budMachineTable).where(eq(budMachineTable.budId, budId));
-    await cli.receive(channel, next());
-    assert.equal(replies.pop()?.code, "DENIED");
-    await cli.status(channel, { ...ready, state: "lost" });
-    await cli.receive(channel, next());
-    assert.equal(replies.length, 0);
-    const audits = await db.select().from(auditEventTable);
-    const audit = audits.find(row => row.eventData.request_id === req.request_id);
-    assert.equal(audit?.createdByUserId, createdByUserId);
-    assert.equal(audit?.tenantId, tenantId);
-    assert.deepEqual(audit?.eventData, { session_id, thread_id: threadId, binding_id, request_id: req.request_id });
-  }
-  assert.equal((await db.select().from(auditEventTable)).length, 2);
+    await db.update(terminalSessionTable).set({ createdByUserId: "another" }).where(where);
+    assert.equal((await send(first.next()))?.code, "DENIED");
+    await db.update(terminalSessionTable).set({ createdByUserId, state: "lost" }).where(where);
+    await db.update(terminalSessionTable).set({ state: "ready" }).where(where);
+    assert.equal((await send(first.next()))?.code, "DENIED");
+    await db.delete(budMachineTable).where(eq(budMachineTable.budId, second.budId));
+    assert.equal((await send(second.next()))?.code, "DENIED");
+  });
+
+  await t.test("a different worker cannot execute, startup scan recovers queued work, notifications rotate both terminals", async () => {
+    const a = await open("shared"), b = await open("shared", "t2", a.threadId);
+    const idle = a.next();
+    const change = await start(a);
+    const job = await queued(await a.input());
+    assert.equal(await worker.work(randomUUID()), false);
+    await runtime.start();
+    try {
+      for (let i = 0; i < 100 && await store.outcome(job) === "queued"; i++) await sleep(10);
+      assert.equal(await store.outcome(job), "completed");
+      await change({ fence: 2 });
+      const expected = (await a.input()).generation;
+      for (let i = 0; i < 100 && (a.generation() !== expected || b.generation() !== expected); i++) await sleep(10);
+      assert.equal(a.generation(), expected);
+      assert.equal(b.generation(), expected);
+      assert.equal(await store.deliver(job), null);
+      assert.deepEqual((await Promise.all([send(a.next()), send(b.next())])).map(r => r?.code), ["OK", "OK"]);
+      await change({ status: "succeeded", reservesThread: false, workerId: null, leaseExpiresAt: null });
+      assert.equal((await send(idle))?.code, "DENIED");
+      assert.equal(await store.admit({ ...await a.input(), generation: idle.execution_generation }, () => true), "denied");
+      assert.deepEqual(errors, []);
+    } finally { await runtime.stop(); }
+  });
+
+  await t.test("cancellation, lease loss, handoff, worker takeover and pending wait cannot fall back to idle", async () => {
+    const shell = await open("transition");
+    const change = await start(shell);
+    const job = await queued(await shell.input());
+    const deny = async () => assert.equal(await store.admit(await shell.input(), () => true), "denied");
+    await change({ workerId: "replacement", fence: 2 });
+    assert.equal(await worker.work(workerId), true);
+    assert.equal(await store.outcome(job), "denied");
+    await change({ leaseExpiresAt: new Date(0) });
+    await deny();
+    await change({ leaseExpiresAt: new Date(Date.now() + 30_000), cancelRequestedAt: new Date() });
+    await deny();
+    await change({ status: "waiting_for_user", cancelRequestedAt: null, reservesThread: false, workerId: null, leaseExpiresAt: null });
+    await deny();
+    const [finished] = await change({ status: "succeeded" });
+    await db.insert(tables.threadWaitTable).values({ id: ulid(), waitingThreadId: shell.threadId,
+      waitingInvocationId: finished.id, callId: ulid(), toolClientId: randomUUID(), createdByUserId });
+    await deny();
+    await db.update(tables.threadWaitTable).set({ status: "canceled" });
+    const fresh = await store.admit(await shell.input(), () => true);
+    assert.ok(typeof fresh !== "string" && fresh.invocationId === null && fresh.state === "completed");
+  });
+
+  await t.test("automation authority is shared across existing terminals, and confined to the admitted thread", async () => {
+    const a = await open("automated"), b = await open("automated", "t2", a.threadId), fresh = await open("automated");
+    const existing = async () => (await terminals.openTerminal({ threadId: a.threadId, createdByUserId, mode: "default" })).session.sessionId;
+    assert.notEqual(await existing(), fresh.ready.session_id);
+    const change = await start(a, "automation");
+    assert.equal(await existing(), a.ready.session_id);
+    assert.equal(await store.admit(await a.input(), () => true), "denied");
+    const [turn] = await change({ fence: 2 });
+    const automationId = ulid(), scopes = ["contacts.read"];
+    const definition = { name: "Scheduled", instruction: "Summarize recent changes", event_type: "schedule",
+      schedule: { local_time: "08:30", weekdays: [1], timezone: "America/Los_Angeles" },
+      bud_id: a.budId, target: { mode: "existing_thread", thread_id: a.threadId }, model: "model", reasoning_effort: "low",
+      data_access: { scopes, history_days: 7 }, latest_start_seconds: 86400, max_invocations_per_day: 100 };
+    await db.insert(tables.agentDataGrantTable).values({ createdByUserId, updatedByUserId: createdByUserId, version: 1, scopes });
+    await db.insert(tables.automationTable).values({ id: automationId, state: "enabled", draft: definition,
+      activeRevision: 1, createdByUserId, updatedByUserId: createdByUserId });
+    await db.insert(tables.automationRevisionTable).values({ automationId, revision: 1, definition, grantVersion: 1,
+      publicationBoundary: 1, createdByUserId, activatedByUserId: createdByUserId });
+    await db.insert(tables.automationDeliveryTable).values({ id: ulid(), automationId, revision: 1, scheduledFor: new Date(),
+      invocationId: turn.id, status: "admitted", latestStartAt: new Date(), createdByUserId });
+    const first = await queued(await a.input()), other = await queued(await b.input());
+    const fixture = new TerminalCliStore(db, async (_tx, _action, { ceiling }) => {
+      assert.deepEqual(ceiling?.scopes, scopes);
+      assert.equal(ceiling?.historyDays, 7);
+      assert.equal(ceiling?.grantVersion, 1);
+      return { state: "completed" };
+    });
+    assert.equal(await fixture.work(workerId), true);
+    assert.equal((await store.deliver(first))?.code, "OK");
+    await db.update(tables.agentDataGrantTable).set({ version: 2 });
+    assert.equal(await store.deliver(first), null);
+    assert.equal(await worker.work(workerId), true);
+    assert.equal(await store.outcome(other), "denied");
+    for (const shell of [a, b]) assert.equal(await store.admit(await shell.input(), () => true), "denied");
+    const independent = await store.admit(await fresh.input(), () => true);
+    assert.ok(typeof independent !== "string" && independent.invocationId === null);
+    await change({ status: "canceled", reservesThread: false, workerId: null, leaseExpiresAt: null });
+    await start(a, "human");
+    assert.equal(await existing(), a.ready.session_id);
+    const human = await queued(await b.input());
+    assert.notEqual(human.invocationId, turn.id);
+    assert.equal(await worker.work(workerId), true);
+    assert.equal((await worker.deliver(human))?.code, "OK");
+  });
+
+  await t.test("atomic effect, pending decision, ambiguous outcome and disconnect on either side of commit", async () => {
+    const shell = await open("effects");
+    await start(shell);
+    await pool.query("create table fixture (id text primary key, exact_input text, expires_at timestamptz)");
+    const fixture = new TerminalCliStore(db, async (tx, action) => {
+      await tx.execute(sql`insert into fixture values (${action.requestId}, 'private', now() + interval '1 minute')`);
+      return { state: "pending", reference: action.requestId };
+    });
+    const orphan = await queued(await shell.input());
+    await db.update(tables.terminalCliActionTable).set({ deadline: new Date(0) })
+      .where(eq(tables.terminalCliActionTable.requestId, orphan.requestId));
+    await worker.expire();
+    assert.equal(await store.outcome(orphan), "expired");
+    const canceled = await queued(await shell.input());
+    await store.cancel(canceled);
+    assert.equal(await fixture.work(workerId), false);
+    const action = await queued(await shell.input());
+    assert.deepEqual((await Promise.all([fixture.work(workerId), fixture.work(workerId)])).sort(), [false, true]);
+    await store.cancel(action);
+    assert.equal(await store.outcome(action), "pending");
+    assert.deepEqual(await store.deliver(action), { code: "PENDING" });
+    assert.equal(await store.admit(action, () => true), "denied");
+    assert.equal((await pool.query("select * from fixture")).rowCount, 1);
+    const ambiguous = await queued(await shell.input());
+    await new TerminalCliStore(db, async () => ({ state: "unknown" })).work(workerId);
+    assert.deepEqual(await store.deliver(ambiguous), { code: "UNKNOWN" });
+    assert.equal(await fixture.work(workerId), false);
+    const disconnected = await queued(await shell.input());
+    await db.update(tables.transportSessionTable).set({ status: "closed", closedAt: new Date() });
+    assert.equal(await store.deliver(action), null);
+    assert.equal(await fixture.work(workerId), true);
+    assert.equal(await store.outcome(disconnected), "denied");
+    assert.equal((await pool.query("select * from fixture")).rowCount, 1);
+    assert.equal((await store.generations(transportId)).length, 0);
+    // Reconnect with the same live shell. A new, scoped lookup can report
+    // the durable decision without returning the protected input.
+    await db.insert(tables.transportSessionTable).values({ machineId, transportSessionId: "new", transportKind: "h2_grpc" });
+    const rebound = { ...action, transportId: "new", bindingId: ulid() };
+    const epoch = await store.bind(rebound);
+    assert.ok(epoch);
+    assert.equal(await store.admit(rebound, () => true), "denied");
+    const receipt = await queued({ ...rebound, generation: epoch.generation, requestId: ulid(),
+      operation: "receipt", targetRequestId: action.requestId });
+    await worker.work(workerId);
+    assert.deepEqual(await store.deliver(receipt), { code: "OK",
+      result: { request_id: action.requestId, operation: "context", state: "pending" } });
+    assert.equal((await pool.query("delete from fixture where expires_at < now() + interval '2 minutes'")).rowCount, 1);
+  });
 });

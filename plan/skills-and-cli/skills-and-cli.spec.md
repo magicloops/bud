@@ -1,7 +1,9 @@
 # Skills and the Bud CLI
 
-**Status** · Presentation and the terminal identity pilot implemented locally.
-Remaining authorization work and command migrations are pending. [Implementation spec](implementation-spec.md) ·
+**Status** · Presentation and the Phase 2 CLI foundation implemented locally.
+Context and receipt reads are available on supported terminals. Linux and
+real nested coding agent validation remain open. Command migrations begin
+in Phase 3. [Implementation spec](implementation-spec.md) ·
 [Execution and authorization](../../design/cli-execution-and-authorization.md) ·
 [Validation checklist](validation-checklist.md)
 

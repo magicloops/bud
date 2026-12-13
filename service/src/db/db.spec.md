@@ -871,11 +871,15 @@ and `answered_at`. A trigger publishes pending-request hints for the thread.
 
 `web_view_listener` stores observations by owner, machine, target host and port. A composite machine/owner foreign key cascades on deletion. Rows include tenant, watch ID, state, receipt and transition times, last listening time and confirmed stopped milliseconds. Live state always requires a current control connection. The composite primary key has the explicit name `web_view_listener_pk` to fit the PostgreSQL identifier limit. Migration [0090](../../drizzle/migrations/0090_web_view_listener.sql) follows 0089.
 
-## Terminal CLI audit
+## Terminal CLI authorization and recovery
 
-Successful admission of the identity command uses the existing
-`audit_event` table. `terminal_cli.context` stores thread, session, binding
-and request IDs with the machine, terminal owner and tenant. The audit ID
-is derived from machine and request IDs for duplicate rejection. No
-command text, stdout or credential is retained by this audit. This record
-cannot serve as a mutation journal.
+Migration 0091 adds `terminal_cli_epoch` (one execution generation per thread),
+`terminal_cli_binding` (current authenticated transport, shell and session)
+and `terminal_cli_action` (machine and request ID, immutable scope, lease,
+fingerprint, deadline, state and safe reference). The binding depends on
+the terminal, transport, thread and machine grant. The action survives
+binding retirement for authorized receipt lookup and duplicate prevention.
+`audit_event` records identifiers and outcome, never command text, output
+or credentials. PostgreSQL triggers rotate generations on invocation and
+delegated wait changes and retire stale bindings. Local pushes must use
+`pnpm db:push` to install those triggers. See [migration details](../../drizzle/migrations/migrations.spec.md#0091_terminal_clisql).

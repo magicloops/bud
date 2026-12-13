@@ -289,7 +289,9 @@ export class BudConnection {
       state: result.data.state,
       info: result.data.info
     });
-    if (channel) await this.cli.status(channel, result.data);
+    if (channel) await this.cli.status(channel, result.data).catch(() => {
+      this.server.log.warn({ component: "terminal_cli" }, "Could not bind terminal CLI");
+    });
   }
 
   private async handleTerminalOutput(raw: unknown) {
@@ -988,6 +990,7 @@ export class BudConnection {
   }
 
   private async handleClose() {
+    this.cli.close();
     if (this.state.kind === "connected") {
       const deleted = deleteSessionTrackerIfCurrent(sessions, this.tracker);
       if (!deleted) {
@@ -1016,8 +1019,9 @@ export class BudConnection {
     const tracker = this.getCurrentTracker();
     if (!tracker || !config.terminalEnabled || this.state.kind !== "connected") return null;
     const cli = this.state.hello.capabilities.cli;
-    if (cli?.version !== 1 || !cli.operations.includes("context")) return null;
+    if (cli?.version !== 2 || !cli.operations.includes("context") || !tracker.transportSessionId) return null;
     return {
+      transportId: tracker.transportSessionId,
       machineId: tracker.machineId,
       current: () => this.getCurrentTracker() === tracker,
       send: (type: string, body: Record<string, unknown>) => this.sendFrame(type, body),

@@ -140,7 +140,10 @@ See [the phase 2 plan](/Users/adam/bud/plan/bud-agent-architecture/phase-2-machi
 
 ## Terminal CLI identity
 
-The [context read](../../agent/terminal-cli.ts) resolves a session by its
+The [CLI store](../../agent/terminal-cli-store.ts) resolves a session by its
 machine and session ID. Only a live ready, active or idle terminal with
 a handle and matching owner on a granted machine is eligible. It creates
 no terminal or invocation. A new attachment requires a new acknowledgement.
+Automations keep the destination thread's default and named terminals.
+The execution generation changes separately from the shell. Existing
+threads keep their shells and newly admitted threads open their own on demand.

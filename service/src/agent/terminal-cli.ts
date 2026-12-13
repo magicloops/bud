@@ -1,131 +1,205 @@
-import { createHash } from "node:crypto";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
-import { db } from "../db/client.js";
-import { auditEventTable, terminalSessionTable as terminal, type MachineId } from "../db/schema.js";
-import { getThreadMachine } from "../machines/grants.js";
+import { type MachineId } from "../db/schema.js";
 import { EnvelopeSchema } from "../ws/protocol.js";
+import { TerminalCliStore, type CliInput, type CliSource } from "./terminal-cli-store.js";
+import { subscribeCli, waitForCli } from "./terminal-cli-runtime.js";
 
 const id = z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}$/);
 const session = z.string().regex(/^sess_[0-9A-HJKMNP-TV-Z]{26}$/);
+const shell = z.string().regex(/^[a-f0-9]{64}$/);
 const common = EnvelopeSchema.extend({
-  id: z.string().min(1).max(64),
-  ext: z.object({}).strict(),
-  cli_version: z.literal(1),
-  binding_id: id,
-  session_id: session,
-  request_id: id,
+  id: z.string().min(1).max(64), ext: z.object({}).strict(), cli_version: z.literal(2),
+  binding_id: id, shell_generation: shell, execution_generation: z.string().uuid(),
+  session_id: session, request_id: id,
 });
 const request = common.extend({
-  type: z.literal("cli_request"),
-  operation: z.literal("context"),
-  deadline_ms: z.number().int().positive().safe(),
-}).strict();
-const cancel = common.extend({ type: z.literal("cli_cancel") }).strict();
-type Request = z.infer<typeof request>;
+  type: z.literal("cli_request"), deadline_ms: z.number().int().positive().safe(),
+});
+const frame = z.union([
+  request.extend({ operation: z.literal("context") }).strict(),
+  request.extend({ operation: z.literal("receipt"), target_request_id: id }).strict(),
+  common.extend({ type: z.literal("cli_cancel") }).strict(),
+]);
 
 type Channel = {
   machineId: MachineId;
+  transportId: string;
   current(): boolean;
   send(type: string, body: Record<string, unknown>): Promise<void>;
 };
-
-// context is a read of this terminal's own identity, independent of the
-// current turn. This must never dispatch invocation-scoped operations.
-async function context(machineId: MachineId, input: Request, current: () => boolean) {
-  const auditEventId = "cli_" + createHash("sha256")
-    .update(JSON.stringify([machineId, input.request_id])).digest("hex");
-  return db.transaction(async tx => {
-    await tx.execute(sql`set local statement_timeout = '1500ms'`);
-    if (!current()) return null;
-    const [row] = await tx.select({
-      threadId: terminal.threadId, handle: terminal.handle,
-      owner: terminal.createdByUserId, tenant: terminal.tenantId,
-    }).from(terminal).where(and(
-      eq(terminal.sessionId, input.session_id), eq(terminal.machineId, machineId),
-      isNull(terminal.closedAt), isNull(terminal.lostAt),
-      inArray(terminal.state, ["ready", "active", "idle"]),
-    )).for("share");
-    if (!row?.threadId || !row.handle || !row.owner || !current()) return null;
-    const machine = await getThreadMachine(row.threadId, machineId, tx);
-    if (machine?.createdByUserId !== row.owner || !current()) return null;
-    const inserted = await tx.insert(auditEventTable).values({
-      auditEventId, machineId, tenantId: row.tenant, createdByUserId: row.owner,
-      eventType: "terminal_cli.context",
-      eventData: { thread_id: row.threadId, session_id: input.session_id,
-        binding_id: input.binding_id, request_id: input.request_id },
-    }).onConflictDoNothing().returning({ id: auditEventTable.auditEventId });
-    if (!inserted.length || !current()) return null;
-    const live = await getThreadMachine(row.threadId, machineId, tx);
-    if (live?.createdByUserId !== row.owner) return null;
-    return { machine: live.name, terminal: row.handle, available: true };
-  });
-}
+type Attachment = { source: CliSource; generation: string; unsubscribe: () => void };
 
 /** One instance per authenticated control connection. A ready status from a
  * fresh attachment replaces the previous binding, including during re-ensure. */
 export class TerminalCli {
-  private readonly bindings = new Map<string, string>();
-  private readonly pending = new Map<string, Request & { canceled?: boolean }>();
+  private readonly bindings = new Map<string, Attachment>();
+  private readonly pending = new Map<string, { input: CliInput; abort: AbortController }>();
   private windowStart = 0;
   private admitted = 0;
+  private timer?: NodeJS.Timeout;
+  private syncing?: Promise<void>;
+  private dirty = false;
+  private closed = false;
+
+  constructor(private readonly store = new TerminalCliStore()) {}
+
+  private unbind(sessionId: string) {
+    const previous = this.bindings.get(sessionId);
+    if (!previous) return;
+    previous.unsubscribe();
+    this.bindings.delete(sessionId);
+    for (const { input, abort } of this.pending.values()) {
+      if (input.sessionId === sessionId) abort.abort();
+    }
+    return previous.source;
+  }
+
+  close(): void {
+    this.closed = true;
+    clearInterval(this.timer);
+    for (const key of this.bindings.keys()) this.unbind(key);
+    // The transport close transaction retires durable bindings, including
+    // superseded connections, independently of this object's lifetime.
+  }
+
+  private async acknowledge(channel: Channel, attachment: Attachment, generation: string) {
+    const { source } = attachment;
+    if (!channel.current() || this.closed || this.bindings.get(source.sessionId) !== attachment) return;
+    await channel.send("cli_bound", { cli_version: 2, session_id: source.sessionId,
+      binding_id: source.bindingId, shell_generation: source.shellGeneration, execution_generation: generation });
+    attachment.generation = generation;
+  }
+
+  // Notifications are hints. Coalesce a thread's many terminals and repair
+  // missed notifications periodically or immediately after a stale frame.
+  private refresh(channel: Channel) {
+    if (this.closed || !channel.current() || !this.bindings.size) return;
+    this.dirty = true;
+    if (this.syncing) return;
+    this.syncing = (async () => {
+      while (this.dirty && !this.closed) {
+        this.dirty = false;
+        const rows = await this.store.generations(channel.transportId);
+        for (const row of rows) {
+          const entry = this.bindings.get(row.sessionId);
+          if (entry?.source.bindingId === row.bindingId && entry.generation !== row.generation) {
+            await this.acknowledge(channel, entry, row.generation);
+          }
+        }
+      }
+    })().catch(() => { /* Fail closed. The next refresh retries. */ }).finally(() => {
+      this.syncing = undefined;
+      if (this.dirty) this.refresh(channel);
+    });
+  }
 
   async status(channel: Channel, status: { session_id: string; state: string; info?: Record<string, unknown> }): Promise<void> {
     const key = status.session_id;
-    if (!channel.current()) return;
+    if (this.closed || !channel.current()) return;
     if (status.state !== "ready") {
-      if (["lost", "closed", "failed", "error"].includes(status.state)) this.bindings.delete(key);
-      return;
-    }
-    const binding = id.safeParse(status.info?.cli_binding_id);
-    this.bindings.delete(key);
-    if (!session.safeParse(key).success || !binding.success || this.bindings.size >= 1024) return;
-    this.bindings.set(key, binding.data);
-    await channel.send("cli_bound", { cli_version: 1, session_id: key, binding_id: binding.data });
-  }
-
-  async receive(channel: Channel, raw: unknown): Promise<void> {
-    if (!channel.current()) return;
-    const parsed = request.safeParse(raw);
-    if (!parsed.success) {
-      const stop = cancel.safeParse(raw);
-      if (stop.success) {
-        const item = this.pending.get(stop.data.request_id);
-        if (item && item.session_id === stop.data.session_id && item.binding_id === stop.data.binding_id) {
-          // Keep counting the slot until the outstanding database work returns.
-          item.canceled = true;
-        }
+      if (["lost","closed","failed","error"].includes(status.state)) {
+        const retired = this.unbind(key);
+        if (retired) await this.store.retire(retired);
       }
       return;
     }
-    const input = { ...parsed.data, canceled: false };
-    const { session_id, binding_id, request_id, deadline_ms } = input;
+    const binding = id.safeParse(status.info?.cli_binding_id);
+    const generation = shell.safeParse(status.info?.cli_shell_generation);
+    if (!session.safeParse(key).success || !binding.success || !generation.success) {
+      const retired = this.unbind(key);
+      if (retired) await this.store.retire(retired);
+      return;
+    }
+    const existing = this.bindings.get(key);
+    if (existing?.source.bindingId === binding.data && existing.source.shellGeneration === generation.data) {
+      this.refresh(channel);
+      return;
+    }
+    const retired = this.unbind(key);
+    if (retired) await this.store.retire(retired);
+    if (this.bindings.size >= 1024 || !channel.current() || this.closed) return;
+    const source = { machineId: channel.machineId, sessionId: key, transportId: channel.transportId,
+      bindingId: binding.data, shellGeneration: generation.data };
+    const entry: Attachment = { source, generation: "", unsubscribe: () => {} };
+    this.bindings.set(key, entry);
+    const epoch = await this.store.bind(source).catch(error => {
+      if (this.bindings.get(key) === entry) this.unbind(key);
+      throw error;
+    });
+    if (!epoch || this.bindings.get(key) !== entry || this.closed || !channel.current()) {
+      if (this.bindings.get(key) === entry) this.unbind(key);
+      if (epoch) await this.store.retire(source);
+      return;
+    }
+    entry.unsubscribe = subscribeCli("epoch:" + epoch.threadId, () => this.refresh(channel));
+    if (!this.timer) {
+      this.timer = setInterval(() => this.refresh(channel), 15_000);
+      this.timer.unref();
+    }
+    await this.acknowledge(channel, entry, epoch.generation);
+    this.refresh(channel);
+  }
+
+  async receive(channel: Channel, raw: unknown): Promise<void> {
+    if (this.closed || !channel.current()) return;
+    const parsed = frame.safeParse(raw);
+    if (!parsed.success) return;
+    const data = parsed.data;
+    const { session_id, binding_id, shell_generation, execution_generation, request_id } = data;
+    const entry = this.bindings.get(session_id);
+    if (!entry || entry.source.machineId !== channel.machineId || entry.source.transportId !== channel.transportId ||
+        entry.source.bindingId !== binding_id || entry.source.shellGeneration !== shell_generation) return;
+    if (data.type === "cli_cancel") {
+      const item = this.pending.get(request_id);
+      if (item && item.input.bindingId === binding_id && item.input.generation === execution_generation) {
+        item.abort.abort();
+        await this.store.cancel(item.input);
+      }
+      return;
+    }
+    const reply = { cli_version: 2, binding_id, shell_generation, execution_generation, request_id };
     const now = Date.now();
-    if (deadline_ms <= now || deadline_ms > now + 10_000 || this.pending.has(request_id)) return;
-    if (this.bindings.get(session_id) !== binding_id) return;
+    if (data.deadline_ms <= now || data.deadline_ms > now + 10_000 || this.pending.has(request_id)) return;
+    if (entry.generation !== execution_generation) {
+      this.refresh(channel);
+      await channel.send("cli_result", { ...reply, code: "DENIED" });
+      return;
+    }
     if (now - this.windowStart >= 1000) {
       this.windowStart = now;
       this.admitted = 0;
     }
-    const reply = { cli_version: 1, binding_id, request_id };
     if (++this.admitted > 64 || this.pending.size >= 32 ||
-        [...this.pending.values()].filter(r => r.session_id === session_id).length >= 8) {
+        [...this.pending.values()].filter(r => r.input.sessionId === session_id).length >= 8) {
       await channel.send("cli_result", { ...reply, code: "UNAVAILABLE" });
       return;
     }
-    this.pending.set(request_id, input);
-    const current = () => !input.canceled && channel.current() && this.pending.get(request_id) === input &&
-      this.bindings.get(session_id) === binding_id && Date.now() < deadline_ms;
+    const input: CliInput = { ...entry.source, generation: execution_generation, requestId: request_id,
+      operation: data.operation, deadline: new Date(data.deadline_ms),
+      targetRequestId: data.operation === "receipt" ? data.target_request_id : null };
+    const abort = new AbortController();
+    this.pending.set(request_id, { input, abort });
+    const current = () => !abort.signal.aborted && channel.current() && !this.closed &&
+      this.bindings.get(session_id) === entry && entry.generation === execution_generation && Date.now() < data.deadline_ms;
     try {
-      const result = await context(channel.machineId, input, current).catch(() => undefined);
-      if (!current()) return;
-      if (result) {
-        await channel.send("cli_result", { ...reply, code: "OK", result });
-      } else {
-        await channel.send("cli_result", { ...reply, code: result === null ? "DENIED" : "UNAVAILABLE" });
+      const action = await this.store.admit(input, current);
+      if (action === "busy" || action === "denied") {
+        if (action === "denied") this.refresh(channel);
+        if (current()) await channel.send("cli_result", { ...reply, code: action === "busy" ? "UNAVAILABLE" : "DENIED" });
+        return;
       }
+      if (action.state === "queued") {
+        while (current() && await this.store.outcome(action) === "queued") {
+          await waitForCli(request_id, abort.signal);
+        }
+        if (!current()) { await this.store.cancel(input); return; }
+      }
+      const result = await this.store.deliver(action);
+      if (current()) await channel.send("cli_result", { ...reply, ...(result ?? { code: "DENIED" }) });
+    } catch {
+      if (current()) await channel.send("cli_result", { ...reply, code: "UNAVAILABLE" });
     } finally {
-      if (this.pending.get(request_id) === input) this.pending.delete(request_id);
+      this.pending.delete(request_id);
     }
   }
 }

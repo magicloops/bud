@@ -92,9 +92,20 @@ pub struct BudArgs {
 pub enum BudCommand {
     /// Show the machine and terminal for this Bud shell.
     #[command(
-        after_help = "Example: bud context --json\nExits: 0 success, 1 failure, 2 usage, 3 denied, 4 unavailable. Use pipefail in pipelines."
+        after_help = "Example: bud context --json\nExits: 0 success, 1 failure, 2 usage, 3 denied, 4 unavailable, 5 pending, 6 outcome unknown. Use pipefail in pipelines."
     )]
     Context {
+        /// Print one JSON value. Errors go to stderr.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Look up the status of a command in this thread on this machine.
+    #[command(
+        after_help = "Example: bud receipt REQUEST_ID --json\nExits: 0 complete, 1 failure, 2 usage, 3 denied, 4 unavailable, 5 pending, 6 outcome unknown."
+    )]
+    Receipt {
+        #[arg(value_parser = crate::cli::request_id)]
+        request_id: String,
         /// Print one JSON value. Errors go to stderr.
         #[arg(long)]
         json: bool,

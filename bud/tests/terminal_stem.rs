@@ -1554,14 +1554,13 @@ async fn awaited_observe_resolves_on_the_open_commands_finish() {
         is_result_for(f, "terminal_observe_result", "req-wait-quiet")
     })
     .await;
-    // Timing-dependent but both correct: `settled` when the first wait's
-    // snapshot already covered the returned prompt, `stalled` when the
-    // prompt painted after that snapshot (quiet + unseen content). The
-    // contract is: resolve promptly, never hang.
+    // The prompt may already be seen (settled), painted but unseen
+    // (stalled), or arrive while subscribed to this wait (prompt_ready).
+    // All three must resolve promptly.
     let outcome = result.pointer("/outcome/event").and_then(Value::as_str);
     assert!(
-        outcome == Some("settled") || outcome == Some("stalled"),
-        "idle re-wait resolves settled or stalled, got {outcome:?}"
+        matches!(outcome, Some("settled" | "stalled" | "prompt_ready")),
+        "unexpected idle re-wait outcome {outcome:?}"
     );
     assert!(started.elapsed() < Duration::from_secs(5));
 
@@ -3539,7 +3538,7 @@ async fn cli_context_uses_only_the_live_holder_session() {
         let binding = ready["info"]["cli_binding_id"].as_str().unwrap().to_owned();
         manager
             .handle_cli_frame(
-                json!({"type":"cli_bound","cli_version":1,"binding_id":binding,"session_id":id}),
+                json!({"type":"cli_bound","cli_version":2,"binding_id":binding,"session_id":id,"shell_generation":ready["info"]["cli_shell_generation"],"execution_generation":"00000000-0000-4000-a000-000000000000"}),
             )
             .await;
         bindings.push(binding);
@@ -3563,8 +3562,8 @@ async fn cli_context_uses_only_the_live_holder_session() {
             assert_eq!(req["session_id"],id);
             assert_eq!(req["binding_id"],bindings[i]);
             for j in [1-i,i] {
-                manager.handle_cli_frame(json!({"type":"cli_result","cli_version":1,
-                    "request_id":req["request_id"],"binding_id":bindings[j],"code":"OK",
+                manager.handle_cli_frame(json!({"type":"cli_result","cli_version":2,
+                    "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],"request_id":req["request_id"],"binding_id":bindings[j],"code":"OK",
                     "result":{"machine":format!("machine-{j}"),"terminal":"t1","available":true}})).await;
             }
         };
@@ -3586,6 +3585,57 @@ async fn cli_context_uses_only_the_live_holder_session() {
             .trim(),
         "3"
     );
+
+    // A nested PTY creates a new Unix session. Its environment is not proof.
+    manager.handle_send(send_frame("sess-cli-one", "new-pty",
+        r#"python3 -c 'import os,pty; pid,fd=pty.fork(); os.execvp("bud",["bud","context"]) if not pid else print(os.waitstatus_to_exitcode(os.waitpid(pid,0)[1]))' >new-pty"#,
+        Some(TerminalSendAwait::Command))).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("new-pty"))
+            .unwrap()
+            .trim(),
+        "3"
+    );
+
+    // One long-lived script can issue a new request after a turn changes.
+    // A late result from its first child must not reach either child.
+    let send = manager.handle_send(send_frame("sess-cli-two", "watcher",
+        r#"python3 -c 'import subprocess as s; cmd=["bud","context","--json"]; print(s.run(cmd,stdout=open("old","w")).returncode); s.run(cmd,stdout=open("new","w"),check=True)' >watcher"#,
+        Some(TerminalSendAwait::Command)));
+    let rotate = async {
+        let first = wait_frame(&mut rx, Duration::from_secs(8), "old generation", |v| {
+            is_type(v, "cli_request")
+        })
+        .await;
+        let next = "00000000-0000-4000-a000-000000000002";
+        manager.handle_cli_frame(json!({"type":"cli_bound", "cli_version":2,
+          "binding_id":bindings[1], "session_id":"sess-cli-two", "shell_generation":first["shell_generation"],
+          "execution_generation":next})).await;
+        let second = wait_frame(&mut rx, Duration::from_secs(8), "new generation", |v| {
+            is_type(v, "cli_request")
+        })
+        .await;
+        assert_ne!(first["request_id"], second["request_id"]);
+        assert_eq!(second["execution_generation"], next);
+        for (frame, name) in [(first, "stale"), (second, "fresh")] {
+            manager.handle_cli_frame(json!({"type":"cli_result", "cli_version":2,
+              "binding_id":bindings[1], "shell_generation":frame["shell_generation"],
+              "execution_generation":frame["execution_generation"],"request_id":frame["request_id"],"code":"OK",
+              "result":{"machine":name,"terminal":"t1","available":true}})).await;
+        }
+    };
+    let (sent, _) = tokio::join!(send, rotate);
+    sent.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("watcher"))
+            .unwrap()
+            .trim(),
+        "6"
+    );
+    assert!(std::fs::read(tmp.path().join("old")).unwrap().is_empty());
+    let fresh: Value =
+        serde_json::from_slice(&std::fs::read(tmp.path().join("new")).unwrap()).unwrap();
+    assert_eq!(fresh["machine"], "fresh");
 
     let send = manager.handle_send(send_frame(
         "sess-cli-one",
@@ -3611,8 +3661,8 @@ async fn cli_context_uses_only_the_live_holder_session() {
         .await;
         assert_ne!(ready["info"]["cli_binding_id"], bindings[0]);
         manager
-            .handle_cli_frame(json!({"type":"cli_result","cli_version":1,
-            "request_id":req["request_id"],"binding_id":bindings[0],"code":"OK",
+            .handle_cli_frame(json!({"type":"cli_result","cli_version":2,
+            "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],"request_id":req["request_id"],"binding_id":bindings[0],"code":"OK",
             "result":{"machine":"stale","terminal":"t1","available":true}}))
             .await;
     };
@@ -3632,7 +3682,7 @@ async fn cli_context_uses_only_the_live_holder_session() {
         std::fs::read_to_string(tmp.path().join("status"))
             .unwrap()
             .trim(),
-        "3"
+        "6"
     );
     assert!(std::fs::read(tmp.path().join("stale")).unwrap().is_empty());
 }
@@ -3670,9 +3720,9 @@ async fn cli_rejects_unsafe_socket_paths_and_invalid_frames() {
     assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
     assert!(bud::cli::Listener::start(manager.clone()).await.is_err());
     for request in [
-        Some(json!({"version":2, "operation":"context"})),
-        Some(json!({"version":1, "operation":"context","session_id":"other"})),
-        Some(json!({"version":1, "operation":"web_view.open"})),
+        Some(json!({"version":3, "operation":"context"})),
+        Some(json!({"version":2, "operation":"context","session_id":"other"})),
+        Some(json!({"version":2, "operation":"web_view.open"})),
         None,
     ] {
         let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
@@ -3696,6 +3746,8 @@ async fn cli_rejects_unsafe_socket_paths_and_invalid_frames() {
         (vec!["context", "--json"], 4),
         (vec!["context", "--json", "--thread", "other"], 2),
         (vec!["context", "--help"], 0),
+        (vec!["receipt", "--help"], 0),
+        (vec!["receipt", "bogus", "--json"], 2),
     ] {
         let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_bud"))
             .env_remove("BUD_CLI_SOCKET")

@@ -540,7 +540,7 @@ Applied locally as exact SQL.
 
 Drizzle Kit metadata tracking migration state. Contains:
 - `_journal.json` - Migration history
-- Snapshot files, one per generated migration; the latest is `0090_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
+- Snapshot files, one per generated migration; the latest is `0091_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
 
 `meta/` is operationally important, not disposable. `drizzle-kit generate` uses the latest snapshot chain as its diff baseline; if `_journal.json` entries exist without matching `*_snapshot.json` files, future migration generation can drift into bogus rename prompts instead of clean SQL diffs.
 
@@ -938,3 +938,17 @@ ALTER TABLE public.web_view_listener
   RENAME CONSTRAINT web_view_listener_machine_id_created_by_user_id_target_host_tar
   TO web_view_listener_pk;
 ```
+
+## 0091_terminal_cli.sql
+
+Adds terminal_cli_epoch, terminal_cli_binding and terminal_cli_action.
+The binding follows the terminal, transport, grant and thread by cascading
+foreign keys. Scoped receipts survive disconnects. Partial indexes support
+the worker queue and expiry scan. Invocation and delegated wait triggers
+rotate the generation in the state transition transaction. Terminal and
+transport retirement triggers discard stale bindings. The local push
+script installs the same trigger definitions from this file.
+
+Apply the migration before starting the updated service. The worker verifies
+the tables and triggers at startup. Upgrade the daemon and bundled CLI
+together after the service and leave these additive tables on rollback.

@@ -4836,48 +4836,55 @@ offline or the listener is confirmed stopped receives state
 does not prevent admission. No listener observation authorizes data access.
 See [share requests and rollout](../plan/web-view-sharing/implementation-spec.md).
 
-## Terminal CLI context v1
+## Terminal CLI v2
 
-This is a terminal identity check. It conveys no turn permissions. The
-daemon advertises `capabilities.cli = {"version":1,"operations":["context"]}`
-only when its local listener is running. The service checks this capability
-on the active authenticated WebSocket or gRPC control connection. Both use
-the base control envelope and typed protobuf payloads with `frame_json`
-field 99. The terminal protocol stays at 0.3.
+A daemon with a working listener advertises
+`capabilities.cli = {"version":2,"operations":["context","receipt"]}`.
+These four typed protobuf cases carry the base control envelope with
+`frame_json` at field 99 over authenticated WebSocket and gRPC control.
+They use the original control connection even with a separate data stream.
+Terminal proto 0.3, holder IPC, PTY offsets, command events and SSE stay unchanged.
 
-A new PTY attachment adds a fresh ULID `info.cli_binding_id` to its
-`terminal_status` ready frame. A resize of the same attachment keeps it.
-Only an acknowledgement for the same session and binding enables dispatch.
-Missing support leaves the command unavailable. Terminal input, output,
-offsets and command events are unchanged.
+On each new attachment, `terminal_status` ready includes a fresh ULID
+`info.cli_binding_id` and `info.cli_shell_generation`, a lowercase SHA-256
+digest of the holder child PID and OS birth time. Resize keeps the binding.
+The service binds it to the authenticated transport and live terminal in SQL.
+The service supplies a fresh per-thread UUID on execution state changes.
+All four frames carry `cli_version: 2`, `binding_id`, `shell_generation`
+and `execution_generation` in addition to the envelope.
 
-| Payload | Direction | Fields in addition to the envelope and `cli_version: 1` |
+| Payload | Direction | Additional fields |
 | --- | --- | --- |
-| `cli_bound` (192) | Service to daemon | `session_id`, `binding_id` copied from the ready attachment |
-| `cli_request` (193) | Daemon to service | `session_id`, `binding_id`, fresh ULID `request_id`, `operation: "context"`, absolute Unix `deadline_ms` |
-| `cli_result` (194) | Service to daemon | `request_id`, `binding_id`, `code` of `OK`, `DENIED` or `UNAVAILABLE`. Only success includes `result` with `machine` display name, `terminal` handle and `available: true`. |
-| `cli_cancel` (195) | Daemon to service | `session_id`, `binding_id`, `request_id`. Abandons the reply on disconnect or timeout. Already recorded reads stay recorded. |
+| `cli_bound` (192) | Service to daemon | `session_id`. Enables the attachment or updates its execution generation. |
+| `cli_request` (193) | Daemon to service | `session_id`, fresh ULID `request_id`, absolute Unix `deadline_ms`, `operation` of `context` or `receipt`. Only receipt requires and accepts `target_request_id`, a ULID. |
+| `cli_result` (194) | Service to daemon | `request_id` and `code` of `OK`, `DENIED`, `UNAVAILABLE`, `PENDING` or `UNKNOWN`. Only OK includes `result`. |
+| `cli_cancel` (195) | Daemon to service | `session_id` and `request_id`. Abandons the reply and cancels queued work. A committed action keeps its outcome. |
 
-The request has a five-second budget. The gateway rejects a deadline in
-the past or over ten seconds ahead, unknown fields, session mismatches and
-unsupported operations. Each control connection admits up to 64 requests
-per second, 32 concurrently and eight concurrently per terminal. A new
-binding, lost session or transport replacement invalidates pending delivery.
-Replies go back only over the originating connection. There is no replay.
+A context result contains the machine display name `machine`, local handle
+`terminal` and `available: true`. A receipt returns only the target's
+`request_id`, `operation` and `state` for the same machine, owner, Bud
+and thread. It never returns previous output or grants authority.
 
-The daemon socket accepts a single big-endian u32 length and UTF-8 JSON
-body, up to 4096 bytes in each direction. Only
-`{"version":1,"operation":"context"}` is accepted. The OS identifies the
-caller. The daemon supplies every identifier. See the
-[daemon spec](../bud/src/terminal/terminal.spec.md#terminal-cli) for the
-local trust boundary. The service resolves the live terminal, owner and
-Bud grant in SQL. The audit key covers machine and request ID. A duplicate
-cannot claim it twice. This read has no side effects beyond audit and
-requires no active invocation. Adding a command that exercises turn
-authority requires the [execution and recovery work](../plan/skills-and-cli/phase-2-cli-foundation.md)
-before enabling that command.
+The [daemon socket](../bud/src/terminal/terminal.spec.md#terminal-cli)
+accepts one big-endian u32 length and UTF-8 JSON body per direction, up to
+4096 bytes. Local requests use `{"version":2,"operation":"context"}` or
+`{"version":2,"operation":"receipt","target_request_id":"…"}`.
+The daemon snapshots the current binding and generation at accept, checks
+the peer against the live holder and supplies all acting identifiers.
+Before dispatch and delivery the same attachment and generation must
+still be valid. Reattachment, disconnect and generation changes invalidate
+old requests. A surviving process can start a new call with current permissions.
 
-Deploy the service with CLI v1 support first. Upgrade the daemon and CLI
-together and restart the daemon. An existing shell lacking discovery can
-stay alive while a new terminal is opened. Older daemons omit the
-capability. No migration, holder restart or client protocol change is needed.
+The daemon allows five seconds for a response. The gateway rejects unknown
+fields, unsupported operations and deadlines in the past or over ten seconds
+ahead. Per second the service admits at most 64 per machine, 16 per terminal
+and 32 per invocation, with outstanding limits of 32, 8 and 16 respectively.
+Duplicate machine/request IDs cannot run again. On ambiguous completion use
+`bud receipt REQUEST_ID --json`. A fresh execution gets a different ID.
+
+[Phase 2](../plan/skills-and-cli/phase-2-cli-foundation.md) requires
+`0091_terminal_cli.sql` before service startup. Deploy the service, upgrade
+the daemon and its bundled CLI together and restart the daemon. A missing or
+incompatible capability leaves CLI reads unavailable. Existing terminals
+can reattach. Open another terminal if a shell predates socket discovery.
+Keep the additive migration on rollback. No holder or UI upgrade is required.

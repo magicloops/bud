@@ -27,13 +27,15 @@ fn main() -> Result<()> {
         return Ok(());
     }
     // A service command needs neither daemon configuration nor credentials.
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("context")) {
+    let command = std::env::args_os().nth(1).unwrap_or_default();
+    let command = command.to_string_lossy();
+    if matches!(command.as_ref(), "context" | "receipt") {
         use clap::Parser;
         let args = BudArgs::try_parse().unwrap_or_else(|err| {
             if err.use_stderr() && std::env::args_os().any(|arg| arg == "--json") {
                 eprintln!(
                     "{}",
-                    serde_json::json!({"code":"USAGE","next":"Run bud context --help"})
+                    serde_json::json!({"code":"USAGE","next":format!("Run bud {command} --help")})
                 );
                 std::process::exit(2);
             }

@@ -2018,16 +2018,23 @@ See [the phase 2 plan](/Users/adam/bud/plan/bud-agent-architecture/phase-2-machi
 
 The shared proxied-site serializer includes `listener_state` in web view open and list results. It describes TCP availability only. No tool can confirm app identity from that value.
 
-## Terminal CLI pilot
+## Terminal CLI
 
-`terminal-cli.ts` binds a ready terminal to its current authenticated
-control connection and accepts only the identity read `context`. The
-gateway can complete this read while a worker waits for terminal output.
-It checks the live session, owner and current grant, claims a machine-scoped
-audit key and suppresses canceled or displaced replies. No invocation,
-tool call or machine access grant is manufactured. `terminal-cli.test.ts`
-covers the codecs, two Buds on one machine, revocation, duplicates and
-delivery races. [Protocol](../../../docs/proto.md#terminal-cli-context-v1).
+- [Protocol](../../../docs/proto.md#terminal-cli-v2). `terminal-cli.ts`
+  binds the authenticated transport, session and shell. It validates requests,
+  coalesces generation changes and drops replies after cancellation or rebind.
+- `terminal-cli-store.ts` resolves owner, tenant, Bud, machine grant,
+  terminal, generation and execution policy at admission, dispatch and
+  delivery. Only context and scoped receipt reads are exposed. Idle reads
+  run locally. An active invocation requires its live worker, fence and any
+  automation ceiling. A parked invocation or pending wait cannot establish idle.
+  The SQL claim, local effect, safe audit and outcome share a transaction.
+- `terminal-cli-runtime.ts` listens for PostgreSQL wakeups and scans durable
+  work independently of agent slots using the ID from `invocation-worker.ts`.
+  It can answer while the agent awaits terminal output. It also expires
+  queued work and checks migration 0091 on startup.
+- `terminal-cli.test.ts` exercises both codecs, isolated schemas, shared
+  terminals, worker recovery, approval and mutation fixtures and revocation.
 
 The [web-view skill](skills/web-view/SKILL.md) teaches the existing
 web view tools. The browser skill separates background interaction from

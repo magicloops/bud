@@ -622,6 +622,6 @@ regression covers worst-case escaping and rejection of oversized other commands.
 
 ## Terminal CLI
 
-- `cli.rs` implements the context client, bounded Unix listener and process identity checks. It manages `term/.cli/v1.sock` and the per-installation executable link.
-- `config.rs`, `main.rs` and `lib.rs` parse and run the command without starting daemon services. `app.rs` owns listener lifetime and advertises availability.
-- [Terminal manager](terminal/terminal.spec.md#terminal-cli) owns attachment checks and pending requests. `proto_wire.rs` maps [control fields 192–195](../../docs/proto.md#terminal-cli-context-v1).
+- `cli.rs` implements context and receipt clients, bounded Unix listener and process identity checks. It manages `term/.cli/v1.sock` and the per-installation executable link.
+- `config.rs`, `main.rs` and `lib.rs` parse and run the commands without starting daemon services. `app.rs` owns listener lifetime and advertises availability.
+- [Terminal manager](terminal/terminal.spec.md#terminal-cli) owns attachment checks and pending requests. `proto_wire.rs` maps [control fields 192–195](../../docs/proto.md#terminal-cli-v2).

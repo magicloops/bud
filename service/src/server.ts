@@ -29,6 +29,7 @@ import { registerModelsRoutes } from "./routes/models.js";
 import { AgentService, ThreadTitleService } from "./agent/index.js";
 import { repairDanglingToolCalls } from "./agent/restart-repair.js";
 import { InvocationRepository } from "./agent/invocation-repository.js";
+import { TerminalCliRuntime } from "./agent/terminal-cli-runtime.js";
 import { InvocationWorker } from "./agent/invocation-worker.js";
 import { ServiceInvocationExecutor } from "./agent/invocation-executor.js";
 import { acquireInvocationMode, readInvocationSettings, verifyAutomationProposalSchema, verifyBootstrapProposalSchema } from "./invocation-startup.js";
@@ -198,6 +199,8 @@ export async function buildServer(): Promise<FastifyInstance> {
       threadId => terminalSessionManager.rejectPendingRequestsForThread(threadId, "invocation_interrupted")), invocations,
     code => server.log.error({ code, component: "invocation_worker" }, "Invocation worker error"),
   ) : undefined;
+  const cliRuntime = invocationWorker ? new TerminalCliRuntime(invocationWorker.workerId,
+    () => server.log.warn({ component: "terminal_cli" }, "Terminal CLI worker or notification failure")) : undefined;
   const invocationPublisher = invocationEvents(agentRuntime, (error) => {
     agentRuntime.invalidateReplay();
     server.log.warn({ code: "invocation_publication_failed", err: error }, "Invocation state recovery required");
@@ -257,6 +260,7 @@ export async function buildServer(): Promise<FastifyInstance> {
     await pool.query("select id, control_epoch, control_state, revision, private_content, desired_state, lifecycle_request_id from browser_resource limit 0");
     await pool.query("select id, session_id, invocation_id, call_id, status from browser_handoff limit 0");
     await browserBroker.control.repository.recover();
+    await cliRuntime?.start();
     invocationWorker?.start();
     browserBroker.start(() => server.log.warn({component:"browser",code:"cleanup_failed"},"Browser cleanup failed"));
     server.log.info({ admission_mode: invocationSettings.mode,
@@ -284,12 +288,14 @@ export async function buildServer(): Promise<FastifyInstance> {
   server.addHook("preClose", async () => {
     browserMedia.stop();
     await browserBroker.stop();
+    await cliRuntime?.stop();
     await automationWorker?.stop();
     await invocationWorker?.stop();
   });
   server.addHook("onClose", async () => {
     await automationWorker?.stop();
     await invocationWorker?.stop();
+    await cliRuntime?.stop();
     clearInterval(retrievalCleanupTimer);
     await retrievalCleanup;
     await stopPersonalData();

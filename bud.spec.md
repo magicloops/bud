@@ -959,7 +959,7 @@ web/mobile adoption are required; daemon protocol is unchanged. Single-instance
 wake/replay remains a deployment constraint, not a permanent architecture promise.
 See [mobile API handoff](plan/backend-mobile-performance/mobile-api-handoff.md).
 
-## Skills and terminal CLI pilot
+## Skills and terminal CLI
 
 The [implementation plan](plan/skills-and-cli/skills-and-cli.spec.md)
 separates user presentation from background testing. Discovery leaves
@@ -968,7 +968,9 @@ matching the thread's attachment can present a view. The built-in
 [web-view skill](service/src/agent/skills/web-view/SKILL.md) teaches safe
 local previews using the existing agent tools.
 
-The [CLI identity command](docs/proto.md#terminal-cli-context-v1) runs in
-a normal terminal. The daemon verifies its OS peer and the service checks
-the live, granted terminal before replying. No other CLI operation can
-exercise service permissions. No model tools were removed.
+[CLI v2](docs/proto.md#terminal-cli-v2) exposes `bud context` and
+`bud receipt` in a normal terminal. The daemon verifies the calling process.
+The service binds the live shell to its granted machine and thread. Idle
+reads run at the gateway. During a turn the leased worker handles them
+under the invocation's current policy. Migration 0091 must precede the
+service and daemon upgrade. Specialized model tools remain available.

@@ -638,6 +638,13 @@
       "when": 1797034322115,
       "tag": "0090_web_view_listener",
       "breakpoints": true
+    },
+    {
+      "idx": 91,
+      "version": "7",
+      "when": 1797145651929,
+      "tag": "0091_terminal_cli",
+      "breakpoints": true
     }
   ]
 }

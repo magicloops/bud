@@ -19,7 +19,7 @@ export interface InvocationExecutor {
 // Explicitly started by the composition root only after shared admission is
 // enabled. Constructing this worker neither polls nor starts an agent.
 export class InvocationWorker {
-  private readonly workerId = randomUUID();
+  readonly workerId = randomUUID();
   private readonly controllers = new Set<AbortController>();
   private readonly active = new Set<Promise<boolean>>();
   private timer: ReturnType<typeof setTimeout> | null = null;

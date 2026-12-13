@@ -2749,3 +2749,77 @@ export const deviceDiagnosticEntryTable = pgTable("device_diagnostic_entry", {
   fieldsIdx: index("device_diagnostic_entry_fields_idx").using("gin", t.fields.op("jsonb_path_ops")),
   levelCheck: check("device_diagnostic_entry_level_check", sql`${t.level} between 0 and 4`),
 }));
+
+// A generation survives idle periods and changes even when a gateway misses
+// an entire turn. Migration 0091 rotates it in the invocation transaction.
+export const terminalCliEpochTable = pgTable("terminal_cli_epoch", {
+  threadId: uuid("thread_id").primaryKey(),
+  generation: uuid("generation").defaultRandom().notNull(),
+  createdByUserId: text("created_by_user_id").notNull(),
+  tenantId: text("tenant_id"),
+}, t => ({
+  threadFk: foreignKey({ name: "cli_epoch_thread_fk", columns: [t.threadId],
+    foreignColumns: [threadTable.threadId] }).onDelete("cascade"),
+}));
+
+export const terminalCliBindingTable = pgTable("terminal_cli_binding", {
+  sessionId: text("session_id").primaryKey(),
+  bindingId: text("binding_id").notNull(),
+  shellGeneration: text("shell_generation").notNull(),
+  transportId: text("transport_id").notNull(),
+  threadId: uuid("thread_id").notNull(),
+  budId: text("bud_id").$type<BudId>().notNull(),
+  machineId: text("machine_id").$type<MachineId>().notNull(),
+  createdByUserId: text("created_by_user_id").notNull(),
+  tenantId: text("tenant_id"),
+}, t => ({
+  terminalFk: foreignKey({ name: "cli_binding_terminal_fk", columns: [t.sessionId],
+    foreignColumns: [terminalSessionTable.sessionId] }).onDelete("cascade"),
+  transportFk: foreignKey({ name: "cli_binding_transport_fk", columns: [t.transportId],
+    foreignColumns: [transportSessionTable.transportSessionId] }).onDelete("cascade"),
+  grantFk: foreignKey({ name: "cli_binding_grant_fk", columns: [t.budId, t.machineId],
+    foreignColumns: [budMachineTable.budId, budMachineTable.machineId] }).onDelete("cascade"),
+  threadFk: foreignKey({ name: "cli_binding_thread_fk", columns: [t.threadId,t.budId,t.createdByUserId],
+    foreignColumns: [threadTable.threadId,threadTable.budId,threadTable.createdByUserId] }).onDelete("cascade"),
+  connection: index("cli_binding_transport_idx").on(t.transportId),
+  thread: index("cli_binding_thread_idx").on(t.threadId),
+}));
+
+// Receipts outlive the attachment. Only safe references are retained.
+// An invocation can own many independent actions inside a single terminal send.
+export const terminalCliActionTable = pgTable("terminal_cli_action", {
+  machineId: text("machine_id").$type<MachineId>().notNull(),
+  requestId: text("request_id").notNull(),
+  sessionId: text("session_id").notNull(),
+  bindingId: text("binding_id").notNull(),
+  shellGeneration: text("shell_generation").notNull(),
+  transportId: text("transport_id").notNull(),
+  threadId: uuid("thread_id").notNull(),
+  budId: text("bud_id").$type<BudId>().notNull(),
+  generation: uuid("generation").notNull(),
+  invocationId: text("invocation_id"),
+  workerId: text("worker_id"),
+  fence: integer("fence"),
+  operation: text("operation", { enum: ["context", "receipt"] }).notNull(),
+  targetRequestId: text("target_request_id"),
+  fingerprint: text("fingerprint").notNull(),
+  state: text("state", { enum: ["queued","completed","denied","canceled","expired","pending","unknown"] }).notNull(),
+  outcomeRef: text("outcome_ref"),
+  deadline: timestamp("deadline", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  settledAt: timestamp("settled_at", { withTimezone: true }),
+  createdByUserId: text("created_by_user_id").notNull(),
+  tenantId: text("tenant_id"),
+}, t => ({
+  pk: primaryKey({ name: "cli_action_pk", columns: [t.machineId,t.requestId] }),
+  jobs: index("cli_worker_queue_idx").on(t.workerId, t.createdAt).where(sql`${t.state} = 'queued'`),
+  expiry: index("cli_expiry_idx").on(t.deadline).where(sql`${t.state} = 'queued'`),
+  invocation: index("cli_invocation_idx").on(t.invocationId, t.createdAt),
+  terminal: index("cli_terminal_idx").on(t.sessionId, t.createdAt),
+  machine: index("cli_machine_idx").on(t.machineId, t.createdAt),
+  lease: check("cli_action_lease", sql`num_nonnulls(${t.invocationId},${t.fence},${t.workerId}) in (0,3)`),
+  stateCheck: check("cli_action_state", sql`${t.state} in ('queued','completed','denied','canceled','expired','pending','unknown')
+    and (${t.state} = 'queued') = (${t.settledAt} is null)`),
+  operationCheck: check("cli_action_operation", sql`(${t.operation} = 'context' and ${t.targetRequestId} is null)
+    or (${t.operation} = 'receipt' and ${t.targetRequestId} is not null)`),
+}));

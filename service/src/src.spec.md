@@ -16,6 +16,10 @@ The service acts as the central hub:
 
 ### `server.ts`
 
+Boot verifies migration 0091 and starts the [terminal CLI runtime](agent/agent.spec.md#terminal-cli)
+with the invocation worker's ID. Shutdown stops both. Each service instance
+can receive gateway requests and process its own leased CLI actions.
+
 Application entry point and thin Fastify composition root.
 
 **Key Responsibilities**:

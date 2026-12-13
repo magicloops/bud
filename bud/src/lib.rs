@@ -52,8 +52,12 @@ pub async fn run(args: BudArgs) -> anyhow::Result<()> {
     };
 
     match args.command.clone() {
-        Some(BudCommand::Context { json }) => {
-            let code = cli::context(json).await;
+        Some(BudCommand::Context { json } | BudCommand::Receipt { json, .. }) => {
+            let target = match args.command {
+                Some(BudCommand::Receipt { request_id, .. }) => Some(request_id),
+                _ => None,
+            };
+            let code = cli::run(json, target).await;
             if code != 0 {
                 std::process::exit(code);
             }

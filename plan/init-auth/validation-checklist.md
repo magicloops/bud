@@ -1010,5 +1010,11 @@ machine only through its Bud's grant.
   [database tests](../../service/src/agent/terminal-cli.test.ts).
 - [x] A copied socket hint, detached session or stale binding cannot read
   the terminal identity on macOS. See [PTY tests](../../bud/tests/terminal_stem.rs).
+- [x] Validate both terminals against the automation ceiling, revoke the
+  data grant, change the lease fence and park without reserving the thread.
+  No stale result or idle fallback may bypass the new state.
+- [x] Recover a receipt after reconnect. Reject a different thread on
+  the same machine, including one using the same terminal handle. Verify
+  that the receipt contains no protected input or previous result.
 - [ ] Repeat the process identity checks on Linux and exercise credentials
   and turn policy separately before enabling protected command families.

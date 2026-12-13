@@ -120,7 +120,32 @@ SMOKE_CLI=1 TMPDIR=/tmp pnpm --dir service exec tsx src/scripts/smoke-grpc-data-
 SMOKE_CLI=1 TMPDIR=/tmp SMOKE_GRPC_DATA_MODE=control-fallback pnpm --dir service exec tsx src/scripts/smoke-grpc-data-terminal.ts
 ```
 
-Linux, a real nested coding agent, mobile, provider measurements and
-turn-bound authorization and recovery remain open. The pilot only reads
-the terminal's own identity. Keep specialized tools available until their
-replacement passes its phase checks.
+## Phase 2 local evidence
+
+On macOS arm64 with PostgreSQL 17 and synthetic users, working tree based
+on `db9b4be`. No live provider or external account was used.
+
+- [x] CLI v2 ran in real shells, including a Python watcher that crossed
+  generations. Its earlier call returned unknown with no protected output.
+  Its fresh call worked. A child in a separate PTY session was denied.
+- [x] Separate worker and gateway processes exercised idle and parallel
+  turn-bound requests and a scoped receipt over WebSocket and both gRPC
+  modes. The surviving WS holder rebound after a daemon restart. The WS
+  offline-close test passed three consecutive runs.
+- [x] The database-enabled service run covered 35 tests across the CLI,
+  scheduler, invocation repository, worker, cancellation and terminal store.
+  The scheduler tests cover admission separately from the shell tests.
+- [x] An isolated schema ran migration 0091, tested startup without a
+  required trigger and exercised normal terminal creation and reuse,
+  automation policy across terminals, grant version changes, pending waits,
+  canceled and expired actions, worker takeover and startup recovery.
+- [x] An atomic fixture recorded one pending decision during competing
+  claims. A reconnect could recover its state without protected input.
+  Tests also covered an unknown result and disconnect before execution.
+- [x] Rehearsed the local schema push in a disposable database. The
+  populated development database received only the reviewed SQL from
+  0091. See [the debug note](../../debug/terminal-cli-generation.md).
+- [ ] Linux is deferred. A real nested coding agent, scheduler-driven
+  automation runs with persistent shell state and provider and mobile
+  checks remain open. Use the existing tools until each domain passes
+  its migration checks.

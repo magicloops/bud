@@ -331,11 +331,11 @@ preservation remains unchanged. See [Phase 7](../plan/daemon-readiness/phase-7-b
 
 The [proxy watcher](src/proxy/proxy.spec.md) reports TCP availability on requested loopback endpoints through the authenticated control session. It makes no identity claim.
 
-## Terminal identity command
+## Terminal commands
 
-Run `bud context [--json]` inside a connected Bud terminal to print the
-current machine name and handle. Local help works offline. Success exits
-0, output failure 1, usage 2, denial 3 and unavailability 4. JSON errors
-go to stderr. Check the exit status and enable pipefail when piping.
-The daemon serves [CLI v1](../docs/proto.md#terminal-cli-context-v1) under
-the terminal base directory. Only context is enabled.
+Run `bud context [--json]` in a connected terminal to see the machine name
+and handle. JSON includes a request ID. Use `bud receipt REQUEST_ID [--json]`
+to recover the state on that machine in that thread. Local help works offline.
+Exit codes are 0 success, 1 output failure, 2 usage, 3 denial, 4 unavailable,
+5 pending and 6 unknown outcome. Errors go to stderr. Check the status
+and enable pipefail in pipelines. See [CLI v2](../docs/proto.md#terminal-cli-v2).

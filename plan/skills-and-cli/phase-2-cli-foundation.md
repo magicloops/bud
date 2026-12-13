@@ -7,6 +7,26 @@ Prove the difficult parts before moving a tool family. Use a harmless
 terminal handle and availability without listing other Buds or credentials.
 Use fixtures for mutations and approvals.
 
+## Implementation status
+
+The [v2 protocol](../../docs/proto.md#terminal-cli-v2) supports `bud context`
+and `bud receipt REQUEST_ID`. Verification uses the live Unix session and
+holder child birth time. A separate PTY session fails closed. A process
+that survives a turn can issue a fresh command under the new policy.
+The daemon snapshots that policy's generation before reading local input.
+
+The [service](../../service/src/agent/agent.spec.md#terminal-cli) checks
+the destination thread's normal terminals, worker lease and automation
+policy. PostgreSQL notifications wake the gateway and worker. Missed hints
+recover through scans. Mutations and approvals use test fixtures only.
+Web view commands move in Phase 3. Existing model tools remain available.
+
+Apply [0091](../../service/drizzle/migrations/0091_terminal_cli.sql) before
+starting the service. Upgrade the daemon and CLI together and restart the
+daemon. The holder needs no restart. See [local evidence and outstanding
+checks](validation-checklist.md#phase-2-local-evidence) and
+[implementation notes](../../debug/terminal-cli-generation.md).
+
 ## 2a. Identify callers in real terminals
 
 - Extend the existing CLI parser and daemon startup. Serve a dedicated
