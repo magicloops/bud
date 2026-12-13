@@ -178,7 +178,7 @@ test("Bud content: the Bud's tools and the owner's routes", { skip: process.env.
   assert.equal((await load("frontend", elsewhere)).payload.source, "built_in");
   const missing = await load("nope");
   assert.equal(missing.result.error, "skill_not_found");
-  assert.deepEqual(missing.payload.available, ["browser", "deploy", "frontend", "left", "right"]);
+  assert.deepEqual(missing.payload.available, ["browser", "deploy", "frontend", "left", "right", "web-view"]);
   assert.equal((await tools.execute(context, call("skill_load", {}))).result.error, "invalid_arguments");
 
   // The catalog in the prompt: the Bud's skills and the built-ins it has not replaced, by name.
@@ -192,6 +192,7 @@ test("Bud content: the Bud's tools and the owner's routes", { skip: process.env.
     "- frontend: House rules for user interfaces. Load before any UI work.",
     "- left: Does left.",
     "- right: Does right.",
+    `- web-view: ${BUILT_IN_SKILLS.find(entry => entry.name === "web-view")!.description}`,
   ]);
   assert.ok(catalog.startsWith("# This Bud's own instructions\n"));
   // A skill written after the thread started is not in its catalog, but loads.
@@ -246,7 +247,7 @@ test("Bud content: the Bud's tools and the owner's routes", { skip: process.env.
   assert.deepEqual([untouched.commit, untouched.bud_md, untouched.files, untouched.skills], [null, "", [], []]);
   // Every Bud has the built-in skills, whatever it has written itself.
   assert.deepEqual(untouched.built_in_skills.map((entry: { name: string; replaced: boolean }) => [entry.name, entry.replaced]),
-    [["browser", false], ["frontend", false]]);
+    [["browser", false], ["frontend", false], ["web-view", false]]);
   assert.deepEqual(overview.body.skills.find((entry: { name: string }) => entry.name === "deploy"),
     { name: "deploy", description: "Deploy the app.", valid: true, problem: null, files: ["skills/deploy/SKILL.md"] });
 

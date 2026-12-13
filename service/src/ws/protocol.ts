@@ -43,6 +43,7 @@ const CapabilitiesSchema = z
      */
     terminal_session_report: z.boolean().optional(),
     listeners: z.boolean().optional(),
+    cli: z.object({ version: z.number().int(), operations: z.array(z.string().max(64)).max(64) }).optional(),
     supports_pty: z.boolean().optional(),
     sessions_backends: z.array(z.string()).optional(),
     tmux_version: z.string().optional(),
@@ -62,6 +63,7 @@ const CapabilitiesSchema = z
     ...(capabilities.terminal_session_report === true ? { terminal_session_report: true } : {}),
     ...(capabilities.bud_envelope ? { bud_envelope: capabilities.bud_envelope } : {}),
     ...(capabilities.listeners === true ? { listeners: true } : {}),
+    ...(capabilities.cli ? { cli: capabilities.cli } : {}),
     ...(capabilities.proxy ? { proxy: capabilities.proxy } : {}),
     ...(capabilities.files ? { files: capabilities.files } : {}),
     ...(capabilities.browser ? { browser: capabilities.browser } : {}),

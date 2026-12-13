@@ -168,3 +168,9 @@ The daemon routers are addressed by machine: `DaemonTransportRouter.isMachineOnl
 `sendFrameToMachine`, `getActiveMachineIds`, `getActiveDataPlaneSessionForMachine`. Limits
 that were "per Bud" are per machine (`dataPlaneMaxConcurrent*PerMachine`,
 `proxyWebSocketMaxConnectionsPerMachine`; the environment variable names did not change).
+
+## Terminal CLI transport
+
+[Terminal CLI v1](../../../docs/proto.md#terminal-cli-context-v1) uses
+the authenticated control channel on both carriers. Commands stay on the
+originating tracker. A control reconnect requires fresh attachment bindings.

@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
+import { verifyTerminalCli } from "./smoke-terminal-cli.js";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -106,6 +107,7 @@ try {
     acceptAnyOutput: true,
   });
   const command = largeOutput ? buildLargeOutputCommand(marker) : buildMarkerCommand(marker);
+  await verifyTerminalCli(terminalSessionManager, ensured.session, tmpDir, userId, deviceName);
   const inputStartedAt = Date.now();
   const inputResult = await terminalSessionManager.sendInput(
     sessionId,

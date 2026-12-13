@@ -86,3 +86,41 @@ data and controlled accounts. Keep this list separate from production data.
 - [ ] Check auth coverage, specs, protocol, generated migrations, clean and
   populated DBs, unsupported versions, coordinated upgrade and rollback
   with a pending approval. Confirm no retired live tool remains exposed.
+
+## Local evidence for the presentation and context pilot
+
+On 2026-12-12, macOS arm64, working tree based on `add686b`, local
+PostgreSQL and synthetic owners. No provider was called. The service's
+static estimator measured 8,766 base prompt tokens before and 8,351 after.
+The 23 canonical tool definitions remain at 6,560 estimated tokens. These
+figures exclude dynamic context, skill descriptions and provider caching.
+
+- [x] Web component tests cover initial and repeated inventory, passive
+  browser discovery, explicit handoff, unsuccessful and replayed results,
+  matching attachments, concurrent refreshes, manual choice and unmount.
+- [x] Real sh holders ran pipes, redirection, command substitution, a shell
+  function, a Python subprocess and a background job. Unrelated, detached
+  and superseded sessions failed closed. Malformed frames, oversized frames,
+  stale sockets, unsafe paths and offline help and exit codes were exercised.
+- [x] The service's isolated schema tests cover two Buds sharing one
+  machine, duplicate handles, revoked grants, terminal and owner changes,
+  duplicate requests, concurrent cancellation and capacity limits.
+- [x] Real daemon and local gateways returned the expected machine and
+  handle to a redirected file. Both gRPC modes passed. WebSocket passed
+  before and after a daemon restart with a surviving holder.
+
+Run the following from the repository root with a local test database.
+A short temporary directory keeps Unix socket paths within the OS limit.
+
+```sh
+cargo test --manifest-path bud/Cargo.toml --test terminal_stem cli_
+BUD_DATA_DB_TEST=1 pnpm --dir service exec node --import tsx --test src/agent/terminal-cli.test.ts
+SMOKE_CLI=1 TMPDIR=/tmp SMOKE_WS_TERMINAL_MODE=offline-close pnpm --dir service exec tsx src/scripts/smoke-ws-terminal.ts
+SMOKE_CLI=1 TMPDIR=/tmp pnpm --dir service exec tsx src/scripts/smoke-grpc-data-terminal.ts
+SMOKE_CLI=1 TMPDIR=/tmp SMOKE_GRPC_DATA_MODE=control-fallback pnpm --dir service exec tsx src/scripts/smoke-grpc-data-terminal.ts
+```
+
+Linux, a real nested coding agent, mobile, provider measurements and
+turn-bound authorization and recovery remain open. The pilot only reads
+the terminal's own identity. Keep specialized tools available until their
+replacement passes its phase checks.

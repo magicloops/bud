@@ -1000,3 +1000,15 @@ machine only through its Bud's grant.
 - [ ] Open the agent's selected-page link from a second signed-in client,
   then a different owner. Only the first can obtain a viewer grant. Check
   for stale links after an attachment failure and secrets in replies.
+
+## Terminal CLI identity
+
+- [x] With two Buds on one machine and identical handles, use the live
+  attachment to select a terminal and stamp its thread, tenant and owner.
+  Reject a supplied acting identity, wrong machine, mismatched owner, lost
+  terminal, duplicate request and removed grant. See
+  [database tests](../../service/src/agent/terminal-cli.test.ts).
+- [x] A copied socket hint, detached session or stale binding cannot read
+  the terminal identity on macOS. See [PTY tests](../../bud/tests/terminal_stem.rs).
+- [ ] Repeat the process identity checks on Linux and exercise credentials
+  and turn policy separately before enabling protected command families.

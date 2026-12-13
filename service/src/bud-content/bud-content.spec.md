@@ -203,3 +203,7 @@ instructions, the budget category, a Bud with no content, and a missing pack.
 ---
 
 *Referenced by: [../src.spec.md](../src.spec.md)*
+
+The built-in [web-view skill](../agent/skills/web-view/SKILL.md) appears
+alongside frontend and browser in the skill catalog. Ordinary Bud content
+precedence still applies. Global safety guidance stays in the base prompt.

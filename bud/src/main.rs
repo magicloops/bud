@@ -26,6 +26,24 @@ fn main() -> Result<()> {
     if bud::version::maybe_print_version_from_env() {
         return Ok(());
     }
+    // A service command needs neither daemon configuration nor credentials.
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("context")) {
+        use clap::Parser;
+        let args = BudArgs::try_parse().unwrap_or_else(|err| {
+            if err.use_stderr() && std::env::args_os().any(|arg| arg == "--json") {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({"code":"USAGE","next":"Run bud context --help"})
+                );
+                std::process::exit(2);
+            }
+            err.exit()
+        });
+        return tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(run(args));
+    }
     let args = bud::config::parse_with_defaults()?;
     daemon_main(args)
 }

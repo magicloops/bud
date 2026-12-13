@@ -426,7 +426,7 @@ or terminal states still clear it; no cosmetic timer masks the transition.
 `useBrowserPane` owns one event-driven inventory reader and visit-local reveal identities.
 Its thread-scoped `stateFeed` is passed to BrowserViewer and shared with lifecycle
 controls, avoiding separate subscriptions or healthy metadata polls.
-Canonical successful browser_open results and committed handoff tool events reveal
+Only new committed handoffs reveal
 Browser once. Existing history and first inventory are baselines; repeated events
 never override dismissal. Explicit inline links use the same open context. The
 shared viewer uses the right split pane (narrow layouts: a peer view); its identity

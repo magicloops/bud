@@ -2,6 +2,7 @@ pub mod app;
 pub mod browser;
 pub mod browser_cli;
 pub mod claim;
+pub mod cli;
 pub mod config;
 pub mod doctor;
 pub mod files;
@@ -51,6 +52,13 @@ pub async fn run(args: BudArgs) -> anyhow::Result<()> {
     };
 
     match args.command.clone() {
+        Some(BudCommand::Context { json }) => {
+            let code = cli::context(json).await;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
         Some(BudCommand::Doctor(doctor_args)) => doctor::run_doctor(&args, &doctor_args).await,
         Some(BudCommand::Claim) => app::BudApp::new(args).await.claim_only().await,
         Some(BudCommand::Run) | None => app::BudApp::new(args).await.run().await,

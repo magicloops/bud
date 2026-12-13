@@ -137,3 +137,10 @@ See [the phase 2 plan](/Users/adam/bud/plan/bud-agent-architecture/phase-2-machi
   refused at once, the close is sent on reconnect (also after a service restart), survives
   `close_failed` and a bare `closed`, cannot be settled by another machine, and is cleared by
   `close_confirmed` even after the terminal row is gone.
+
+## Terminal CLI identity
+
+The [context read](../../agent/terminal-cli.ts) resolves a session by its
+machine and session ID. Only a live ready, active or idle terminal with
+a handle and matching owner on a granted machine is eligible. It creates
+no terminal or invocation. A new attachment requires a new acknowledgement.

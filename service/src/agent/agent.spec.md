@@ -181,7 +181,7 @@ Direct tests for transcript normalization in the extracted conversation loader.
 
 Markdown source for the canonical Bud Agent system prompt. This file is the only prompt-body source; `system-prompt.ts` reads it at module load time, the package `dev` script watches it explicitly for `tsx watch` restarts, and the package `postbuild` script copies it beside the compiled prompt module in `dist/agent/`.
 
-Frontend guidance and the browser availability notes are no longer in this file: since phase 4e they are the built-in skills `skills/frontend/` and `skills/browser/`, loaded on demand with `skill_load`. The prompt keeps a "SKILLS" section (what skills are, load before use, how to write one), "YOUR OWN INSTRUCTIONS (BUD.md)", and "BROWSER SAFETY".
+Frontend guidance and the browser availability notes are no longer in this file: since phase 4e they are the built-in skills `skills/frontend/`, `skills/browser/` and `skills/web-view/`, loaded on demand with `skill_load`. The prompt keeps a "SKILLS" section (what skills are, load before use, how to write one), "YOUR OWN INSTRUCTIONS (BUD.md)", and "BROWSER SAFETY".
 
 The built-in frontend skill covers [preview preparation and verification](../../../plan/web-view-apps/implementation-spec.md#agent-created-previews).
 It asks the agent to check saved ports before launch, preserve deliberate
@@ -758,6 +758,7 @@ and the `dev` script watches them.
 | Skill | Holds |
 |---|---|
 | `browser` | What the Bud browser is for, what to do when browser tools are absent, human takeover and hand-off. Formerly "BUD BROWSER AVAILABILITY" in the base prompt |
+| `web-view` | Local port checks, endpoint selection, owner links and verification. Keep the pre-launch port warning in the base prompt. |
 | `frontend` | Frontend guidance: reducing complexity, responsive and mobile layout, viewport and safe-area rules, design instructions, starting a dev server with a preview. Formerly "## Frontend guidance" in the base prompt |
 
 Guidance a built-in skill covers is not repeated in `default-system-prompt.md`.
@@ -2016,3 +2017,18 @@ See [the phase 2 plan](/Users/adam/bud/plan/bud-agent-architecture/phase-2-machi
 ## Web view listener availability
 
 The shared proxied-site serializer includes `listener_state` in web view open and list results. It describes TCP availability only. No tool can confirm app identity from that value.
+
+## Terminal CLI pilot
+
+`terminal-cli.ts` binds a ready terminal to its current authenticated
+control connection and accepts only the identity read `context`. The
+gateway can complete this read while a worker waits for terminal output.
+It checks the live session, owner and current grant, claims a machine-scoped
+audit key and suppresses canceled or displaced replies. No invocation,
+tool call or machine access grant is manufactured. `terminal-cli.test.ts`
+covers the codecs, two Buds on one machine, revocation, duplicates and
+delivery races. [Protocol](../../../docs/proto.md#terminal-cli-context-v1).
+
+The [web-view skill](skills/web-view/SKILL.md) teaches the existing
+web view tools. The browser skill separates background interaction from
+a user handoff. All existing tool families remain in their current catalogs.

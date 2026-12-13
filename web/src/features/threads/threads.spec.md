@@ -254,6 +254,13 @@ Thread-scoped file viewer state and fetch flow for user-clicked transcript paths
 - `FileViewerKind`
 - `FileViewerStatus`
 
+### `web-view-events.ts` and `web-view-events.test.ts`
+
+Track committed web view opens and detaches once per thread visit. Ignore
+lists, failures and historical messages. Check the owner-scoped attachment
+including path and revision before changing the iframe. A manual pane change
+while refreshing cancels automatic presentation. Only an open reveals Web.
+
 ### `use-web-view.ts`
 
 Thread-scoped proxied web-view state and hosted-auth bootstrap flow.
@@ -1112,3 +1119,6 @@ null)` (in-app navigation to `/$budId/content`).
 ## Web view listener availability
 
 `use-web-view.ts` polls the owner and thread scoped machine list every five seconds while the Web pane and document are visible. It discards superseded responses, stops on access loss and updates metadata without replaying a bootstrap grant.
+
+`use-web-view.test.tsx` mounts the attachment hook and checks overlapping
+reads, stale opens, manual selection and unmount during a refresh.

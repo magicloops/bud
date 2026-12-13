@@ -1,3 +1,4 @@
+import { TerminalCli } from "../agent/terminal-cli.js";
 import { startListeners, stopListeners, receiveListeners } from "../proxy/listener-watch.js";
 import { Buffer } from "node:buffer";
 import { receiveBrowserResult } from "../browser/transport.js";
@@ -184,6 +185,12 @@ export class BudConnection {
     }
 
     switch (envelope.data.type) {
+      case "cli_request":
+      case "cli_cancel": {
+        const channel = this.cliChannel();
+        if (channel) void this.cli.receive(channel, parsed).catch(() => {});
+        break;
+      }
       case "listener_status": {
         const tracker = this.getCurrentTracker();
         // Keep the control channel responsive while retirement waits for a
@@ -277,10 +284,12 @@ export class BudConnection {
       return;
     }
 
+    const channel = this.cliChannel();
     await this.terminalSessionManager.handleTerminalStatus(this.state.machineId, result.data.session_id, {
       state: result.data.state,
       info: result.data.info
     });
+    if (channel) await this.cli.status(channel, result.data);
   }
 
   private async handleTerminalOutput(raw: unknown) {
@@ -999,6 +1008,20 @@ export class BudConnection {
     }
     this.tracker = null;
     this.state = { kind: "closed" };
+  }
+
+  private readonly cli = new TerminalCli();
+
+  private cliChannel() {
+    const tracker = this.getCurrentTracker();
+    if (!tracker || !config.terminalEnabled || this.state.kind !== "connected") return null;
+    const cli = this.state.hello.capabilities.cli;
+    if (cli?.version !== 1 || !cli.operations.includes("context")) return null;
+    return {
+      machineId: tracker.machineId,
+      current: () => this.getCurrentTracker() === tracker,
+      send: (type: string, body: Record<string, unknown>) => this.sendFrame(type, body),
+    };
   }
 
   private startListenerWatch(): void {

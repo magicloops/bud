@@ -12,3 +12,7 @@
 - `terminal_stem.rs`: daemon/holder terminal integration and persistence checks.
 
 Parent: [daemon spec](../bud.spec.md).
+
+The terminal suite also runs the packaged `bud context` against real sh
+holders, including copied discovery hints, detached sessions, stale replies,
+shell composition, unsafe paths, malformed framing and offline exits.

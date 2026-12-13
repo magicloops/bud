@@ -471,3 +471,10 @@ Shared by the WebSocket and gRPC proxy smoke scripts. Exercise a guest link
 without expiry on the running HTTP fixture and refuse its cookie after
 revocation. Both scripts request a listener refresh and verify the daemon
 reports the stopped port after shutdown.
+
+### `smoke-terminal-cli.ts`
+
+Set `SMOKE_CLI=1` for `smoke-ws-terminal.ts` or `smoke-grpc-data-terminal.ts`
+to run `bud context --json` through a real PTY. The helper checks the
+redirected result and status independently of PTY echo. WebSocket
+offline-close mode repeats it in the surviving holder after daemon restart.

@@ -351,3 +351,11 @@ So is `terminal_session_report`: when the connected daemon advertises it, `handl
 ## Web view listener availability
 
 `protocol.ts` preserves the optional `listeners` hello capability. `bud-connection.ts` starts the watch after hello acknowledgement, routes status through the active tracker and stops it on close or replacement.
+
+## Terminal CLI v1
+
+`protocol.ts` preserves the CLI version and operation list.
+`bud-connection.ts` binds [context reads](../../../docs/proto.md#terminal-cli-context-v1)
+to the current tracker after a ready status. Dispatch is asynchronous so
+a terminal send can await the CLI. A displaced connection cannot reply.
+`bud-connection.test.ts` uses unassigned field 199 for unsupported payloads.

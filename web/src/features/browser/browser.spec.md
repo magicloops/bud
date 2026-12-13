@@ -26,7 +26,7 @@ control, input and media; private input is not a transcript event.
 - `pane.tsx`: owner/thread-visit-local discovery and open context. One serial
   event-driven inventory observer on a shared visit-owned state feed
   plus canonical live handoff events; initial history/inventory
-  seed a reveal baseline. New identities reveal once, polls/replay respect dismissal,
+  seed a reveal baseline. Only new handoff IDs reveal once. Inventory changes keep the session available without opening the pane. Polls and replay respect dismissal,
   obsolete fetches cannot select a browser in another visit.
 - `pane-state.ts` / `.test.ts`: strict first-party identities and reveal deduplication.
 - `pane.test.tsx`: mounted hook coverage for initial inventory, duplicate handoffs,

@@ -25,16 +25,19 @@ test("loopbackUrl gives the app's address on the machine for each loopback host"
   assert.equal(loopbackUrl("::1", 8080, "docs"), "http://[::1]:8080/docs");
 });
 
-test("the prompt, preview skills and tool agree on the selected owner link and local checks", () => {
+test("the web-view skill and tool agree on owner links and local checks", () => {
   assert.match(WEB_VIEW_NOTE, /401 proxy_viewer_unauthorized/);
-  for (const guidance of [WEB_VIEW_NOTE, AGENT_SYSTEM_PROMPT, builtInSkill("frontend")!.body, builtInSkill("browser")!.body]) {
+  for (const guidance of [WEB_VIEW_NOTE, builtInSkill("web-view")!.body]) {
     assert.match(guidance, /local_url/);
     assert.match(guidance, /Markdown/);
     assert.match(guidance, /web_view\.view_url/);
     assert.match(guidance, /browser_exec/);
   }
   const frontend = builtInSkill("frontend")!.body;
-  assert.match(frontend, /Before launching.*web_view_list.*target_port/);
+  assert.match(AGENT_SYSTEM_PROMPT, /web-view skill.*web_view_list.*guest links/);
+  assert.match(frontend, /web-view skill/);
+  assert.match(builtInSkill("browser")!.body, /web-view skill.*local_url/);
+  assert.match(builtInSkill("web-view")!.body, /Before launching.*web_view_list.*target_port/);
   assert.match(frontend, /pipefail/);
   assert.match(frontend, /mobile device emulation/);
   assert.match(frontend, /Report the sizes and modes checked/);

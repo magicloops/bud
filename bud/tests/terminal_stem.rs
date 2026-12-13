@@ -3510,3 +3510,203 @@ async fn a_started_holder_never_reuses_offsets_the_service_has_stored() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn cli_context_uses_only_the_live_holder_session() {
+    let tmp = TestDir::new();
+    let (manager, mut rx) = manager_with_sender(&tmp).await;
+    let _listener = bud::cli::Listener::start(manager.clone()).await.unwrap();
+    let socket = tmp.path().join("term/.cli/v1.sock");
+    let outside = tokio::process::Command::new(env!("CARGO_BIN_EXE_bud"))
+        .env("BUD_CLI_SOCKET", &socket)
+        .args(["context", "--json"])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(outside.status.code(), Some(3), "{outside:?}");
+    assert!(outside.stdout.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&outside.stderr).unwrap()["code"],
+        "DENIED"
+    );
+    let mut bindings = vec![];
+    for id in ["sess-cli-one", "sess-cli-two"] {
+        manager.handle_ensure(ensure_frame(id, None)).await.unwrap();
+        let ready = wait_frame(&mut rx, Duration::from_secs(10), "ready", |v| {
+            is_status(v, "ready") && v["session_id"] == id
+        })
+        .await;
+        let binding = ready["info"]["cli_binding_id"].as_str().unwrap().to_owned();
+        manager
+            .handle_cli_frame(
+                json!({"type":"cli_bound","cli_version":1,"binding_id":binding,"session_id":id}),
+            )
+            .await;
+        bindings.push(binding);
+    }
+    assert_ne!(bindings[0], bindings[1]);
+    for (n, command) in [
+        "bud context --json </dev/null | cat >result",
+        "printf '%s' \"$(bud context --json)\" >result",
+        "python3 -c 'import subprocess; subprocess.run([\"bud\",\"context\",\"--json\"],check=True)' >result",
+        "sh -c 'bud context --json' >result & wait",
+        "identity() { bud context --json; }; identity >result",
+    ].iter().enumerate() {
+        let i = n % 2;
+        let id = ["sess-cli-one","sess-cli-two"][i];
+        let send = manager.handle_send(send_frame(id,"req",command,Some(TerminalSendAwait::Command)));
+        let respond = async {
+            let req = wait_frame(&mut rx, Duration::from_secs(8), "CLI request", |v| {
+                is_type(v,"cli_request")
+            }).await;
+            assert_eq!(req["operation"],"context");
+            assert_eq!(req["session_id"],id);
+            assert_eq!(req["binding_id"],bindings[i]);
+            for j in [1-i,i] {
+                manager.handle_cli_frame(json!({"type":"cli_result","cli_version":1,
+                    "request_id":req["request_id"],"binding_id":bindings[j],"code":"OK",
+                    "result":{"machine":format!("machine-{j}"),"terminal":"t1","available":true}})).await;
+            }
+        };
+        let (sent,_) = tokio::join!(send,respond);
+        sent.unwrap();
+        let path = tmp.path().join("result");
+        let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(value["machine"], format!("machine-{i}"));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    // A new session that inherits the discovery hint cannot use the old one.
+    manager.handle_send(send_frame("sess-cli-one", "detached",
+        "python3 -c 'import subprocess; print(subprocess.run([\"bud\",\"context\",\"--json\"],start_new_session=True).returncode)' >detached",
+        Some(TerminalSendAwait::Command))).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("detached"))
+            .unwrap()
+            .trim(),
+        "3"
+    );
+
+    let send = manager.handle_send(send_frame(
+        "sess-cli-one",
+        "lost",
+        "bud context --json >stale 2>err; echo $? >status",
+        None,
+    ));
+    let reattach = async {
+        let req = wait_frame(
+            &mut rx,
+            Duration::from_secs(8),
+            "CLI before reattach",
+            |v| is_type(v, "cli_request"),
+        )
+        .await;
+        manager
+            .handle_ensure(attach_frame("sess-cli-one", None))
+            .await
+            .unwrap();
+        let ready = wait_frame(&mut rx, Duration::from_secs(8), "reattach", |v| {
+            is_status(v, "ready")
+        })
+        .await;
+        assert_ne!(ready["info"]["cli_binding_id"], bindings[0]);
+        manager
+            .handle_cli_frame(json!({"type":"cli_result","cli_version":1,
+            "request_id":req["request_id"],"binding_id":bindings[0],"code":"OK",
+            "result":{"machine":"stale","terminal":"t1","available":true}}))
+            .await;
+    };
+    let (sent, _) = tokio::join!(send, reattach);
+    sent.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while std::fs::read_to_string(tmp.path().join("status"))
+            .unwrap_or_default()
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("status"))
+            .unwrap()
+            .trim(),
+        "3"
+    );
+    assert!(std::fs::read(tmp.path().join("stale")).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn cli_rejects_unsafe_socket_paths_and_invalid_frames() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let tmp = TestDir::new();
+    let (manager, _rx) = manager_with_sender(&tmp).await;
+    let dir = tmp.path().join("term/.cli");
+    let path = dir.join("v1.sock");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(bud::cli::Listener::start(manager.clone()).await.is_err());
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(&path, "preserve").unwrap();
+    assert!(bud::cli::Listener::start(manager.clone()).await.is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "preserve");
+    std::fs::remove_file(&path).unwrap();
+    // Use an exited process for the stale listener. Other concurrent tests
+    // spawn holders and can briefly inherit an in-process file descriptor.
+    let exited = tokio::process::Command::new("python3")
+        .args([
+            "-c",
+            "import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen()",
+        ])
+        .arg(&path)
+        .status()
+        .await
+        .unwrap();
+    assert!(exited.success());
+    let listener = bud::cli::Listener::start(manager.clone()).await.unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+    assert!(bud::cli::Listener::start(manager.clone()).await.is_err());
+    for request in [
+        Some(json!({"version":2, "operation":"context"})),
+        Some(json!({"version":1, "operation":"context","session_id":"other"})),
+        Some(json!({"version":1, "operation":"web_view.open"})),
+        None,
+    ] {
+        let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+        if let Some(req) = request {
+            let bytes = req.to_string();
+            stream.write_u32(bytes.len() as u32).await.unwrap();
+            stream.write_all(bytes.as_bytes()).await.unwrap();
+        } else {
+            stream.write_u32(u32::MAX).await.unwrap();
+        }
+        let mut buf = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(buf.is_empty());
+    }
+    drop(listener);
+    assert!(!path.exists());
+    for (args, code) in [
+        (vec!["context", "--json"], 4),
+        (vec!["context", "--json", "--thread", "other"], 2),
+        (vec!["context", "--help"], 0),
+    ] {
+        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_bud"))
+            .env_remove("BUD_CLI_SOCKET")
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code));
+        if code != 0 {
+            assert!(output.stdout.is_empty());
+            assert!(serde_json::from_slice::<Value>(&output.stderr).unwrap()["code"].is_string());
+        }
+    }
+}

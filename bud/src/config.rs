@@ -90,6 +90,15 @@ pub struct BudArgs {
 
 #[derive(Debug, Subcommand, Clone)]
 pub enum BudCommand {
+    /// Show the machine and terminal for this Bud shell.
+    #[command(
+        after_help = "Example: bud context --json\nExits: 0 success, 1 failure, 2 usage, 3 denied, 4 unavailable. Use pipefail in pipelines."
+    )]
+    Context {
+        /// Print one JSON value. Errors go to stderr.
+        #[arg(long)]
+        json: bool,
+    },
     Doctor(DoctorArgs),
     /// Claim this device against the configured server, then exit
     /// (no-op success when an identity already exists).

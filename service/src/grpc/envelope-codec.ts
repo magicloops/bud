@@ -68,6 +68,10 @@ const TYPED_PAYLOAD_FIELD_BY_FRAME_TYPE: Record<string, string> = {
   listener_status: "listenerStatus",
   browser_command: "browserCommand",
   browser_result: "browserResult",
+  cli_bound: "cliBound",
+  cli_request: "cliRequest",
+  cli_result: "cliResult",
+  cli_cancel: "cliCancel",
 };
 
 const FRAME_TYPE_BY_TYPED_PAYLOAD_FIELD = new Map(

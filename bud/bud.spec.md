@@ -330,3 +330,12 @@ preservation remains unchanged. See [Phase 7](../plan/daemon-readiness/phase-7-b
 ## Web view listener availability
 
 The [proxy watcher](src/proxy/proxy.spec.md) reports TCP availability on requested loopback endpoints through the authenticated control session. It makes no identity claim.
+
+## Terminal identity command
+
+Run `bud context [--json]` inside a connected Bud terminal to print the
+current machine name and handle. Local help works offline. Success exits
+0, output failure 1, usage 2, denial 3 and unavailability 4. JSON errors
+go to stderr. Check the exit status and enable pipefail when piping.
+The daemon serves [CLI v1](../docs/proto.md#terminal-cli-context-v1) under
+the terminal base directory. Only context is enabled.

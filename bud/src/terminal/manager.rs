@@ -145,11 +145,13 @@ pub struct TerminalConfig {
 #[derive(Clone)]
 pub struct TerminalManager {
     inner: Arc<Mutex<State>>,
+    cli_enabled: Arc<std::sync::atomic::AtomicBool>,
     pub config: TerminalConfig,
 }
 
 struct State {
     sender: Option<OutboundSender>,
+    cli_requests: HashMap<String, (String, tokio::sync::oneshot::Sender<crate::cli::Response>)>,
     sessions: HashMap<String, Arc<SessionEntry>>,
     /// Per-session attach serialization (see `attach_lock`): ensure and the
     /// lazy reattach paths race otherwise, and a displaced entry's pump keeps
@@ -158,6 +160,8 @@ struct State {
 }
 
 struct SessionEntry {
+    cli_binding: String,
+    cli_bound: std::sync::atomic::AtomicBool,
     shared: Arc<SessionShared>,
     session: Mutex<Session>,
     pump_tx: broadcast::Sender<PumpEvent>,
@@ -196,7 +200,9 @@ enum AwaitResult {
 impl TerminalManager {
     pub fn new(config: TerminalConfig) -> Self {
         Self {
+            cli_enabled: Default::default(),
             inner: Arc::new(Mutex::new(State {
+                cli_requests: HashMap::new(),
                 sender: None,
                 sessions: HashMap::new(),
                 attach_locks: HashMap::new(),
@@ -217,7 +223,162 @@ impl TerminalManager {
         for (_, entry) in inner.sessions.drain() {
             entry.abort_tasks();
         }
+        inner.cli_requests.clear();
         inner.sender = None;
+    }
+
+    pub(crate) fn enable_cli(&self, enabled: bool) {
+        self.cli_enabled
+            .store(enabled, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn cli_enabled(&self) -> bool {
+        self.cli_enabled.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub async fn handle_cli_frame(&self, frame: Value) {
+        if frame["cli_version"] != 1 {
+            return;
+        }
+        let Some(binding) = frame["binding_id"].as_str() else {
+            return;
+        };
+        let mut inner = self.inner.lock().await;
+        if frame["type"] == "cli_bound" {
+            if let Some(entry) = frame["session_id"]
+                .as_str()
+                .and_then(|id| inner.sessions.get(id))
+            {
+                if entry.cli_binding == binding {
+                    entry
+                        .cli_bound
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
+            }
+        } else if frame["type"] == "cli_result" {
+            let Some(id) = frame["request_id"].as_str() else {
+                return;
+            };
+            if inner
+                .cli_requests
+                .get(id)
+                .is_some_and(|(expected, _)| expected == binding)
+            {
+                if let Some((_, tx)) = inner.cli_requests.remove(id) {
+                    let _ = tx.send(crate::cli::Response::from_service(&frame));
+                }
+            }
+        }
+    }
+
+    async fn cli_live(&self, peer: crate::cli::Peer, entry: &Arc<SessionEntry>) -> bool {
+        let Ok(dir) = self
+            .registry()
+            .and_then(|r| Ok(r.session_dir(&entry.shared.session_id)?))
+        else {
+            return false;
+        };
+        let Ok((mut client, _)) = HolderClient::connect(&dir).await else {
+            return false;
+        };
+        let Ok(stat) = client.stat().await else {
+            return false;
+        };
+        stat.child_alive
+            && stat.child_pid == peer.session
+            && peer.live()
+            && self.cli_enabled()
+            && !entry.pump.is_finished()
+            && !entry.shared.facts.lock().unwrap().closed
+    }
+
+    pub(crate) async fn cli_context(
+        &self,
+        peer: crate::cli::Peer,
+        stream: &mut tokio::net::UnixStream,
+    ) -> crate::cli::Response {
+        use crate::{
+            cli::Response,
+            protocol::PROTO_VERSION,
+            util::{new_message_id, now_millis},
+        };
+        use tokio::io::AsyncReadExt;
+        let entry = {
+            let inner = self.inner.lock().await;
+            if inner.sender.is_none() {
+                return Response::error("UNAVAILABLE");
+            }
+            let mut entries = inner
+                .sessions
+                .values()
+                .filter(|e| e.shared.facts.lock().unwrap().child_pid == peer.session);
+            let Some(entry) = entries.next().cloned() else {
+                return Response::error("DENIED");
+            };
+            if entries.next().is_some() {
+                return Response::error("DENIED");
+            }
+            entry
+        };
+        if !entry.cli_bound.load(std::sync::atomic::Ordering::Acquire) {
+            return Response::error("UNAVAILABLE");
+        }
+        if !self.cli_live(peer, &entry).await {
+            return Response::error("DENIED");
+        }
+        let session_id = &entry.shared.session_id;
+        let request_id = new_message_id();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let sender = {
+            let mut inner = self.inner.lock().await;
+            let Some(sender) = inner.sender.clone() else {
+                return Response::error("UNAVAILABLE");
+            };
+            if !inner
+                .sessions
+                .get(session_id)
+                .is_some_and(|e| Arc::ptr_eq(e, &entry))
+            {
+                return Response::error("DENIED");
+            }
+            inner.cli_requests.retain(|_, (_, tx)| !tx.is_closed());
+            inner
+                .cli_requests
+                .insert(request_id.clone(), (entry.cli_binding.clone(), tx));
+            sender
+        };
+        let frame = |kind: &str| {
+            json!({"proto":PROTO_VERSION,"type":kind,"id":new_message_id(),
+            "ts":now_millis(),"ext":{},"cli_version":1,"binding_id":entry.cli_binding,
+            "session_id":session_id,"request_id":request_id})
+        };
+        let mut request = frame("cli_request");
+        request["operation"] = json!("context");
+        request["deadline_ms"] = json!(now_millis() + 5000);
+        let mut buf = [0u8; 1];
+        let response = if send_transport_frame(&sender, request).is_ok() {
+            tokio::select! {
+                reply = rx => reply.ok(),
+                _ = stream.read(&mut buf) => None,
+                _ = tokio::time::sleep(Duration::from_secs(5)) => None,
+            }
+        } else {
+            None
+        };
+        self.inner.lock().await.cli_requests.remove(&request_id);
+        let Some(response) = response else {
+            let _ = send_transport_frame(&sender, frame("cli_cancel"));
+            return Response::error("UNAVAILABLE");
+        };
+        if !self.cli_live(peer, &entry).await
+            || !self
+                .entry(session_id)
+                .await
+                .is_some_and(|e| Arc::ptr_eq(&e, &entry))
+        {
+            return Response::error("DENIED");
+        }
+        response
     }
 
     async fn sender(&self) -> Option<OutboundSender> {
@@ -386,6 +547,25 @@ impl TerminalManager {
             None
         });
         let mut env = build_session_env(config.env);
+        if self.cli_enabled() {
+            env.retain(|(key, _)| key != crate::cli::SOCKET_ENV);
+            let path = crate::cli::socket_path(&self.config.term_base_dir)?;
+            env.push((
+                crate::cli::SOCKET_ENV.into(),
+                path.to_string_lossy().into_owned(),
+            ));
+            if let Some(dir) = path.parent() {
+                let bin = dir.join("bin");
+                let path = env
+                    .iter()
+                    .find(|(k, _)| k == "PATH")
+                    .map(|(_, v)| v.clone())
+                    .or_else(|| std::env::var("PATH").ok())
+                    .unwrap_or_else(|| "/usr/bin:/bin".into());
+                env.retain(|(k, _)| k != "PATH");
+                env.push(("PATH".into(), format!("{}:{path}", bin.display())));
+            }
+        }
         let mut args = Vec::new();
         if let Some(shim) = shim {
             args = shim.args;
@@ -531,6 +711,8 @@ impl TerminalManager {
         });
 
         let entry = Arc::new(SessionEntry {
+            cli_binding: crate::util::new_message_id(),
+            cli_bound: Default::default(),
             shared,
             session: Mutex::new(session),
             pump_tx,
@@ -623,6 +805,9 @@ impl TerminalManager {
         let facts = entry.shared.facts.lock().unwrap();
         let mut info = Map::new();
         info.insert("pid".into(), Value::Number(Number::from(facts.child_pid)));
+        if self.cli_enabled() {
+            info.insert("cli_binding_id".into(), json!(entry.cli_binding));
+        }
         if let Some(cwd) = cwd {
             info.insert("cwd".into(), Value::String(cwd));
         }

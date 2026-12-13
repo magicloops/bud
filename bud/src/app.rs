@@ -251,6 +251,17 @@ impl BudApp {
     }
 
     pub async fn run(mut self) -> Result<()> {
+        let _cli = if self.args.terminal_enabled {
+            match crate::cli::Listener::start(self.terminal_manager.clone()).await {
+                Ok(listener) => Some(listener),
+                Err(error) => {
+                    warn!(%error, "Terminal CLI unavailable");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let result = tokio::select! {
             result = self.run_loop() => result,
             result = shutdown_signal() => result,
@@ -1184,6 +1195,13 @@ impl BudApp {
         let envelope: Envelope = serde_json::from_str(text)?;
         validate_inbound_envelope_proto(&envelope)?;
         match envelope.kind.as_str() {
+            "cli_bound" | "cli_result" => {
+                if text.len() <= 4096 {
+                    self.terminal_manager
+                        .handle_cli_frame(serde_json::from_str(text)?)
+                        .await;
+                }
+            }
             "listener_watch" => {
                 self.proxy_manager
                     .watch_listeners(text, sender.clone())
@@ -1688,6 +1706,9 @@ impl BudApp {
                 }
             },
         });
+        if self.terminal_manager.cli_enabled() {
+            capabilities["cli"] = json!({"version": 1, "operations": ["context"]});
+        }
         if stream_frames_supported {
             if let Some(llm) = self.local_llm_manager.capability() {
                 capabilities["llm"] = llm;

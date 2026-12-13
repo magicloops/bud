@@ -958,3 +958,17 @@ post-commit transcript publication. Migrations 0048/0049 and coordinated service
 web/mobile adoption are required; daemon protocol is unchanged. Single-instance
 wake/replay remains a deployment constraint, not a permanent architecture promise.
 See [mobile API handoff](plan/backend-mobile-performance/mobile-api-handoff.md).
+
+## Skills and terminal CLI pilot
+
+The [implementation plan](plan/skills-and-cli/skills-and-cli.spec.md)
+separates user presentation from background testing. Discovery leaves
+the user's pane alone. A fresh browser handoff or a successful local open
+matching the thread's attachment can present a view. The built-in
+[web-view skill](service/src/agent/skills/web-view/SKILL.md) teaches safe
+local previews using the existing agent tools.
+
+The [CLI identity command](docs/proto.md#terminal-cli-context-v1) runs in
+a normal terminal. The daemon verifies its OS peer and the service checks
+the live, granted terminal before replying. No other CLI operation can
+exercise service permissions. No model tools were removed.

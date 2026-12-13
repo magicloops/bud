@@ -76,3 +76,6 @@ form is identical for old and new daemons.
 ## Web view listener availability
 
 `wire.ts` maps `listener_watch` and `listener_status` to typed payload fields 187 and 188. [Transport tests](../proxy/listener-watch.test.ts) cover WebSocket and gRPC round trips.
+
+`wire.ts` maps [CLI control fields 192–195](../../../docs/proto.md#terminal-cli-context-v1).
+`wire.test.ts` exercises rejection with field 199, outside those assignments.

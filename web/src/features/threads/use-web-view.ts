@@ -14,6 +14,8 @@ import type {
   ApiViewerGrantResponse,
 } from '@/lib/api-types'
 
+import { matchesAttachment, type ViewChange } from './web-view-events'
+
 export type WebViewStatus =
   | 'idle'
   | 'loading'
@@ -68,6 +70,7 @@ export function useWebView({
   const [status, setStatus] = useState<WebViewStatus>('idle')
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const sequenceRef = useRef(0)
+  const refreshRef = useRef(0)
   const onErrorRef = useRef(onError)
 
   useEffect(() => {
@@ -116,7 +119,7 @@ export function useWebView({
     return grant
   }, [])
 
-  const refreshWebViews = useCallback(async () => {
+  const refreshWebViews = useCallback(async (change?: ViewChange) => {
     if (!machineId || !threadId) {
       sequenceRef.current += 1
       setSites([])
@@ -131,13 +134,18 @@ export function useWebView({
       return
     }
 
-    const sequence = sequenceRef.current + 1
-    sequenceRef.current = sequence
-    setStatus('loading')
-    setErrorMessage(null)
-    setIframeSrc(null)
-    setStandaloneUrl(null)
-    setGrantExpiresAt(null)
+    // Check a live result against the server before invalidating an in-flight
+    // manual selection or clearing the current iframe.
+    const refresh = ++refreshRef.current
+    let sequence = change ? sequenceRef.current : ++sequenceRef.current
+    let confirmed = !change
+    if (!change) {
+      setStatus('loading')
+      setErrorMessage(null)
+      setIframeSrc(null)
+      setStandaloneUrl(null)
+      setGrantExpiresAt(null)
+    }
 
     try {
       const [siteList, threadWebView] = await Promise.all([
@@ -151,10 +159,20 @@ export function useWebView({
         ),
       ])
 
-      if (sequenceRef.current !== sequence) {
+      if (sequenceRef.current !== sequence || (change && refreshRef.current !== refresh)) {
         return
       }
 
+      if (change) {
+        const current = threadWebView.web_view
+        if (!matchesAttachment(change, current) || (current && (current.thread_id !== threadId || current.machine_id !== machineId))) return
+        confirmed = true
+        sequence = ++sequenceRef.current
+        setErrorMessage(null)
+        setIframeSrc(null)
+        setStandaloneUrl(null)
+        setGrantExpiresAt(null)
+      }
       setSites(siteList.proxied_sites)
       setTransport(siteList.transport)
       setWebsocketTransport(siteList.websocket_transport ?? null)
@@ -170,8 +188,9 @@ export function useWebView({
         threadWebView.web_view.selected_path ?? threadWebView.web_view.proxied_site.path,
         sequence,
       )
+      return sequenceRef.current === sequence && refreshRef.current === refresh
     } catch (error) {
-      if (sequenceRef.current !== sequence || isApiError(error, 401)) {
+      if (!confirmed || sequenceRef.current !== sequence || isApiError(error, 401)) {
         return
       }
       applyError(error, 'Failed to load web view')
@@ -180,6 +199,7 @@ export function useWebView({
 
   useEffect(() => {
     void refreshWebViews()
+    return () => { sequenceRef.current++ }
   }, [refreshWebViews])
 
   // Refresh metadata only. A listener change must never replay a one-time
@@ -262,7 +282,6 @@ export function useWebView({
       ...attachment,
       proxied_site: site,
     }
-    setActiveWebView(nextWebView)
     return nextWebView
   }, [threadId])
 
@@ -308,6 +327,7 @@ export function useWebView({
       if (!nextWebView || sequenceRef.current !== sequence) {
         return
       }
+      setActiveWebView(nextWebView)
       await requestViewerGrant(site, nextWebView.selected_path ?? site.path, sequence)
     } catch (error) {
       if (sequenceRef.current !== sequence || isApiError(error, 401)) return
@@ -342,9 +362,10 @@ export function useWebView({
       if (!nextWebView || sequenceRef.current !== sequence) {
         return
       }
+      setActiveWebView(nextWebView)
       await requestViewerGrant(site, nextWebView.selected_path ?? site.path, sequence)
     } catch (error) {
-      if (isApiError(error, 401)) {
+      if (sequenceRef.current !== sequence || isApiError(error, 401)) {
         return
       }
       applyError(error, 'Failed to attach web view')
@@ -401,15 +422,17 @@ export function useWebView({
       return
     }
 
+    const sequence = ++sequenceRef.current
     const response = await apiFetch(`/api/threads/${threadId}/web-view`, {
       method: 'DELETE',
       redirectOnUnauthorized: false,
     })
-    if (shouldAbortForUnauthorized(response)) {
+    if (shouldAbortForUnauthorized(response) || sequenceRef.current !== sequence) {
       return
     }
     if (!response.ok) {
       const message = await readResponseErrorMessage(response, `HTTP ${response.status}`)
+      if (sequenceRef.current !== sequence) return
       setStatus('error')
       setErrorMessage(message)
       onErrorRef.current(message)

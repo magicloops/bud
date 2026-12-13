@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
+import { verifyTerminalCli } from "./smoke-terminal-cli.js";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -117,6 +118,7 @@ try {
     timeoutMs: 15_000,
     acceptAnyOutput: true,
   });
+  await verifyTerminalCli(terminalSessionManager, ensured.session, tmpDir, userId, deviceName);
   const inputResult = await terminalSessionManager.sendInput(
     sessionId,
     Buffer.from(buildMarkerCommand(marker), "utf8"),
@@ -260,6 +262,7 @@ async function runOfflineCloseCheck(machine: string, thread: string, closing: st
   const before = await storedOutputBytes(kept.session.sessionId);
   const reattach = await terminalSessionManager.ensureSession(kept.session.sessionId);
   if (!reattach.ok) throw new Error(`surviving terminal did not reattach: ${reattach.error ?? "unknown"}`);
+  await verifyTerminalCli(terminalSessionManager, kept.session, tmpDir, userId, deviceName);
   const keptMarker = `${marker}-kept`;
   await terminalSessionManager.sendInput(kept.session.sessionId, Buffer.from(buildMarkerCommand(keptMarker), "utf8"), { source: "system", userId });
   await waitForSessionOutput(kept.session.sessionId, { timeoutMs: 20_000, marker: keptMarker });
