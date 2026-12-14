@@ -13,18 +13,32 @@ import * as tables from "../db/schema.js";
 import { auditEventTable, budMachineTable, budTable, machineTable, terminalSessionTable, threadTable } from "../db/schema.js";
 import { decodeGrpcLegacyJsonEnvelope, encodeGrpcLegacyJsonEnvelope } from "../grpc/envelope-codec.js";
 import { decodeBudEnvelopePayloadCase, decodeBudFrame, encodeBudFrame } from "../proto/wire.js";
+import { checkAutomationPolicy } from "../personal-data/automation-policy.js";
+import { ContactQueries } from "../personal-data/contact-queries.js";
 import { TerminalSessionStore } from "../runtime/terminal/session-store.js";
 import { BrowserRepository } from "../browser/repository.js";
 import { hydratedImageIds } from "../browser/image-references.js";
 import { AgentTranscriptWriter } from "./transcript-writer.js";
+import { grpcRead, websocketRead, workOnce } from "./data-cli-fixture.js";
+import type { ContactCommand } from "./data-cli.js";
+import { supportsTerminalCli } from "./cli-version.js";
 import { TerminalCli } from "./terminal-cli.js";
 import { TerminalCliRuntime } from "./terminal-cli-runtime.js";
 import { TerminalCliStore, type CliInput } from "./terminal-cli-store.js";
 
 const frame = (type: string) => ({
-  type, id: ulid(), ts: Date.now(), proto: PROTO_VERSION, ext: {}, cli_version: 5,
+  type, id: ulid(), ts: Date.now(), proto: PROTO_VERSION, ext: {}, cli_version: 6,
   shell_generation: 'a'.repeat(64), execution_generation: randomUUID(),
   session_id: "sess_" + ulid(), binding_id: ulid(), request_id: ulid(),
+});
+
+test("both carriers require the entire CLI v6 command set", () => {
+  const operations = ["context", "receipt", "web_view.open", "web_view.list", "web_view.close", "web_view.disable",
+    "browser.exec", "browser.handoff", "contacts.search", "contacts.get", "contacts.history"];
+  assert.ok(supportsTerminalCli({ version: 6, operations }));
+  assert.ok(!supportsTerminalCli({ version: 5, operations }));
+  assert.ok(!supportsTerminalCli({ version: 6, operations: operations.slice(0, -1) }));
+  assert.ok(!supportsTerminalCli({ version: 6 }));
 });
 
 test("both CLI control codecs preserve typed frames", () => {
@@ -63,7 +77,7 @@ test("terminal CLI authorization and recovery", {
   // Install the actual deployment SQL, including its lifecycle triggers.
   for (const name of ["machine", "bud", "bud_machine", "thread", "terminal_session", "audit_event",
     "transport_session", "browser_session", "browser_resource", "browser_handoff", "agent_invocation_action", "llm_call", "llm_call_item", "agent_invocation", "thread_wait", "message", "automation", "automation_revision",
-    "automation_delivery", "data_source_setting", "bud_data_grant", "bud_data_machine", "agent_data_grant", "data_domain_event", "automation_bootstrap_group", "automation_bootstrap"]) {
+    "automation_delivery", "data_owner_state", "data_access_log", "data_installation_source_state", "contact", "contact_revision", "contact_scan", "data_source_setting", "bud_data_grant", "bud_data_machine", "agent_data_grant", "data_domain_event", "automation_bootstrap_group", "automation_bootstrap"]) {
     await pool.query(`create table "${name}" (like public."${name}" including all)`);
   }
   const migration = await readFile(new URL("../../drizzle/migrations/0091_terminal_cli.sql", import.meta.url), "utf8");
@@ -72,6 +86,14 @@ test("terminal CLI authorization and recovery", {
 
   await pool.query(await readFile(new URL("../../drizzle/migrations/0093_terminal_browser_exec.sql", import.meta.url), "utf8"));
   await pool.query(await readFile(new URL("../../drizzle/migrations/0094_terminal_browser_handoff.sql", import.meta.url), "utf8"));
+  await pool.query(`insert into terminal_cli_action
+    (machine_id, request_id, session_id, binding_id, shell_generation, transport_id, thread_id, bud_id,
+     generation, operation, fingerprint, state, deadline, settled_at, created_by_user_id)
+    values ('before', 'old', 'session', 'binding', 'shell', 'transport', gen_random_uuid(), 'bud',
+      gen_random_uuid(), 'context', 'hash', 'completed', now(), now(), 'owner')`);
+  await pool.query(await readFile(new URL("../../drizzle/migrations/0097_cli_contacts.sql", import.meta.url), "utf8"));
+  assert.deepEqual((await pool.query("select state, read_rows, read_bytes from terminal_cli_action where request_id='old'")).rows,
+    [{ state: "completed", read_rows: null, read_bytes: null }]);
   await pool.query("alter table thread_wait disable trigger cli_wait_epoch");
   await assert.rejects(store.verifySchema(), /terminal_cli_requires_migration_0091/);
   await pool.query("alter table thread_wait enable trigger cli_wait_epoch");
@@ -130,21 +152,149 @@ test("terminal CLI authorization and recovery", {
 
   await t.test("personal data requires the active turn and a reviewed grant for this terminal", async () => {
     const shell = await open("data");
-    const read = async () => store.dataAuthority(await shell.input(), "contacts_search");
-    assert.equal(await read(), null);
+    const sibling = await open("data", "t2", shell.threadId);
+    const input = async (contacts: ContactCommand, terminal = shell): Promise<CliInput> =>
+      ({ ...await terminal.input(), operation: contacts.operation, contacts });
+    const search = (args = {}): ContactCommand => ({ operation: "contacts.search", args });
+    const read = async () => store.admit(await input(search()), () => true);
+    assert.equal(await read(), "denied");
     const update = await start(shell);
     const [link] = await db.select().from(budMachineTable).where(eq(budMachineTable.budId, shell.budId));
     const key = { createdByUserId, budId: shell.budId, source: "contacts" };
     await db.insert(tables.dataSourceSettingTable).values({ createdByUserId, source: "contacts", enabled: true, changedBy: "web" });
-    await db.insert(tables.agentDataGrantTable).values({ createdByUserId, updatedByUserId: createdByUserId, scopes: ["contacts.read"] });
+    await db.insert(tables.agentDataGrantTable).values({ createdByUserId, updatedByUserId: createdByUserId,
+      contactFields: ["names"], scopes: ["contacts.read"] });
     await db.insert(tables.budDataGrantTable).values({ ...key, version: 0, allowed: true });
-    await assert.rejects(read(), { code: "data_permission_required" });
+    assert.equal(await read(), "data_permission_required");
     await db.update(tables.budDataGrantTable).set({ version: 1 });
-    await assert.rejects(read(), { code: "data_permission_required" });
+    assert.equal(await read(), "data_permission_required");
     await db.insert(tables.budDataMachineTable).values({ ...key, machineId, grantId: link.grantId });
-    assert.equal((await read())?.budId, shell.budId);
+
+    const [first, second, hidden, huge, old] = Array.from({ length: 5 }, () => ulid()).sort();
+    const at = new Date(), revision = ulid(), scan = ulid();
+    const name = "Private Fixture " + '京都"'.repeat(18000);
+    await db.insert(tables.contactTable).values([first, second, hidden, huge, old].map(id => ({
+      id, sourceId: "source", sourceContactId: id, generation: 1, visible: id !== hidden,
+      firstObservedAt: at, observedAt: id === old ? new Date(0) : at, createdByUserId,
+      fields: { given_name: id === huge ? "x".repeat(300000) : id === hidden ? "Hidden" : name, organization: "Withheld" },
+    })));
+    await db.insert(tables.contactScanTable).values({ id: scan, sourceId: "source", scanId: "scan", generation: 1, createdByUserId });
+    await db.insert(tables.contactRevisionTable).values({ id: revision, contactId: first, scanId: scan,
+      fields: { given_name: "Original", organization: "Withheld" }, visible: true, observedAt: at, createdByUserId });
+    const prepare = async (command: ContactCommand, terminal = shell) => {
+      const job = await queued(await input(command, terminal));
+      assert.ok(await worker.work(workerId));
+      assert.equal(await store.outcome(job), "ready");
+      return job;
+    };
+    const deliver = async (command: ContactCommand) => store.deliverRead(await prepare(command), () => true);
+    const job = await prepare(search({ search: "Private Fixture" }));
+    assert.equal((await worker.deliverRead(job, () => true)).code, "DENIED");
+    const page = await store.deliverRead(job, () => true);
+    assert.equal(page.code, "OK");
+    assert.ok(Buffer.byteLength(JSON.stringify(page)) < 256 * 1024);
+    assert.doesNotMatch(JSON.stringify(page), /Withheld/);
+    assert.equal((await store.deliverRead(job, () => true)).code, "DENIED");
+    assert.equal(await store.deliver(job), null);
+    const data = page.result?.data as { items: { id: string }[]; next_cursor: string };
+    assert.deepEqual(data.items.map(r => r.id), [first]);
+    assert.ok(data.next_cursor);
+    const more = search({ search: "Private Fixture", cursor: data.next_cursor });
+    const next = await deliver(more);
+    assert.deepEqual((next.result?.data as typeof data).items.map(r => r.id), [second]);
+    assert.equal((await deliver(search({ cursor: data.next_cursor }))).code, "invalid_cursor");
+    assert.deepEqual(((await deliver(search({ search: "Withheld" }))).result?.data as typeof data).items, []);
+    assert.deepEqual(((await deliver(search({ visibility: "hidden" }))).result?.data as typeof data).items.map(r => r.id), [hidden]);
+    const get = (contact_id: string, revision_id?: string): ContactCommand => ({ operation: "contacts.get", args: { contact_id, revision_id } });
+    assert.equal((await deliver(get(huge))).code, "projection_too_large");
+    assert.equal((await deliver(get(old))).code, "not_found");
+    assert.equal((await deliver(get(second, revision))).code, "not_found");
+    assert.deepEqual(((await deliver(get(first, revision))).result?.data as { fields: unknown }).fields, { given_name: "Original" });
+    const history = await deliver({ operation: "contacts.history", args: { contact_id: first } });
+    assert.deepEqual((history.result?.data as typeof data).items.map(r => r.id), [revision]);
+    const lookup = await queued({ ...await sibling.input(), operation: "receipt", targetRequestId: job.requestId });
+    await worker.work(workerId);
+    assert.deepEqual((await store.deliver(lookup))?.result, { request_id: job.requestId, operation: "contacts.search", state: "completed" });
+
+    const pending = await prepare(get(hidden), sibling);
+    await db.update(tables.budDataGrantTable).set({ version: 2, allowed: false });
+    assert.deepEqual(await store.deliverRead(pending, () => true), { code: "data_permission_required" });
+    await db.update(tables.budDataGrantTable).set({ version: 3, allowed: true });
+    assert.equal((await deliver(more)).code, "invalid_cursor");
+    const broken = await prepare(get(hidden), sibling);
+    await pool.query("alter table data_access_log add constraint fail_log check (false) not valid");
+    await assert.rejects(store.deliverRead(broken, () => true), /insert into "data_access_log"/i);
+    await pool.query("alter table data_access_log drop constraint fail_log");
+    await store.cancel(broken);
+    const logs = await db.select().from(tables.dataAccessLogTable);
+    assert.ok(logs.some(l => l.requestId === job.requestId && l.channel === "cli" && l.recordCount === 1 &&
+      l.machineId === machineId && l.invocationId === job.invocationId && l.terminalSessionId === job.sessionId));
+    assert.doesNotMatch(JSON.stringify([logs, (await pool.query("select * from terminal_cli_action")).rows]), /Private Fixture|Withheld|Original/);
+
+    // Set the previous aggregate to just under each cap. Race two different terminals.
+    await sleep(1050);
+    for (const [rows, bytes, contact] of [[999, 100, hidden], [1, 1900000, first]] as const) {
+      await pool.query("update terminal_cli_action set read_rows=0, read_bytes=1 where read_rows is not null");
+      await pool.query("update terminal_cli_action set read_rows=$1, read_bytes=$2 where request_id=$3", [rows, bytes, job.requestId]);
+      const jobs = [await prepare(get(contact)), await prepare(get(contact), sibling)];
+      const results = await Promise.all(jobs.map(item => store.deliverRead(item, () => true)));
+      assert.deepEqual(results.map(r => r.code).sort(), ["OK", "read_budget_exceeded"]);
+    }
+    await pool.query("update terminal_cli_action set read_rows=0, read_bytes=1 where read_rows is not null");
+    const foreign = ulid();
+    await db.insert(tables.contactTable).values({ id: foreign, sourceId: "other", sourceContactId: foreign, generation: 1,
+      visible: true, firstObservedAt: at, observedAt: at, createdByUserId: "another", fields: { given_name: "OtherOwner" } });
+    assert.equal((await deliver(get(foreign))).code, "not_found");
+    assert.deepEqual(((await deliver(search({ search: "OtherOwner" }))).result?.data as typeof data).items, []);
+    const delayed = await prepare(get(hidden));
+    await update({ fence: 2 });
+    assert.equal((await store.deliverRead(delayed, () => true)).code, "DENIED");
+    const stopped = await prepare(get(hidden));
+    await store.cancel(stopped);
+    assert.equal((await store.deliverRead(stopped, () => true)).code, "DENIED");
+
+    await cli.status(channel, shell.ready);
+    const current = (await shell.input()).generation;
+    for (let i = 0; i < 100 && shell.generation() !== current; i++) await sleep(10);
+    assert.equal(shell.generation(), current);
+    for (const [kind, exchange] of [["h2_grpc", grpcRead], ["websocket", websocketRead]] as const) {
+      await db.update(tables.transportSessionTable).set({ transportKind: kind });
+      const run = (command: ContactCommand) => {
+        const request = { ...shell.next(), deadline_ms: Date.now() + 9000, ...command };
+        return exchange(request, async raw => {
+          await Promise.all([cli.receive(channel, raw), workOnce(schema, workerId)]);
+          const response = replies.find(row => row.request_id === request.request_id);
+          assert.ok(response);
+          return { id: ulid(), ts: Date.now(), proto: PROTO_VERSION, ext: {}, ...response };
+        });
+      };
+      const reply = await run(search({ visibility: "hidden" }));
+      assert.equal(reply.code, "OK");
+      assert.deepEqual((reply.result as { data: typeof data }).data.items.map(row => row.id), [hidden]);
+      assert.doesNotMatch(JSON.stringify(reply), /Withheld/);
+
+      // Revoke after the database has already returned the actual record.
+      const original = ContactQueries.prototype.get;
+      const revoked = t.mock.method(ContactQueries.prototype, "get", async function(this: ContactQueries, ...args: Parameters<typeof original>) {
+        const record = await original.apply(this, args);
+        await pool.query("update bud_data_grant set version=version+1, allowed=false");
+        return record;
+      });
+      try {
+        const denied = await run(get(hidden));
+        assert.equal(denied.code, "data_permission_required");
+        assert.equal(denied.result, undefined);
+      } finally { revoked.mock.restore(); }
+      await pool.query("update bud_data_grant set version=version+1, allowed=true");
+    }
+
     await update({ status: "succeeded", reservesThread: false, workerId: null, leaseExpiresAt: null });
-    assert.equal(await read(), null);
+    assert.equal(await read(), "denied");
+    const later = await start(shell);
+    assert.equal((await deliver(get(hidden))).code, "OK");
+    await later({ status: "waiting_for_user", reservesThread: false, workerId: null, leaseExpiresAt: null });
+    assert.equal(await read(), "denied");
+    await later({ status: "canceled" });
     await db.delete(tables.agentDataGrantTable);
   });
 
@@ -158,7 +308,7 @@ test("terminal CLI authorization and recovery", {
     }
     await cli.receive({ ...channel, machineId: "other" }, req);
     await cli.receive({ ...channel, transportId: "other" }, req);
-    assert.equal(replies.filter(row => row.type === "cli_result").length, 0);
+    assert.equal(replies.filter(row => row.type === "cli_result" && row.request_id === request_id).length, 0);
     assert.deepEqual((await send(req))?.result, { machine: "Test", terminal: "t1", available: true });
     assert.equal((await send(req))?.code, "DENIED");
     const receipt = { ...first.next(), operation: "receipt", target_request_id: request_id };
@@ -258,8 +408,22 @@ test("terminal CLI authorization and recovery", {
     await db.insert(tables.automationDeliveryTable).values({ id: ulid(), automationId, revision: 1, scheduledFor: new Date(),
       invocationId: turn.id, status: "admitted", latestStartAt: new Date(), createdByUserId });
     assert.equal(await store.admit(await a.input(), () => true), "denied", "the schedule needs its own Bud's permission");
-    await db.insert(tables.budDataGrantTable).values({ createdByUserId, budId: a.budId, source: "contacts", allowed: true, version: 0 });
+    await db.insert(tables.budDataGrantTable).values({ createdByUserId, budId: a.budId, source: "contacts", allowed: true, version: 1 });
     await db.insert(tables.dataSourceSettingTable).values({ createdByUserId, source: "contacts", enabled: true, changedBy: "web" }).onConflictDoNothing();
+    await assert.rejects(checkAutomationPolicy(turn, true, db, () => true), /data_permission_changed/);
+    const [link] = await db.select().from(budMachineTable).where(eq(budMachineTable.budId, a.budId));
+    await db.insert(tables.budDataMachineTable).values({ createdByUserId, budId: a.budId, source: "contacts", machineId, grantId: link.grantId });
+    assert.equal(await checkAutomationPolicy(turn, true, db, id => id === "unselected"), "waiting_for_machine");
+    assert.equal(await checkAutomationPolicy(turn, true, db, id => id === machineId), "ready");
+    const read = await queued({ ...await b.input(), operation: "contacts.search",
+      contacts: { operation: "contacts.search", args: { visibility: "hidden" } } });
+    assert.ok(await worker.work(workerId));
+    const page = await store.deliverRead(read, () => true);
+    assert.equal(page.code, "OK");
+    assert.equal((page.result?.permission as { history_days: number }).history_days, 7);
+    const [event] = await db.select().from(tables.dataAccessLogTable).where(eq(tables.dataAccessLogTable.requestId, read.requestId));
+    assert.equal(event.invocationId, turn.id);
+    assert.equal(event.actorRef, automationId);
     const first = await queued(await a.input()), other = await queued(await b.input());
     const fixture = new TerminalCliStore(db, async (_tx, _action, { ceiling }) => {
       assert.deepEqual(ceiling?.scopes, scopes);

@@ -53,7 +53,7 @@ test("0096 preserves service grants, isolates Buds, and binds each machine appro
   assert.equal((await app.inject({ url: url + "?bud_id=foreign", headers })).statusCode, 404);
   assert.equal((await app.inject({ url, headers })).json().items.length, 3);
   const read = (machine?: string, id = budId) => budReadVersion(db, owner, id, "contacts", machine);
-  assert.ok(await read());
+  assert.equal(await read(), null, "Contacts requires review after the CLI cutover");
   assert.equal(await read("one"), null);
   const review = async () => (await access.list(owner, budId)).items.find(i => i.source === "contacts")!;
   const item = await review();

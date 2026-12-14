@@ -548,3 +548,8 @@ for `data-screen.tsx` and the chat request card. The owner sees saved choices, p
 requests, affected automations and share counts. `data-sources.tsx` shows who can
 resume reading and expands log rows with request and execution details.
 `chat-data-context.tsx` loads the current Bud's access.
+
+`bud-data-access.tsx` displays the Contacts review requirement in Bud
+permissions. Owners can explicitly keep unreviewed access off without
+selecting a machine. Remaining unreviewed Location and Health decisions
+are service-only. The existing owner-scoped decision API is unchanged.

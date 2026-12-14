@@ -252,7 +252,7 @@ impl TerminalManager {
     }
 
     pub async fn handle_cli_frame(&self, frame: Value) {
-        if frame["cli_version"] != 5 {
+        if frame["cli_version"] != crate::cli::VERSION {
             return;
         }
         let Some(binding) = frame["binding_id"].as_str() else {
@@ -399,7 +399,7 @@ impl TerminalManager {
         };
         let frame = |kind: &str| {
             json!({"proto":PROTO_VERSION,"type":kind,"id":new_message_id(),
-            "ts":now_millis(),"ext":{},"cli_version":5,"binding_id":entry.cli_binding,
+            "ts":now_millis(),"ext":{},"cli_version":crate::cli::VERSION,"binding_id":entry.cli_binding,
             "shell_generation":snapshot.shell,"execution_generation":snapshot.generation,
             "session_id":session_id,"request_id":request_id})
         };

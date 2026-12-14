@@ -688,9 +688,6 @@ export class AgentModelRunner {
       case "google_call":
       case "web_search":
       case "web_read":
-      case "contacts_get":
-      case "contacts_search":
-      case "contacts_history":
       case "location_context":
       case "timeline_query":
       case "health_workouts":

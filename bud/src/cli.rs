@@ -16,6 +16,7 @@ use tokio::time::timeout;
 
 use crate::terminal::TerminalManager;
 
+pub(crate) const VERSION: u8 = 6;
 pub const SOCKET_ENV: &str = "BUD_CLI_SOCKET";
 // JSON escaping can expand each source byte to six ASCII characters.
 const MAX_REQUEST: usize = 400 * 1024;
@@ -26,6 +27,7 @@ use crate::cli_web_view::WebOutput;
 #[serde(untagged)]
 pub(crate) enum Args {
     Web(crate::cli_web_view::Args),
+    Contacts(crate::cli_contacts::Args),
     Browser(crate::cli_browser::Cell),
     Handoff(crate::cli_browser::Handoff),
 }
@@ -56,6 +58,7 @@ pub(crate) fn request_id(id: &str) -> std::result::Result<String, String> {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(untagged)]
 enum Output {
+    Contacts(crate::cli_contacts::Output),
     Context(Context),
     Receipt(Receipt),
     Browser(crate::cli_browser::BrowserOutput),
@@ -90,7 +93,7 @@ pub(crate) struct Response {
 impl Response {
     pub(crate) fn error(code: &str) -> Self {
         Self {
-            version: 5,
+            version: VERSION,
             request_id: None,
             result: None,
             code: Some(code.into()),
@@ -116,10 +119,9 @@ impl Response {
             Some("DENIED" | "PENDING" | "UNKNOWN" | "browser_invalid_arguments")
         ) {
             reply.code = frame["code"].as_str().map(String::from);
-        } else if let Some(code) = frame["code"]
-            .as_str()
-            .filter(|code| crate::cli_web_view::error(code).is_some())
-        {
+        } else if let Some(code) = frame["code"].as_str().filter(|code| {
+            crate::cli_web_view::error(code).is_some() || crate::cli_contacts::error(code).is_some()
+        }) {
             reply.code = Some(code.to_owned());
         } else if frame["code"] == "OK" {
             if let Ok(result) = serde_json::from_value::<Output>(frame["result"].clone()) {
@@ -156,7 +158,7 @@ async fn query(request: &Request) -> Result<Response> {
     ensure!(stream.peer_cred()?.uid() == nix::unistd::geteuid().as_raw());
     write_frame(&mut stream, request, MAX_REQUEST).await?;
     let response: Response = read_frame(&mut stream, MAX_RESPONSE).await?;
-    ensure!(response.version == 5);
+    ensure!(response.version == VERSION);
     Ok(response)
 }
 
@@ -165,6 +167,14 @@ pub async fn run(command: crate::config::BudCommand) -> i32 {
     let (as_json, operation, target, args) = match command {
         BudCommand::Context { json } => (json, "context", None, None),
         BudCommand::Receipt { json, request_id } => (json, "receipt", Some(request_id), None),
+        BudCommand::Contacts {
+            json,
+            command,
+            file,
+        } => match command.arguments(file) {
+            Some((name, args)) => (json, name, None, Some(Args::Contacts(args))),
+            None => return report(json, Response::error("contacts_invalid_arguments")),
+        },
         BudCommand::WebView { json, command } => match command.arguments() {
             Some((name, args)) => (json, name, None, Some(Args::Web(args))),
             None => return report(json, Response::error("invalid_web_view")),
@@ -190,7 +200,7 @@ pub async fn run(command: crate::config::BudCommand) -> i32 {
         _ => unreachable!(),
     };
     let request = Request {
-        version: 5,
+        version: VERSION,
         operation: operation.to_owned(),
         target_request_id: target,
         args,
@@ -241,6 +251,16 @@ pub async fn run(command: crate::config::BudCommand) -> i32 {
                 }
                 return report(as_json, Response::error("UNAVAILABLE"));
             }
+            Output::Contacts(output) => {
+                let Some(line) = response
+                    .request_id
+                    .as_deref()
+                    .and_then(|id| output.render(operation, as_json, id))
+                else {
+                    return report(as_json, Response::error("UNAVAILABLE"));
+                };
+                line
+            }
             Output::WebView(view) => {
                 let Some(line) = response
                     .request_id
@@ -273,6 +293,10 @@ fn report(as_json: bool, response: Response) -> i32 {
             "DENIED",
             "Use a live Bud terminal with a current machine grant.",
         ),
+        Some(code) if crate::cli_contacts::error(code).is_some() => {
+            let (exit, next) = crate::cli_contacts::error(code).unwrap();
+            (exit, code, next)
+        }
         Some(code) if crate::cli_web_view::error(code).is_some() => {
             let (exit, next) = crate::cli_web_view::error(code).unwrap();
             (exit, code, next)
@@ -453,7 +477,7 @@ impl Listener {
                         let request: Request =
                             timeout(Duration::from_secs(1), read_frame(&mut stream, MAX_REQUEST))
                                 .await??;
-                        ensure!(request.version == 5);
+                        ensure!(request.version == VERSION);
                         ensure!(
                             request.operation == "browser.exec"
                                 || serde_json::to_vec(&request)?.len() <= 4096
@@ -465,6 +489,7 @@ impl Listener {
                         ) {
                             ("context", None, None) => {}
                             ("receipt", Some(id), None) if request_id(id).is_ok() => {}
+                            (op, None, Some(Args::Contacts(args))) if args.valid(op) => {}
                             (op, None, Some(Args::Web(args))) if args.valid(op) => {}
                             ("browser.exec", None, Some(Args::Browser(cell))) if cell.valid() => {}
                             ("browser.handoff", None, Some(Args::Handoff(help)))

@@ -7,7 +7,7 @@ import { Places } from "./places.js";
 import { Geoapify, GEOAPIFY_ATTRIBUTION } from "./geoapify.js";
 import { openNow } from "./opening-hours.js";
 import { phoneTimeZone } from "./automation-trigger-text.js";
-import { db } from "../db/client.js";
+import { db, type Database } from "../db/client.js";
 import { DataSources } from "./sources.js";
 
 import type { PersonalDataTool } from "./tool-names.js";
@@ -39,7 +39,13 @@ export class AgentDataQueries {
     private readonly sources: Pick<DataSources, "requireOn" | "collectionNotes"> = new DataSources(),
   ) {}
 
-  async execute(owner: string, tool: PersonalDataTool, input: unknown, ceiling?: AgentDataCeiling) {
+  static forContacts(tx: Omit<Database, "$client">) {
+    return new AgentDataQueries(new ContactQueries(tx), undefined, new DataGrants(tx),
+      undefined, undefined, undefined, undefined, undefined, new DataSources(tx));
+  }
+
+  async execute(owner: string, tool: PersonalDataTool, input: unknown, ceiling?: AgentDataCeiling,
+    delivery?: Pick<ContactReadPolicy, "cursorBinding" | "pageBytes">) {
     if (!owner) throw new DataRequestError(403, "data_permission_required", "An authenticated owner is required");
     if (!isRecord(input)) throw new DataRequestError(400, "invalid_query", "Expected query arguments");
     const keys: Record<PersonalDataTool, string[]> = {
@@ -73,7 +79,8 @@ export class AgentDataQueries {
     const contactFields = grant.fields.filter((field): field is ContactField =>
       [...LEGACY_CONTACT_FIELDS, "postal_addresses", "urls"].includes(field));
     const policy: ContactReadPolicy = { observedSince, contactFields,
-      cursorBinding: `agents:${grant.version}:${historyDays}${ceiling ? ':' + ceiling.binding : ''}` };
+      ...(delivery && { pageBytes: delivery.pageBytes }),
+      cursorBinding: `${delivery?.cursorBinding ?? "agents"}:${grant.version}:${historyDays}${ceiling ? ':' + ceiling.binding : ''}` };
     const string = (key: string, required = false): string | undefined => {
       const value = input[key];
       if (value === undefined && !required) return undefined;

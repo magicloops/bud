@@ -10,7 +10,7 @@ import { budTable as buds, machineTable as machines, budMachineTable as links,
   agentDataGrantTable as limits } from "../db/schema.js";
 import { DataRequestError } from "./contracts.js";
 import { DataGrants, lockDataOwner } from "./grants.js";
-import { SOURCES, sourcesOfScopes, type SourceId } from "./sources.js";
+import { SOURCES, serviceGrantActive, sourcesOfScopes, type SourceId } from "./sources.js";
 
 type Reader = Pick<Database, "select">;
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -18,15 +18,20 @@ const denied = (source: SourceId) => new DataRequestError(403, "data_permission_
   "Review this Bud's access in Data sources", false, 0, { source });
 const stale = () => new DataRequestError(409, "grant_conflict", "Access or machines changed. Reload and review again.");
 
-// An unmigrated family can still use its original service-only grant. Remove
-// each entry at cutover. Version zero can never authorize terminal delivery.
-const serviceOnly = new Set<SourceId>(["contacts", "health", "location"]);
-
 export function triggerSource(event: string): SourceId | null {
   if (event === "schedule") return null;
   if (event === "contact.added") return "contacts";
   if (event === "workout.completed") return "health";
   return "location";
+}
+
+export function selectedMachines(reader: Reader, owner: string, budId: string, source: SourceId, machineId?: string) {
+  return reader.select({ grant: links.grantId, id: machines.machineId }).from(selections)
+    .innerJoin(links, and(eq(links.createdByUserId, owner), eq(links.budId, budId),
+      eq(links.machineId, selections.machineId), eq(links.grantId, selections.grantId)))
+    .innerJoin(machines, and(eq(machines.machineId, links.machineId), eq(machines.createdByUserId, owner), isNull(machines.deletedAt)))
+    .where(and(eq(selections.createdByUserId, owner), eq(selections.budId, budId),
+      machineId === undefined ? undefined : eq(selections.machineId, machineId), eq(selections.source, source)));
 }
 
 export async function budReadVersion(reader: Reader, owner: string, budId: string, source: SourceId, machineId?: string): Promise<string | null> {
@@ -37,15 +42,10 @@ export async function budReadVersion(reader: Reader, owner: string, budId: strin
     .innerJoin(limits, and(eq(limits.createdByUserId, owner), sql`${limits.scopes} ? ${scope}`))
     .where(and(eq(policies.createdByUserId, owner), eq(policies.budId, budId),
       eq(policies.source, source), eq(policies.allowed, true)));
-  if (!row || (!row.version && (machineId !== undefined || !serviceOnly.has(source)))) return null;
+  if (!row || (machineId !== undefined ? !row.version : !serviceGrantActive(source, row.version))) return null;
   let binding = "";
   if (machineId !== undefined) {
-    const [selection] = await reader.select({ grant: links.grantId }).from(selections)
-      .innerJoin(links, and(eq(links.createdByUserId, owner), eq(links.budId, budId),
-        eq(links.machineId, machineId), eq(links.grantId, selections.grantId)))
-      .innerJoin(machines, and(eq(machines.machineId, machineId), eq(machines.createdByUserId, owner), isNull(machines.deletedAt)))
-      .where(and(eq(selections.createdByUserId, owner), eq(selections.budId, budId),
-        eq(selections.machineId, machineId), eq(selections.source, source)));
+    const [selection] = await selectedMachines(reader, owner, budId, source, machineId);
     if (!selection) return null;
     binding = selection.grant;
   }
@@ -120,7 +120,7 @@ export class BudAccess {
       return { bud_id: bud.id, name: bud.name, source, machines, review, automations,
         pending: pending.filter(r => r.bud === bud.id && r.source === source).length,
         enabled: !!setting?.enabled, account_allowed: grant.scopes.includes(scope),
-        allowed: !!policy?.allowed, legacy: policy?.version === 0, version: policy?.version ?? 0 };
+        allowed: !!policy?.allowed && serviceGrantActive(source, policy.version), legacy: policy?.version === 0, version: policy?.version ?? 0 };
     }));
     return { items, grant };
   }

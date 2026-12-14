@@ -912,3 +912,7 @@ The machine site list accepts `thread_id` for workbench refreshes. It checks the
 `bud-content.test.ts` exercises pinned loads, prerequisite failures and the
 daemon download authorization lifecycle. Browser content reads retain the
 existing viewer and Bud checks, including for paths opened from chat.
+
+`bud-content.test.ts` checks that the Contacts skill appears in the merged
+skill catalog, system prompt and owner-visible built-in list. No additional
+browser routes are needed for the terminal commands.

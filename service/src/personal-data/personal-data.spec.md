@@ -306,7 +306,7 @@ See [plan](../../../plan/thread-scoped-automation-authoring.md).
   references from relational tables, intersects current fields/history with the
   approved automation scope, and serializes exact observed revisions as explicitly
   untrusted JSON. At most 25 contacts and 64 KiB of fields; oversized records keep
-  IDs/times with an explicit omission reason and contacts_get recovery guidance.
+  IDs/times with an explicit omission reason and `bud contacts get` recovery guidance.
 - `ContactQueries.getRevision` reads an exact owner/contact/revision association,
   including historical fields/visibility and source/observation information, with
   the existing SQL field projection and revision-time history bound.
@@ -900,7 +900,7 @@ Bud (`AppKeys.siteMachine`), so removing a grant also stops the keys issued thro
   separate. The chat Allow route takes one matching decision and enables collection.
   A phone response can settle the request but cannot grant access.
 - Migration 0096 gives existing Buds version zero only for the owner's existing scopes.
-  Only families listed in `serviceOnly` accept zero for service reads. Terminal delivery
+  Only Health and Location accept zero for service reads via `serviceGrantActive`. Terminal delivery
   always requires a reviewed selection with the current grant UUID. Removing and
   regranting a machine cannot restore the old selection. App keys have separate authority.
 - `triggerAllowed` checks event sources or the scopes requested by a schedule.
@@ -915,3 +915,20 @@ Bud (`AppKeys.siteMachine`), so removing a grant also stops the keys issued thro
   in the access log.
 - `bud-access.test.ts` exercises 0096 on populated tables, authenticated owner isolation,
   competing saves, changed defaults, clone isolation, grant replacement and revocation.
+
+## Contacts CLI reads
+
+`agent-access.ts` shares source, scope, Bud version and event construction
+between service tools and [CLI reads](../agent/data-cli.ts).
+`agent-queries.ts` runs the same owner-scoped, field-filtered queries on
+the caller's transaction. `contact-queries.ts` bounds pages by serialized
+whole rows. CLI cursors authenticate the last returned ID with an HMAC over
+the owner, query, projection, grant, policy versions and automation context.
+History is evaluated again on every page.
+
+`sources.ts` and `bud-access.ts` require review for version-zero Contacts
+permissions even for trigger evidence and combined location context.
+`automation-policy.ts` checks the approved rules and evidence. Preflight
+waits for a selected machine with CLI v6. Missing consent or a removed
+selection requires owner review. New CLI reads commit their access event
+before release. [Rollout and limits](../../../plan/skills-and-cli/phase-6b-contacts.md).

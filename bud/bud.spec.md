@@ -338,7 +338,12 @@ and handle. JSON includes a request ID. Use `bud receipt REQUEST_ID [--json]`
 to recover the state on that machine in that thread. Local help works offline.
 Exit codes are 0 success, 1 output failure, 2 usage, 3 denial, 4 unavailable,
 5 pending and 6 unknown outcome. Errors go to stderr. Check the status
-and enable pipefail in pipelines. See [CLI v5](../docs/proto.md#terminal-cli-v5).
+and enable pipefail in pipelines. See [CLI v6](../docs/proto.md#terminal-cli-v6).
+
+Use `bud contacts search`, `get` or `history` on an approved machine during
+an active turn. Supply a JSON filter via `--file -` to keep it out of argv.
+Pipe JSON to a local program to keep records out of retained terminal output.
+See the [Contacts skill](../service/src/agent/skills/contacts/SKILL.md).
 
 Use `bud web-view list --port 5173 --json` before starting a new app.
 `bud web-view open 5173` reuses one live target. Supply a full loopback

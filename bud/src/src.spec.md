@@ -622,11 +622,12 @@ regression covers worst-case escaping and rejection of oversized other commands.
 
 ## Terminal CLI
 
+- `cli_contacts.rs` validates search, detail, revision and history requests, bounded JSON stdin and output for humans and pipelines.
 - `cli_browser.rs` validates `browser handoff --reason`, implements `browser exec`, reads a bounded file or stdin and handles JSON, partial failures and terminal-safe display. `browser_cli.rs` still manages the add-on.
 - `cli_web_view.rs` defines list, open, close and disable, validates literal HTTP loopback targets and renders results and errors.
 - `cli.rs` implements context, receipt and web view clients, bounded Unix listener and process identity checks. It manages `term/.cli/v1.sock` and the per-installation executable link.
 - `config.rs`, `main.rs` and `lib.rs` parse and run the commands without starting daemon services. `app.rs` owns listener lifetime and advertises availability.
-- [Terminal manager](terminal/terminal.spec.md#terminal-cli) owns attachment checks and pending requests. `proto_wire.rs` maps [control fields 192–195](../../docs/proto.md#terminal-cli-v5).
+- [Terminal manager](terminal/terminal.spec.md#terminal-cli) owns attachment checks and pending requests. `proto_wire.rs` maps [control fields 192–195](../../docs/proto.md#terminal-cli-v6).
 
 ## Repository mirror
 

@@ -110,6 +110,16 @@ pub enum BudCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Read approved contact records during a running Bud turn.
+    Contacts {
+        #[arg(long, global = true)]
+        json: bool,
+        /// Read a JSON object from stdin with --file -.
+        #[arg(long, global = true)]
+        file: Option<String>,
+        #[command(subcommand)]
+        command: crate::cli_contacts::Command,
+    },
     /// List and present private local HTTP apps on this Bud's default machine.
     WebView {
         #[arg(long, global = true)]

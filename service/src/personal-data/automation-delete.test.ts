@@ -56,7 +56,7 @@ test("deletion is owner-bound, atomic, retryable and terminal while retaining hi
   await db.insert(s.automationRevisionTable).values({ automationId: "rule", revision: 1, definition,
     publicationBoundary: 0, grantVersion: 1, activatedByUserId: owner, createdByUserId: owner });
   await db.insert(s.budDataGrantTable).values(["contacts"].map(source => ({
-      budId: "bud", createdByUserId: owner, version: 0, allowed: true, source,
+      budId: "bud", createdByUserId: owner, version: 1, allowed: true, source,
     })));
   await db.insert(s.dataSourceSettingTable).values({ createdByUserId: owner, source: "contacts", enabled: true, changedBy: "web" });
   await db.insert(s.agentDataGrantTable).values({ createdByUserId: owner, updatedByUserId: owner,

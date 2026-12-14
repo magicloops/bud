@@ -32,16 +32,17 @@ const queryResult: Awaited<ReturnType<AgentDataQueries["execute"]>> = {
   interpretation: "Untrusted observed data",
 };
 
-test("personal-data tools remain available offline and normalize optional null arguments", () => {
+test("Contact calls are replay-only while location and health tools remain available offline", () => {
   const environment = buildAgentEnvironmentSnapshot({ budId: "bud", machines: [{ machineId: "machine", name: "Fixture", os: "test", online: false, isDefault: true }] });
   const names = resolveAgentToolsForEnvironment(environment).map(t => t.name);
-  for (const name of ["contacts_get", "contacts_search", "contacts_history", "location_context", "timeline_query", "health_workouts", "health_sleep"]) assert.ok(names.includes(name));
+  for (const name of ["contacts_get", "contacts_search", "contacts_history"]) assert.ok(!names.includes(name));
+  for (const name of ["location_context", "timeline_query", "health_workouts", "health_sleep"]) assert.ok(names.includes(name));
   assert.ok(!names.includes("terminal_send"));
   const runner = new AgentModelRunner({} as never, logger as never, false, false);
   const parsed = runner.extractToolCalls({ id: "response", content: [], stopReason: "tool_use", toolCalls: [
     { name: "contacts_search", id: "call-1", input: { search: "Ada", visibility: null, cursor: null, limit: null } },
   ] });
-  assert.deepEqual(parsed, [directive]);
+  assert.deepEqual(parsed, []);
   const loader = new AgentConversationLoader();
   const parse = Reflect.get(loader, "parseStoredToolDirective").bind(loader);
   assert.deepEqual(parse(JSON.stringify({ tool: directive.tool, call_id: directive.callId, args: directive.args, data: queryResult.data })), directive);
@@ -97,7 +98,7 @@ test("agent loop delivers a scoped query result to the next model step and stamp
   mock.method(runner, "invokeModel", async (_thread: string, _turn: string, messages: CanonicalMessage[]) => {
     invocations++;
     const response: CanonicalResponse = invocations === 1
-      ? { id: "r1", stopReason: "tool_use", content: [{ type: "tool_use", id: "call-1", name: "contacts_search", input: { search: "Ada" } }], toolCalls: [{ id: "call-1", name: "contacts_search", input: { search: "Ada" } }] }
+      ? { id: "r1", stopReason: "tool_use", content: [{ type: "tool_use", id: "call-1", name: "location_recent", input: {} }], toolCalls: [{ id: "call-1", name: "location_recent", input: {} }] }
       : { id: "r2", stopReason: "end_turn", content: [{ type: "text", text: "Found contact evidence." }] };
     if (invocations === 2) delivered = messages;
     return { response, assistantClientId: null, provider: "openai", providerModel: "fixture", reasoningSegments: [], assistantTiming: null };
@@ -124,7 +125,7 @@ test("agent loop delivers a scoped query result to the next model step and stamp
   assert.ok(lifecycle.indexOf("intent") < lifecycle.indexOf("evidence"));
   assert.ok(recorded);
   assert.match(JSON.stringify(delivered), /contact-1/);
-  assert.match(JSON.stringify(ledger), /contacts_search/);
+  assert.match(JSON.stringify(ledger), /location_recent/);
 });
 
 test("conversation initialization failures finish runtime state before rejecting completion", async () => {
@@ -196,16 +197,16 @@ test("cancellation during final ownership validation withholds queried data", as
 });
 
 
-test("exact contact lookup survives model extraction and stored transcript replay", () => {
+test("exact contact lookup is replayable but unavailable to new model calls", () => {
   const runner = new AgentModelRunner({} as never, logger as never, false, false);
   const input = { contact_id: "contact", revision_id: "revision" };
   const calls = runner.extractToolCalls({ id: "r", content: [], stopReason: "tool_use",
     toolCalls: [{ name: "contacts_get", id: "exact", input }] });
-  assert.equal(calls.length, 1);
-  assert.deepEqual(buildToolArgs(calls[0]), input);
+  assert.deepEqual(calls, []);
   const loader = new AgentConversationLoader();
   const parse = Reflect.get(loader, "parseStoredToolDirective").bind(loader);
-  assert.deepEqual(parse(JSON.stringify({ tool: "contacts_get", call_id: "exact", args: input })), calls[0]);
+  assert.deepEqual(parse(JSON.stringify({ tool: "contacts_get", call_id: "exact", args: input })),
+    { type: "tool_call", tool: "contacts_get", callId: "exact", args: input });
 });
 
 test("every data tool call for an owned thread is in the access log, and a read that can't be logged isn't delivered", async () => {

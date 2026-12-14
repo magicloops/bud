@@ -932,4 +932,4 @@ to the existing workspace, control and capture checks. The CLI cannot
 choose a workspace or supply a capture ticket. Browser add-on management
 is unchanged. `browser.handoff` asks the service to park the invocation.
 The daemon still requires explicit user takeover through the existing
-controller protocol. A terminal command has no control privilege. [Phase 4c](../../../plan/skills-and-cli/phase-4-browser.md) routes agent browser work through these v5 commands. It adds no new daemon messages.
+controller protocol. A terminal command has no control privilege. [Phase 4c](../../../plan/skills-and-cli/phase-4-browser.md) routes agent browser work through these commands. It adds no new daemon messages.

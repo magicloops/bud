@@ -924,3 +924,11 @@ of the grant or policy. Reads also compare the grant UUID. `bud_data_decision` r
 the acting owner and selected grants. Decision and selection rows copy the Bud tenant.
 `data_access_log` adds nullable request, channel, Bud, machine, invocation, terminal
 and automation attribution. Historical entries keep unknown values.
+
+## Contacts CLI actions · 0097
+
+`terminal_cli_action` supports queued and worker-approved Contacts reads.
+Only completed reads set `read_rows` and `read_bytes`. Sum them using the
+invocation index under the owner lock to enforce shared limits. The stored
+fingerprint binds effective permission. No contact IDs, filters, cursor or
+response data are needed in the action. See [migration 0097](../../drizzle/migrations/0097_cli_contacts.sql).

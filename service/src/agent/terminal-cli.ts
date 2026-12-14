@@ -1,3 +1,4 @@
+import { contactCommand, contactOperation } from "./data-cli.js";
 import { z } from "zod";
 import { type MachineId } from "../db/schema.js";
 import { ProxiedSiteValidationError } from "../proxy/proxied-site.js";
@@ -7,12 +8,13 @@ import { webViewCommand } from "./web-view-cli.js";
 import { EnvelopeSchema } from "../ws/protocol.js";
 import { TerminalCliStore, type CliInput, type CliSource } from "./terminal-cli-store.js";
 import { subscribeCli, waitForCli } from "./terminal-cli-runtime.js";
+import { CLI_VERSION, operations } from "./cli-version.js";
 
 const id = z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}$/);
 const session = z.string().regex(/^sess_[0-9A-HJKMNP-TV-Z]{26}$/);
 const shell = z.string().regex(/^[a-f0-9]{64}$/);
 const common = EnvelopeSchema.extend({
-  id: z.string().min(1).max(64), ext: z.object({}).strict(), cli_version: z.literal(5),
+  id: z.string().min(1).max(64), ext: z.object({}).strict(), cli_version: z.literal(CLI_VERSION),
   binding_id: id, shell_generation: shell, execution_generation: z.string().uuid(),
   session_id: session, request_id: id,
 });
@@ -22,7 +24,7 @@ const request = common.extend({
 const frame = z.union([
   request.extend({ operation: z.literal("context") }).strict(),
   request.extend({ operation: z.literal("receipt"), target_request_id: id }).strict(),
-  request.extend({ operation: z.enum(["web_view.open", "web_view.list", "web_view.close", "web_view.disable", "browser.exec", "browser.handoff"]),
+  request.extend({ operation: z.enum(operations),
     args: z.record(z.unknown()) }).strict(),
   common.extend({ type: z.literal("cli_cancel") }).strict(),
 ]);
@@ -71,7 +73,7 @@ export class TerminalCli {
   private async acknowledge(channel: Channel, attachment: Attachment, generation: string) {
     const { source } = attachment;
     if (!channel.current() || this.closed || this.bindings.get(source.sessionId) !== attachment) return;
-    await channel.send("cli_bound", { cli_version: 5, session_id: source.sessionId,
+    await channel.send("cli_bound", { cli_version: CLI_VERSION, session_id: source.sessionId,
       binding_id: source.bindingId, shell_generation: source.shellGeneration, execution_generation: generation });
     attachment.generation = generation;
   }
@@ -163,7 +165,7 @@ export class TerminalCli {
       }
       return;
     }
-    const reply = { cli_version: 5, binding_id, shell_generation, execution_generation, request_id };
+    const reply = { cli_version: CLI_VERSION, binding_id, shell_generation, execution_generation, request_id };
     const now = Date.now();
     if (data.deadline_ms <= now || data.deadline_ms > now + (data.operation.startsWith("browser.") ? 70_000 : 10_000) || this.pending.has(request_id)) return;
     if (entry.generation !== execution_generation) {
@@ -200,13 +202,19 @@ export class TerminalCli {
       }
       handoff = { reason: reason.trim(), boot: carrier.bootId };
     }
-    const webView = "args" in data && !browser && !handoff ? webViewCommand.safeParse({ ...data.args, operation: data.operation }) : null;
-    if ("args" in data && !browser && !handoff && ("operation" in data.args || !webView?.success)) {
+    const contacts = "args" in data && contactOperation(data.operation)
+      ? contactCommand.safeParse({ operation: data.operation, args: data.args }) : null;
+    if (contacts && !contacts.success) {
+      await channel.send("cli_result", { ...reply, code: "contacts_invalid_arguments" });
+      return;
+    }
+    const webView = "args" in data && !browser && !handoff && !contacts ? webViewCommand.safeParse({ ...data.args, operation: data.operation }) : null;
+    if ("args" in data && !browser && !handoff && !contacts && ("operation" in data.args || !webView?.success)) {
       await channel.send("cli_result", { ...reply, code: "invalid_web_view" });
       return;
     }
     const input: CliInput = { ...entry.source, generation: execution_generation, requestId: request_id,
-      operation: data.operation, handoff, browser: browser ?? undefined, webView: webView?.data, deadline: new Date(data.deadline_ms),
+      operation: data.operation, contacts: contacts?.data, handoff, browser: browser ?? undefined, webView: webView?.data, deadline: new Date(data.deadline_ms),
       targetRequestId: data.operation === "receipt" ? data.target_request_id : null };
     const abort = new AbortController();
     this.pending.set(request_id, { input, abort });
@@ -215,9 +223,9 @@ export class TerminalCli {
     const current = () => attached() && entry.generation === execution_generation;
     try {
       const action = await this.store.admit(input, current);
-      if (action === "busy" || action === "denied") {
+      if (typeof action === "string") {
         if (action === "denied") this.refresh(channel);
-        if (current()) await channel.send("cli_result", { ...reply, code: action === "busy" ? "UNAVAILABLE" : "DENIED" });
+        if (current()) await channel.send("cli_result", { ...reply, code: action === "busy" ? "UNAVAILABLE" : action === "denied" ? "DENIED" : action });
         return;
       }
       if (handoff) {
@@ -241,10 +249,12 @@ export class TerminalCli {
         }
         if (!current()) { await this.store.cancel(input); return; }
       }
-      const result = browser ? await runBrowserCli(this.store, action, browser, abort.signal, current)
+      const result = contacts ? await this.store.deliverRead(action, current)
+        : browser ? await runBrowserCli(this.store, action, browser, abort.signal, current)
         : await this.store.deliver(action, input.webView);
       if (current()) await channel.send("cli_result", { ...reply, ...(result ?? { code: "DENIED" }) });
     } catch (error) {
+      if (contacts) await this.store.cancel(input).catch(() => {});
       if (current()) await channel.send("cli_result", { ...reply, code: error instanceof ProxiedSiteValidationError
         ? error.code : browser || handoff || input.operation.startsWith("web_view.") ? "UNKNOWN" : "UNAVAILABLE" });
     } finally {

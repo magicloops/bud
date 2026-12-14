@@ -56,7 +56,7 @@ export function BudPermissions({ onSave }: { onSave: () => void }) {
     <h2 className="font-semibold">Buds and machines</h2>
     <DataDisclosure />
     <p className="text-sm">Allowing a Bud also enables the account permission for that source. This can restore access for previously approved Buds. Collection is controlled separately below.</p>
-    {document?.items.some(item => item.legacy) && <p role="status">Review existing access. Until reviewed, these Buds keep service access only. No machines are approved.</p>}
+    {document?.items.some(item => item.legacy) && <p role="status">Review existing access. Buds need approval to resume reading contacts. Unreviewed Health and Location permissions still allow service access. Unreviewed permissions never include machines.</p>}
     {document?.items.map(item => {
       const value = draft[item.review]
       const ids = value ?? defaultSelection(item)
@@ -68,7 +68,7 @@ export function BudPermissions({ onSave }: { onSave: () => void }) {
           <MachineChoices item={item} grant={document.grant} ids={ids} onChange={update} />
           <div className="flex gap-3 text-sm">
             <button type="button" className="settings-action" disabled={!ids.length} onClick={() => update(ids)}>Allow selected</button>
-            <button type="button" disabled={!item.allowed && !value} onClick={() => update([])}>Remove access</button>
+            <button type="button" disabled={!item.legacy && !item.allowed && !value} onClick={() => update([])}>{item.legacy && !item.allowed ? 'Keep off' : 'Remove access'}</button>
           </div>
         </fieldset>
       </details>

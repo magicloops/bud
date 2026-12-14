@@ -1,7 +1,7 @@
-import { triggerAllowed } from "./bud-access.js";
+import { selectedMachines, triggerAllowed } from "./bud-access.js";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { db, type Database } from "../db/client.js";
-import { automationTable as rules, automationRevisionTable as revisions, automationDeliveryTable as deliveries,
+import { type MachineId, automationTable as rules, automationRevisionTable as revisions, automationDeliveryTable as deliveries,
   automationBootstrapTable as requests, automationBootstrapGroupTable as groups, automationBootstrapMemberTable as members,
   agentDataGrantTable as grants, dataDomainEventTable as events, contactRevisionTable as evidence,
   contactTable as contacts, contactSourceTable as sources, dataCollectionEpochTable as epochs,
@@ -51,7 +51,8 @@ export async function loadAutomationDataCeiling(threadId: string, owner: string,
 /** Current authority for a persisted run; caller separately checks thread/Bud ownership. A
  * grouped location run (Phase 7.3) has several deliveries: every one must still be authorized,
  * and any paused rule holds the whole run. */
-export async function checkAutomationPolicy(invocation: Invocation, checkPause = true, database: Pick<Database, "select"> = db): Promise<"ready" | "retry_wait"> {
+export async function checkAutomationPolicy(invocation: Invocation, checkPause = true, database: Pick<Database, "select"> = db,
+  cliAvailable?: (id: MachineId) => boolean): Promise<"ready" | "retry_wait" | "waiting_for_machine"> {
   if (invocation.origin !== "automation") return "ready";
   const owner = invocation.createdByUserId;
   // Grants are optional: a rule without data scopes needs none.
@@ -72,7 +73,7 @@ export async function checkAutomationPolicy(invocation: Invocation, checkPause =
   // remains frozen; never compare it with the newly inherited revision policy.
   if (snapshot && (snapshot.model !== invocation.model || snapshot.reasoning_effort !== invocation.reasoningEffort))
     throw new InvocationError("automation_target_changed");
-  let paused = false;
+  let paused = false, requiresContacts = false;
   for (const policy of policies) {
     if (!policy || policy.state === "deleted") throw new InvocationError("automation_authority_lost");
     const definition = parseAutomationInput(automationDefinitionSchema, policy.definition);
@@ -84,12 +85,19 @@ export async function checkAutomationPolicy(invocation: Invocation, checkPause =
       : { version: policy.currentGrantVersion, scopes: policy.scopes ?? [], historyDays: policy.historyDays ?? 0 };
     if (!grantCoversDefinition(grant, definition, policy.grantVersion) || !await triggerAllowed(database, owner, definition))
       throw new InvocationError("data_permission_changed");
+    if (definition.data_access.scopes.includes("contacts.read")) requiresContacts = true;
     if (rows.length) await checkEvidence(policy, owner, database);
     // Pause gates starts/continuations. Already-running work follows explicit
     // cancel-active semantics; revocation still applies at every checkpoint.
     if (policy.state !== "enabled") paused = true;
   }
-  return checkPause && paused ? "retry_wait" : "ready";
+  if (checkPause && paused) return "retry_wait";
+  if (cliAvailable && requiresContacts) {
+    const selected = await selectedMachines(database, owner, invocation.budId, "contacts");
+    if (!selected.length) throw new InvocationError("data_permission_changed");
+    if (!selected.some(m => cliAvailable(m.id))) return "waiting_for_machine";
+  }
+  return "ready";
 }
 
 /** A delivery's trigger evidence must still exist (and, for workouts, the grant's type). */

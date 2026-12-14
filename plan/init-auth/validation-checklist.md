@@ -1070,3 +1070,13 @@ machine only through its Bud's grant.
 - [ ] Verify a phone response alone cannot grant permission and a delegated
   read resolves the destination Bud. Check that the owner can still browse
   after disabling a source.
+
+## Contacts CLI v6
+
+- [ ] With two owners and two Buds sharing one owner's machine, approve
+  Contacts for just one Bud. Verify the other Bud and a machine removed and
+  regranted to the approved Bud cannot read. Try the other owner's contact,
+  revision and cursor. Verify no record, count or event from that owner leaks.
+- [ ] Confirm receipts on another thread cannot recover records. Revoke while
+  a page is pending and inspect the owner's activity. Confirm an existing
+  app key and a web view link retain only their own authority.

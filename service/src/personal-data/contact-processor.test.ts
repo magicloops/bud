@@ -166,7 +166,7 @@ test("Postgres contact scans publish complete generations once, suppress baselin
     definition: { ...ruleDefinition, instruction: "New instruction" } });
   await db.update(s.automationTable).set({ state: "enabled", activeRevision: 2, version: 2 }).where(eq(s.automationTable.id, rule));
   await db.insert(s.budDataGrantTable).values(["contacts"].map(source => ({
-      budId: budId, createdByUserId: owner, version: 0, allowed: true, source,
+      budId: budId, createdByUserId: owner, version: 1, allowed: true, source,
     })));
   await db.insert(s.dataSourceSettingTable).values({ createdByUserId: owner, source: "contacts", enabled: true, changedBy: "web" });
   await db.insert(s.agentDataGrantTable).values({ createdByUserId: owner, updatedByUserId: owner,

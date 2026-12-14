@@ -1,0 +1,11 @@
+# Built-in skills
+
+`index.ts` discovers and parses each directory's `SKILL.md` with the
+[Bud content parser](../../bud-content/bud-content.spec.md) at startup.
+The [agent](../agent.spec.md) lists descriptions and loads instructions
+on demand. A Bud's own skill with the same name takes precedence.
+
+- [Browser](browser/browser.spec.md) covers scripted browsing and user handoff.
+- [Contacts](contacts/contacts.spec.md) covers approved terminal reads and local filtering.
+- [Frontend](frontend/frontend.spec.md) guides interface implementation.
+- [Web view](web-view/web-view.spec.md) covers direct local previews.

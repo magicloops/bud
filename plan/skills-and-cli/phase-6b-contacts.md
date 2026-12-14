@@ -30,7 +30,7 @@ records without printing them. Reuse the same delivery rules for 6c and 6d.
 
 ## Commands and limits
 
-Proposed commands use the [shared Unix contract](implementation-spec.md#shared-command-contract).
+The commands use the [shared Unix contract](implementation-spec.md#shared-command-contract).
 
 | Command | Preserve |
 | --- | --- |
@@ -67,3 +67,34 @@ example using `umask 077`, `mktemp` and cleanup on exit. Check retained
 history for the difference between printed and piped records. Follow the
 [family cutover](phase-6-personal-data.md#cutover-and-rollback) for the three
 tools above. Keep source approval available until [6e](phase-6e-applications.md).
+
+## Implementation and rollout
+
+Implemented with [CLI v6](../../docs/proto.md#contacts-commands).
+The gateway keeps the validated command in memory and hands the worker
+a durable authorization request. The worker checks the live lease and
+effective policy. Only the original gateway can consume the approval once.
+It performs the query and rechecks authorization under the owner lock
+before committing usage, the access event and the action outcome.
+A lost reply spends the budget. A receipt never contains records.
+
+The initial invocation limits are **1,000 rows and 2 MiB**, shared by
+all terminals. Pages reserve 4 KiB for metadata and framing. The gateway
+also measures the entire serialized local response before release.
+Contacts reads need the owner's reviewed decision. Unreviewed rules
+cannot consume Contacts evidence. Data sources lists affected rules.
+An approved machine being offline or lacking CLI v6 defers a Contacts
+automation within its start deadline.
+
+1. Review existing Contacts permissions and select machines in Data sources.
+   Warn owners that a shared server running in a Bud terminal can make new
+   requests during later turns, including requests prompted by a guest.
+2. Drain older workers and apply [0097_cli_contacts.sql](../../service/drizzle/migrations/0097_cli_contacts.sql)
+   after 0096. Coordinate the service, workers and web update with a restart
+   of each daemon and its matching CLI. A v5 daemon cannot bind v6 commands.
+3. Check both carriers and the [remaining rollout checks](validation-checklist.md#personal-data--phase-6).
+   Use the Phase 6a phone controls. No new mobile API, app key migration or
+   web view changes are required. Preserve decisions, activity and counters
+   on rollback. Never restore unreviewed Contacts reads.
+
+[Local validation](../../debug/phase-6b-validation.md) covers synthetic data only.

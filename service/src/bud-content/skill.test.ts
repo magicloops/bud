@@ -58,8 +58,10 @@ test("the Bud content message: instructions, then the catalog, either alone, or 
 });
 
 test("built-in skills: the guidance moved out of the base prompt, with the safety rule left in it", () => {
-  assert.deepEqual(BUILT_IN_SKILLS.map(skill => skill.name), ["browser", "frontend", "web-view"]);
-  const [browser, frontend] = BUILT_IN_SKILLS;
+  assert.deepEqual(BUILT_IN_SKILLS.map(skill => skill.name), ["browser", "contacts", "frontend", "web-view"]);
+  assert.deepEqual(BUILT_IN_SKILLS.find(skill => skill.name === "contacts")?.cli, ["contacts.search", "contacts.get", "contacts.history"]);
+  const browser = BUILT_IN_SKILLS.find(skill => skill.name === "browser");
+  const frontend = BUILT_IN_SKILLS.find(skill => skill.name === "frontend");
   // The descriptions are what make a Bud load them, so they say when.
   assert.match(frontend!.description, /Load it before writing or editing frontend code/);
   assert.match(browser!.description, /Load it before a browser task/);

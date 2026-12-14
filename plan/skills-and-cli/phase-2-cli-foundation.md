@@ -9,7 +9,7 @@ Use fixtures for mutations and approvals.
 
 ## Implementation status
 
-The original v2 protocol (now [v5](../../docs/proto.md#terminal-cli-v5)) supports `bud context`
+The original v2 protocol (now [v6](../../docs/proto.md#terminal-cli-v6)) supports `bud context`
 and `bud receipt REQUEST_ID`. Verification uses the live Unix session and
 holder child birth time. A separate PTY session fails closed. A process
 that survives a turn can issue a fresh command under the new policy.

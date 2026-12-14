@@ -221,3 +221,8 @@ precedence still applies. Global safety guidance stays in the base prompt.
   remains guidance. Prerequisites never grant access.
 - See [Phase 5](../../../plan/skills-and-cli/phase-5-scripts.md) for the
   selection, retention and offline contracts.
+
+`machine-paths.ts` uses the [CLI v6 capability](../agent/cli-version.ts)
+when checking a skill's declared commands. Contacts can run on any approved
+terminal machine. Readiness describes installed commands. Permission is
+checked separately on every request.

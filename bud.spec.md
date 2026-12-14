@@ -977,7 +977,7 @@ matching the thread's attachment can present a view. The built-in
 [web-view skill](service/src/agent/skills/web-view/SKILL.md) teaches safe
 local previews with `bud web-view`.
 
-[CLI v5](docs/proto.md#terminal-cli-v5) also supports `bud context` and
+[CLI v6](docs/proto.md#terminal-cli-v6) also supports `bud context` and
 `bud receipt`. The daemon verifies the caller and the service binds its
 shell to a granted machine and thread. Idle commands run at the gateway.
 During a turn the worker applies the invocation's policy. Site disable
@@ -987,7 +987,7 @@ During an active turn `bud browser exec` runs a script in the existing
 browser workspace. Screenshots enter the terminal result as authorized
 references. During a human turn, `bud browser handoff --reason "Sign in"`
 can park the invocation until browser control returns. The worker commits
-the wait and releases the lease together. Both browser model tools remain.
+the wait and releases the lease together. Browser automation and handoff use the CLI.
 Apply migrations 0091–0094 before upgrading the service, web client and daemon.
 
 ## Bud skill scripts
@@ -1002,7 +1002,9 @@ for retention, shared-machine access, deployment and validation.
 ## Bud access to personal data
 
 [Phase 6a](plan/skills-and-cli/phase-6a-authorization.md) combines an account source switch,
-account limits and an owner decision per Bud and source. Existing Buds retain service access
-for previously granted sources pending review. Direct terminal delivery will also require
-an explicitly selected machine grant and a running turn. App keys remain independent.
+account limits and an owner decision per Bud and source. [Phase 6b](plan/skills-and-cli/phase-6b-contacts.md) moves Contacts reads to
+`bud contacts` during a running turn on a selected machine. Unreviewed grants
+retain service access only for Location and Health. Apply 0097 after 0096,
+upgrade the service and workers together and restart the daemon with CLI v6.
+App keys remain independent.
 See [service policy](service/src/personal-data/personal-data.spec.md#bud-and-machine-consent).

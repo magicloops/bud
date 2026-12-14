@@ -3,6 +3,7 @@ import { db } from "../db/client.js";
 import { budTable, threadTable, type MachineId } from "../db/schema.js";
 import { listGrantedMachines, type GrantedMachine } from "../machines/grants.js";
 import { checkAutomationPolicy } from "../personal-data/automation-policy.js";
+import { supportsTerminalCli } from "./cli-version.js";
 import { config } from "../config.js";
 import { providerRegistry, resolveEffectiveModelSelection } from "../llm/index.js";
 import { hasHealthyBudLocalDs4Capability, isDs4ProductModel, listBudLocalGenericModels,
@@ -37,10 +38,11 @@ export class ServiceInvocationExecutor implements InvocationExecutor {
   async preflight(invocation: Invocation, checkPause = true): Promise<InvocationPreflight> {
     const bud = await this.ownedBud(invocation);
     if (!bud) throw new InvocationError("invocation_authority_lost");
-    const policy = await this.automationPolicy(invocation, checkPause);
-    if (policy !== "ready") return policy;
     const environment = await this.agent.getEnvironmentForBud(invocation.budId);
     const online = (machineId: MachineId) => environment.machines.some(machine => machine.machine_id === machineId && machine.status === "online");
+    const policy = await this.automationPolicy(invocation, checkPause, undefined, id =>
+      online(id) && bud.machines.some(m => m.machineId === id && supportsTerminalCli(m.capabilities.cli)));
+    if (policy !== "ready") return policy;
     // A machine-local model is served by the machine named in its id, which
     // need not be the Bud's default. Checked first: it does not depend on the
     // default machine being online.

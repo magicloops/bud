@@ -1,5 +1,6 @@
 import { startMirror, receiveMirror, stopMirror } from "../bud-content/mirror.js";
 import { TerminalCli } from "../agent/terminal-cli.js";
+import { supportsTerminalCli } from "../agent/cli-version.js";
 import { startListeners, stopListeners, receiveListeners } from "../proxy/listener-watch.js";
 import { Buffer } from "node:buffer";
 import { receiveBrowserResult } from "../browser/transport.js";
@@ -1025,8 +1026,7 @@ export class BudConnection {
     const tracker = this.getCurrentTracker();
     if (!tracker || !config.terminalEnabled || this.state.kind !== "connected") return null;
     const cli = this.state.hello.capabilities.cli;
-    if (cli?.version !== 5 || !["context", "receipt", "web_view.list", "web_view.open", "web_view.close", "web_view.disable", "browser.exec", "browser.handoff"]
-      .every(operation => cli.operations.includes(operation)) || !tracker.transportSessionId) return null;
+    if (!supportsTerminalCli(cli) || !tracker.transportSessionId) return null;
     return {
       transportId: tracker.transportSessionId,
       machineId: tracker.machineId,

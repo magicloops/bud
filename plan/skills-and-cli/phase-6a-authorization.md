@@ -109,10 +109,9 @@ for the API and transaction boundaries.
    access only for the original Bud and source. Any explicit restriction
    takes effect immediately. No new daemon capability, CLI command, WSS
    or SSE event ships here.
-4. At each family cutover remove it from `serviceOnly` in
-   [bud-access.ts](../../service/src/personal-data/bud-access.ts). Recheck
-   `TerminalCliStore.dataAuthority` for every page before release. Until then
-   the existing automation preflight still waits for a machine when all
-   granted machines are offline. For CLI-dependent rules check specifically
-   for an online selected machine within the start deadline. Keep missing
-   consent distinct from temporary unavailability.
+4. At each family cutover update `serviceGrantActive` in
+   [sources.ts](../../service/src/personal-data/sources.ts). Phase 6b replaces
+   the provisional guard with `TerminalCliStore.deliverRead`. Recheck every
+   page and extend automation preflight to each new CLI family. Consent
+   changes block access. A selected machine being offline defers the run
+   within its start deadline.

@@ -2,10 +2,10 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { lockDataOwner } from "../personal-data/grants.js";
 import { db, type Database } from "../db/client.js";
 import { agentInvocationTable as turns, budTable, threadTable } from "../db/schema.js";
-import { AccessLog, GEOAPIFY, countRecords, queryWindow, type AccessActor } from "../personal-data/access-log.js";
+import { AccessLog, GEOAPIFY, countRecords, type AccessActor } from "../personal-data/access-log.js";
 import { AgentDataQueries, scopesOfTool } from "../personal-data/agent-queries.js";
-import { readVersions } from "../personal-data/bud-access.js";
-import { DataSources, sourcesOfScopes } from "../personal-data/sources.js";
+import { readEvent, validateAccess } from "../personal-data/agent-access.js";
+import { sourcesOfScopes } from "../personal-data/sources.js";
 import { DataRequestError } from "../personal-data/contracts.js";
 import { loadAutomationDataCeiling } from "../personal-data/automation-policy.js";
 import type { ExecutedPersonalDataTool, PersonalDataToolCallDirective } from "./contracts.js";
@@ -31,12 +31,6 @@ async function resolveReader(threadId: string, owner: string, turnId?: string, s
   return row ?? null;
 }
 
-async function validateAccess(owner: string, budId: string, tool: PersonalDataToolCallDirective["tool"], store: Store = db) {
-  const scopes = scopesOfTool(tool);
-  await new DataSources(store).requireOn(owner, scopes);
-  return readVersions(store, owner, budId, sourcesOfScopes(scopes));
-}
-
 export class PersonalDataToolExecutor {
   constructor(private readonly queries: Pick<AgentDataQueries, "execute"> = new AgentDataQueries(),
     private readonly authorize: typeof resolveReader = resolveReader,
@@ -55,9 +49,7 @@ export class PersonalDataToolExecutor {
     let actor: AccessActor | undefined;
     let reader: Awaited<ReturnType<typeof resolveReader>> = null;
     let automationIds: string[] | undefined;
-    const entry = () => ({ ...(reader && { budId: reader.budId, invocationId: reader.invocationId, tenantId: reader.tenantId }),
-      ...(automationIds && { automationIds }), owner: owner!, actor: actor!, sources: sourcesOfScopes(scopesOfTool(directive.tool)),
-      operation: directive.tool, window: queryWindow(directive.args) });
+    const entry = () => readEvent(owner!, actor!, directive.tool, directive.args, reader!, automationIds);
     try {
       signal?.throwIfAborted();
       if (!owner || !(reader = await this.authorize(threadId, owner, turnId))) throw new DataRequestError(404, "not_found", "Owned thread not found");

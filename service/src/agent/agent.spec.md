@@ -1183,7 +1183,7 @@ From `../config.js`:
 
 ## Personal-data query integration
 
-- `personal-data-tools.ts`: canonical schemas for contact search/history, contact-location context and the location timeline. Descriptions state consent, uncertainty and imported-data boundaries; service-only queries remain in the offline catalog.
+- `personal-data-tools.ts`: canonical schemas for location, contact-location context, places and health. Descriptions state consent, uncertainty and imported-data boundaries; service-only queries remain in the offline catalog.
 - `personal-data-tool-executor.ts`: validates thread and Bud ownership before the grant-aware adapter and again after the query/ceiling check, withholding results if ownership changes or the thread is deleted. Propagates cancellation through the final check and returns structured consent/query failures without raw database errors. Every call for an owned thread is written to the access log (`personal-data/access-log.ts`): a successful result is logged before it is returned and withheld if the log can't be written; a refusal is logged with its code.
 - `personal-data-tools.test.ts`: offline catalog/parser/replay checks, executor authorization/error/cancellation tests, ownership-loss-during-read and final-check cancellation fixtures, and an agent-loop fixture proving result delivery to the next model step with owner attribution. Provider calls and persistence are mocked in that loop fixture.
 
@@ -1468,9 +1468,8 @@ before setting model_context_at, under the existing owner/lease locks and policy
 check. It preserves original automation admission text in server-written metadata
 for idempotent admission retries. Continuations retain already-visible evidence;
 queued work receives no copied contact fields before first start.
-`personal-data-tools.ts`, `contracts.ts`, `model-runner.ts` and
-`conversation-loader.ts` register, dispatch and replay contacts_get; text search
-explicitly excludes ID lookup. Personal-data renderers use the existing payload
+`contracts.ts` and `conversation-loader.ts` replay historical contact tool calls.
+For exact lookups load the Contacts skill. Text search excludes ID lookup. Personal-data renderers use the existing payload
 kind. See [phase 18](../../../plan/personal-data-ingestion-and-agent-triggers/phase-18-contact-trigger-evidence.md).
 
 ## OpenAI catalog retirement
@@ -1963,7 +1962,7 @@ The shared proxied-site serializer includes `listener_state` in web view open an
 
 ## Terminal CLI
 
-- [Protocol](../../../docs/proto.md#terminal-cli-v5). `terminal-cli.ts`
+- [Protocol](../../../docs/proto.md#terminal-cli-v6). `terminal-cli.ts`
   binds the authenticated transport, session and shell. It validates requests,
   coalesces generation changes and drops replies after cancellation or rebind.
 - `terminal-cli-store.ts` resolves owner, tenant, Bud, machine grant,
@@ -1975,7 +1974,7 @@ The shared proxied-site serializer includes `listener_state` in web view open an
 - `terminal-cli-runtime.ts` listens for PostgreSQL wakeups and scans durable
   work independently of agent slots using the ID from `invocation-worker.ts`.
   It can answer while the agent awaits terminal output. It also expires
-  queued and ready requests and checks the 0091 triggers and 0094 action schema on startup.
+  queued and ready requests and checks the 0091 triggers and 0097 action schema on startup.
 - `terminal-cli.test.ts` exercises both codecs, isolated schemas, shared
   terminals, worker recovery, approval and mutation fixtures and revocation.
 
@@ -2043,6 +2042,19 @@ the selected terminal. Existing CLI invocation and default-machine checks apply.
 Bud and automation ceiling. It checks read versions before querying and commits
 the success log only after rechecking permissions, lease, fence and cancellation.
 `source-request-tool.ts` and the prompt describe human review of the Bud and machines.
-`TerminalCliStore.dataAuthority` checks the actual bound terminal and selected grant,
-including automation scopes. This is an internal guard. The wire still has no
-personal-data commands. See [6a](../../../plan/skills-and-cli/phase-6a-authorization.md).
+See [6a](../../../plan/skills-and-cli/phase-6a-authorization.md).
+
+## Phase 6b · Contacts
+
+- [Built-in skills](skills/skills.spec.md) include [Contacts](skills/contacts/contacts.spec.md).
+  New turns use terminal commands. Historical tool rows and the source review flow remain.
+- `cli-version.ts` defines the CLI v6 capability shared by the control carriers,
+  skill prerequisites and automation preflight. `invocation-executor.ts` checks
+  that a selected machine with that capability is online for Contacts rules.
+- `data-cli.ts` validates operation arguments, binds consent versions, runs
+  the permitted projection, checks serialized bytes, enforces invocation quotas
+  and records access. `terminal-cli-store.ts` retains the query in gateway
+  memory, transfers authorization through SQL and allows one delivery attempt.
+  Query results stay out of CLI actions, notifications and receipts.
+- `data-cli-fixture.ts` runs loopback carriers and a child worker for
+  `terminal-cli.test.ts`. See [validation](../../../debug/phase-6b-validation.md).

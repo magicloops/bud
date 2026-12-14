@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { Database } from "../db/client.js";
 import { budMachineTable as grants, machineTable, terminalSessionTable as terminals, type MirrorReport } from "../db/schema.js";
 import { getThreadMachine } from "../machines/grants.js";
+import { supportsTerminalCli } from "../agent/cli-version.js";
 import type { ParsedSkill } from "./skill.js";
 
 type Caller = { threadId: string; ownerUserId: string; invocationId: string };
@@ -77,7 +78,7 @@ export async function paths(database: Database, caller: Caller, budId: string, c
   const machines = all.map(m => ({ machine: m.name, state: state(m, commit, pinned) }));
   if (!skill || !commit) return { machinePath, summary, machines };
   const cli = machine?.capabilities.cli as {version: number; operations: string[]} | undefined;
-  const missing = (skill.cli ?? []).filter(op => cli?.version !== 5 || !cli.operations.includes(op) ||
+  const missing = (skill.cli ?? []).filter(op => !supportsTerminalCli(cli) || !cli?.operations.includes(op) ||
     (!machine?.is_default && /^(web_view|browser)\./.test(op)));
   const unmet = onMachine ? machine?.mirror?.unmet[commit]?.[skill.name] ?? [] : skill.requires ?? [];
   const ready = onMachine && !unmet.length && !missing.length;

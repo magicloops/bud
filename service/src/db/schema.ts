@@ -2865,7 +2865,9 @@ export const terminalCliActionTable = pgTable("terminal_cli_action", {
   invocationId: text("invocation_id"),
   workerId: text("worker_id"),
   fence: integer("fence"),
-  operation: text("operation", { enum: ["context", "receipt", "web_view.list", "web_view.open", "web_view.close", "web_view.disable", "browser.exec", "browser.handoff"] }).notNull(),
+  operation: text("operation", { enum: ["context", "receipt", "web_view.list", "web_view.open", "web_view.close", "web_view.disable", "browser.exec", "browser.handoff", "contacts.search", "contacts.get", "contacts.history"] }).notNull(),
+  readRows: integer("read_rows"),
+  readBytes: integer("read_bytes"),
   // Exact arguments and target snapshot live only while a web view request is queued.
   webViewInput: jsonb("web_view_input").$type<Record<string, unknown>>(),
   // Bound by the gateway, erased on settlement. Never supplied by the shell.
@@ -2892,14 +2894,17 @@ export const terminalCliActionTable = pgTable("terminal_cli_action", {
   lease: check("cli_action_lease", sql`num_nonnulls(${t.invocationId},${t.fence},${t.workerId}) in (0,3)`),
   stateCheck: check("cli_action_state", sql`${t.state} in ('queued','ready','completed','denied','canceled','expired','pending','unknown')
     and (${t.state} in ('queued','ready')) = (${t.settledAt} is null)
-    and (${t.state} <> 'ready' or ${t.operation} = 'browser.exec')
+    and (${t.state} <> 'ready' or ${t.operation} in ('browser.exec','contacts.search','contacts.get','contacts.history'))
     and (${t.browserImages} is null or (${t.operation} = 'browser.exec' and ${t.state} in ('completed','unknown')
       and jsonb_array_length(${t.browserImages}) between 1 and 2))`),
+  readBudget: check("cli_action_read_budget", sql`case when ${t.operation} in ('contacts.search','contacts.get','contacts.history')
+    and ${t.state} = 'completed' then ${t.readRows} is not null and ${t.readRows} >= 0 and ${t.readBytes} is not null and ${t.readBytes} > 0
+    else ${t.readRows} is null and ${t.readBytes} is null end`),
   operationCheck: check("cli_action_operation", sql`(${t.operation} = 'browser.handoff' and ${t.invocationId} is not null
       and ${t.targetRequestId} is null and ${t.webViewInput} is null and (${t.state} = 'queued') = (${t.handoffInput} is not null))
     or (${t.handoffInput} is null and ((${t.operation} = 'context' and ${t.targetRequestId} is null and ${t.webViewInput} is null)
     or (${t.operation} = 'receipt' and ${t.targetRequestId} is not null and ${t.webViewInput} is null)
-    or (${t.operation} = 'browser.exec' and ${t.invocationId} is not null and ${t.targetRequestId} is null and ${t.webViewInput} is null)
+    or (${t.operation} in ('browser.exec','contacts.search','contacts.get','contacts.history') and ${t.invocationId} is not null and ${t.targetRequestId} is null and ${t.webViewInput} is null)
     or (${t.operation} in ('web_view.list','web_view.open','web_view.close','web_view.disable')
       and ${t.targetRequestId} is null and (${t.state} = 'queued') = (${t.webViewInput} is not null))))`),
 }));

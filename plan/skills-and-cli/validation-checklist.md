@@ -81,13 +81,16 @@ separately for each [phase](phase-6-personal-data.md).
 - [ ] **6a rollout** On a physical phone and web, confirm owner isolation,
   existing rules, keys and links. Check the warning with a shared server
   with and without an app key. Exercise the first live CLI read in 6b.
-- [ ] **6b** Compare search, detail, revision and history. Exercise hidden
+- [x] **6b** Compare search, detail, revision and history. Exercise hidden
   contacts, cursor reuse, oversized records and concurrent page budgets.
   Revoke during release with separate gateway and worker on both carriers.
-- [ ] **6b** Deny idle, parked, canceled and stale calls across terminals.
-  Exercise restricted automations, delayed replies and a surviving process
-  making a fresh request during a later turn. Confirm that a guest gets no
-  direct authority and document what a server in that terminal can do.
+- [x] **6b** Deny idle, parked, canceled and stale calls across terminals.
+  Exercise restricted automations, delayed replies and fresh calls on a
+  surviving terminal. Check printed and piped output, a local server and
+  empty stdout on refusal. See [local evidence](../../debug/phase-6b-validation.md).
+- [ ] **6b rollout** Repeat with a paired daemon and a shared web view.
+  Verify a guest receives no direct authority. Check that the owner sees
+  how a surviving server can make a new request during a later turn.
 - [ ] **6c** Check both grants for contact context, rounded app results,
   history cutoffs and source changes before and during external lookups.
   Prove the save policy and reconcile a lost reply without a duplicate.

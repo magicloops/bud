@@ -46,7 +46,7 @@ test("existing-contact proposals capture once, preserve decisions and roll back 
       workerId: "fixture", fence: 1, leaseExpiresAt: new Date(Date.now() + 3600000), createdByUserId: owner });
     await db.insert(s.dataSourceSettingTable).values({ createdByUserId: owner, source: "contacts", enabled: true, changedBy: "web" });
     await db.insert(s.budDataGrantTable).values(["contacts"].map(source => ({
-      budId: budId, createdByUserId: owner, version: 0, allowed: true, source,
+      budId: budId, createdByUserId: owner, version: 1, allowed: true, source,
     })));
     await new DataGrants(db).update(owner, { version: 0, fields: ["organization"], scopes: ["contacts.read"], history_days: 30 });
     const automations = new Automations(db);

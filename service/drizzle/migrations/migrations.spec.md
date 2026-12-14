@@ -989,3 +989,11 @@ Adds grant UUIDs, Bud/source decisions, machine selections, decision history and
 access log attribution. Backfills version zero from existing account scopes for
 live Buds. No machine selections are backfilled. No app keys or shares change.
 Run before starting Phase 6a workers. Local push reuses the initial seed SQL.
+
+## 0097_cli_contacts.sql
+
+Extends CLI action constraints for search, get and history, with row and
+byte counts required only on successful Contacts reads. Prior actions keep
+null counters. Apply after 0096 before starting the v6 service and workers.
+Keep the migration and access history on rollback. Grants, app keys and
+web views are unchanged by this SQL.
