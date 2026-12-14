@@ -621,3 +621,10 @@ the service clears an address omitted from a move of more than 50 m. Tested in
 
 `api-types.ts` includes optional `ApiBudMachine.mirror` with state and a
 nullable commit. This is the public projection of the grant report.
+
+## Per-Bud permissions
+
+`data-sources.ts` models source readers, Bud decisions, grant selections and
+request attribution. `defaultSelection` honors saved choices even if the last
+selected grant was removed. `budDecision` binds the selected grant IDs to the
+review shown by the client. `data-sources.test.ts` covers the selection rules.

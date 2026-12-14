@@ -7,7 +7,7 @@ import { agentInvocationTable as invocations, budTable as buds, dataSourceReques
   pushNotificationOutboxTable as outbox, threadTable as threads } from "../db/schema.js";
 import { buildGenericNotificationBody, buildNotificationTitle } from "../notifications/payload.js";
 import { DataRequestError } from "./contracts.js";
-import { DataGrants } from "./grants.js";
+import { BudAccess, budReadVersion } from "./bud-access.js";
 import { DataSources, SOURCES, SOURCE_IDS, type SourceId } from "./sources.js";
 
 /**
@@ -102,6 +102,7 @@ export class SourceRequests {
       eq(requests.callId, context.callId), eq(requests.createdByUserId, context.owner)));
     if (existing) return { kind: "request", request: serializeSourceRequest(existing) };
     const access = await this.sources.access(context.owner, value.source, tx);
+    access.agent_allowed &&= !!await budReadVersion(tx, context.owner, invocation.budId, value.source);
     const [declined] = await tx.select({ id: requests.id }).from(requests).where(and(eq(requests.createdByUserId, context.owner),
       eq(requests.threadId, invocation.threadId), eq(requests.turnId, invocation.turnId), eq(requests.source, value.source),
       eq(requests.status, "declined"))).limit(1);
@@ -155,7 +156,10 @@ export class SourceRequests {
     if (!row.seenAt && row.status === "pending")
       await this.database.update(requests).set({ seenAt: this.now() }).where(and(eq(requests.id, id), isNull(requests.seenAt)));
     const source = (await this.sources.document(owner)).sources.find(entry => entry.id === row.source)!;
-    return { request: serializeSourceRequest(row), source };
+    const { items, grant } = await new BudAccess(this.database).list(owner, row.budId);
+    const access = items.find(item => item.source === row.source)!;
+    return { request: serializeSourceRequest(row), access, grant,
+      source: { ...source, agent: { ...source.agent, allowed: access.account_allowed && access.allowed && !access.legacy } } };
   }
 
   /**
@@ -163,17 +167,12 @@ export class SourceRequests {
    * ordinary changes (switch history, permission history), so they appear in Changes. It doesn't
    * answer the request; the card does that once the phone's own permission is settled.
    */
-  async allow(owner: string, id: string, client: "ios" | "web") {
+  async allow(owner: string, id: string, client: "ios" | "web", body?: unknown) {
     await this.database.transaction(async tx => {
       const row = await this.load(tx, owner, id, true);
       if (row.status !== "pending") throw new DataRequestError(409, "source_request_not_pending", "This request is no longer open");
-      const scope = SOURCES.find(entry => entry.id === row.source)!.scope;
-      const grants = new DataGrants(tx);
-      const grant = await grants.get(owner);
-      if (!grant.scopes.includes(scope)) await grants.update(owner, { scopes: [...grant.scopes, scope], version: grant.version,
-        history_days: grant.history_days, fields: grant.fields, health_types: grant.health_types });
-      const access = await this.sources.access(owner, row.source as SourceId, tx);
-      if (!access.enabled) await new DataSources(tx, grants).set(owner, row.source, { enabled: true }, client);
+      await new BudAccess(tx).approveRequest(tx, owner, row.budId, row.source, body);
+      await new DataSources(tx).set(owner, row.source, { enabled: true }, client);
     });
     return this.get(owner, id);
   }
@@ -194,6 +193,7 @@ export class SourceRequests {
         throw new DataRequestError(409, "source_request_not_pending", "This request is no longer open");
       }
       const access = await this.sources.access(owner, row.source as SourceId, tx);
+      access.agent_allowed &&= !!await budReadVersion(tx, owner, row.budId, row.source as SourceId);
       const usable = access.enabled && access.agent_allowed;
       // A client can't report access that doesn't exist.
       const outcome = answer.outcome === "granted" && !usable ? "unavailable" : answer.outcome;

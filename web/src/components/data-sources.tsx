@@ -14,7 +14,7 @@ const BROWSE: Record<string, '/data/location' | '/data/health' | '/data/contacts
  * as it last reported, and who can read. The switch is the account's; iOS permission is changed
  * on the phone.
  */
-export function DataSources({ refresh }: { refresh: number }) {
+export function DataSources({ refresh, onChange }: { refresh: number; onChange?: () => void }) {
   const [document, setDocument] = useState<DataSourcesDocument | null>(null)
   const [message, setMessage] = useState('')
   const [saving, setSaving] = useState<string | null>(null)
@@ -33,6 +33,7 @@ export function DataSources({ refresh }: { refresh: number }) {
     try {
       const next = await apiFetchJson<DataSource>(`/api/data/sources/${encodeURIComponent(source.id)}`, { method: 'PUT',
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }) })
+      if (mounted.current) onChange?.()
       if (mounted.current) setDocument(current => current && { sources: current.sources.map(entry => entry.id === next.id ? next : entry) })
     } catch {
       if (mounted.current) setMessage(`Could not change ${source.label}. Showing the last confirmed setting.`)
@@ -113,7 +114,14 @@ function RecentAccess({ source }: { source: DataSource }) {
               <td>{accessActorName(entry.actor)}{entry.thread?.exists && <> · <ThreadLink thread={entry.thread} /></>}</td>
               <td>{accessOperation(entry.operation)}{entry.window?.from && entry.window.to
                 ? ` (${new Date(entry.window.from).toLocaleDateString()} – ${new Date(entry.window.to).toLocaleDateString()})` : ''}</td>
-              <td>{accessOutcome(entry)}</td></tr>)}</tbody></table>)}
+              <td>{accessOutcome(entry)}
+                {entry.channel && <details><summary>{entry.channel}</summary>
+                  <dl className="break-all">{Object.entries({
+                    Request: entry.request_id, Bud: entry.bud_id, Machine: entry.machine_id,
+                    Invocation: entry.invocation_id, Terminal: entry.terminal_session_id, Automations: entry.automation_ids?.join(', '),
+                  }).map(([label, value]) => value && <div key={label}><dt className="font-medium">{label}</dt><dd>{value}</dd></div>)}</dl>
+                </details>}
+                {entry.while_shared && <p>A share link was active</p>}</td></tr>)}</tbody></table>)}
       {page?.next_cursor && <button type="button" className="settings-action" disabled={loading} onClick={() => void load(page.next_cursor!)}>Show earlier</button>}
       {changes && changes.length > 0 && <>
         <h3 className="font-semibold">Changes</h3>

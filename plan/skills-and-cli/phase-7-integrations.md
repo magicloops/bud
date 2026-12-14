@@ -11,8 +11,9 @@ account choices, grants, scopes and review cards. Avoid duplicating API
 schemas in Markdown or requiring a model to discover the same action twice.
 
 - Provide concise `--help`, bounded pagination and unambiguous account
-  selection. A script can use the same commands as the agent. Apply the
-  machine export decision to account data. Never return OAuth credentials.
+  selection. A script can use the same commands as the agent. Reuse [6a's machine selection](phase-6a-authorization.md)
+  for each approved account. Require the provider's own account permissions
+  and scopes. Never return OAuth credentials.
 - Keep Google's human-origin restriction. Reject delegated or automated
   turns when today's tool would be unavailable. Human origin alone does
   not prove approval for an individual effect.

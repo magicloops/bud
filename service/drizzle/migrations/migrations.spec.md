@@ -982,3 +982,10 @@ for CLI v5. Retain on rollback.
 Adds nullable grant mirror state and owner-bound thread revision holds
 with a cascading foreign key and retention index. Apply after 0094 before
 deploying the service. Existing grants synchronize on connection. No backfill.
+
+## 0096_bud_data_access.sql
+
+Adds grant UUIDs, Bud/source decisions, machine selections, decision history and
+access log attribution. Backfills version zero from existing account scopes for
+live Buds. No machine selections are backfilled. No app keys or shares change.
+Run before starting Phase 6a workers. Local push reuses the initial seed SQL.

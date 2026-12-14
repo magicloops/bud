@@ -7,6 +7,8 @@ import { Pool } from "pg";
 import { config } from "../config.js";
 import * as s from "../db/schema.js";
 import { AutomationBootstrapProposals, BOOTSTRAP_PROPOSAL_TOOL } from "./automation-bootstrap-proposals.js";
+import { BootstrapAdmission } from "./bootstrap-admission.js";
+import { automationStartEvidence } from "./automation-contact-context.js";
 import { Automations } from "./automations.js";
 import { DataGrants } from "./grants.js";
 import { PostgresIngestRepository } from "./repository.js";
@@ -42,7 +44,11 @@ test("existing-contact proposals capture once, preserve decisions and roll back 
     await db.insert(s.agentInvocationTable).values({ id: invocationId, turnId: randomUUID(), threadId, budId, inputMessageId: message.messageId,
       origin: "human", idempotencyKey: "request", model: "gpt-5.6-luna", reasoningEffort: "low", status: "running", reservesThread: true,
       workerId: "fixture", fence: 1, leaseExpiresAt: new Date(Date.now() + 3600000), createdByUserId: owner });
-    await new DataGrants(db).update(owner, { version: 0, scopes: ["contacts.read"], history_days: 30 });
+    await db.insert(s.dataSourceSettingTable).values({ createdByUserId: owner, source: "contacts", enabled: true, changedBy: "web" });
+    await db.insert(s.budDataGrantTable).values(["contacts"].map(source => ({
+      budId: budId, createdByUserId: owner, version: 0, allowed: true, source,
+    })));
+    await new DataGrants(db).update(owner, { version: 0, fields: ["organization"], scopes: ["contacts.read"], history_days: 30 });
     const automations = new Automations(db);
     const rule = await automations.create(owner, { event_type: "contact.added", name: "Existing", instruction: "Read contacts",
       sources: { source_ids: [] }, bud_id: budId, model: "gpt-5.6-luna", reasoning_effort: "low", target: { mode: "new_thread" },
@@ -63,14 +69,15 @@ test("existing-contact proposals capture once, preserve decisions and roll back 
       scan_mode: "baseline", observed_at: now, previous_observed_at: null, time_basis: "observed", authorization: "3" };
     const envelope = (event_type: string, event_id: string, payload: object) => ({ schema_version: 1, event_type, event_id,
       occurred_at: now, recorded_at: now, actor: { user_id: owner, installation_id: installationId }, payload });
-    const events = [envelope("contacts.record.v1", recordId, { ...common, source_contact_id: "Ada", change: "upsert", newly_observed: false,
-      contact: { given_name: "Ada", family_name: "", organization: "", phones: [], emails: [] } }),
+    const events = [envelope("contacts.record.v1", recordId, { ...common, source_contact_id: "device-42", change: "upsert", newly_observed: false,
+      contact: { given_name: "Ada", family_name: "", organization: "Engine", phones: [], emails: [] } }),
       envelope("contacts.scan.v1", randomUUID(), { ...common, expected_event_count: 1, event_ids_sha256: contactManifestDigest([recordId]) })];
     const context = { userId: owner, installationId, collectionEpoch: "legacy", batchId: randomUUID() };
     await new PostgresIngestRepository(db).persist(context, await parseBatch(Buffer.from(events.map(value => JSON.stringify(value)).join("\n")), "", context));
     const processor = new ContactProcessor(db);
     while (await processor.processNext(owner)) { /* fixture only */ }
     assert.equal(await processor.publishNext(false, owner), true);
+    const excluded = await repo.request(await intent("hidden-name"), { ...selection, search: "Ada" });
     const requestContext = await intent("review");
     await assert.rejects(repo.request({ ...requestContext, fence: 0 }, selection), { code: "invocation_unavailable" });
     await assert.rejects(repo.request({ ...requestContext, callId: "missing" }, selection), { code: "bootstrap_proposal_intent_required" });
@@ -198,6 +205,17 @@ test("existing-contact proposals capture once, preserve decisions and roll back 
     await assert.rejects(repo.decide(owner, cancelPark.proposal.proposal_id,
       { ...decision, idempotency_key: "after-invocation-cancel" }), { code: "bootstrap_proposal_conflict" });
     assert.equal(await invocations.claim("canceled", owner), null);
+    assert.equal(await new BootstrapAdmission(db).admitNext(owner), true);
+    const [run] = await db.select().from(s.agentInvocationTable).where(eq(s.agentInvocationTable.origin, "automation"));
+    await pool.query("alter table data_access_log add constraint fail_log check (false) not valid");
+    await assert.rejects(db.transaction(tx => automationStartEvidence(tx, run)), /insert into "data_access_log"/i);
+    await pool.query("alter table data_access_log drop constraint fail_log");
+    const result = await db.transaction(tx => automationStartEvidence(tx, run));
+    assert.match(result!, /Engine/);
+    assert.doesNotMatch(result!, /Ada/);
+    const logs = await db.select().from(s.dataAccessLogTable).where(eq(s.dataAccessLogTable.turnId, run.turnId));
+    assert.deepEqual(logs.map(l => [l.actorRef, l.recordCount]), [[rule.automation_id, 1]]);
+    assert.equal(excluded.kind, "no_work");
   } finally {
     await pool.end();
     await admin.query(`drop schema if exists ${namespace} cascade`);

@@ -998,3 +998,11 @@ identifies one commit and terminal machine. Its scripts run as ordinary
 terminal programs with the existing CLI authorization. The service remains
 the source for edits and chat links. See [Phase 5](plan/skills-and-cli/phase-5-scripts.md)
 for retention, shared-machine access, deployment and validation.
+
+## Bud access to personal data
+
+[Phase 6a](plan/skills-and-cli/phase-6a-authorization.md) combines an account source switch,
+account limits and an owner decision per Bud and source. Existing Buds retain service access
+for previously granted sources pending review. Direct terminal delivery will also require
+an explicitly selected machine grant and a running turn. App keys remain independent.
+See [service policy](service/src/personal-data/personal-data.spec.md#bud-and-machine-consent).

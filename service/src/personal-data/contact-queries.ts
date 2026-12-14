@@ -10,13 +10,21 @@ export type ContactField = typeof LEGACY_CONTACT_FIELDS[number] | "postal_addres
 export type ContactReadPolicy = { observedSince: Date; cursorBinding: string;
   contactFields?: readonly ContactField[] };
 
-function permittedFields(column: SQLWrapper, policy?: ContactReadPolicy) {
+function permittedFields(column: SQLWrapper, policy?: Pick<ContactReadPolicy, "contactFields">) {
   if (!policy) return sql<Record<string, unknown>>`${column}`;
   // Absent field choices belong to pre-enrichment grants, never all future fields.
   const fieldNames = (policy.contactFields ?? LEGACY_CONTACT_FIELDS).flatMap(field => field === "names" ? ["given_name", "family_name"] : [field]);
   if (!fieldNames.length) return sql<Record<string, unknown>>`'{}'::jsonb`;
   return sql<Record<string, unknown>>`jsonb_strip_nulls(jsonb_build_object(${sql.join(
     fieldNames.flatMap(name => [sql`${name}::text`, sql`${column}->${name}::text`]), sql`, `)}))`;
+}
+
+export function contactMatch(fields: SQLWrapper, pattern: string) {
+  return ilike(sql`concat_ws(' ', ${fields}->>'given_name', ${fields}->>'family_name', ${fields}->>'organization', jsonb_path_query_array(${fields}, '$.phones[*].value')::text, jsonb_path_query_array(${fields}, '$.emails[*].value')::text, ${fields}->>'postal_addresses', jsonb_path_query_array(${fields}, '$.urls[*].value')::text)`, pattern);
+}
+
+export function searchableFields(fields: string[]) {
+  return permittedFields(contacts.fields, { contactFields: fields as ContactField[] });
 }
 
 export class ContactQueries {
@@ -35,7 +43,7 @@ export class ContactQueries {
       policy ? gte(contacts.observedAt, policy.observedSince) : undefined,
       after ? gt(contacts.id, after) : undefined,
       visibility === "all" ? undefined : eq(contacts.visible, visibility === "visible"),
-      search ? ilike(sql`concat_ws(' ', ${fields}->>'given_name', ${fields}->>'family_name', ${fields}->>'organization', jsonb_path_query_array(${fields}, '$.phones[*].value')::text, jsonb_path_query_array(${fields}, '$.emails[*].value')::text, ${fields}->>'postal_addresses', jsonb_path_query_array(${fields}, '$.urls[*].value')::text)`, pattern) : undefined))
+      search ? contactMatch(fields, pattern) : undefined))
       .orderBy(asc(contacts.id)).limit(limit + 1);
     const page = this.page(rows.map(row => this.present(row)), limit);
     return { items: page, next_cursor: rows.length > page.length ? this.encode(binding, page[page.length - 1].id) : null,

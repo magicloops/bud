@@ -16,6 +16,9 @@ and [bootstrap admission](../../service/src/personal-data/bootstrap-admission.ts
 as the source of the destination thread. Exercise both target modes under
 [phase 2's terminal rules](phase-2-cli-foundation.md). Preserve automation
 policy through retries, grouped deliveries and later human follow-ups.
+Repeat the [6a regression tests](phase-6a-authorization.md#6a1--repair-existing-reads)
+for CLI proposals, including permitted-field matching and attribution of
+all contributing rules.
 
 Today the [invocation preflight](../../service/src/agent/invocation-executor.ts)
 can run an automation on a Bud with zero grants. Inventory those rules and

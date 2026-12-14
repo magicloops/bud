@@ -3,10 +3,10 @@ import { ArrowUpRight, Database, RefreshCw, Workflow, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Link } from '@tanstack/react-router'
 import { useAuthSession } from '@/contexts/auth-session-context'
+import type { BudAccessDocument } from '@/lib/data-sources'
 import { apiFetchJson } from '@/lib/transport'
 
 type Rule = { automation_id: string; state: string; draft: { name: string }; active: { revision: number; definition: { name: string } } | null }
-type Access = { scopes: string[]; fields?: string[]; history_days: number }
 type SourceStatus = { sources: { installation_id: string; last_received_at: string | null }[] }
 export function ChatDataContext({ budId, threadId }: { budId: string; threadId: string }) {
   const { currentUser } = useAuthSession()
@@ -19,7 +19,7 @@ function OwnedContext({ budId, threadId }: { budId: string; threadId: string }) 
   const [scope, setScope] = useState('thread')
   const [state, setState] = useState('enabled')
   const [rules, setRules] = useState<Rule[] | null>(null)
-  const [data, setData] = useState<{ grant: Access; status: SourceStatus } | null>(null)
+  const [data, setData] = useState<{ grant: BudAccessDocument; status: SourceStatus } | null>(null)
   const [error, setError] = useState('')
   const [refresh, setRefresh] = useState(0)
   useEffect(() => {
@@ -39,7 +39,7 @@ function OwnedContext({ budId, threadId }: { budId: string; threadId: string }) 
           if (!controller.signal.aborted) setRules(result.items)
         } else {
           const [grant, status] = await Promise.all([
-            apiFetchJson<Access>('/api/data/agent-grant', { signal: controller.signal }),
+            apiFetchJson<BudAccessDocument>(`/api/data/bud-access?bud_id=${encodeURIComponent(budId)}`, { signal: controller.signal }),
             apiFetchJson<SourceStatus>('/api/data/status', { signal: controller.signal }),
           ])
           if (!controller.signal.aborted) setData({ grant, status })
@@ -86,10 +86,14 @@ function OwnedContext({ budId, threadId }: { budId: string; threadId: string }) 
           </Link>)}
         </div> : <p className="rounded-lg border border-dashed border-border px-4 py-8 text-center text-muted-foreground">No matching automations.</p> : !error && <p className="py-6 text-muted-foreground" role="status">Loading…</p>}
       </> : <>
-        <p className="font-semibold">Applies to your Bud agents</p>
+        <p className="font-semibold">This Bud’s permissions</p>
         {data ? <>
-          <p>{data.grant.scopes.length ? data.grant.scopes.map(s => s === 'contacts.read' ? 'Contacts' : s === 'health.read' ? 'Health' : 'Location at collected precision').join(' · ') : 'No personal data access allowed'}{data.grant.scopes.length ? ` · ${data.grant.history_days}-day history` : ''}</p>
-          {data.grant.scopes.includes('contacts.read') && <p>Contact fields: {data.grant.fields === undefined ? 'Legacy field coverage' : data.grant.fields.join(', ').replaceAll('_', ' ') || 'None'}</p>}
+          {data.grant.items.map(item => <p key={item.source}>
+            {item.source} · {item.allowed && item.enabled && item.account_allowed
+              ? item.legacy ? 'Service only · review machines' : 'Allowed · ' + (item.machines.filter(m => m.selected).map(m => m.name).join(', ') || 'No machines')
+              : 'Unavailable'}
+          </p>)}
+          <p>{data.grant.grant.history_days} days of history · Contact fields {data.grant.grant.fields.join(', ') || 'none'} · Health {data.grant.grant.health_types.join(', ') || 'none'}</p>
           <p>{data.status.sources.length} upload sources · Server receipts do not indicate phone connectivity.</p>
           {data.status.sources.map((source, i) => <p key={source.installation_id} className="text-xs text-muted-foreground">Source {i + 1}: {source.last_received_at ? `Received ${new Date(source.last_received_at).toLocaleString()}` : 'No upload received'}</p>)}
         </> : !error && <p>Loading…</p>}

@@ -26,10 +26,15 @@ other agents. The destination thread owns the terminals. An automation
 reuses the selected thread's normal terminal state or starts in its own
 new thread. Run completion leaves the thread's terminals intact.
 
-**Planning defaults** · Allow a small set of commands during the terminal's
-lifetime, with additional checks for commands that require an invocation.
-Keep the first web view and browser commands on the default machine.
-Validate these defaults in phase 2.
+Web view and browser commands require the Bud's default machine. Only a
+small set of [terminal operations](../../design/cli-execution-and-authorization.md#permission-lifetime-for-bud-commands)
+can run between turns.
+
+**Personal data** · [Phase 6](phase-6-personal-data.md) requires a running
+invocation for each personal data read made on behalf of a Bud. Include
+its sole machine in the owner's decision. With several machines, preselect
+the default and persist the owner's choices. Keep standing app access separate. Explain retained copies
+and shared servers before approval.
 
 ## Shared command contract
 
@@ -60,7 +65,8 @@ Validate these defaults in phase 2.
 | Resource | Authority and attribution |
 | --- | --- |
 | Terminal and shell | The thread owns the terminal. The daemon proves the local association. The service checks the terminal row and live generation, owning thread, Bud and machine grant on every request. |
-| CLI action | Record the thread, terminal, owner and tenant for each request. For turn-bound work also record the invocation and enforce its lease, fence and policy. Between turns permit only operations explicitly allowed in an idle thread. |
+| Terminal CLI action | Record the thread, terminal, owner and tenant for each request. For turn-bound work also record the invocation and enforce its lease, fence and policy. Between turns permit only operations explicitly allowed in an idle thread. |
+| Application API or explicit app CLI | Use the [installed credential](phase-6e-applications.md) and current installation policy. Attribute reads to the credential independently of terminal state. Never fall back between Bud and app permissions. |
 | Site, browser, data or account | Reuse the owning domain's SQL-scoped lookups, feature flags, data grants and approval requirements. Never accept an acting user, thread, origin or permission set from CLI input. Validate explicitly named target resources separately. |
 | Viewer, event stream and decision | Resolve the signed-in viewer and authorize the resource before listing, reading, subscribing or replaying. Stamp human decisions with the acting `user_id`. Unauthenticated requests get 401 and another owner's resources get 404. A guest link conveys no thread access. |
 
@@ -109,6 +115,7 @@ skill catalog. A disconnect or rollback never implies a safe mutation retry.
 | CLI, local socket and shell | [Daemon](../../bud/bud.spec.md), [source](../../bud/src/src.spec.md), [terminal](../../bud/src/terminal/terminal.spec.md), [stem if changed](../../bud/stem/stem.spec.md) |
 | Wire, capabilities and events | [Protocol](../../docs/proto.md), [protobuf](../../proto/bud/v1/v1.spec.md), [service codec](../../service/src/proto/proto.spec.md), [transport](../../service/src/transport/transport.spec.md), [WS](../../service/src/ws/ws.spec.md), [gRPC](../../service/src/grpc/grpc.spec.md) |
 | Access and persistence | [Machines](../../service/src/machines/machines.spec.md), [runtime terminal](../../service/src/runtime/terminal/terminal.spec.md), [DB](../../service/src/db/db.spec.md), [migrations](../../service/drizzle/migrations/migrations.spec.md) |
+| Personal data and sharing | [Data and apps](../../service/src/personal-data/personal-data.spec.md), [proxy](../../service/src/proxy/proxy.spec.md), [components](../../web/src/components/components.spec.md), [client contracts](../../web/src/lib/lib.spec.md) and the mobile client in its own repository |
 | UI | [Thread route](../../web/src/routes/$budId/budId.spec.md), [threads](../../web/src/features/threads/threads.spec.md), [browser](../../web/src/features/browser/browser.spec.md), [messages](../../web/src/components/message-renderers/message-renderers.spec.md) |
 
 For DB changes update the Drizzle schema, review and apply `pnpm db:push`

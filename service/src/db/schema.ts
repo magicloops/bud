@@ -194,6 +194,8 @@ export const budMachineTable = pgTable(
   {
     budId: text("bud_id").$type<BudId>().notNull(),
     machineId: text("machine_id").$type<MachineId>().notNull(),
+    // Stable for this grant only. Removing and re-adding a machine rotates it.
+    grantId: uuid("grant_id").notNull().defaultRandom(),
     // Last authenticated report. Only valid for the transport that sent it.
     mirror: jsonb("mirror").$type<MirrorReport>(),
     // The machine tools use when a call names none. At most one per Bud.
@@ -2064,6 +2066,40 @@ export const agentDataGrantTable = pgTable("agent_data_grant", {
   updatedByUserId: text("updated_by_user_id").notNull().references(() => authUserTable.id),
 });
 
+// Version zero preserves a pre-6a service grant only until its family migrates.
+export const budDataGrantTable = pgTable("bud_data_grant", {
+  budId: text("bud_id").notNull(), source: text("source").notNull(),
+  createdByUserId: text("created_by_user_id").notNull(), tenantId: text("tenant_id"),
+  version: integer("version").notNull(), allowed: boolean("allowed").notNull(),
+}, t => ({
+  pk: primaryKey({ name: "bud_data_grant_pk", columns: [t.budId, t.source, t.createdByUserId] }),
+  bud: foreignKey({ name: "bud_data_grant_bud_fk", columns: [t.budId, t.createdByUserId],
+    foreignColumns: [budTable.budId, budTable.createdByUserId] }).onDelete("cascade"),
+  valid: check("bud_data_grant_valid", sql`${t.version} >= 0 and ${t.source} in ('contacts','location','health')`),
+}));
+
+export const budDataMachineTable = pgTable("bud_data_machine", {
+  budId: text("bud_id").notNull(), source: text("source").notNull(), machineId: text("machine_id").notNull(), grantId: uuid("grant_id").notNull(),
+  createdByUserId: text("created_by_user_id").notNull(), tenantId: text("tenant_id"),
+}, t => ({
+  pk: primaryKey({ name: "bud_data_machine_pk", columns: [t.budId, t.machineId, t.source] }),
+  policy: foreignKey({ name: "bud_data_machine_policy_fk", columns: [t.budId, t.source, t.createdByUserId],
+    foreignColumns: [budDataGrantTable.budId, budDataGrantTable.source, budDataGrantTable.createdByUserId] }).onDelete("cascade"),
+  grant: foreignKey({ name: "bud_data_machine_grant_fk", columns: [t.budId, t.machineId],
+    foreignColumns: [budMachineTable.budId, budMachineTable.machineId] }).onDelete("cascade"),
+}));
+
+export const budDataDecisionTable = pgTable("bud_data_decision", {
+  id: text("id").primaryKey(), budId: text("bud_id").notNull(), source: text("source").notNull(),
+  createdByUserId: text("created_by_user_id").notNull(), tenantId: text("tenant_id"),
+  decidedByUserId: text("decided_by_user_id").notNull(), decidedAt: timestamp("decided_at", { withTimezone: true }).notNull().defaultNow(),
+  version: integer("version").notNull(), allowed: boolean("allowed").notNull(),
+  grantIds: jsonb("grant_ids").$type<string[]>().notNull(),
+}, t => ({
+  actor: check("bud_data_decision_actor", sql`${t.decidedByUserId} = ${t.createdByUserId}`),
+  history: index("bud_data_decision_history").on(t.createdByUserId, t.source, t.decidedAt),
+}));
+
 // Data sources (bud-mobile `plan/data-sources-ux`). The account-level switch per source: off stops
 // collection on the owner's phones, rejects that source's events at ingest and blocks agent and
 // app reads; what was already stored is kept. No row means off.
@@ -2099,6 +2135,9 @@ export const dataAccessLogTable = pgTable("data_access_log", {
   at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
   // `agent`, `automation`, `app`, `processor` (a third party the service sends data to).
   actorKind: text("actor_kind").notNull(),
+  requestId: text("request_id"), channel: text("channel"), budId: text("bud_id"), machineId: text("machine_id"),
+  invocationId: text("invocation_id"), terminalSessionId: text("terminal_session_id"),
+  automationIds: jsonb("automation_ids").$type<string[]>(),
   // The thread for an agent, the automation, the app key, or the processor's name.
   actorRef: text("actor_ref").notNull(),
   // The conversation and turn the read happened in, when there is one (agent, automation runs,

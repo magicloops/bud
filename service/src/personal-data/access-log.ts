@@ -1,7 +1,7 @@
 import { and, desc, eq, gte, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { ulid } from "ulid";
 import { db, type Database } from "../db/client.js";
-import { agentDataGrantHistoryTable as grantHistory, automationTable as automations, dataAccessLogTable as log,
+import { budDataDecisionTable as decisions, budTable as buds, agentDataGrantHistoryTable as grantHistory, automationTable as automations, dataAccessLogTable as log,
   dataAccessRequestTable as accessRequests, dataAppKeyTable as appKeys, dataSourceRequestTable as sourceRequests, dataSourceSettingHistoryTable as switchHistory,
   threadTable as threads } from "../db/schema.js";
 import { DataRequestError } from "./contracts.js";
@@ -17,6 +17,9 @@ export const ACCESS_ACTOR_KINDS: AccessActorKind[] = ["agent", "automation", "ap
 /** `ref` is the thread (agent), the automation, the app key, or the processor's name. */
 export type AccessActor = { kind: AccessActorKind; ref: string; threadId?: string | null; turnId?: string | null };
 export type AccessEntry = {
+  requestId?: string; channel?: "service" | "cli" | "api" | "trigger" | "processor";
+  budId?: string; invocationId?: string; machineId?: string; terminalSessionId?: string;
+  automationIds?: string[]; tenantId?: string | null;
   owner: string; actor: AccessActor; sources: readonly SourceId[]; operation: string;
   window?: { from?: Date | null; to?: Date | null }; recordCount?: number | null; policyVersion?: number | null;
   /** `ok` (the default), or the code the read was refused or failed with. */
@@ -62,8 +65,12 @@ export class AccessLog {
     // Set here, to the millisecond: the list's cursor carries the time as a JavaScript date, so
     // a finer database time would let a page boundary skip or repeat a row.
     const at = new Date();
+    const requestId = entry.requestId ?? ulid();
+    const channel = entry.channel ?? (entry.actor.kind === "app" ? "api" : entry.actor.kind === "processor" ? "processor" : "service");
     await database.insert(log).values(entry.sources.map(source => ({
-      id: ulid(), at, createdByUserId: entry.owner, actorKind: entry.actor.kind, actorRef: entry.actor.ref.slice(0, 200),
+      id: ulid(), at, requestId, channel, tenantId: entry.tenantId, budId: entry.budId, invocationId: entry.invocationId,
+      machineId: entry.machineId, terminalSessionId: entry.terminalSessionId, automationIds: entry.automationIds,
+      createdByUserId: entry.owner, actorKind: entry.actor.kind, actorRef: entry.actor.ref.slice(0, 200),
       threadId: entry.actor.threadId ?? null, turnId: entry.actor.turnId ?? null, source, operation: entry.operation.slice(0, 80),
       windowFrom: entry.window?.from ?? null, windowTo: entry.window?.to ?? null, recordCount: entry.recordCount ?? null,
       policyVersion: entry.policyVersion ?? null, outcome: (entry.outcome ?? "ok").slice(0, 80), whileShared: entry.whileShared ?? false })));
@@ -107,6 +114,8 @@ export class AccessLog {
     const last = page.at(-1);
     return {
       items: page.map(row => ({ id: row.id, at: row.at, source: row.source, operation: row.operation, outcome: row.outcome,
+        request_id: row.requestId, channel: row.channel, bud_id: row.budId, machine_id: row.machineId,
+        invocation_id: row.invocationId, terminal_session_id: row.terminalSessionId, automation_ids: row.automationIds,
         actor: { kind: row.actorKind, ref: row.actorRef, ...names.actor(row) },
         thread: row.threadId ? { id: row.threadId, turn_id: row.turnId, ...names.thread(row.threadId) } : null,
         window: row.windowFrom || row.windowTo ? { from: row.windowFrom, to: row.windowTo } : null,
@@ -164,8 +173,14 @@ export class AccessLog {
     const asked = await this.database.select({ status: sourceRequests.status, threadId: sourceRequests.threadId, at: sourceRequests.answeredAt })
       .from(sourceRequests).where(and(eq(sourceRequests.createdByUserId, owner), eq(sourceRequests.source, entry.id),
         inArray(sourceRequests.status, ["granted", "declined", "unavailable"]))).orderBy(desc(sourceRequests.answeredAt)).limit(100);
-    type Change = { at: Date; kind: "switch" | "agent" | "agent_detail" | "app" | "request"; [key: string]: unknown };
+    type Change = { at: Date; kind: "switch" | "agent" | "agent_detail" | "app" | "request" | "bud"; [key: string]: unknown };
     const changes: Change[] = switches.map(row => ({ at: row.changedAt, kind: "switch", enabled: row.enabled, by: row.changedBy }));
+    const reviewed = await this.database.select({ name: buds.name, decision: decisions }).from(decisions)
+      .leftJoin(buds, and(eq(buds.budId, decisions.budId), eq(buds.createdByUserId, owner)))
+      .where(and(eq(decisions.createdByUserId, owner), eq(decisions.source, source)))
+      .orderBy(desc(decisions.decidedAt)).limit(100);
+    for (const { name, decision } of reviewed)
+      changes.push({ kind: "bud", at: decision.decidedAt, label: name, allowed: decision.allowed, machine_count: decision.grantIds.length });
     const detail = (row: typeof grants[number]) => entry.id === "contacts" ? { history_days: row.historyDays, fields: row.contactFields }
       : entry.id === "health" ? { history_days: row.historyDays, health_types: row.healthTypes } : { history_days: row.historyDays };
     // Newest first: each version against the one before it. The oldest has nothing to be compared with.

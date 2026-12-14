@@ -13,6 +13,10 @@ import {
 import { closeDisabledSiteStreams } from "../proxy/proxied-site.js";
 import { webViewCommand, deliverWebView, executeWebView, isDefaultSource, prepareWebView, type WebViewCommand } from "./web-view-cli.js";
 import { getThreadMachine } from "../machines/grants.js";
+import { readVersions } from "../personal-data/bud-access.js";
+import { sourcesOfScopes } from "../personal-data/sources.js";
+import { scopesOfTool } from "../personal-data/agent-queries.js";
+import type { PersonalDataTool } from "../personal-data/tool-names.js";
 import { loadAutomationDataCeiling } from "../personal-data/automation-policy.js";
 
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -224,6 +228,20 @@ export async function claimCliWait(tx: Tx, turn: typeof invocation.$inferSelect)
 
 export class TerminalCliStore {
   constructor(private readonly database: Database = db, private readonly effect: LocalEffect = dispatch) {}
+
+  // Internal guard for protected reads. The operation comes from the typed
+  // dispatcher. No personal-data operation is advertised on the wire in 6a.
+  async dataAuthority(input: CliInput, tool: PersonalDataTool) {
+    return this.transaction(async tx => {
+      const scope = await authorize(tx, input);
+      if (!scope?.invocationId) return null;
+      const scopes = scopesOfTool(tool);
+      if (scope.ceiling && !scopes.every(s => scope.ceiling!.scopes.includes(s))) return null;
+      const version = await readVersions(tx, scope.createdByUserId, scope.budId, sourcesOfScopes(scopes), input.machineId);
+      if (!await liveLease(tx, scope.invocationId, input.deadline)) return null;
+      return { ...scope, version, requestId: input.requestId, machineId: input.machineId, terminalSessionId: input.sessionId };
+    });
+  }
 
   async verifySchema(): Promise<void> {
     // A partial local schema push without the triggers could otherwise

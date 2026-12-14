@@ -32,7 +32,7 @@ test("deletion is owner-bound, atomic, retryable and terminal while retaining hi
   for (const table of ["automation", "automation_revision", "automation_delivery", "automation_bootstrap",
     "automation_bootstrap_group", "automation_bootstrap_member", "automation_proposal", "automation_bootstrap_proposal",
     "agent_invocation", "agent_invocation_action", "agent_question_request", "data_access_request", "data_source_request", "data_owner_state",
-    "machine", "bud", "bud_machine", "thread", "message", "agent_data_grant", "agent_data_grant_history", "data_access_log", "data_domain_event", "contact_revision", "contact",
+    "machine", "bud", "bud_machine", "thread", "message", "data_source_setting", "bud_data_grant", "agent_data_grant", "agent_data_grant_history", "data_access_log", "data_domain_event", "contact_revision", "contact",
     "contact_source", "data_collection_epoch", "data_installation", "browser_handoff", "thread_wait", "thread_wait_target"]) {
     await admin.query(`create table "${namespace}"."${table}" (like public."${table}" including all)`);
   }
@@ -55,6 +55,10 @@ test("deletion is owner-bound, atomic, retryable and terminal while retaining hi
   ]);
   await db.insert(s.automationRevisionTable).values({ automationId: "rule", revision: 1, definition,
     publicationBoundary: 0, grantVersion: 1, activatedByUserId: owner, createdByUserId: owner });
+  await db.insert(s.budDataGrantTable).values(["contacts"].map(source => ({
+      budId: "bud", createdByUserId: owner, version: 0, allowed: true, source,
+    })));
+  await db.insert(s.dataSourceSettingTable).values({ createdByUserId: owner, source: "contacts", enabled: true, changedBy: "web" });
   await db.insert(s.agentDataGrantTable).values({ createdByUserId: owner, updatedByUserId: owner,
     version: 1, scopes: ["contacts.read"], historyDays: 30 });
   await db.insert(s.dataInstallationTable).values({ id: "installation", installationId: "phone", createdByUserId: owner });

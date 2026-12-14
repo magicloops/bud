@@ -7,7 +7,7 @@ export const SOURCE_REQUEST_CANONICAL_TOOL: CanonicalTool = {
     + "couldn't give because access is missing: a refusal with reason source_off or agent_not_allowed, or a collection note such as permission_not_asked or "
     + "permission_denied. Call it too when the user asks you to turn a source on. Prefer it to telling the user to change settings. Also use it for "
     + "location when location_recent is stale and the user wants where they are now: it takes a fresh reading even when access is in order. "
-    + "This pauses the turn while the user's phone shows a card; one tap by the user turns the source on (you cannot turn it on any other way). "
+    + "This pauses the turn for the user to review this Bud, its machines and collection permissions. Only the user can approve access. "
     + "The result says whether the source is usable now. After granted, query the data again before answering. "
     + "After declined, answer without it and ask again only if the user later says they want to share it (a repeat in the same turn is answered declined without being shown).",
   parameters: {

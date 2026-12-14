@@ -63,12 +63,50 @@ data and controlled accounts. Keep this list separate from production data.
 - [ ] Load revision A, publish B and run A. Reload and run B on another
   machine. Check missing dependencies and grant removal during sync.
 
-## Protected operations · Phases 6–8
+## Personal data · Phase 6
 
-- [ ] Verify separate machine disclosure, consent, denial, scope reduction,
-  revoked source, page limits and automation restrictions. Inspect
-  terminal history, activity, model context and diagnostics for unintended
-  data. Exercise a shared app under the documented terminal trust model.
+Use synthetic records and two owners. The [review reproductions](../../debug/personal-data-authorization-review.md)
+document the baseline. Record passing regression tests and rollout evidence
+separately for each [phase](phase-6-personal-data.md).
+
+- [x] **6a.1** Reproduce and fix disabled-source automation evidence,
+  excluded-field matching and missing bootstrap access events. Check both
+  thread modes, grouped rules, optional enrichment and log failure.
+- [x] **6a.2** Approve a Bud with one machine and with several. Test zero
+  machines, two Buds on one host, a changed default, removal and regrant,
+  a clone, an old phone response and a stale approval.
+- [x] **6a.3** Exercise 0096 on a populated fixture, check old service
+  grants and logs, reject unreviewed terminal access, and verify owner
+  isolation and stale review conflicts. See [validation notes](../../debug/phase-6a-validation.md).
+- [ ] **6a rollout** On a physical phone and web, confirm owner isolation,
+  existing rules, keys and links. Check the warning with a shared server
+  with and without an app key. Exercise the first live CLI read in 6b.
+- [ ] **6b** Compare search, detail, revision and history. Exercise hidden
+  contacts, cursor reuse, oversized records and concurrent page budgets.
+  Revoke during release with separate gateway and worker on both carriers.
+- [ ] **6b** Deny idle, parked, canceled and stale calls across terminals.
+  Exercise restricted automations, delayed replies and a surviving process
+  making a fresh request during a later turn. Confirm that a guest gets no
+  direct authority and document what a server in that terminal can do.
+- [ ] **6c** Check both grants for contact context, rounded app results,
+  history cutoffs and source changes before and during external lookups.
+  Prove the save policy and reconcile a lost reply without a duplicate.
+- [ ] **6d** Exercise independent workout and sleep grants, location
+  enrichment, missing days and daylight saving changes. Compare a piped
+  aggregate with printed records in terminal history and model context.
+- [ ] **6e.1** Use the app API and explicit CLI mode outside a turn and
+  during a broader one. Verify both installation types, API limits, no
+  identity fallback, restored bindings and independent permanent revocation.
+- [ ] **6e.2** Race approval with a changed link set, restart, interruption
+  and a duplicate response. Verify one continuation, safe key delivery
+  and no self-approval. Confirm that old pending reviews survive cutover.
+- [ ] **6e.3** Reconcile permission requests, actual reads, denials,
+  multi-source counts and share indicators with the dashboard. Inspect
+  receipts, diagnostics, logs and mirrored skills for records and secrets.
+  Test a second owner's list, detail, filters, revocation and event access.
+
+## Protected operations · Phases 7–8
+
 - [ ] Confirm the exact account and approved inputs for Google. Test a
   changed attachment, unknown external outcome and repeated receipt.
   Public web references remain thread-scoped and cite the original page.

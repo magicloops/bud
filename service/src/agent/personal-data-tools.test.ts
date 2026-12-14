@@ -16,6 +16,13 @@ const logger = { info() {}, warn() {}, error() {} };
 /** The access log, recorded here instead of written to a database. */
 type Logged = { owner?: string; actor: { kind: string; ref: string; threadId?: string | null; turnId?: string | null }; sources: readonly string[]; operation: string;
   outcome?: string; recordCount?: number | null; policyVersion?: number | null; window?: unknown };
+type Args = ConstructorParameters<typeof PersonalDataToolExecutor>;
+function fixtureExecutor(queries: Args[0], owns: (thread: string, owner: string) => Promise<boolean>,
+  ceiling: Args[2], events: Args[3], access: Args[4] = async () => "authorized") {
+  return new PersonalDataToolExecutor(queries, async (thread, owner) => await owns(thread, owner)
+    ? { budId: "bud", invocationId: "inv", tenantId: null, fence: 1, origin: "human" } : null, ceiling, events, access, async (_owner, run) => run(db));
+}
+
 const logged: Logged[] = [];
 const log = { record: async (entry: Logged) => { logged.push(entry); }, recordQuietly: async (entry: Logged) => { logged.push(entry); } };
 const directive: PersonalDataToolCallDirective = { type: "tool_call", tool: "contacts_search", args: { search: "Ada" }, callId: "call-1" };
@@ -43,14 +50,14 @@ test("personal-data tools remain available offline and normalize optional null a
 
 test("personal-data execution rechecks thread ownership and reports permission errors without leaking failures", async () => {
   let queries = 0;
-  const executor = new PersonalDataToolExecutor({ execute: async owner => { queries++; assert.equal(owner, "alice"); return queryResult; } },
+  const executor = fixtureExecutor({ execute: async owner => { queries++; assert.equal(owner, "alice"); return queryResult; } },
     async (thread, owner) => thread === "owned" && owner === "alice", undefined, log);
   assert.equal((await executor.execute("foreign", directive, "alice")).result.ok, false);
   assert.equal((await executor.execute("owned", directive, "bob")).result.ok, false);
   assert.equal(queries, 0);
   assert.deepEqual((await executor.execute("owned", directive, "alice")).payload.data, queryResult.data);
   assert.equal(queries, 1);
-  const denied = new PersonalDataToolExecutor({ execute: async () => { throw new DataRequestError(403, "data_permission_required", "Approve data access"); } }, async () => true, undefined, log);
+  const denied = fixtureExecutor({ execute: async () => { throw new DataRequestError(403, "data_permission_required", "Approve data access"); } }, async () => true, undefined, log);
   const result = await denied.execute("owned", directive, "alice");
   assert.equal(result.payload.permission_settings_path, "/data");
   assert.equal(result.payload.approval_required, true);
@@ -58,14 +65,14 @@ test("personal-data execution rechecks thread ownership and reports permission e
   // Names the source, so clients can offer "Turn on" under the refused read.
   assert.equal(result.payload.unavailable_source, "contacts");
   // A source the user turned off: the agent learns which one, and that it can't fix it.
-  const off = new PersonalDataToolExecutor({ execute: async () => {
+  const off = fixtureExecutor({ execute: async () => {
     throw new DataRequestError(403, "source_off", "Location is turned off in Data sources.", false, 0, { source: "location" }); } }, async () => true, undefined, log);
   const refused = await off.execute("owned", directive, "alice");
   assert.deepEqual([refused.result.ok, refused.result.retryable, refused.payload.error, refused.payload.reason, refused.payload.source],
     [false, false, "source_off", "source_off", "location"]);
   assert.equal(refused.payload.approval_required, undefined);
   assert.equal(refused.payload.unavailable_source, "location");
-  const failed = new PersonalDataToolExecutor({ execute: async () => { throw new Error("secret SQL parameters"); } }, async () => true, undefined, log);
+  const failed = fixtureExecutor({ execute: async () => { throw new Error("secret SQL parameters"); } }, async () => true, undefined, log);
   assert.doesNotMatch(JSON.stringify(await failed.execute("owned", directive, "alice")), /secret SQL/);
   const controller = new AbortController(); controller.abort();
   await assert.rejects(executor.execute("owned", directive, "alice", controller.signal));
@@ -95,7 +102,7 @@ test("agent loop delivers a scoped query result to the next model step and stamp
     if (invocations === 2) delivered = messages;
     return { response, assistantClientId: null, provider: "openai", providerModel: "fixture", reasoningSegments: [], assistantTiming: null };
   });
-  Reflect.set(service, "personalDataToolExecutor", new PersonalDataToolExecutor({ execute: async owner => { assert.equal(owner, "alice"); return queryResult; } }, async (thread, owner) => thread === "thread" && owner === "alice", async () => undefined, log));
+  Reflect.set(service, "personalDataToolExecutor", fixtureExecutor({ execute: async owner => { assert.equal(owner, "alice"); return queryResult; } }, async (thread, owner) => thread === "thread" && owner === "alice", async () => undefined, log));
   let recorded = false;
   Reflect.set(service, "transcriptWriter", {
     emitToolCall: (_thread: string, _turn: string, call: PersonalDataToolCallDirective) => ({ clientArgs: buildToolArgs(call) }),
@@ -144,7 +151,7 @@ test("conversation initialization failures finish runtime state before rejecting
 
 test("query results are withheld when the invocation fence changes during the read", async () => {
   let fence = 1;
-  const executor = new PersonalDataToolExecutor({ execute: async (_owner, _tool, _args, ceiling) => {
+  const executor = fixtureExecutor({ execute: async (_owner, _tool, _args, ceiling) => {
     assert.equal(ceiling?.historyDays, 2); fence++; return queryResult;
   } }, async () => true, async (_thread, _owner, turn) => {
     assert.equal(turn, "turn");
@@ -162,7 +169,7 @@ test("query results are withheld when thread ownership is lost during the read",
   let release!: () => void;
   const querying = new Promise<void>(resolve => { began = resolve; });
   const held = new Promise<void>(resolve => { release = resolve; });
-  const executor = new PersonalDataToolExecutor({ execute: async () => {
+  const executor = fixtureExecutor({ execute: async () => {
     began(); await held; return queryResult;
   } }, async () => owned, async () => undefined, log);
   const pending = executor.execute("owned", directive, "alice");
@@ -180,7 +187,7 @@ test("query results are withheld when thread ownership is lost during the read",
 test("cancellation during final ownership validation withholds queried data", async () => {
   const controller = new AbortController();
   let checks = 0;
-  const executor = new PersonalDataToolExecutor({ execute: async () => queryResult }, async () => {
+  const executor = fixtureExecutor({ execute: async () => queryResult }, async () => {
     if (++checks === 2) controller.abort();
     return true;
   }, async () => undefined, log);
@@ -205,12 +212,12 @@ test("every data tool call for an owned thread is in the access log, and a read 
   logged.length = 0;
   const call = (tool: PersonalDataToolCallDirective["tool"], args: Record<string, unknown> = {}): PersonalDataToolCallDirective =>
     ({ type: "tool_call", tool, args, callId: "call" });
-  const executor = new PersonalDataToolExecutor({ execute: async () => queryResult }, async thread => thread === "owned",
+  const executor = fixtureExecutor({ execute: async () => queryResult }, async thread => thread === "owned",
     async (_thread, _owner, turn) => turn === "automated"
       ? { scopes: ["contacts.read"], historyDays: 2, grantVersion: 1, binding: "run", automationId: "auto-1" } : undefined, log);
   // A person's turn: the conversation is the actor. Counts and the policy version, never the result.
   await executor.execute("owned", directive, "alice", undefined, "turn-1");
-  assert.deepEqual([...logged], [{ owner: "alice", actor: { kind: "agent", ref: "owned", threadId: "owned", turnId: "turn-1" }, sources: ["contacts"],
+  assert.deepEqual([...logged], [{ owner: "alice", budId: "bud", invocationId: "inv", tenantId: null, actor: { kind: "agent", ref: "owned", threadId: "owned", turnId: "turn-1" }, sources: ["contacts"],
     operation: "contacts_search", window: undefined, recordCount: 1, policyVersion: 1 }]);
   assert.doesNotMatch(JSON.stringify(logged), /Ada|contact-1/);
   // An automation's run: the automation is the actor, in the same conversation.
@@ -228,15 +235,24 @@ test("every data tool call for an owned thread is in the access log, and a read 
   await executor.execute("foreign", directive, "alice", undefined, "turn-1");
   assert.equal(logged.length, 5);
   // A refusal is logged with its reason.
-  const off = new PersonalDataToolExecutor({ execute: async () => {
+  const off = fixtureExecutor({ execute: async () => {
     throw new DataRequestError(403, "source_off", "Location is turned off in Data sources.", false, 0, { source: "location" }); } },
     async () => true, async () => undefined, log);
   await off.execute("owned", call("location_recent"), "alice", undefined, "turn-1");
   assert.deepEqual([logged[5].operation, logged[5].sources, logged[5].outcome, logged[5].recordCount], ["location_recent", ["location"], "source_off", undefined]);
 
   // The log can't be written: the result is withheld and reported as a retryable failure.
-  const unlogged = new PersonalDataToolExecutor({ execute: async () => queryResult }, async () => true, async () => undefined,
+  const unlogged = fixtureExecutor({ execute: async () => queryResult }, async () => true, async () => undefined,
     { record: async () => { throw new Error("log unavailable"); }, recordQuietly: async () => {} });
   const withheld = await unlogged.execute("owned", directive, "alice", undefined, "turn-1");
   assert.deepEqual([withheld.result.ok, withheld.result.retryable, withheld.payload.error, withheld.payload.data], [false, true, "data_query_failed", undefined]);
+});
+
+test("a machine selection change during release withholds the page", async () => {
+  let version = 1;
+  const executor = fixtureExecutor({ execute: async () => queryResult }, async () => true, async () => undefined,
+    { ...log, record: async () => { version++; } }, async () => String(version));
+  const result = await executor.execute("owned", directive, "alice");
+  assert.equal(result.result.error, "data_permission_changed");
+  assert.equal(result.payload.data, undefined);
 });

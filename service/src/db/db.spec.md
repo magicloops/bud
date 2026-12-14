@@ -915,3 +915,12 @@ thread and commit. A composite foreign key binds the thread, Bud and
 creator. Holds inherit tenant and owner from the thread. The Bud and
 last-use index supports retention queries. Browser data projects only
 state and current commit.
+
+## Bud data access · 0096
+
+`bud_machine.grant_id` identifies a particular grant. `bud_data_grant` stores the
+versioned decision per Bud, owner and source. `bud_data_machine` cascades on removal
+of the grant or policy. Reads also compare the grant UUID. `bud_data_decision` records
+the acting owner and selected grants. Decision and selection rows copy the Bud tenant.
+`data_access_log` adds nullable request, channel, Bud, machine, invocation, terminal
+and automation attribution. Historical entries keep unknown values.

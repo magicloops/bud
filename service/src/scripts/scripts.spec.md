@@ -507,3 +507,8 @@ handler and checks the pending receipt and recovered help prompt.
 `SMOKE_CLI=1 SMOKE_SKILL=1` in a dedicated run. WebSocket coverage includes
 a second daemon, offline grant, reconnect and revocation. See
 [Phase 5 evidence](../../../plan/skills-and-cli/validation-checklist.md#phase-5-evidence).
+
+## Personal data migration
+
+`db-push.ts` runs the service grant backfill from 0096 only when the push first
+creates `bud_data_grant`. Subsequent pushes must never opt new Buds into old grants.

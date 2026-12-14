@@ -339,9 +339,9 @@ result) and `GET /api/data/sources/:source/changes` into a list. The log holds n
 so neither does the table.
 
 `message-renderers/tools/source-request.tsx` renders the agent's request for a data source
-(tool `data_source_request`, plan phase 2b) as one card: the purpose in a fixed sentence, one
-button, "Turn on *Source*", which calls `POST /api/data/source-requests/:id/allow` (the switch
-and the agent's permission together), and "Not now". When no phone has reported that it can
+(tool `data_source_request`) as a card with purpose, Bud, limits, current machines and
+existing permissions. Allow posts the reviewed selection to `POST /api/data/source-requests/:id/allow`.
+“Not now” declines. When no phone has reported that it can
 collect, it says to continue on the iPhone, shows each phone's reported state and polls until
 that changes. After a click, nothing left means `granted`; the service settles the answer. A
 closed request is one line with a link to Data sources. `SourceUnavailableContent` adds a
@@ -378,7 +378,7 @@ transcript toggle, labeled “Automations & data access.” Native dialog suppli
 background; Automations and Data access load only while open, with reads aborted
 on close. Authorizes
 thread context before reading active-target automation filters or the owner's
-agent grant/source receipts. Explicitly labels account-wide agent access, unknown
+Bud permissions and source receipts. Explicitly labels approved machines, account limits, unknown
 states and server receipts. Links preserve filters and the return conversation.
 The section switcher forms the header without a duplicate title; an icon closes
 the dialog, automation rows separate names from status, and the footer holds
@@ -540,3 +540,11 @@ while visible to show each grant's mirror state and revision. Offline
 states are labeled as last reported. `bud-content-screen.tsx` opens a
 requested path from the service, including read-only historical versions,
 and identifies missing paths in the selected version.
+
+## Personal data consent
+
+`bud-data-access.tsx` supplies shared machine choices, disclosure and batch review
+for `data-screen.tsx` and the chat request card. The owner sees saved choices, pending
+requests, affected automations and share counts. `data-sources.tsx` shows who can
+resume reading and expands log rows with request and execution details.
+`chat-data-context.tsx` loads the current Bud's access.

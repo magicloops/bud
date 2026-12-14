@@ -15,7 +15,7 @@ import type { PersonalDataTool } from "./tool-names.js";
 export const NEARBY_MIN_RADIUS_M = 30, NEARBY_MAX_RADIUS_M = 1000, NEARBY_COORDINATE_RADIUS_M = 50;
 export type AgentDataCeiling = { scopes: DataScope[]; historyDays: number; grantVersion: number; binding: string;
   /** The automation the run belongs to, for the access log. */
-  automationId?: string };
+  automationId?: string; automationIds?: string[] };
 
 /** The scopes a tool reads, and so the sources it touches. */
 export function scopesOfTool(tool: PersonalDataTool): DataScope[] {

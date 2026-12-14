@@ -4,6 +4,8 @@
 CLI v5 covers context, receipts, web views, browser scripts and durable
 browser handoffs. Phase 4c retires the browser tools. Phase 5 adds the
 repository mirror and an installable [preview skill](preview/preview.spec.md).
+[Phase 6a](phase-6a-authorization.md) implements consent and authorization. Next is [6b, Contacts](phase-6b-contacts.md).
+
 [Implementation spec](implementation-spec.md) ·
 [Execution and authorization](../../design/cli-execution-and-authorization.md) ·
 [Validation checklist](validation-checklist.md)
@@ -32,7 +34,7 @@ their attention.
 | [3. Web views](phase-3-web-views.md) | First replacement of a specialized tool family, including port checks and existing services. | 1, 2 |
 | [4. Browser](phase-4-browser.md) | Run browser tests and request a durable handoff through the CLI. | 3 |
 | [5. Skills with scripts](phase-5-scripts.md) | Run revision-pinned workflows across machines using the existing mirror design. | 3 and the mirror |
-| [6. Personal data](phase-6-personal-data.md) | Make approved data useful to local scripts and preserve automation limits. | 4, 5 |
+| [6. Personal data](phase-6-personal-data.md) | Authorize Buds and applications separately and show how each uses data. | 4, 5 |
 | [7. Integrations](phase-7-integrations.md) | Move Google and public web research behind skills with account and source checks. | 6 |
 | [8. Agent operations](phase-8-agent-operations.md) | Migrate automations, delegation and Bud content editing. | 4, 5, 6 |
 | [9. Minimal agent](phase-9-minimal-agent.md) | Trim the initial catalog and prove onboarding, recovery and parity. | All migrations |
@@ -40,6 +42,18 @@ their attention.
 The phase files describe work to do. The implementation spec covers shared
 contracts, owners, rollout and measures. The checklist tracks evidence across
 phases. Phase 3 replaces the three web view tools with `bud web-view`. Phase 4 moves interactive browsing and handoffs to the browser skill and CLI.
+
+## Phase 6 · Personal data
+
+The [authorization review](phase-6-authorization-review.md) records the
+pre-migration behavior and reproduced issues. The [phase overview](phase-6-personal-data.md)
+sets the delivery order, retention and rollout rules.
+
+- [6a · Authorization and consent](phase-6a-authorization.md) repairs automation reads and scopes permissions to a Bud and selected machines.
+- [6b · Contacts](phase-6b-contacts.md) establishes protected CLI delivery, pagination and audit checks.
+- [6c · Location and places](phase-6c-location.md) separates reads, external lookups and saving places.
+- [6d · Health](phase-6d-health.md) covers workouts, sleep and local aggregation.
+- [6e · Applications and activity](phase-6e-applications.md) covers standing API and CLI access, approvals and the owner dashboard.
 
 ## Related plans
 

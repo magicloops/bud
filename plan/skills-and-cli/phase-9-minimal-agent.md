@@ -23,7 +23,7 @@ long threads across supported providers.
 | --- | --- |
 | No grant | Keep the conversation available and guide the owner through adding a machine in Bud settings. |
 | Granted machines offline | Show authorized last-known status and platform-specific reconnection guidance. Do not claim to have checked the offline computer. |
-| Another granted machine online | Allow work there when appropriate. Explain unavailable local resources and never redirect a local URL. |
+| Another granted machine online | Allow work there when authorized. For personal data check the [saved machine selection](phase-6a-authorization.md) first. Explain unavailable local resources and never redirect a local URL. |
 | Shell lost on a live machine | Preserve terminal history and explain the restart. The first send restarts without typing its input. |
 | Selected model on the disconnected machine | The client supplies recovery guidance even when no model can respond. Do not silently change model or transfer the conversation. |
 | Automation without an eligible machine | Show waiting status and recovery options. Respect expiry and cancellation. |

@@ -1,5 +1,6 @@
 import { SettingsNavigation } from './settings-layout'
 import { AppDataPermissions } from './app-data-permissions'
+import { BudPermissions } from './bud-data-access'
 import { DataSources } from './data-sources'
 import { Link } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
@@ -57,14 +58,15 @@ function ContactsView({ browse, focusedRequest }: { browse: boolean; focusedRequ
       </header>
       {!browse && <>
       <details className="rounded border p-4">
-        <summary className="cursor-pointer font-semibold">Agent data access</summary>
-        <AgentDataPermissions />
+        <summary className="cursor-pointer font-semibold">Account limits for Buds</summary>
+        <AgentDataPermissions key={refresh} onSave={() => setRefresh(v => v + 1)} />
       </details>
       <details key={focusedRequest ?? 'all'} open={focusedRequest ? true : undefined} className="rounded border p-4">
         <summary className="cursor-pointer font-semibold">App data access</summary>
         <AppDataPermissions requestId={focusedRequest} />
       </details>
-      <DataSources refresh={refresh} />
+      <BudPermissions key={refresh} onSave={() => setRefresh(v => v + 1)} />
+      <DataSources refresh={refresh} onChange={() => setRefresh(v => v + 1)} />
       <section aria-label="Contacts import" className="rounded border p-4 text-sm space-y-3">
         <h2 className="text-xl font-semibold">Contacts import</h2>
         <p className="text-muted-foreground">First import does not trigger agents. New-contact automations are managed from Settings → Automations.</p>
@@ -157,7 +159,7 @@ type Grant = { version: number; scopes: string[]; history_days: number; fields?:
 const healthTypeChoices = [['workouts', 'Workouts'], ['sleep', 'Sleep']] as const
 const contactFieldChoices = [['names', 'Names'], ['organization', 'Organizations'], ['phones', 'Phone numbers'],
   ['emails', 'Email addresses'], ['postal_addresses', 'Postal addresses'], ['urls', 'Websites']] as const
-function AgentDataPermissions() {
+function AgentDataPermissions({ onSave }: { onSave: () => void }) {
   const [grant, setGrant] = useState<Grant | null>(null)
   const [history, setHistory] = useState('')
   const [saving, setSaving] = useState(false)
@@ -185,7 +187,7 @@ function AgentDataPermissions() {
         body: JSON.stringify({ version: next.version, scopes: next.scopes, history_days: next.history_days,
           ...(next.supported_contact_fields ? { fields: next.fields } : {}),
           ...(next.supported_health_types ? { health_types: next.health_types } : {}) }) })
-      if (mounted.current) { setGrant(result); setHistory(String(result.history_days)); setMessage('Permissions saved.') }
+      if (mounted.current) { setGrant(result); setHistory(String(result.history_days)); setMessage('Permissions saved.'); onSave() }
     } catch {
       if (mounted.current) {
         setGrant(previous); setHistory(String(previous.history_days)); setNeedsReload(true)
@@ -203,7 +205,7 @@ function AgentDataPermissions() {
   }
   return <section className="pt-4 space-y-3" aria-label="Agent data permissions" aria-busy={saving}>
 
-    <p className="text-sm text-muted-foreground">Allow your Bud agents and their selected model providers to read this data. Collection and generated-app access are separate permissions.</p>
+    <p className="text-sm text-muted-foreground">These limits apply to all approved Buds. Enabling a source here restores access for Buds with saved permissions. Each Bud also needs permission below.</p>
     {grant && <>
       {[['contacts.read', 'Contacts'], ['location.read', 'Location at collected precision'],
         ...(grant.supported_health_types ? [['health.read', 'Health']] : [])].map(([scope, label]) => <label key={scope} className="flex items-center gap-2"><input type="checkbox" disabled={saving || needsReload} checked={grant.scopes.includes(scope)} onChange={event => void save({ ...grant, scopes: event.target.checked ? [...grant.scopes, scope] : grant.scopes.filter(value => value !== scope) })} />{label}</label>)}

@@ -6,6 +6,7 @@ import { FOLLOW_UP_PROCESSING_MS, followUpRequests, settleFollowUps } from "./fo
 import { ContactProcessor } from "./contact-processor.js";
 import { ContactQueries } from "./contact-queries.js";
 import { LocationQueries, type LocationQuery } from "./location.js";
+import { BudAccess } from "./bud-access.js";
 import { DataGrants } from "./grants.js";
 import { Places } from "./places.js";
 import { mapKitToken, type MapKitKey } from "./maps.js";
@@ -41,6 +42,7 @@ type Dependencies = {
   healthQueries?: Pick<HealthQueries, "workouts" | "sleep">;
   places?: Pick<Places, "list" | "create" | "update" | "delete">;
   grants?: DataGrants;
+  budAccess?: Pick<BudAccess, "list" | "save">;
   /** Data source switches and phone state; injectable for route tests. */
   sources?: Pick<DataSources, "document" | "set" | "report" | "enabled">;
   automations?: Pick<Automations, "list" | "get" | "history" | "create" | "update" | "pause" | "activate" | "delete">;
@@ -76,6 +78,7 @@ export async function registerPersonalDataRoutes(server: FastifyInstance, depend
   const locationQueries = dependencies.locationQueries ?? new LocationQueries();
   const healthQueries = dependencies.healthQueries ?? new HealthQueries();
   const places = dependencies.places ?? new Places();
+  const budAccess = dependencies.budAccess ?? new BudAccess();
   const grants = dependencies.grants ?? new DataGrants();
   const sourceRequests = dependencies.sourceRequests ?? new SourceRequests();
   const automations = dependencies.automations ?? new Automations();
@@ -284,6 +287,11 @@ export async function registerPersonalDataRoutes(server: FastifyInstance, depend
       healthQueries.workouts(viewers.get(request)!.userId, { ...request.query, limit: request.query.limit === undefined ? undefined : Number(request.query.limit) }));
     app.get<{ Querystring: SleepQuery }>("/api/data/health/sleep", async request =>
       healthQueries.sleep(viewers.get(request)!.userId, request.query));
+    app.get<{ Querystring: { bud_id?: string } }>("/api/data/bud-access", async (request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      return budAccess.list(viewers.get(request)!.userId, request.query.bud_id);
+    });
+    app.put("/api/data/bud-access", async request => budAccess.save(viewers.get(request)!.userId, request.body));
     app.get("/api/data/agent-grant", async request => grants.get(viewers.get(request)!.userId));
     app.put("/api/data/agent-grant", async request => grants.update(viewers.get(request)!.userId, request.body));
     // Data sources (bud-mobile `plan/data-sources-ux`): the account's switch per source, what is
@@ -312,8 +320,8 @@ export async function registerPersonalDataRoutes(server: FastifyInstance, depend
       reply.header("Cache-Control", "no-store");
       return sourceRequests.get(viewers.get(request)!.userId, request.params.id);
     });
-    app.post<{ Params: { id: string } }>("/api/data/source-requests/:id/allow", { bodyLimit: 1024 }, async request =>
-      sourceRequests.allow(viewers.get(request)!.userId, request.params.id, request.headers.authorization ? "ios" : "web"));
+    app.post<{ Params: { id: string } }>("/api/data/source-requests/:id/allow", { bodyLimit: 16384 }, async request =>
+      sourceRequests.allow(viewers.get(request)!.userId, request.params.id, request.headers.authorization ? "ios" : "web", request.body));
     app.post<{ Params: { id: string } }>("/api/data/source-requests/:id/response", { bodyLimit: 1024 }, async request =>
       sourceRequests.respond(viewers.get(request)!.userId, request.params.id, request.body, request.headers.authorization ? "ios" : "web"));
     app.get("/api/data/status", async (request, reply) => {

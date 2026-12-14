@@ -1,3 +1,4 @@
+import { triggerAllowed } from "./bud-access.js";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { db, type Database } from "../db/client.js";
 import { automationTable as rules, automationRevisionTable as revisions, automationDeliveryTable as deliveries,
@@ -28,10 +29,11 @@ export async function loadAutomationDataCeiling(threadId: string, owner: string,
     throw new DataRequestError(403, "automation_not_running", "Automation execution is no longer authorized");
   try { await checkAutomationPolicy(current.invocation, false, database); }
   catch { throw new DataRequestError(403, "automation_authority_lost", "Automation data permission is no longer available"); }
-  let [revision] = await database.select({ definition: revisions.definition, grantVersion: revisions.grantVersion,
+  const contributors = await database.select({ definition: revisions.definition, grantVersion: revisions.grantVersion,
     automationId: revisions.automationId, revision: revisions.revision }).from(deliveries)
     .innerJoin(revisions, and(eq(revisions.automationId, deliveries.automationId), eq(revisions.revision, deliveries.revision), eq(revisions.createdByUserId, owner)))
-    .where(and(eq(deliveries.invocationId, current.invocation.id), eq(deliveries.createdByUserId, owner))).limit(1);
+    .where(and(eq(deliveries.invocationId, current.invocation.id), eq(deliveries.createdByUserId, owner), eq(deliveries.status, "admitted"))).orderBy(revisions.automationId);
+  let [revision] = contributors;
   if (!revision) {
     [revision] = await database.select({ definition: revisions.definition, grantVersion: revisions.grantVersion,
       automationId: revisions.automationId, revision: revisions.revision }).from(groups)
@@ -42,7 +44,8 @@ export async function loadAutomationDataCeiling(threadId: string, owner: string,
   if (!revision) throw new DataRequestError(403, "automation_authority_lost", "Automation data permission is no longer available");
   const definition = parseAutomationInput(automationDefinitionSchema, revision.definition);
   return { scopes: definition.data_access.scopes, historyDays: definition.data_access.history_days,
-    grantVersion: revision.grantVersion, automationId: revision.automationId, binding: `${current.invocation.id}:${current.invocation.fence}:${revision.automationId}:${revision.revision}` };
+    grantVersion: revision.grantVersion, automationId: revision.automationId,
+    automationIds: [...new Set((contributors.length ? contributors : [revision]).map(r => r.automationId))], binding: `${current.invocation.id}:${current.invocation.fence}:${revision.automationId}:${revision.revision}` };
 }
 
 /** Current authority for a persisted run; caller separately checks thread/Bud ownership. A
@@ -61,7 +64,6 @@ export async function checkAutomationPolicy(invocation: Invocation, checkPause =
     .leftJoin(grants, eq(grants.createdByUserId, owner))
     .leftJoin(events, and(eq(events.id, deliveries.domainEventId), eq(events.createdByUserId, owner)))
     .where(and(eq(deliveries.invocationId, invocation.id), eq(deliveries.createdByUserId, owner), eq(deliveries.status, "admitted")));
-  for (const policy of rows) await checkEvidence(policy, owner, database);
   const policies = rows.length ? rows : [await bootstrapPolicy(invocation, database)];
   const [input] = await database.select({ metadata: messages.metadata }).from(messages).where(and(
     eq(messages.messageId, invocation.inputMessageId), eq(messages.threadId, invocation.threadId), eq(messages.createdByUserId, owner))).limit(1);
@@ -80,7 +82,9 @@ export async function checkAutomationPolicy(invocation: Invocation, checkPause =
     }
     const grant = policy.currentGrantVersion === null ? null
       : { version: policy.currentGrantVersion, scopes: policy.scopes ?? [], historyDays: policy.historyDays ?? 0 };
-    if (!grantCoversDefinition(grant, definition, policy.grantVersion)) throw new InvocationError("data_permission_changed");
+    if (!grantCoversDefinition(grant, definition, policy.grantVersion) || !await triggerAllowed(database, owner, definition))
+      throw new InvocationError("data_permission_changed");
+    if (rows.length) await checkEvidence(policy, owner, database);
     // Pause gates starts/continuations. Already-running work follows explicit
     // cancel-active semantics; revocation still applies at every checkpoint.
     if (policy.state !== "enabled") paused = true;
@@ -132,6 +136,7 @@ async function bootstrapPolicy(invocation: Invocation, database: Pick<Database, 
     .where(and(eq(groups.invocationId, invocation.id), eq(groups.createdByUserId, owner), eq(groups.status, "admitted"))).limit(1);
   if (!policy || policy.requestStatus !== "pending") throw new InvocationError("automation_authority_lost");
   const definition = parseAutomationInput(automationDefinitionSchema, policy.definition);
+  if (!await triggerAllowed(database, owner, definition)) throw new InvocationError("data_permission_changed");
   const [available] = await database.select({ count: sql<number>`count(*)::integer` }).from(members)
     .innerJoin(evidence, and(eq(evidence.id, members.contactRevisionId), eq(evidence.createdByUserId, owner)))
     .innerJoin(contacts, and(eq(contacts.id, evidence.contactId), eq(contacts.createdByUserId, owner), eq(contacts.visible, true)))

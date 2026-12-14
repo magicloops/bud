@@ -7,9 +7,10 @@ running inside a Bud terminal can act as an extension of that Bud.
 The agent uses the existing terminal tools. There is no special launch
 syntax, command predeclaration or model-facing dispatcher.
 
-**Proposed** · How to identify a terminal, limit the lifetime of access and
-coordinate nested actions with the service. These details need validation
-with real shells before we move sensitive operations.
+[Phase 2](../plan/skills-and-cli/phase-2-cli-foundation.md) records the
+implemented terminal checks and remaining platform validation. [Phase 6](../plan/skills-and-cli/phase-6-personal-data.md)
+plans personal data access for Buds and separately approved applications.
+The terminal flow below applies to commands acting for a Bud.
 
 ## What this enables
 
@@ -40,7 +41,7 @@ sending it to the model.
 
 ## D1. Trust software in the terminal
 
-The service attributes a CLI request to the Bud and thread through the
+The service attributes a terminal CLI request to the Bud and thread through the
 terminal. It cannot tell whether the model, a person typing in the pane, a
 package installer or a background server meant to run it. None of those
 callers can supply human approval. Skills can be edited, and even a pinned
@@ -111,16 +112,16 @@ Both modes follow normal first-open, busy, lost, restart and close behavior.
 No dedicated automation shell or end-of-run teardown. New threads separate
 terminal sessions, while files and other OS resources can still be shared.
 
-### Proposed permission lifetime
+### Permission lifetime for Bud commands
 
 The terminal identifies the thread throughout the shell's lifetime. The
 service decides what that context can do for **each request**.
 
-- **Between turns** allow only explicitly designated operations. Start by
-  evaluating web view list and private open so a nested agent can present
-  its work after Bud finishes. Retain ownership and grant checks. An idle
-  terminal cannot stand in for a human-origin turn.
-- **During a run** apply the invocation's policy to all CLI calls from
+- **Between turns** the [terminal store](../service/src/agent/terminal-cli-store.ts)
+  permits context, receipt lookup and web view list, open and close under
+  their normal checks. Personal data reads and permission requests require
+  a running invocation.
+- **During a run** apply the invocation's policy to all Bud calls from
   the thread, including background calls. A restricted automation limits
   even a pre-existing watcher while it runs. A missing, stale or parked
   run never falls back to idle permissions.
@@ -136,9 +137,22 @@ history or processes. Where a command requires stronger evidence of intent,
 use an independent approval bound to that action or retain the existing
 service tool until the CLI can preserve its checks.
 
+### Standing application access in Phase 6
+
+An owner can separately authorize [an application installation](../plan/skills-and-cli/phase-6e-applications.md).
+An explicit app command uses the installed credential and the app API
+directly. It works outside a Bud terminal. App policy applies even during a
+more privileged turn. The API checks the credential and bindings on each
+read. Neither path retries as the other.
+
+Programs that can read an installed key can use it independently of the
+current invocation, including during a restricted automation. The credential
+identifies the approved installation. It cannot prove which process used
+it. Keep the key in protected local storage and disclose this limitation.
+
 ## D4. Authorize each operation on the service
 
-Resolve the live terminal, [machine grant](../service/src/machines/grants.ts),
+For Bud commands resolve the live terminal, [machine grant](../service/src/machines/grants.ts),
 owning thread, Bud, owner and current execution state from service records.
 Check grant and terminal validity on every request. For turn-bound work
 also check the invocation, lease, worker fence and cancellation. A daemon
@@ -157,7 +171,7 @@ background call to a specific line of input.
 
 ## D5. Handle interruption and decisions
 
-Give every CLI invocation a stable request ID for delivery retries. Record
+Give every terminal CLI invocation a stable request ID for delivery retries. Record
 the request before dispatch. The [worker](../service/src/agent/invocation-worker.ts)
 owns the right to advance the invocation. A gateway can receive a CLI
 request while the worker is waiting for terminal output. The worker must
@@ -186,6 +200,13 @@ other binary attachments out of PTY replay.
 Data printed to a terminal can reach the machine's ring, the service's
 retained output, viewers and model history. A pipe or file can keep the
 payload off the screen while making it available to local programs.
-[Phase 6](../plan/skills-and-cli/phase-6-personal-data.md) defines the
-additional decision to permit that export. Provider credentials remain in
-the service.
+[Phase 6a](../plan/skills-and-cli/phase-6a-authorization.md) includes a
+Bud's sole machine in the same consent decision. With several machines,
+preselect the default and save the approved grants. Recheck that selection
+on each Bud CLI read. Adding or replacing a machine conveys no new data
+permission.
+
+Owners can retain files and history. Revocation stops future reads and
+leaves delivered copies intact. Keep records out of mirrored skill source,
+receipts, diagnostics and access logs. Record activity even for a quiet
+pipeline. Provider credentials remain in the service.

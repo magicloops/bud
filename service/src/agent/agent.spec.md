@@ -2036,3 +2036,13 @@ Read and patch results carry paths without waiting for a mirror.
 `agent-service.ts` and `environment.ts` report machine mirror availability.
 The default prompt directs the agent to run only ready scripts through
 the selected terminal. Existing CLI invocation and default-machine checks apply.
+
+## Phase 6a · Personal data
+
+`personal-data-tool-executor.ts` resolves the active leased turn, thread owner,
+Bud and automation ceiling. It checks read versions before querying and commits
+the success log only after rechecking permissions, lease, fence and cancellation.
+`source-request-tool.ts` and the prompt describe human review of the Bud and machines.
+`TerminalCliStore.dataAuthority` checks the actual bound terminal and selected grant,
+including automation scopes. This is an internal guard. The wire still has no
+personal-data commands. See [6a](../../../plan/skills-and-cli/phase-6a-authorization.md).

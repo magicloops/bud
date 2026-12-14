@@ -37,7 +37,7 @@ test("the access log lists, groups and names reads per owner, and shows what cha
     finally { await admin.end(); }
   });
   await admin.query(`create schema "${namespace}"`);
-  for (const table of ["data_access_log", "agent_data_grant_history", "agent_data_grant", "data_owner_state", "data_source_setting",
+  for (const table of ["bud", "bud_data_decision", "bud_data_grant", "data_access_log", "agent_data_grant_history", "agent_data_grant", "data_owner_state", "data_source_setting",
     "data_source_setting_history", "data_installation_source_state", "data_installation", "data_app_key", "data_access_request", "data_source_request", "thread",
     "automation", "location_observation", "location_visit", "health_workout", "health_sleep_segment", "contact"])
     await admin.query(`create table "${namespace}"."${table}" (like public."${table}" including all)`);
@@ -102,8 +102,8 @@ test("the access log lists, groups and names reads per owner, and shows what cha
     await assert.rejects(log.list("alice", query), (error: unknown) => error instanceof DataRequestError && error.statusCode === 400);
   // No column holds content: only names of operations, counts and times.
   const raw = await pool.query(`select * from data_access_log where created_by_user_id = 'alice'`);
-  assert.deepEqual(Object.keys(raw.rows[0]).sort(), ["actor_kind", "actor_ref", "at", "created_by_user_id", "id", "operation", "outcome",
-    "policy_version", "record_count", "source", "tenant_id", "thread_id", "turn_id", "while_shared", "window_from", "window_to"]);
+  assert.deepEqual(Object.keys(raw.rows[0]).sort(), ["actor_kind", "actor_ref", "at", "automation_ids", "bud_id", "channel", "created_by_user_id", "id", "invocation_id", "machine_id", "operation", "outcome",
+    "policy_version", "record_count", "request_id", "source", "tenant_id", "terminal_session_id", "thread_id", "turn_id", "while_shared", "window_from", "window_to"]);
 
   // Recent access in the status document: grouped by actor, an agent's by conversation.
   const document = await sources.document("alice");

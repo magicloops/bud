@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { accessGroupLine, appAccessSummary, accessOperation, accessOutcome, phoneNeedsAttention, phonePermission, readersSummary, sourceChangeLine,
   sourceRequestClosedLine, sourceRequestPurpose, storedSummary,
-  webAccessSteps, type AccessGroup, type DataSource } from './data-sources.ts'
+  budDecision, defaultSelection, type BudAccess, webAccessSteps, type AccessGroup, type DataSource } from './data-sources.ts'
 
 const phone = (overrides: Partial<DataSource['installations'][number]> = {}): DataSource['installations'][number] => ({
   installation_id: 'phone', permission: 'granted', level: null, caveats: [], asked_at: null,
@@ -103,4 +103,19 @@ test('appAccessSummary names the sources and the window', () => {
   assert.equal(appAccessSummary({ scopes: ['contacts.read', 'location.read', 'health.read'], history_days: 30 }), 'Contacts, Location, and Health, last 30 days')
   assert.equal(appAccessSummary({ scopes: ['health.read'], history_days: 1 }), 'Health, last day')
   assert.equal(appAccessSummary({ scopes: [], history_days: 7 }), 'No data, last 7 days')
+})
+
+test('Bud decisions use the saved grants, including an empty selection after removal', () => {
+  const primary = { machine_id: 'a', grant_id: 'ga', name: 'Desk', is_default: true, selected: false, shares: 1 }
+  const other = { machine_id: 'b', grant_id: 'gb', name: 'Laptop', is_default: false, selected: false, shares: 0 }
+  const item: BudAccess = { bud_id: 'bud', name: 'Fixture', source: 'contacts', review: 'review', version: 0,
+    allowed: false, account_allowed: true, enabled: true, legacy: false, pending: 0, automations: [], machines: [primary, other] }
+  assert.deepEqual(defaultSelection(item), ['ga'])
+  assert.deepEqual(defaultSelection({ ...item, machines: [other] }), ['gb'])
+  assert.deepEqual(defaultSelection({ ...item, machines: [] }), [])
+  assert.deepEqual(defaultSelection({ ...item, allowed: true, version: 1 }), [])
+  assert.deepEqual(defaultSelection({ ...item, allowed: true, version: 1, machines: [primary, { ...other, selected: true }] }), ['gb'])
+  assert.deepEqual(budDecision(item, ['gb']), { bud_id: 'bud', source: 'contacts', review: 'review', allowed: true, grant_ids: ['gb'] })
+  assert.equal(budDecision(item, []).allowed, false)
+  assert.match(readersSummary({ enabled: false, agent: { allowed: true }, apps: [], allowed_buds: ['My Bud'] }), /My Bud/)
 })

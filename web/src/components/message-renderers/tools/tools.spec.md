@@ -203,3 +203,10 @@ Cancel; they never own the browser by themselves. Return appears only for an
 actual return_control wait with a matching mounted controller. Historical results
 remain inert. Normal chat can redirect the task without a human completion receipt.
 `browser-handoff.test.tsx` covers action eligibility, targeted stop and inert history.
+
+## Personal data review
+
+`source-request.tsx` displays the server's Bud, limits, active shares and machine
+choices. Allow submits the reviewed selection. A separate phone report or answer
+cannot authorize a machine. `source-request.test.tsx` checks that clearing the
+selection disables approval.

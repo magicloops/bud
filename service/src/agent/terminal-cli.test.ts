@@ -63,7 +63,7 @@ test("terminal CLI authorization and recovery", {
   // Install the actual deployment SQL, including its lifecycle triggers.
   for (const name of ["machine", "bud", "bud_machine", "thread", "terminal_session", "audit_event",
     "transport_session", "browser_session", "browser_resource", "browser_handoff", "agent_invocation_action", "llm_call", "llm_call_item", "agent_invocation", "thread_wait", "message", "automation", "automation_revision",
-    "automation_delivery", "agent_data_grant", "data_domain_event", "automation_bootstrap_group", "automation_bootstrap"]) {
+    "automation_delivery", "data_source_setting", "bud_data_grant", "bud_data_machine", "agent_data_grant", "data_domain_event", "automation_bootstrap_group", "automation_bootstrap"]) {
     await pool.query(`create table "${name}" (like public."${name}" including all)`);
   }
   const migration = await readFile(new URL("../../drizzle/migrations/0091_terminal_cli.sql", import.meta.url), "utf8");
@@ -127,6 +127,26 @@ test("terminal CLI authorization and recovery", {
     assert.equal(action.state, "queued");
     return action;
   }
+
+  await t.test("personal data requires the active turn and a reviewed grant for this terminal", async () => {
+    const shell = await open("data");
+    const read = async () => store.dataAuthority(await shell.input(), "contacts_search");
+    assert.equal(await read(), null);
+    const update = await start(shell);
+    const [link] = await db.select().from(budMachineTable).where(eq(budMachineTable.budId, shell.budId));
+    const key = { createdByUserId, budId: shell.budId, source: "contacts" };
+    await db.insert(tables.dataSourceSettingTable).values({ createdByUserId, source: "contacts", enabled: true, changedBy: "web" });
+    await db.insert(tables.agentDataGrantTable).values({ createdByUserId, updatedByUserId: createdByUserId, scopes: ["contacts.read"] });
+    await db.insert(tables.budDataGrantTable).values({ ...key, version: 0, allowed: true });
+    await assert.rejects(read(), { code: "data_permission_required" });
+    await db.update(tables.budDataGrantTable).set({ version: 1 });
+    await assert.rejects(read(), { code: "data_permission_required" });
+    await db.insert(tables.budDataMachineTable).values({ ...key, machineId, grantId: link.grantId });
+    assert.equal((await read())?.budId, shell.budId);
+    await update({ status: "succeeded", reservesThread: false, workerId: null, leaseExpiresAt: null });
+    assert.equal(await read(), null);
+    await db.delete(tables.agentDataGrantTable);
+  });
 
   await t.test("idle identity, scoped receipt, saturation, invalid frames and grant loss", async () => {
     const first = await open("first"), second = await open("second");
@@ -237,6 +257,9 @@ test("terminal CLI authorization and recovery", {
       publicationBoundary: 1, createdByUserId, activatedByUserId: createdByUserId });
     await db.insert(tables.automationDeliveryTable).values({ id: ulid(), automationId, revision: 1, scheduledFor: new Date(),
       invocationId: turn.id, status: "admitted", latestStartAt: new Date(), createdByUserId });
+    assert.equal(await store.admit(await a.input(), () => true), "denied", "the schedule needs its own Bud's permission");
+    await db.insert(tables.budDataGrantTable).values({ createdByUserId, budId: a.budId, source: "contacts", allowed: true, version: 0 });
+    await db.insert(tables.dataSourceSettingTable).values({ createdByUserId, source: "contacts", enabled: true, changedBy: "web" }).onConflictDoNothing();
     const first = await queued(await a.input()), other = await queued(await b.input());
     const fixture = new TerminalCliStore(db, async (_tx, _action, { ceiling }) => {
       assert.deepEqual(ceiling?.scopes, scopes);

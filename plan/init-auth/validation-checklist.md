@@ -1057,3 +1057,16 @@ machine only through its Bud's grant.
 - [ ] As a different signed-in user open current and pinned Bud paths from
   chat and confirm the owner's content API returns 404. Confirm the Bud
   inventory exposes only mirror state and commit, never a ticket or sync key.
+
+## Personal data · Phase 6a
+
+- [ ] With two owners, verify anonymous requests to `/api/data/bud-access`
+  return 401 and a foreign Bud lookup or decision returns 404. Confirm list,
+  source request, share counts, automations, changes and log entries belong
+  to the signed-in owner on web and phone.
+- [ ] Submit another owner's grant or a stale review in a batch. Verify no
+  decision changes. Verify the successful decision stamps the acting owner
+  and Bud tenant. Remove and recreate the grant and confirm no inherited access.
+- [ ] Verify a phone response alone cannot grant permission and a delegated
+  read resolves the destination Bud. Check that the owner can still browse
+  after disabling a source.

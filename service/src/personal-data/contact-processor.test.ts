@@ -55,10 +55,12 @@ test("Postgres contact scans publish complete generations once, suppress baselin
   const processor = new ContactProcessor(db);
   const context = { userId: owner, installationId: randomUUID(), collectionEpoch: "legacy", batchId: randomUUID() };
   const storeId = randomUUID();
+  const scanTime = Date.now() - 86400_000;
+  const observed = (generation: number) => new Date(scanTime + generation * 1000).toISOString();
   const makeScan = (generation: number, sourceID: string) => {
     const common = { payload_version: 1, contact_store_id: storeId, scan_id: randomUUID(), generation, previous_generation: generation - 1,
-      scan_mode: generation === 1 ? "baseline" : "incremental", observed_at: `2026-09-04T10:00:0${generation}.000Z`,
-      previous_observed_at: generation === 1 ? null : `2026-09-04T10:00:0${generation - 1}.000Z`, time_basis: "observed", authorization: "3" };
+      scan_mode: generation === 1 ? "baseline" : "incremental", observed_at: observed(generation),
+      previous_observed_at: generation === 1 ? null : observed(generation - 1), time_basis: "observed", authorization: "3" };
     const eventID = randomUUID();
     const wrap = (type: string, id: string, payload: object) => ({ schema_version: 1, event_id: id, event_type: type, occurred_at: common.observed_at, recorded_at: common.observed_at, actor: { user_id: owner, installation_id: context.installationId }, payload });
     return [wrap("contacts.record.v1", eventID, { ...common, source_contact_id: sourceID, change: "upsert", newly_observed: generation > 1,
@@ -104,14 +106,14 @@ test("Postgres contact scans publish complete generations once, suppress baselin
   assert.equal((await queries.history(owner, firstPage.items[0].id, {})).items.length, 1);
   assert.equal((await queries.list(owner, { search: "a" })).items.length, 1);
   assert.equal((await queries.list(owner, { search: "%" })).items.length, 0);
-  const policy = { observedSince: new Date("2026-09-04T10:00:01.500Z"), cursorBinding: "agents:1:30" };
+  const policy = { observedSince: new Date(scanTime + 1500), cursorBinding: "agents:1:30" };
   const permitted = await queries.list(owner, {}, policy);
   assert.deepEqual(permitted.items.map(row => row.fields.given_name), ["b"]);
   await assert.rejects(queries.get(owner, firstPage.items[0].id, policy), (e: unknown) => e instanceof DataRequestError && e.statusCode === 404);
   await assert.rejects(queries.list(owner, { cursor: firstPage.next_cursor }, policy), (e: unknown) => e instanceof DataRequestError && e.code === "invalid_cursor");
   assert.equal((await queries.history(owner, permitted.items[0].id, {}, policy)).items.length, 1);
   // A current contact may be recent while its older revisions fall outside consent.
-  await db.update(s.contactRevisionTable).set({ observedAt: new Date("2026-09-01T00:00:00Z") }).where(eq(s.contactRevisionTable.contactId, permitted.items[0].id));
+  await db.update(s.contactRevisionTable).set({ observedAt: new Date(scanTime - 86400_000) }).where(eq(s.contactRevisionTable.contactId, permitted.items[0].id));
   assert.equal((await queries.history(owner, permitted.items[0].id, {}, policy)).items.length, 0);
   assert.equal((await queries.history(owner, permitted.items[0].id, {})).items.length, 1);
   const app = Fastify();
@@ -163,6 +165,12 @@ test("Postgres contact scans publish complete generations once, suppress baselin
   await db.insert(s.automationRevisionTable).values({ ...revision, revision: 2, publicationBoundary: 1,
     definition: { ...ruleDefinition, instruction: "New instruction" } });
   await db.update(s.automationTable).set({ state: "enabled", activeRevision: 2, version: 2 }).where(eq(s.automationTable.id, rule));
+  await db.insert(s.budDataGrantTable).values(["contacts"].map(source => ({
+      budId: budId, createdByUserId: owner, version: 0, allowed: true, source,
+    })));
+  await db.insert(s.dataSourceSettingTable).values({ createdByUserId: owner, source: "contacts", enabled: true, changedBy: "web" });
+  await db.insert(s.agentDataGrantTable).values({ createdByUserId: owner, updatedByUserId: owner,
+    version: 0, scopes: ["contacts.read"], historyDays: 90 });
   const matcher = new AutomationMatcher(db);
   await Promise.all([matcher.matchNext(owner), matcher.matchNext(owner)]);
   assert.equal(await matcher.matchNext(owner), false);
@@ -183,8 +191,6 @@ test("Postgres contact scans publish complete generations once, suppress baselin
   assert.deepEqual(matched.map(row => row.revision).sort(), [1, 2]);
   assert.equal(matched.find(row => row.revision === 2)?.status, "pending");
 
-  await db.insert(s.agentDataGrantTable).values({ createdByUserId: owner, updatedByUserId: owner,
-    version: 0, scopes: ["contacts.read"], historyDays: 90 });
   await db.update(s.contactRevisionTable).set({ observedAt: new Date() }).where(eq(s.contactRevisionTable.createdByUserId, owner));
   const admission = new AutomationAdmission(db);
   assert.equal(await admission.admitNext(owner + "-other"), false);
