@@ -110,6 +110,26 @@ pub enum BudCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Read phone locations and observed visits during a running Bud turn.
+    Location {
+        #[arg(long, global = true)]
+        json: bool,
+        /// Supply all arguments as a JSON object with --file -.
+        #[arg(long, global = true)]
+        file: Option<String>,
+        #[command(subcommand)]
+        command: crate::cli_location::Location,
+    },
+    /// List or save places, or look up candidates with Geoapify.
+    Places {
+        #[arg(long, global = true)]
+        json: bool,
+        /// Supply all arguments as a JSON object with --file -.
+        #[arg(long, global = true)]
+        file: Option<String>,
+        #[command(subcommand)]
+        command: crate::cli_location::Places,
+    },
     /// Read approved contact records during a running Bud turn.
     Contacts {
         #[arg(long, global = true)]

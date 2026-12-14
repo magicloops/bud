@@ -221,7 +221,7 @@ export const AGENT_CANONICAL_TOOLS: CanonicalTool[] = [
                 properties: {
                   name: { type: "string", description: "The place's name, e.g. Home or Office." },
                   query: { type: "string", description: "Address or search text the map starts from, e.g. 3327 26th St, San Francisco." },
-                  place_id: { type: "string", description: "A saved place to move or resize instead of creating one (from places_list)." },
+                  place_id: { type: "string", description: "A saved place to move or resize instead of creating one (from the places skill)." },
                   radius_m: { type: "number", minimum: 50, maximum: 2000, description: "Suggested radius; the user sets the final one. Defaults to 100 for a new place." },
                 },
                 required: ["name"],

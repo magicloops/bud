@@ -2,7 +2,7 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { lockDataOwner } from "../personal-data/grants.js";
 import { db, type Database } from "../db/client.js";
 import { agentInvocationTable as turns, budTable, threadTable } from "../db/schema.js";
-import { AccessLog, GEOAPIFY, countRecords, type AccessActor } from "../personal-data/access-log.js";
+import { AccessLog, countRecords, type AccessActor } from "../personal-data/access-log.js";
 import { AgentDataQueries, scopesOfTool } from "../personal-data/agent-queries.js";
 import { readEvent, validateAccess } from "../personal-data/agent-access.js";
 import { sourcesOfScopes } from "../personal-data/sources.js";
@@ -54,6 +54,10 @@ export class PersonalDataToolExecutor {
       signal?.throwIfAborted();
       if (!owner || !(reader = await this.authorize(threadId, owner, turnId))) throw new DataRequestError(404, "not_found", "Owned thread not found");
       actor = { kind: "agent", ref: threadId, threadId, turnId };
+      // Keep the retired names for transcript replay only. A stale directive
+      // cannot substitute a service read for machine-scoped authorization.
+      if (directive.tool !== "health_workouts" && directive.tool !== "health_sleep")
+        throw new DataRequestError(403, "terminal_required", "Use the corresponding Bud CLI skill");
       const ceiling = await this.ceiling(threadId, owner, turnId);
       if (ceiling?.automationId) actor = { kind: "automation", ref: ceiling.automationId, threadId, turnId };
       if (reader.origin === "automation" && !ceiling) throw new DataRequestError(403, "automation_authority_lost", "Automation access changed");
@@ -76,11 +80,7 @@ export class PersonalDataToolExecutor {
           throw new DataRequestError(404, "not_found", "Owned thread not found");
         signal?.throwIfAborted();
       });
-      // These two send a location (or a place the owner asked about) to Geoapify.
-      if (directive.tool === "places_nearby" || directive.tool === "place_details")
-        await this.log.recordQuietly({ owner, actor: { kind: "processor", ref: GEOAPIFY, threadId, turnId }, sources: ["location"],
-          operation: directive.tool === "places_nearby" ? "nearby_search" : "place_details", recordCount: 1 });
-      signal?.throwIfAborted();
+
       summary = "Queried approved personal data";
     } catch (error) {
       if (signal?.aborted) throw error;

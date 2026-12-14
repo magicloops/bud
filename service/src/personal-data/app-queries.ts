@@ -90,9 +90,13 @@ export class AppDataQueries {
       const { coordinate: _c, horizontal_accuracy_m: _a, address: _d, place: _p, visit_key: _k, places, ...rest } = row;
       // Saved place names, nearby places and earlier visits there (Phase 12) are as specific as an
       // address, so rounded keys don't get them.
-      const { nearby_places: _n, match: _m, match_note: _mn, earlier_visits: _e, ...general } = rest as typeof rest
-        & { nearby_places?: unknown; match?: unknown; match_note?: unknown; earlier_visits?: unknown };
-      return { ...(rounded ? general : rest), ...restrict(row), places: rounded ? [] : places };
+      if (!rounded) return { ...rest, ...restrict(row), places };
+      // Explicit projection: adding provider metadata to a visit must never
+      // silently widen the response of a rounded key.
+      const { id, state, arrival_at, departure_at, duration_s, received_at, left } = row;
+      return { id, state, arrival_at, departure_at, duration_s, received_at,
+        ...(left && { left: { by: left.by, evidence: left.evidence, last_seen_at: left.last_seen_at,
+          max_duration_s: left.max_duration_s, note: left.note } }), ...restrict(row), places: [] };
     };
     let data: unknown;
     if (operation === "contacts_search") {
@@ -106,8 +110,9 @@ export class AppDataQueries {
       const result = await this.locations.recent(authority.owner, { notBefore: since });
       const latest = result.location;
       // The recent readings are precise coordinates (Phase 13): rounded keys get only what they imply.
-      const { recent_readings: readings, ...general } = result as typeof result & { recent_readings?: unknown };
-      data = { ...(rounded ? general : { ...general, ...(readings ? { recent_readings: readings } : {}) }), location: !latest ? null : latest.kind === "visit"
+      const { as_of, age_seconds, stale, since: started, moving, now_note, note } = result;
+      const general = { as_of, age_seconds, stale, since: started, moving, now_note, note };
+      data = { ...(rounded ? general : result), location: !latest ? null : latest.kind === "visit"
         ? { kind: "visit", ...visit(latest as Parameters<typeof visit>[0]) }
         : { kind: latest.kind, ...restrict(latest as Parameters<typeof restrict>[0]),
             occurred_at: (latest as { occurred_at: Date }).occurred_at, received_at: (latest as { received_at: Date }).received_at } };
@@ -131,7 +136,7 @@ export class AppDataQueries {
       } else {
         const id = (args as { contact_id: string }).contact_id;
         await this.contacts.get(authority.owner, id, policy);
-        const result = await this.locations.contactContext(authority.owner, id, query);
+        const result = await this.locations.contactContext(authority.owner, id, query, since);
         data = { ...result, evidence: result.evidence ? location(result.evidence) : null };
       }
     }

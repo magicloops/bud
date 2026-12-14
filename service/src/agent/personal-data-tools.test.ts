@@ -25,18 +25,19 @@ function fixtureExecutor(queries: Args[0], owns: (thread: string, owner: string)
 
 const logged: Logged[] = [];
 const log = { record: async (entry: Logged) => { logged.push(entry); }, recordQuietly: async (entry: Logged) => { logged.push(entry); } };
-const directive: PersonalDataToolCallDirective = { type: "tool_call", tool: "contacts_search", args: { search: "Ada" }, callId: "call-1" };
+const directive: PersonalDataToolCallDirective = { type: "tool_call", tool: "health_sleep", args: {}, callId: "call-1" };
 const queryResult: Awaited<ReturnType<AgentDataQueries["execute"]>> = {
   data: { items: [{ id: "contact-1" }], next_cursor: null },
   permission: { version: 1, contact_fields: ["names", "organization", "phones", "emails"], health_types: ["workouts", "sleep"], history_days: 30, observed_since: "2026-08-05T00:00:00Z" },
   interpretation: "Untrusted observed data",
 };
 
-test("Contact calls are replay-only while location and health tools remain available offline", () => {
+test("Contacts and location calls are replay-only while health tools remain available offline", () => {
   const environment = buildAgentEnvironmentSnapshot({ budId: "bud", machines: [{ machineId: "machine", name: "Fixture", os: "test", online: false, isDefault: true }] });
   const names = resolveAgentToolsForEnvironment(environment).map(t => t.name);
-  for (const name of ["contacts_get", "contacts_search", "contacts_history"]) assert.ok(!names.includes(name));
-  for (const name of ["location_context", "timeline_query", "health_workouts", "health_sleep"]) assert.ok(names.includes(name));
+  for (const name of ["contacts_get", "contacts_search", "contacts_history", "location_context", "timeline_query", "location_recent", "location_visits",
+    "places_list", "places_create", "places_nearby", "place_details"]) assert.ok(!names.includes(name));
+  for (const name of ["health_workouts", "health_sleep"]) assert.ok(names.includes(name));
   assert.ok(!names.includes("terminal_send"));
   const runner = new AgentModelRunner({} as never, logger as never, false, false);
   const parsed = runner.extractToolCalls({ id: "response", content: [], stopReason: "tool_use", toolCalls: [
@@ -44,6 +45,7 @@ test("Contact calls are replay-only while location and health tools remain avail
   ] });
   assert.deepEqual(parsed, []);
   const loader = new AgentConversationLoader();
+  const directive: PersonalDataToolCallDirective = { type: "tool_call", tool: "contacts_search", args: { search: "Ada" }, callId: "call-1" };
   const parse = Reflect.get(loader, "parseStoredToolDirective").bind(loader);
   assert.deepEqual(parse(JSON.stringify({ tool: directive.tool, call_id: directive.callId, args: directive.args, data: queryResult.data })), directive);
   assert.deepEqual(buildToolArgs(directive), { search: "Ada" });
@@ -64,15 +66,15 @@ test("personal-data execution rechecks thread ownership and reports permission e
   assert.equal(result.payload.approval_required, true);
   assert.equal(result.payload.reason, "agent_not_allowed");
   // Names the source, so clients can offer "Turn on" under the refused read.
-  assert.equal(result.payload.unavailable_source, "contacts");
+  assert.equal(result.payload.unavailable_source, "health");
   // A source the user turned off: the agent learns which one, and that it can't fix it.
   const off = fixtureExecutor({ execute: async () => {
-    throw new DataRequestError(403, "source_off", "Location is turned off in Data sources.", false, 0, { source: "location" }); } }, async () => true, undefined, log);
+    throw new DataRequestError(403, "source_off", "Health is turned off in Data sources.", false, 0, { source: "health" }); } }, async () => true, undefined, log);
   const refused = await off.execute("owned", directive, "alice");
   assert.deepEqual([refused.result.ok, refused.result.retryable, refused.payload.error, refused.payload.reason, refused.payload.source],
-    [false, false, "source_off", "source_off", "location"]);
+    [false, false, "source_off", "source_off", "health"]);
   assert.equal(refused.payload.approval_required, undefined);
-  assert.equal(refused.payload.unavailable_source, "location");
+  assert.equal(refused.payload.unavailable_source, "health");
   const failed = fixtureExecutor({ execute: async () => { throw new Error("secret SQL parameters"); } }, async () => true, undefined, log);
   assert.doesNotMatch(JSON.stringify(await failed.execute("owned", directive, "alice")), /secret SQL/);
   const controller = new AbortController(); controller.abort();
@@ -98,7 +100,7 @@ test("agent loop delivers a scoped query result to the next model step and stamp
   mock.method(runner, "invokeModel", async (_thread: string, _turn: string, messages: CanonicalMessage[]) => {
     invocations++;
     const response: CanonicalResponse = invocations === 1
-      ? { id: "r1", stopReason: "tool_use", content: [{ type: "tool_use", id: "call-1", name: "location_recent", input: {} }], toolCalls: [{ id: "call-1", name: "location_recent", input: {} }] }
+      ? { id: "r1", stopReason: "tool_use", content: [{ type: "tool_use", id: "call-1", name: "health_sleep", input: {} }], toolCalls: [{ id: "call-1", name: "health_sleep", input: {} }] }
       : { id: "r2", stopReason: "end_turn", content: [{ type: "text", text: "Found contact evidence." }] };
     if (invocations === 2) delivered = messages;
     return { response, assistantClientId: null, provider: "openai", providerModel: "fixture", reasoningSegments: [], assistantTiming: null };
@@ -125,7 +127,7 @@ test("agent loop delivers a scoped query result to the next model step and stamp
   assert.ok(lifecycle.indexOf("intent") < lifecycle.indexOf("evidence"));
   assert.ok(recorded);
   assert.match(JSON.stringify(delivered), /contact-1/);
-  assert.match(JSON.stringify(ledger), /location_recent/);
+  assert.match(JSON.stringify(ledger), /health_sleep/);
 });
 
 test("conversation initialization failures finish runtime state before rejecting completion", async () => {
@@ -156,7 +158,7 @@ test("query results are withheld when the invocation fence changes during the re
     assert.equal(ceiling?.historyDays, 2); fence++; return queryResult;
   } }, async () => true, async (_thread, _owner, turn) => {
     assert.equal(turn, "turn");
-    return { scopes: ["contacts.read"], historyDays: 2, grantVersion: 1, binding: `inv:${fence}` };
+    return { scopes: ["health.read"], historyDays: 2, grantVersion: 1, binding: `inv:${fence}` };
   }, log);
   const result = await executor.execute("owned", directive, "alice", undefined, "turn");
   assert.equal(result.result.ok, false);
@@ -215,32 +217,34 @@ test("every data tool call for an owned thread is in the access log, and a read 
     ({ type: "tool_call", tool, args, callId: "call" });
   const executor = fixtureExecutor({ execute: async () => queryResult }, async thread => thread === "owned",
     async (_thread, _owner, turn) => turn === "automated"
-      ? { scopes: ["contacts.read"], historyDays: 2, grantVersion: 1, binding: "run", automationId: "auto-1" } : undefined, log);
+      ? { scopes: ["health.read"], historyDays: 2, grantVersion: 1, binding: "run", automationId: "auto-1" } : undefined, log);
   // A person's turn: the conversation is the actor. Counts and the policy version, never the result.
   await executor.execute("owned", directive, "alice", undefined, "turn-1");
-  assert.deepEqual([...logged], [{ owner: "alice", budId: "bud", invocationId: "inv", tenantId: null, actor: { kind: "agent", ref: "owned", threadId: "owned", turnId: "turn-1" }, sources: ["contacts"],
-    operation: "contacts_search", window: undefined, recordCount: 1, policyVersion: 1 }]);
+  assert.deepEqual([...logged], [{ owner: "alice", budId: "bud", invocationId: "inv", tenantId: null, actor: { kind: "agent", ref: "owned", threadId: "owned", turnId: "turn-1" }, sources: ["health"],
+    operation: "health_sleep", window: undefined, recordCount: 1, policyVersion: 1 }]);
   assert.doesNotMatch(JSON.stringify(logged), /Ada|contact-1/);
   // An automation's run: the automation is the actor, in the same conversation.
   await executor.execute("owned", call("health_workouts", { from: "2026-11-01T00:00:00Z", to: "2026-11-02T00:00:00Z" }), "alice", undefined, "automated");
   assert.deepEqual([logged[1].actor, logged[1].sources, logged[1].window], [{ kind: "automation", ref: "auto-1", threadId: "owned", turnId: "automated" },
     ["health"], { from: new Date("2026-11-01T00:00:00Z"), to: new Date("2026-11-02T00:00:00Z") }]);
-  // A tool that reads two sources is logged against both.
-  await executor.execute("owned", call("location_context", { contact_id: "c" }), "alice", undefined, "turn-1");
-  assert.deepEqual(logged[2].sources, ["location", "contacts"]);
-  // A lookup that sends a location to Geoapify also logs the processor, for the same conversation.
-  await executor.execute("owned", call("places_nearby"), "alice", undefined, "turn-1");
-  assert.deepEqual(logged.slice(3).map(entry => [entry.actor.kind, entry.actor.ref, entry.actor.threadId, entry.operation]),
-    [["agent", "owned", "owned", "places_nearby"], ["processor", "geoapify", "owned", "nearby_search"]]);
+  // Even a stale directive cannot use the service-only executor to read
+  // terminal data, send a provider request or save a place.
+  for (const tool of ["contacts_search", "location_context", "places_nearby", "places_create"] as const) {
+    const blocked = await executor.execute("owned", call(tool), "alice", undefined, "turn-1");
+    assert.equal(blocked.result.error, "terminal_required");
+    assert.equal(blocked.payload.data, undefined);
+  }
+  assert.deepEqual(logged[3].sources, ["location", "contacts"]);
+  assert.ok(logged.every(entry => entry.actor.kind !== "processor"));
   // Someone else's thread isn't a read of this owner's data: nothing is logged.
   await executor.execute("foreign", directive, "alice", undefined, "turn-1");
-  assert.equal(logged.length, 5);
+  assert.equal(logged.length, 6);
   // A refusal is logged with its reason.
   const off = fixtureExecutor({ execute: async () => {
-    throw new DataRequestError(403, "source_off", "Location is turned off in Data sources.", false, 0, { source: "location" }); } },
+    throw new DataRequestError(403, "source_off", "Health is turned off in Data sources.", false, 0, { source: "health" }); } },
     async () => true, async () => undefined, log);
-  await off.execute("owned", call("location_recent"), "alice", undefined, "turn-1");
-  assert.deepEqual([logged[5].operation, logged[5].sources, logged[5].outcome, logged[5].recordCount], ["location_recent", ["location"], "source_off", undefined]);
+  await off.execute("owned", call("health_sleep"), "alice", undefined, "turn-1");
+  assert.deepEqual([logged[6].operation, logged[6].sources, logged[6].outcome, logged[6].recordCount], ["health_sleep", ["health"], "source_off", undefined]);
 
   // The log can't be written: the result is withheld and reported as a retryable failure.
   const unlogged = fixtureExecutor({ execute: async () => queryResult }, async () => true, async () => undefined,

@@ -5,6 +5,7 @@ pub mod claim;
 pub mod cli;
 pub mod cli_browser;
 pub mod cli_contacts;
+pub mod cli_location;
 pub mod cli_web_view;
 pub mod config;
 pub mod doctor;
@@ -61,6 +62,8 @@ pub async fn run(args: BudArgs) -> anyhow::Result<()> {
             | BudCommand::Receipt { .. }
             | BudCommand::WebView { .. }
             | BudCommand::Contacts { .. }
+            | BudCommand::Location { .. }
+            | BudCommand::Places { .. }
             | BudCommand::Browser(BrowserCommand::Exec(_) | BrowserCommand::Handoff(_))),
         ) => {
             let code = cli::run(command).await;

@@ -2,12 +2,13 @@
 
 [Phase 6](phase-6-personal-data.md) · Requires [6b](phase-6b-contacts.md) · [Validation](validation-checklist.md#personal-data--phase-6)
 
-Apply the [per-page checks](phase-6b-contacts.md#authorize-each-page) to
-location. Ship reads independently of the saved-place write decision.
+Implemented in [CLI v7](../../docs/proto.md#location-and-places-commands).
+Location uses the [per-page checks](phase-6b-contacts.md#authorize-each-page).
+[Validation evidence](../../debug/phase-6c-validation.md).
 
 ## Read from Bud
 
-| Proposed command group | Existing operations | Required behavior |
+| Command group | Existing operations | Required behavior |
 | --- | --- | --- |
 | `bud location` | `timeline_query`, `location_recent`, `location_visits` | Preserve time range, kind, ordering, freshness, accuracy, collection gaps, visit provenance and pagination. |
 | `bud location context` | `location_context` | Require both Contacts and Location on this Bud and machine. Enforce both history limits and contact visibility. Record both sources under one request ID. |
@@ -39,11 +40,10 @@ work and suppress late results. Already sent data cannot be recalled.
 
 ## Save a place
 
-Today `places_create` writes under `location.read`. **Proposed default**
-is a separate owner choice allowing this Bud to save places. Resolve this
-policy before shipping the write command. Keep it off for existing read
-grants and exclude automations unless the approved rule supports the write.
-Apply the decision to every active agent path together.
+Saving requires a separate choice for this Bud under Location in web settings.
+It defaults to off, including existing grants. Chat approval grants reads
+only and resets the choice. Automations cannot save places. Historical
+`places_create` directives cannot perform writes.
 
 Validate the owner, coordinates or authorized visit, history, name, note
 and radius again at commit. Preserve agent attribution. Use one request ID
@@ -58,3 +58,13 @@ and overlapping visits. Test cross-owner IDs, revoking either source on a
 combined read, unavailable providers, quota exhaustion and duplicate writes.
 Retire the listed read tools after parity. Retire `places_create` only after
 its write checks pass. Follow the [family cutover](phase-6-personal-data.md#cutover-and-rollback).
+
+## Rollout
+
+Drain prior workers. Apply `0098_cli_location_places.sql` after 0097.
+Deploy service, workers and web together and restart each daemon with
+the matching v7 executable. Older capabilities cannot bind the CLI.
+Owners must review version-zero Location access and select machines
+before reads or rules requiring Location resume. No mobile upgrade or
+new provider key is required. Keep the migration on rollback. Disable
+Location before reverting to code that lacks the separate save check.

@@ -74,6 +74,9 @@ export async function grpcRead(request: Frame, gateway: Gateway) {
     return decodeGrpcLegacyJsonEnvelope((await reply)[0]);
   } finally {
     const ended = once(stream, "end");
+    // On a rejected gateway call no reply listener ever put this stream
+    // in flowing mode. Drain it so 'end' also fires on the error path.
+    stream.resume();
     stream.end();
     (await connected).end();
     try { await ended; } finally { client.close(); server.forceShutdown(); }

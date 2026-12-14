@@ -22,7 +22,7 @@ export const SOURCES = [
 export type SourceId = typeof SOURCES[number]["id"];
 // Remove each service-only exception at that family's CLI cutover.
 export function serviceGrantActive(source: SourceId, version: number) {
-  return version > 0 || source === "health" || source === "location";
+  return version > 0 || source === "health";
 }
 export const SOURCE_IDS = SOURCES.map(source => source.id) as SourceId[];
 

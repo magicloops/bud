@@ -553,3 +553,6 @@ resume reading and expands log rows with request and execution details.
 permissions. Owners can explicitly keep unreviewed access off without
 selecting a machine. Remaining unreviewed Location and Health decisions
 are service-only. The existing owner-scoped decision API is unchanged.
+
+`bud-data-access.tsx` offers a separate save-places choice for each Bud's
+selected Location machines. It clears the choice when access is removed.

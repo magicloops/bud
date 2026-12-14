@@ -73,7 +73,8 @@ export async function checkAutomationPolicy(invocation: Invocation, checkPause =
   // remains frozen; never compare it with the newly inherited revision policy.
   if (snapshot && (snapshot.model !== invocation.model || snapshot.reasoning_effort !== invocation.reasoningEffort))
     throw new InvocationError("automation_target_changed");
-  let paused = false, requiresContacts = false;
+  let paused = false;
+  const required = new Set<"contacts" | "location">();
   for (const policy of policies) {
     if (!policy || policy.state === "deleted") throw new InvocationError("automation_authority_lost");
     const definition = parseAutomationInput(automationDefinitionSchema, policy.definition);
@@ -85,15 +86,17 @@ export async function checkAutomationPolicy(invocation: Invocation, checkPause =
       : { version: policy.currentGrantVersion, scopes: policy.scopes ?? [], historyDays: policy.historyDays ?? 0 };
     if (!grantCoversDefinition(grant, definition, policy.grantVersion) || !await triggerAllowed(database, owner, definition))
       throw new InvocationError("data_permission_changed");
-    if (definition.data_access.scopes.includes("contacts.read")) requiresContacts = true;
+    if (definition.data_access.scopes.includes("contacts.read")) required.add("contacts");
+    // Location enrichment on a workout is optional.
+    if (definition.event_type !== "workout.completed" && definition.data_access.scopes.includes("location.read")) required.add("location");
     if (rows.length) await checkEvidence(policy, owner, database);
     // Pause gates starts/continuations. Already-running work follows explicit
     // cancel-active semantics; revocation still applies at every checkpoint.
     if (policy.state !== "enabled") paused = true;
   }
   if (checkPause && paused) return "retry_wait";
-  if (cliAvailable && requiresContacts) {
-    const selected = await selectedMachines(database, owner, invocation.budId, "contacts");
+  if (cliAvailable) for (const source of required) {
+    const selected = await selectedMachines(database, owner, invocation.budId, source);
     if (!selected.length) throw new InvocationError("data_permission_changed");
     if (!selected.some(m => cliAvailable(m.id))) return "waiting_for_machine";
   }

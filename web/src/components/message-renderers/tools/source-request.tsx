@@ -101,6 +101,7 @@ export function SourceRequestContent({ payload }: ToolContentRendererProps) {
     <p className="font-medium">{label}</p>
     <p>{sourceRequestPurpose(request.purpose)}</p>
     {step === 'turn_on' && item && document?.grant && <fieldset disabled={busy} className="space-y-2">
+      {item.can_save_places && <p>This approval is read-only. To keep allowing this Bud to save places, review its Location settings in Data sources instead.</p>}
       <MachineChoices item={item} ids={ids} grant={document.grant} onChange={ids => setChoices({ review: item.review, ids })} />
       <DataDisclosure />
       <p>Existing permissions resume for {[...(source?.allowed_buds ?? []), ...(source?.apps.map(app => app.label ?? 'App') ?? [])].join(', ') || 'no other readers'}.</p>

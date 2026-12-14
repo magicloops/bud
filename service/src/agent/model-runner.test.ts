@@ -351,7 +351,7 @@ test("offline environment tool catalog removes Bud-specific tools only", async (
   );
 
   assert.deepEqual(capturedTools.map((tool) => tool.name), [
-    "location_context", "timeline_query", "location_recent", "location_visits", "places_list", "places_create", "places_nearby", "place_details", "health_workouts", "health_sleep", "ask_user_questions",
+    "health_workouts", "health_sleep", "ask_user_questions",
   ]);
 });
 

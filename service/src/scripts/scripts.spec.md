@@ -512,3 +512,6 @@ a second daemon, offline grant, reconnect and revocation. See
 
 `db-push.ts` runs the service grant backfill from 0096 only when the push first
 creates `bud_data_grant`. Subsequent pushes must never opt new Buds into old grants.
+
+`geoapify-visit-names.ts` uses the same Location switch, per-request
+processor logging and guarded result storage as the visit naming worker.

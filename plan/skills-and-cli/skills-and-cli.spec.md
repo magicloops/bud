@@ -1,10 +1,10 @@
 # Skills and the Bud CLI
 
 **Status** · Phases 1–5 are implemented. Phase 5 has [manual checks pending](validation-checklist.md#phase-5-evidence).
-CLI v6 covers context, receipts, web views, browser scripts, durable
-browser handoffs and Contacts reads. Phase 4c retires the browser tools. Phase 5 adds the
+CLI v7 covers context, receipts, web views, browser scripts, durable
+browser handoffs, Contacts, Location and Places. Phase 4c retires the browser tools. Phase 5 adds the
 repository mirror and an installable [preview skill](preview/preview.spec.md).
-[Phase 6a](phase-6a-authorization.md) implements consent and authorization. [6b](phase-6b-contacts.md) implements Contacts. Next is [6c, Location and places](phase-6c-location.md).
+[Phase 6a](phase-6a-authorization.md) implements consent and authorization. [6b](phase-6b-contacts.md) implements Contacts. [6c](phase-6c-location.md) implements Location and Places. Next is [6d, Health](phase-6d-health.md).
 
 [Implementation spec](implementation-spec.md) ·
 [Execution and authorization](../../design/cli-execution-and-authorization.md) ·

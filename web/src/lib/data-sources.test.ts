@@ -117,5 +117,9 @@ test('Bud decisions use the saved grants, including an empty selection after rem
   assert.deepEqual(defaultSelection({ ...item, allowed: true, version: 1, machines: [primary, { ...other, selected: true }] }), ['gb'])
   assert.deepEqual(budDecision(item, ['gb']), { bud_id: 'bud', source: 'contacts', review: 'review', allowed: true, grant_ids: ['gb'] })
   assert.equal(budDecision(item, []).allowed, false)
+  const location = { ...item, source: 'location' }
+  assert.equal(budDecision(location, ['gb']).can_save_places, false)
+  assert.equal(budDecision(location, ['gb'], true).can_save_places, true)
+  assert.equal(budDecision(location, [], true).can_save_places, false)
   assert.match(readersSummary({ enabled: false, agent: { allowed: true }, apps: [], allowed_buds: ['My Bud'] }), /My Bud/)
 })

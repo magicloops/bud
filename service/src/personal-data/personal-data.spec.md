@@ -516,7 +516,7 @@ isolation. Plan: [location for agents](../../../plan/location-agent-data/README.
   which in a busy block crowd out the likely one (a school at 0 m; the cafe 30 m away
   wasn't listed). Unless `match` is `clear`, the single stored place is withheld:
   `place: null` (`likely_place: null` in visit-ended evidence) with a `next_step`
-  (`SEARCH_STEP`) to call `places_nearby` with the `visit_id` and categories that fit
+  (`SEARCH_STEP`) to run `bud places nearby` with the `visit_id` and categories that fit
   the question, the time and the duration. Visit-ended text adds "None of these is a
   clear match: …". The web and phone title such a visit by its street address with
   "Near A, B or C" under it. Stored names still serve the visit lists, trigger text and
@@ -565,7 +565,7 @@ isolation. Plan: [location for agents](../../../plan/location-agent-data/README.
   point, with age, `stale` after 2 hours, and a `notBefore` history limit.
 - **`list`** accepts `kind: visits | points | all`.
 - **Exposure:**
-  - agent tools `location_recent` and `location_visits` (`location.read`);
+  - CLI commands `bud location recent` and `bud location visits` (`location.read`);
   - routes `/api/data/location/{visits,recent}`;
   - app operations and routes with shared precision rules (`restrict` in
     `app-queries.ts`).
@@ -779,9 +779,9 @@ isolation. Plan: [location for agents](../../../plan/location-agent-data/README.
 - **Labels:** `visits` and `recent` add `places` (`id`, `name`) to each visit.
   App keys with `rounded_2_decimals` get an empty list.
 - **Exposure:** `/api/data/places` (GET, POST, PUT `/:id`, DELETE `/:id`), and
-  agent tools `places_list` and `places_create` (`location.read`). Agents may
-  save places at a coordinate or at a `visit_id` within approved history;
-  places are labels, not permissions.
+  the CLI commands `bud places list` and `bud places save`. Both require
+  Location. Saving also needs a separate owner decision and a human-origin
+  turn. It accepts coordinates or a visit within approved history.
 - **Place questions (Phase 9):** for an address, a business or a move, agents
   ask an `ask_user_questions` `place` question instead. The user places the pin
   on a map (search stays on the device or in the browser), and accepting the
@@ -900,7 +900,7 @@ Bud (`AppKeys.siteMachine`), so removing a grant also stops the keys issued thro
   separate. The chat Allow route takes one matching decision and enables collection.
   A phone response can settle the request but cannot grant access.
 - Migration 0096 gives existing Buds version zero only for the owner's existing scopes.
-  Only Health and Location accept zero for service reads via `serviceGrantActive`. Terminal delivery
+  Only Health accepts zero for service reads via `serviceGrantActive`. Terminal delivery
   always requires a reviewed selection with the current grant UUID. Removing and
   regranting a machine cannot restore the old selection. App keys have separate authority.
 - `triggerAllowed` checks event sources or the scopes requested by a schedule.
@@ -926,9 +926,31 @@ whole rows. CLI cursors authenticate the last returned ID with an HMAC over
 the owner, query, projection, grant, policy versions and automation context.
 History is evaluated again on every page.
 
-`sources.ts` and `bud-access.ts` require review for version-zero Contacts
+`sources.ts` and `bud-access.ts` require review for version-zero Contacts and Location
 permissions even for trigger evidence and combined location context.
 `automation-policy.ts` checks the approved rules and evidence. Preflight
-waits for a selected machine with CLI v6. Missing consent or a removed
+waits for a selected machine with CLI v7. Missing consent or a removed
 selection requires owner review. New CLI reads commit their access event
 before release. [Rollout and limits](../../../plan/skills-and-cli/phase-6b-contacts.md).
+
+## Phase 6c · Location and places
+
+- `bud-access.ts` accepts the optional Location decision `can_save_places`
+  for owner settings. Chat approval grants reads only. Saving needs an
+  explicitly authorized machine and a human-origin invocation. The owner
+  can edit agent-created places through the usual Places routes.
+- `location.ts` bounds complete rows, checks the start of linked visits and
+  filters older observations and hidden contact detections. Combined queries
+  require both sources and record one access event per source with a shared
+  request ID. `app-queries.ts` independently selects the fields a rounded key
+  receives, including nested visit and recent evidence.
+- `agent-queries.ts` binds the CLI query to the caller's database and provider.
+  `geoapify.ts` shares the default per-process credit allowance. Guarded
+  calls check authority and log each outbound attempt before sending.
+  `visit-naming.ts` checks the owner's enabled Location setting and change
+  time before every call and before storing a result. The backfill uses the
+  same checks. A later retry requires a current enabled setting.
+- `automation-trigger-text.ts` limits the fallback phone time zone for
+  nearby and details results to the approved history window.
+- `automation-policy.ts` checks machine readiness per required CLI source.
+  Optional workout enrichment stays optional. See [Phase 6c](../../../plan/skills-and-cli/phase-6c-location.md).

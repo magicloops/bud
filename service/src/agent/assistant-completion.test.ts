@@ -29,7 +29,7 @@ for (const scenario of ["final", "intermediate", "max_tokens", "error", "empty",
       stopReason: scenario === "max_tokens" ? "max_tokens" : scenario === "error" ? "error"
         : scenario === "unresolved_tool" ? "tool_use" : "end_turn",
       ...(scenario === "intermediate" ? {
-        toolCalls: [{ id: "call-1", name: "location_recent", input: {} }],
+        toolCalls: [{ id: "call-1", name: "health_sleep", input: {} }],
       } : {}),
     };
     Reflect.set(service, "modelRunner", runner);

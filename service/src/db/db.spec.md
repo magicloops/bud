@@ -932,3 +932,10 @@ Only completed reads set `read_rows` and `read_bytes`. Sum them using the
 invocation index under the owner lock to enforce shared limits. The stored
 fingerprint binds effective permission. No contact IDs, filters, cursor or
 response data are needed in the action. See [migration 0097](../../drizzle/migrations/0097_cli_contacts.sql).
+
+Migration [0098](../../drizzle/migrations/0098_cli_location_places.sql)
+extends the CLI operation and read accounting constraints to Location and
+Places. The existing machine and request key identifies a save. The place,
+access event, action outcome and place ID reference commit together.
+`bud_data_grant` and `bud_data_decision` add `can_save_places`, default false
+and constrained to reviewed, allowed Location decisions.

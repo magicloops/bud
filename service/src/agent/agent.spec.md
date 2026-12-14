@@ -1846,26 +1846,12 @@ The automation definition accepts `event_type: workout.completed` with
 minimum, 6 hours, Health access). Provider-strict nulls for the other triggers'
 fields are dropped.
 
-## Location tools (phase 6.3)
+## Location and place triggers
 
-`location_recent` (no arguments; last known location with age and staleness)
-and `location_visits` (merged visits in a window of up to 31 days, newest first).
-`timeline_query` accepts `kind`. Provider-strict nulls for `kind` are dropped.
+Use the [Location](skills/location/SKILL.md) and [Places](skills/places/SKILL.md)
+skills for observations, freshness, candidate places and saving places.
+Earlier provider calls can be replayed. Only Health uses the service executor.
 
-## Places and location triggers (phase 6.4)
-
-`places_list` (no arguments) and `places_create` (name, plus `latitude` and
-`longitude` or a `visit_id`; optional `radius_m`, note and address) use `location.read`.
-
-## Place tools (phase 13)
-
-`places_nearby` (optional `visit_id`, or `latitude` and `longitude`, `categories`,
-`text`, `radius_m`; the latest location by default) and `place_details`
-(`place_id`) use `location.read`; provider-strict nulls are dropped.
-`location_recent` adds `recent_readings`, `since`, `moving` and `now_note`. The
-default system prompt's PERSONAL LOCATION section tells the agent to infer the
-place, state its assumption, and ask only when the answer depends on it. See
-`personal-data.spec.md`.
 The automation definition accepts `place.arrived` and `place.departed` with
 `place_trigger.place_ids`, and `visit.ended` with `visit_filter`. Agent defaults
 are a 1-hour maximum age for arrive/leave and 6 hours for visit-ended, with
@@ -1962,7 +1948,7 @@ The shared proxied-site serializer includes `listener_state` in web view open an
 
 ## Terminal CLI
 
-- [Protocol](../../../docs/proto.md#terminal-cli-v6). `terminal-cli.ts`
+- [Protocol](../../../docs/proto.md#terminal-cli-v7). `terminal-cli.ts`
   binds the authenticated transport, session and shell. It validates requests,
   coalesces generation changes and drops replies after cancellation or rebind.
 - `terminal-cli-store.ts` resolves owner, tenant, Bud, machine grant,
@@ -2048,9 +2034,9 @@ See [6a](../../../plan/skills-and-cli/phase-6a-authorization.md).
 
 - [Built-in skills](skills/skills.spec.md) include [Contacts](skills/contacts/contacts.spec.md).
   New turns use terminal commands. Historical tool rows and the source review flow remain.
-- `cli-version.ts` defines the CLI v6 capability shared by the control carriers,
+- `cli-version.ts` defines the CLI v7 capability shared by the control carriers,
   skill prerequisites and automation preflight. `invocation-executor.ts` checks
-  that a selected machine with that capability is online for Contacts rules.
+  that a selected machine with that capability is online for required Contacts and Location rules.
 - `data-cli.ts` validates operation arguments, binds consent versions, runs
   the permitted projection, checks serialized bytes, enforces invocation quotas
   and records access. `terminal-cli-store.ts` retains the query in gateway
@@ -2058,3 +2044,14 @@ See [6a](../../../plan/skills-and-cli/phase-6a-authorization.md).
   Query results stay out of CLI actions, notifications and receipts.
 - `data-cli-fixture.ts` runs loopback carriers and a child worker for
   `terminal-cli.test.ts`. See [validation](../../../debug/phase-6b-validation.md).
+
+## Phase 6c · Location and places
+
+The [skills](skills/skills.spec.md) teach the eight [v7 commands](../../../docs/proto.md#location-and-places-commands).
+The model runner and service executor accept only Health queries from the
+personal-data tool family. Historical tool definitions remain for replay.
+`data-cli.ts` binds cursors to the approved sources, machine, query and policy.
+`terminal-cli-store.ts` rechecks authorization before each Geoapify request
+and again before release. A save runs only inside final settlement, with the
+same invocation limits as reads. `terminal-cli.test.ts` covers changed grants,
+processor activity, atomic saves, receipts and automation denials.

@@ -29,7 +29,7 @@ export function DataDisclosure() {
 
 export function BudPermissions({ onSave }: { onSave: () => void }) {
   const [document, setDocument] = useState<BudAccessDocument>()
-  const [draft, setDraft] = useState<Record<string, string[]>>({})
+  const [draft, setDraft] = useState<Record<string, { ids: string[]; save: boolean }>>({})
   const [message, setMessage] = useState('')
   const [saving, setSaving] = useState(false)
   const [reload, setReload] = useState(0)
@@ -41,7 +41,7 @@ export function BudPermissions({ onSave }: { onSave: () => void }) {
     return () => controller.abort()
   }, [reload])
   const decisions = document?.items.filter(item => draft[item.review] !== undefined)
-    .map(item => budDecision(item, draft[item.review])) ?? []
+    .map(item => budDecision(item, draft[item.review].ids, draft[item.review].save)) ?? []
   const save = async () => {
     if (saving || !decisions.length) return
     setSaving(true)
@@ -56,16 +56,23 @@ export function BudPermissions({ onSave }: { onSave: () => void }) {
     <h2 className="font-semibold">Buds and machines</h2>
     <DataDisclosure />
     <p className="text-sm">Allowing a Bud also enables the account permission for that source. This can restore access for previously approved Buds. Collection is controlled separately below.</p>
-    {document?.items.some(item => item.legacy) && <p role="status">Review existing access. Buds need approval to resume reading contacts. Unreviewed Health and Location permissions still allow service access. Unreviewed permissions never include machines.</p>}
+    {document?.items.some(item => item.legacy) && <p role="status">Review existing access. Buds need approval to resume reading contacts and location. Unreviewed Health permissions still allow service access. Unreviewed permissions never include machines.</p>}
     {document?.items.map(item => {
-      const value = draft[item.review]
+      const value = draft[item.review]?.ids
       const ids = value ?? defaultSelection(item)
-      const update = (next: string[]) => setDraft(current => ({ ...current, [item.review]: next }))
+      const savePlaces = draft[item.review]?.save ?? Boolean(item.can_save_places)
+      const update = (next: string[], save = savePlaces) =>
+        setDraft(current => ({ ...current, [item.review]: { ids: next, save: next.length > 0 && save } }))
       return <details key={item.review} className="border-t pt-2" open={item.legacy || undefined}>
         <summary className="cursor-pointer text-sm">{item.name} · {item.source} · {value ? value.length ? 'Will allow' : 'Will remove' :
           item.legacy ? 'Review' : item.allowed ? item.enabled && item.account_allowed ? 'Allowed' : 'Paused' : 'Off'}</summary>
         <fieldset disabled={saving} className="mt-2 space-y-2">
           <MachineChoices item={item} grant={document.grant} ids={ids} onChange={update} />
+          {item.source === 'location' && <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={savePlaces} disabled={!ids.length}
+              onChange={e => update(ids, e.target.checked)} />
+            Also allow this Bud to save places on the selected machines during a task. Automations cannot save places.
+          </label>}
           <div className="flex gap-3 text-sm">
             <button type="button" className="settings-action" disabled={!ids.length} onClick={() => update(ids)}>Allow selected</button>
             <button type="button" disabled={!item.legacy && !item.allowed && !value} onClick={() => update([])}>{item.legacy && !item.allowed ? 'Keep off' : 'Remove access'}</button>

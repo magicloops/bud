@@ -6,7 +6,7 @@ const definition: CanonicalTool["parameters"] = {
   type: "object", additionalProperties: false,
   required: ["event_type", "name", "instruction", "bud_id", "model_mode", "target", "data_access", "latest_start_seconds", "max_invocations_per_day"],
   properties: {
-    event_type: { type: "string", enum: ["contact.added", "schedule", "workout.completed", "place.arrived", "place.departed", "visit.ended"], description: "contact.added runs when a new contact is observed and requires sources. schedule runs at a local time on chosen weekdays and requires schedule. workout.completed runs for each newly recorded HealthKit workout and requires workout_filter, max_event_age_seconds and health.read. place.arrived and place.departed run when the phone reports arriving at or leaving one of the chosen saved places (place IDs from places_list) and require place_trigger, max_event_age_seconds and location.read. visit.ended runs when any visit completes (optionally only at chosen places or after a minimum stay) and requires visit_filter, max_event_age_seconds and location.read. Location triggers depend on iOS visit detection: they are delayed by minutes and are not geofences." },
+    event_type: { type: "string", enum: ["contact.added", "schedule", "workout.completed", "place.arrived", "place.departed", "visit.ended"], description: "contact.added runs when a new contact is observed and requires sources. schedule runs at a local time on chosen weekdays and requires schedule. workout.completed runs for each newly recorded HealthKit workout and requires workout_filter, max_event_age_seconds and health.read. place.arrived and place.departed run when the phone reports arriving at or leaving one of the chosen saved places (place IDs from the places skill) and require place_trigger, max_event_age_seconds and location.read. visit.ended runs when any visit completes (optionally only at chosen places or after a minimum stay) and requires visit_filter, max_event_age_seconds and location.read. Location triggers depend on iOS visit detection: they are delayed by minutes and are not geofences." },
     name: { type: "string", minLength: 1, maxLength: 120 },
     instruction: { type: "string", minLength: 1, maxLength: 20000 },
     sources: { type: "object", additionalProperties: false, required: ["source_ids"], properties: {
@@ -24,7 +24,7 @@ const definition: CanonicalTool["parameters"] = {
       min_duration_minutes: { type: "integer", minimum: 0, maximum: 1440 },
     }, description: "workout.completed only; omit or null for other triggers. The initial 30-day import never triggers." },
     place_trigger: { type: "object", additionalProperties: false, required: ["place_ids"], properties: {
-      place_ids: { type: "array", minItems: 1, maxItems: 20, uniqueItems: true, items: id, description: "Saved place IDs from places_list." },
+      place_ids: { type: "array", minItems: 1, maxItems: 20, uniqueItems: true, items: id, description: "Saved place IDs from the places skill." },
     }, description: "place.arrived and place.departed only; omit or null for other triggers. Places saved or moved during a visit don't trigger for that visit." },
     visit_filter: { type: "object", additionalProperties: false, required: ["place_ids", "min_duration_minutes"], properties: {
       place_ids: { type: "array", maxItems: 20, uniqueItems: true, items: id, description: "Empty means a visit anywhere." },

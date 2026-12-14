@@ -191,7 +191,7 @@ export function appAccessSummary(access: { scopes: string[]; history_days: numbe
 export type BudAccess = {
   bud_id: string; name: string; source: string; review: string; version: number
   enabled: boolean; account_allowed: boolean; allowed: boolean; legacy: boolean
-  pending: number; automations: string[]
+  pending: number; automations: string[]; can_save_places?: boolean
   machines: { machine_id: string; grant_id: string; name: string; is_default: boolean; selected: boolean; shares: number }[]
 }
 export type BudAccessDocument = { items: BudAccess[]; grant: { fields: string[]; health_types: string[]; history_days: number } }
@@ -201,6 +201,7 @@ export function defaultSelection(item: BudAccess) {
     .map(m => m.grant_id)
 }
 
-export function budDecision(item: BudAccess, ids: string[]) {
-  return { bud_id: item.bud_id, source: item.source, review: item.review, allowed: ids.length > 0, grant_ids: ids }
+export function budDecision(item: BudAccess, ids: string[], save = false) {
+  return { bud_id: item.bud_id, source: item.source, review: item.review, allowed: ids.length > 0, grant_ids: ids,
+    ...(item.source === 'location' && { can_save_places: ids.length > 0 && save }) }
 }

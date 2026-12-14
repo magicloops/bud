@@ -526,7 +526,7 @@ test("geofences and visits share one presence state: one arrival, settled depart
   await db.insert(s.budMachineTable).values({ budId: "bud", machineId: "machine", isDefault: true, createdByUserId: owner });
   await db.insert(s.threadTable).values({ threadId: randomUUID(), budId: "bud", createdByUserId: owner, modelId: "gpt-6-astra", reasoningEffort: "medium" });
   await db.insert(s.budDataGrantTable).values(["location"].map(source => ({
-      budId: "bud", createdByUserId: owner, version: 0, allowed: true, source,
+      budId: "bud", createdByUserId: owner, version: 1, allowed: true, source,
     })));
   await db.insert(s.dataSourceSettingTable).values({ createdByUserId: owner, source: "location", enabled: true, changedBy: "web" });
   await db.insert(s.agentDataGrantTable).values({ createdByUserId: owner, updatedByUserId: owner, version: 1, scopes: ["location.read"], historyDays: 90 });

@@ -8,4 +8,6 @@ on demand. A Bud's own skill with the same name takes precedence.
 - [Browser](browser/browser.spec.md) covers scripted browsing and user handoff.
 - [Contacts](contacts/contacts.spec.md) covers approved terminal reads and local filtering.
 - [Frontend](frontend/frontend.spec.md) guides interface implementation.
+- [Location](location/location.spec.md) covers phone observations, visits and contact context.
+- [Places](places/places.spec.md) covers saved places, external lookups and authorized saves.
 - [Web view](web-view/web-view.spec.md) covers direct local previews.

@@ -687,6 +687,13 @@
       "when": 1797242097260,
       "tag": "0097_cli_contacts",
       "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1797244263025,
+      "tag": "0098_cli_location_places",
+      "breakpoints": true
     }
   ]
 }

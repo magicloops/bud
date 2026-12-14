@@ -997,3 +997,9 @@ byte counts required only on successful Contacts reads. Prior actions keep
 null counters. Apply after 0096 before starting the v6 service and workers.
 Keep the migration and access history on rollback. Grants, app keys and
 web views are unchanged by this SQL.
+
+## 0098_cli_location_places.sql
+
+Extends the CLI operation, ready state and budget constraints. Adds default-off
+`can_save_places` to current grants and owner decisions. Apply after 0097
+before starting [Phase 6c](../../../plan/skills-and-cli/phase-6c-location.md).

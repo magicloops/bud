@@ -65,7 +65,7 @@ test("agent parks permission after intent and emits only committed public metada
   mock.method(runner, "invokeModel", async (...args: unknown[]) => {
     assert.ok((args[6] as CanonicalTool[]).some(tool => tool.name === call.name));
     events.push("provider");
-    const calls = [call, { id: "later", name: "location_recent", input: {} }];
+    const calls = [call, { id: "later", name: "health_sleep", input: {} }];
     return { response: { id: "response", stopReason: "tool_use" as const,
       content: calls.map(tool => ({ type: "tool_use" as const, ...tool })), toolCalls: calls },
       assistantClientId: null, provider: "openai" as const, providerModel: "fixture", reasoningSegments: [], assistantTiming: null };

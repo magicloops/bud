@@ -141,9 +141,30 @@ export function locationWindow(query: Pick<LocationQuery, "from" | "to">) {
   return { from, to };
 }
 
+type LocationPolicy = { cursorBinding: string; observedSince?: Date; pageBytes?: number };
+export function boundedRows<T>(rows: T[], budget?: number): T[] {
+  if (!budget) return rows;
+  let remaining = budget;
+  for (let i = 0; i < rows.length; i++) {
+    remaining -= Buffer.byteLength(JSON.stringify(rows[i])) + 1;
+    if (remaining < 0) {
+      if (!i) throw new DataRequestError(413, "projection_too_large", "Location record exceeds reply limit");
+      return rows.slice(0, i);
+    }
+  }
+  return rows;
+}
+
+// A recently uploaded completion can describe a stay that began outside
+// the approved history. Do not disclose its arrival or linked name.
+function withinHistory(since?: Date) {
+  return since ? sql`coalesce(${locations.arrivalAt}, ${locations.occurredAt}) >= ${since}
+    and coalesce(${locations.departureAt}, ${locations.occurredAt}) >= ${since}` : undefined;
+}
+
 export class LocationQueries {
-  constructor(private readonly database: Database = db) {}
-  async list(owner: string, query: LocationQuery, policy?: { cursorBinding: string }) {
+  constructor(private readonly database: Pick<Database, "select"> = db) {}
+  async list(owner: string, query: LocationQuery, policy?: LocationPolicy) {
     const { from, to } = locationWindow(query);
     const limit = query.limit ?? 50;
     if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new DataRequestError(400, "invalid_limit", "Limit must be 1–200");
@@ -164,22 +185,22 @@ export class LocationQueries {
     const rows = await this.database.select({ location: locations, name: names }).from(locations)
       .leftJoin(names, and(eq(names.createdByUserId, locations.createdByUserId), eq(names.visitKey, locations.visitKey)))
       .where(and(eq(locations.createdByUserId, owner), gte(locations.occurredAt, from), lte(locations.occurredAt, to),
-        kinds ? inArray(locations.kind, kinds) : undefined,
+        withinHistory(policy?.observedSince), kinds ? inArray(locations.kind, kinds) : undefined,
         cursor ? sql`(${locations.occurredAt}, ${locations.id}) > (${new Date(cursor.time)}, ${cursor.id})` : undefined))
       .orderBy(asc(locations.occurredAt), asc(locations.id)).limit(limit + 1);
     const page = rows.slice(0, limit);
-    const last = page.at(-1);
     const owned = await placesForOwner(this.database, owner);
     // Away from saved places, a visit or fix carries its nearby candidates (Phase 12).
-    return { items: page.map(row => ({ ...presentLocation(row.location, row.name),
+    const items = boundedRows(page.map(row => ({ ...presentLocation(row.location, row.name),
       ...(row.location.kind !== "significant_change" && matchingPlaces(owned, row.location).length === 0
-        ? placeContext(row.name, row.location.horizontalAccuracyM) : {}) })),
-      next_cursor: rows.length > limit && last ? Buffer.from(JSON.stringify({ binding, time: last.location.occurredAt.toISOString(), id: last.location.id })).toString("base64url") : null,
+        ? placeContext(row.name, row.location.horizontalAccuracyM) : {}) })), policy?.pageBytes);
+    const last = page[items.length - 1];
+    return { items, next_cursor: rows.length > items.length && last ? Buffer.from(JSON.stringify({ binding, time: last.location.occurredAt.toISOString(), id: last.location.id })).toString("base64url") : null,
       coverage: { from: from.toISOString(), to: to.toISOString(), continuous: false, time_basis: "source_observation" } };
   }
 
   /** One row per visit (arrival and completion merged), started within the window. */
-  async visits(owner: string, query: VisitQuery, policy?: { cursorBinding: string }) {
+  async visits(owner: string, query: VisitQuery, policy?: LocationPolicy) {
     const { from, to } = locationWindow(query);
     const limit = query.limit ?? 50;
     if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new DataRequestError(400, "invalid_limit", "Limit must be 1–200");
@@ -205,15 +226,17 @@ export class LocationQueries {
       .orderBy(...descending ? [desc(visits.startedAt), desc(visits.id)] : [asc(visits.startedAt), asc(visits.id)]).limit(limit + 1);
     const now = Date.now();
     const owned = await placesForOwner(this.database, owner);
-    const page = rows.slice(0, limit), last = page.at(-1);
-    const items = [];
+    const page = rows.slice(0, limit);
+    const projected = [];
     for (const row of page) {
       const places = await visitPlaces(this.database, owner, owned, row.visit);
-      items.push({ ...presentVisit(row.visit, row.name, now, await inferVisitEnd(this.database, owner, row.visit)), places,
+      projected.push({ ...presentVisit(row.visit, row.name, now, await inferVisitEnd(this.database, owner, row.visit)), places,
         ...(places.length === 0 ? placeContext(row.name, row.visit.horizontalAccuracyM) : {}) });
     }
+    const items = boundedRows(projected, policy?.pageBytes);
+    const last = page[items.length - 1];
     return { items,
-      next_cursor: rows.length > limit && last ? Buffer.from(JSON.stringify({ binding, time: last.visit.startedAt.toISOString(), id: last.visit.id })).toString("base64url") : null,
+      next_cursor: rows.length > items.length && last ? Buffer.from(JSON.stringify({ binding, time: last.visit.startedAt.toISOString(), id: last.visit.id })).toString("base64url") : null,
       coverage: { from: from.toISOString(), to: to.toISOString(), continuous: false,
         note: "Visits are places iOS noticed you staying; time between visits is not tracked." } };
   }
@@ -229,10 +252,10 @@ export class LocationQueries {
   async recent(owner: string, limits: { notBefore?: Date } = {}) {
     const [visitRow] = await this.database.select({ visit: visits, name: names }).from(visits)
       .leftJoin(names, and(eq(names.createdByUserId, visits.createdByUserId), eq(names.visitKey, visits.visitKey)))
-      .where(eq(visits.createdByUserId, owner)).orderBy(desc(visits.startedAt), desc(visits.id)).limit(1);
+      .where(and(eq(visits.createdByUserId, owner), limits.notBefore ? gte(visits.startedAt, limits.notBefore) : undefined)).orderBy(desc(visits.startedAt), desc(visits.id)).limit(1);
     const [pointRow] = await this.database.select({ location: locations, name: names }).from(locations)
       .leftJoin(names, and(eq(names.createdByUserId, locations.createdByUserId), eq(names.visitKey, locations.visitKey)))
-      .where(and(eq(locations.createdByUserId, owner), inArray(locations.kind, POINT_KINDS)))
+      .where(and(eq(locations.createdByUserId, owner), inArray(locations.kind, POINT_KINDS), limits.notBefore ? gte(locations.occurredAt, limits.notBefore) : undefined))
       .orderBy(desc(locations.occurredAt), desc(locations.id)).limit(1);
     const point = pointRow?.location;
     const now = Date.now();
@@ -271,7 +294,7 @@ export class LocationQueries {
       coordinate: { lat: row.latitude, lon: row.longitude }, horizontal_accuracy_m: row.horizontalAccuracyM, at: row.occurredAt,
       ...(value !== null && Number(value) >= 0 && Number.isFinite(Number(value)) ? { speed_mps: Number(value) } : {}) }));
     const atVisit = visitRow && (useVisit || withinVisit);
-    if (atVisit) readings.push({ kind: "visit", coordinate: { lat: visitRow.visit.latitude, lon: visitRow.visit.longitude },
+    if (atVisit && visitAt >= notBefore) readings.push({ kind: "visit", coordinate: { lat: visitRow.visit.latitude, lon: visitRow.visit.longitude },
       horizontal_accuracy_m: visitRow.visit.horizontalAccuracyM, at: new Date(visitAt), visit_id: visitRow.visit.id });
     readings.sort((a, b) => b.at.getTime() - a.at.getTime());
     const openVisit = atVisit && visit!.state === "in_progress" ? { arrival_at: visitRow.visit.arrivalAt, started_at: visitRow.visit.startedAt } : null;
@@ -295,14 +318,15 @@ export class LocationQueries {
     };
   }
 
-  async contactContext(owner: string, id: string, query: Pick<LocationQuery, "from" | "to">) {
+  async contactContext(owner: string, id: string, query: Pick<LocationQuery, "from" | "to">, since?: Date) {
     const { from, to } = locationWindow(query);
-    const [contact] = await this.database.select().from(contacts).where(and(eq(contacts.createdByUserId, owner), eq(contacts.id, id)));
+    const [contact] = await this.database.select().from(contacts).where(and(eq(contacts.createdByUserId, owner), eq(contacts.id, id),
+      since ? and(eq(contacts.visible, true), gte(contacts.firstObservedAt, since), gte(contacts.observedAt, since)) : undefined));
     if (!contact) throw new DataRequestError(404, "not_found", "Contact not found");
     const target = contact.firstObservedAt;
     const [nearest] = await this.database.select({ location: locations, name: names }).from(locations)
       .leftJoin(names, and(eq(names.createdByUserId, locations.createdByUserId), eq(names.visitKey, locations.visitKey)))
-      .where(and(eq(locations.createdByUserId, owner), gte(locations.occurredAt, from), lte(locations.occurredAt, to)))
+      .where(and(eq(locations.createdByUserId, owner), gte(locations.occurredAt, from), lte(locations.occurredAt, to), withinHistory(since)))
       .orderBy(sql`abs(extract(epoch from (${locations.occurredAt} - ${target}::timestamptz)))`, asc(locations.occurredAt), asc(locations.id)).limit(1);
     const row = nearest?.location;
     return { contact_id: id, detection_at: target.toISOString(), from: from.toISOString(), to: to.toISOString(),
@@ -322,7 +346,7 @@ export type VisitLeft = { by: Date; evidence: "later_visit" | "reading_elsewhere
  * reading or a same-spot visit there, or after the phone recorded the arrival): iOS can report
  * an arrival minutes before the owner gets there. `last_seen_at` is the latest sighting before then.
  */
-export async function inferVisitEnd(database: Database, owner: string, visit: typeof visits.$inferSelect): Promise<VisitLeft | null> {
+export async function inferVisitEnd(database: Pick<Database, "select">, owner: string, visit: typeof visits.$inferSelect): Promise<VisitLeft | null> {
   if (visit.departureAt) return null;
   const away = (lat: number, lon: number, accuracy: number) => distanceM(lat, lon, visit.latitude, visit.longitude)
     > Math.max(accuracy + visit.horizontalAccuracyM, WITHIN_VISIT_DISTANCE_M);

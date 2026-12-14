@@ -69,7 +69,7 @@ test("new workouts publish once, match workout rules by filter, age and deletion
   await db.insert(s.budMachineTable).values({ budId, machineId: "machine", isDefault: true, createdByUserId: owner, tenantId: "fixture-tenant" });
   await db.insert(s.threadTable).values({ threadId: originThread, budId, createdByUserId: owner, modelId: "gpt-6-astra", reasoningEffort: "medium" });
   await db.insert(s.budDataGrantTable).values(["location","health"].map(source => ({
-      budId: budId, createdByUserId: owner, version: 0, allowed: true, source,
+      budId: budId, createdByUserId: owner, version: 1, allowed: true, source,
     })));
   await db.insert(s.agentDataGrantTable).values({ createdByUserId: owner, updatedByUserId: owner, version: 1,
     scopes: ["health.read", "location.read", "contacts.read"], historyDays: 90 });

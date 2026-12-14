@@ -75,7 +75,9 @@ export async function readVersions(reader: Reader, owner: string, budId: string,
 }
 
 const change = z.object({ bud_id: z.string().min(1), source: z.enum(["contacts", "location", "health"]),
-  review: z.string().length(64), allowed: z.boolean(), grant_ids: z.array(z.string().uuid()) }).strict();
+  review: z.string().length(64), allowed: z.boolean(), grant_ids: z.array(z.string().uuid()),
+  can_save_places: z.boolean().optional() }).strict()
+  .refine(v => !v.can_save_places || (v.allowed && v.source === "location"));
 type Decision = z.infer<typeof change>;
 
 export class BudAccess {
@@ -120,6 +122,7 @@ export class BudAccess {
       return { bud_id: bud.id, name: bud.name, source, machines, review, automations,
         pending: pending.filter(r => r.bud === bud.id && r.source === source).length,
         enabled: !!setting?.enabled, account_allowed: grant.scopes.includes(scope),
+        can_save_places: policy?.canSavePlaces ?? false,
         allowed: !!policy?.allowed && serviceGrantActive(source, policy.version), legacy: policy?.version === 0, version: policy?.version ?? 0 };
     }));
     return { items, grant };
@@ -134,7 +137,7 @@ export class BudAccess {
 
   async approveRequest(tx: Tx, owner: string, budId: string, source: string, body: unknown): Promise<void> {
     const parsed = change.safeParse(body);
-    if (!parsed.success || !parsed.data.allowed || parsed.data.bud_id !== budId || parsed.data.source !== source) throw stale();
+    if (!parsed.success || parsed.data.can_save_places || !parsed.data.allowed || parsed.data.bud_id !== budId || parsed.data.source !== source) throw stale();
     await this.apply(tx, owner, [parsed.data]);
   }
 
@@ -158,7 +161,8 @@ export class BudAccess {
       if (selected.length !== input.grant_ids.length || input.allowed !== (selected.length > 0)) throw stale();
       if (input.allowed) scopes.add(input.source + ".read");
       const key = { budId: bud.id, source: input.source, createdByUserId: owner, tenantId: bud.tenantId };
-      const values = { allowed: input.allowed, version: item.version + 1 };
+      // Only an explicit settings decision can grant saves.
+      const values = { allowed: input.allowed, version: item.version + 1, canSavePlaces: input.can_save_places ?? false };
       await tx.insert(policies).values({ ...key, ...values }).onConflictDoUpdate({
         target: [policies.budId, policies.source, policies.createdByUserId], set: values });
       await tx.delete(selections).where(and(eq(selections.createdByUserId, owner), eq(selections.budId, bud.id), eq(selections.source, input.source)));

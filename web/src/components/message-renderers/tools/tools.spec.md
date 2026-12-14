@@ -210,3 +210,6 @@ remain inert. Normal chat can redirect the task without a human completion recei
 choices. Allow submits the reviewed selection. A separate phone report or answer
 cannot authorize a machine. `source-request.test.tsx` checks that clearing the
 selection disables approval.
+
+`source-request.tsx` explains that a Location approval grants read access
+and resets any separate place-saving permission.

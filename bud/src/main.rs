@@ -31,7 +31,7 @@ fn main() -> Result<()> {
     let command = command.to_string_lossy();
     if matches!(
         command.as_ref(),
-        "context" | "receipt" | "web-view" | "contacts"
+        "context" | "receipt" | "web-view" | "contacts" | "location" | "places"
     ) || (command == "browser"
         && std::env::args_os()
             .nth(2)

@@ -338,7 +338,7 @@ and handle. JSON includes a request ID. Use `bud receipt REQUEST_ID [--json]`
 to recover the state on that machine in that thread. Local help works offline.
 Exit codes are 0 success, 1 output failure, 2 usage, 3 denial, 4 unavailable,
 5 pending and 6 unknown outcome. Errors go to stderr. Check the status
-and enable pipefail in pipelines. See [CLI v6](../docs/proto.md#terminal-cli-v6).
+and enable pipefail in pipelines. See [CLI v7](../docs/proto.md#terminal-cli-v7).
 
 Use `bud contacts search`, `get` or `history` on an approved machine during
 an active turn. Supply a JSON filter via `--file -` to keep it out of argv.
@@ -369,3 +369,8 @@ They synchronize read-only Bud trees for active grants, report prerequisites
 and remove released trees. A script runs only through a normal terminal.
 See [wire contract](../docs/proto.md#bud-repository-mirror-v1) and
 [rollout](../plan/skills-and-cli/phase-5-scripts.md#rollout).
+
+Use `bud location` for observations, visits and contact context and
+`bud places` for saved places and Geoapify lookups. The service holds the
+provider key. A save requires separate permission. Reconcile interrupted
+saves with `bud receipt`. See [commands](../docs/proto.md#location-and-places-commands).

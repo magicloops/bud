@@ -3538,7 +3538,7 @@ async fn cli_context_uses_only_the_live_holder_session() {
         let binding = ready["info"]["cli_binding_id"].as_str().unwrap().to_owned();
         manager
             .handle_cli_frame(
-                json!({"type":"cli_bound","cli_version":6,"binding_id":binding,"session_id":id,"shell_generation":ready["info"]["cli_shell_generation"],"execution_generation":"00000000-0000-4000-a000-000000000000"}),
+                json!({"type":"cli_bound","cli_version":7,"binding_id":binding,"session_id":id,"shell_generation":ready["info"]["cli_shell_generation"],"execution_generation":"00000000-0000-4000-a000-000000000000"}),
             )
             .await;
         bindings.push(binding);
@@ -3562,7 +3562,7 @@ async fn cli_context_uses_only_the_live_holder_session() {
             assert_eq!(req["session_id"],id);
             assert_eq!(req["binding_id"],bindings[i]);
             for j in [1-i,i] {
-                manager.handle_cli_frame(json!({"type":"cli_result","cli_version":6,
+                manager.handle_cli_frame(json!({"type":"cli_result","cli_version":7,
                     "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],"request_id":req["request_id"],"binding_id":bindings[j],"code":"OK",
                     "result":{"machine":format!("machine-{j}"),"terminal":"t1","available":true}})).await;
             }
@@ -3622,7 +3622,7 @@ with http.server.HTTPServer(("127.0.0.1",0),Handler) as server:
                 .await;
                 assert_eq!(req["operation"], "contacts.search");
                 assert_eq!(req["args"]["search"], "Ada");
-                let mut reply = json!({"type":"cli_result","cli_version":6,"binding_id":bindings[0],
+                let mut reply = json!({"type":"cli_result","cli_version":7,"binding_id":bindings[0],
                     "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],
                     "request_id":req["request_id"],"code":"data_permission_required"});
                 if i + 1 == requests {
@@ -3668,6 +3668,53 @@ with http.server.HTTPServer(("127.0.0.1",0),Handler) as server:
         }
     }
 
+    for (op, command, args) in [
+        (
+            "location.recent",
+            "bud location recent --json >geo",
+            json!({}),
+        ),
+        (
+            "places.nearby",
+            "bud places nearby --latitude 37 --longitude -122 --category catering.cafe --json >geo",
+            json!({"latitude":37.0,"longitude":-122.0,"categories":["catering.cafe"]}),
+        ),
+        (
+            "places.save",
+            r#"printf '%s' '{"latitude":1,"longitude":-1,"name":"Office"}' | bud places save --file - --json >geo"#,
+            json!({"latitude":1,"longitude":-1,"name":"Office"}),
+        ),
+    ] {
+        let send = manager.handle_send(send_frame(
+            "sess-cli-one",
+            op,
+            command,
+            Some(TerminalSendAwait::Command),
+        ));
+        let respond = async {
+            let req = wait_frame(&mut rx, Duration::from_secs(8), "Location request", |v| {
+                is_type(v, "cli_request")
+            })
+            .await;
+            assert_eq!(req["operation"], op);
+            assert_eq!(req["args"], args);
+            manager.handle_cli_frame(json!({"type":"cli_result","cli_version":7,"binding_id":bindings[0],
+                "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],
+                "request_id":req["request_id"],"code":"OK","result":{"operation":op,"permission":{},
+                    "interpretation":"Observation","data":{"id":"saved"}}})).await;
+        };
+        let (sent, _) = tokio::join!(send, respond);
+        sent.unwrap();
+        wait_frame(&mut rx, Duration::from_secs(5), "Location output", |v| {
+            is_result_for(v, "terminal_send_result", op)
+        })
+        .await;
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(tmp.path().join("geo")).unwrap()).unwrap();
+        assert_eq!(value["operation"], op);
+        assert_eq!(value["data"]["id"], "saved");
+    }
+
     // A new session that inherits the discovery hint cannot use the old one.
     manager.handle_send(send_frame("sess-cli-one", "detached",
         "python3 -c 'import subprocess; print(subprocess.run([\"bud\",\"context\",\"--json\"],start_new_session=True).returncode)' >detached",
@@ -3705,11 +3752,11 @@ with http.server.HTTPServer(("127.0.0.1",0),Handler) as server:
         .await;
         assert_eq!(req["operation"], "browser.handoff");
         assert_eq!(req["args"], json!({"reason":"Sign in"}));
-        manager.handle_cli_frame(json!({"type":"cli_bound", "cli_version":6,
+        manager.handle_cli_frame(json!({"type":"cli_bound", "cli_version":7,
             "binding_id":bindings[0], "session_id":"sess-cli-one", "shell_generation":req["shell_generation"],
             "execution_generation":"00000000-0000-4000-a000-000000000001"})).await;
         manager
-            .handle_cli_frame(json!({"type":"cli_result","cli_version":6,
+            .handle_cli_frame(json!({"type":"cli_result","cli_version":7,
             "binding_id":bindings[0],"shell_generation":req["shell_generation"],
             "execution_generation":req["execution_generation"],"request_id":req["request_id"],
             "code":"PENDING","result":{"secret":"discard"}}))
@@ -3741,7 +3788,7 @@ with http.server.HTTPServer(("127.0.0.1",0),Handler) as server:
         })
         .await;
         let next = "00000000-0000-4000-a000-000000000002";
-        manager.handle_cli_frame(json!({"type":"cli_bound", "cli_version":6,
+        manager.handle_cli_frame(json!({"type":"cli_bound", "cli_version":7,
           "binding_id":bindings[1], "session_id":"sess-cli-two", "shell_generation":first["shell_generation"],
           "execution_generation":next})).await;
         let second = wait_frame(&mut rx, Duration::from_secs(8), "new generation", |v| {
@@ -3751,7 +3798,7 @@ with http.server.HTTPServer(("127.0.0.1",0),Handler) as server:
         assert_ne!(first["request_id"], second["request_id"]);
         assert_eq!(second["execution_generation"], next);
         for (frame, name) in [(first, "stale"), (second, "fresh")] {
-            manager.handle_cli_frame(json!({"type":"cli_result", "cli_version":6,
+            manager.handle_cli_frame(json!({"type":"cli_result", "cli_version":7,
               "binding_id":bindings[1], "shell_generation":frame["shell_generation"],
               "execution_generation":frame["execution_generation"],"request_id":frame["request_id"],"code":"OK",
               "result":{"machine":name,"terminal":"t1","available":true}})).await;
@@ -3794,7 +3841,7 @@ with http.server.HTTPServer(("127.0.0.1",0),Handler) as server:
         .await;
         assert_ne!(ready["info"]["cli_binding_id"], bindings[0]);
         manager
-            .handle_cli_frame(json!({"type":"cli_result","cli_version":6,
+            .handle_cli_frame(json!({"type":"cli_result","cli_version":7,
             "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],"request_id":req["request_id"],"binding_id":bindings[0],"code":"OK",
             "result":{"machine":"stale","terminal":"t1","available":true}}))
             .await;
@@ -3855,13 +3902,13 @@ async fn cli_rejects_unsafe_socket_paths_and_invalid_frames() {
     for request in [
         Some(json!({"version":3, "operation":"context"})),
         Some(
-            json!({"version":6, "operation":"browser.exec","args":{"code":"1","summary":"test","thread_id":"other"}}),
+            json!({"version":7, "operation":"browser.exec","args":{"code":"1","summary":"test","thread_id":"other"}}),
         ),
         Some(
-            json!({"version":6, "operation":"browser.handoff","args":{"reason":"test","session_id":"other"}}),
+            json!({"version":7, "operation":"browser.handoff","args":{"reason":"test","session_id":"other"}}),
         ),
-        Some(json!({"version":6, "operation":"context","session_id":"other"})),
-        Some(json!({"version":6, "operation":"web_view.open"})),
+        Some(json!({"version":7, "operation":"context","session_id":"other"})),
+        Some(json!({"version":7, "operation":"web_view.open"})),
         None,
     ] {
         let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();

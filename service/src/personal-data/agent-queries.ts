@@ -1,7 +1,7 @@
 import { ContactQueries, LEGACY_CONTACT_FIELDS, type ContactField, type ContactReadPolicy } from "./contact-queries.js";
 import { DataRequestError, isRecord } from "./contracts.js";
 import { DataGrants, type DataScope } from "./grants.js";
-import { LocationQueries, locationWindow } from "./location.js";
+import { boundedRows, LocationQueries, locationWindow } from "./location.js";
 import { HealthQueries, healthWindow } from "./health.js";
 import { Places } from "./places.js";
 import { Geoapify, GEOAPIFY_ATTRIBUTION } from "./geoapify.js";
@@ -34,18 +34,19 @@ export class AgentDataQueries {
     private readonly now: () => Date = () => new Date(),
     private readonly health: Pick<HealthQueries, "workouts" | "sleep"> = new HealthQueries(),
     private readonly places: Pick<Places, "list" | "create"> = new Places(),
-    private readonly geoapify: Pick<Geoapify, "available" | "searchNearby" | "placeDetails"> = new Geoapify(),
-    private readonly timeZone: (owner: string, at: Date) => Promise<string | null> = (owner, at) => phoneTimeZone(db, owner, at),
+    // Only a caller that supplies the guarded provider may send a lookup.
+    private readonly geoapify: Pick<Geoapify, "available" | "searchNearby" | "placeDetails"> = new Geoapify(null),
+    private readonly timeZone: (owner: string, at: Date, since: Date) => Promise<string | null> = (owner, at, since) => phoneTimeZone(db, owner, at, since),
     private readonly sources: Pick<DataSources, "requireOn" | "collectionNotes"> = new DataSources(),
   ) {}
 
-  static forContacts(tx: Omit<Database, "$client">) {
-    return new AgentDataQueries(new ContactQueries(tx), undefined, new DataGrants(tx),
-      undefined, undefined, undefined, undefined, undefined, new DataSources(tx));
+  static forCli(tx: Omit<Database, "$client">, provider?: Geoapify) {
+    return new AgentDataQueries(new ContactQueries(tx), new LocationQueries(tx), new DataGrants(tx),
+      undefined, undefined, new Places(tx), provider, (owner, at, since) => phoneTimeZone(tx, owner, at, since), new DataSources(tx));
   }
 
   async execute(owner: string, tool: PersonalDataTool, input: unknown, ceiling?: AgentDataCeiling,
-    delivery?: Pick<ContactReadPolicy, "cursorBinding" | "pageBytes">) {
+    delivery?: Pick<ContactReadPolicy, "cursorBinding" | "pageBytes"> & { savePlaces?: boolean }) {
     if (!owner) throw new DataRequestError(403, "data_permission_required", "An authenticated owner is required");
     if (!isRecord(input)) throw new DataRequestError(400, "invalid_query", "Expected query arguments");
     const keys: Record<PersonalDataTool, string[]> = {
@@ -56,7 +57,7 @@ export class AgentDataQueries {
       timeline_query: ["from", "to", "kind", "limit", "cursor"],
       location_recent: [],
       location_visits: ["from", "to", "order", "limit", "cursor"],
-      places_list: [],
+      places_list: ["limit", "cursor"],
       places_create: ["name", "latitude", "longitude", "radius_m", "note", "visit_id", "address"],
       places_nearby: ["visit_id", "latitude", "longitude", "categories", "text", "radius_m"],
       place_details: ["place_id"],
@@ -101,9 +102,16 @@ export class AgentDataQueries {
     } else if (tool === "contacts_history") {
       data = await this.contacts.history(owner, string("contact_id", true)!, page, policy);
     } else if (tool === "places_list") {
-      data = await this.places.list(owner);
+      const list = await this.places.list(owner);
+      if (!delivery) data = list;
+      else {
+        const offset = Number(page.cursor ?? 0);
+        const items = boundedRows(list.items.slice(offset, offset + (page.limit ?? 50)), delivery.pageBytes);
+        data = { items, next_cursor: offset + items.length < list.items.length ? String(offset + items.length) : null };
+      }
     } else if (tool === "places_create") {
-      // Places are labels, not permissions: agents may save them; the user sees and edits them.
+      // Only the CLI settlement transaction supplies this capability.
+      if (!delivery?.savePlaces || ceiling) throw new DataRequestError(403, "place_save_required", "Saving places is off");
       // Strict tool schemas send unused optional arguments as null: absent, so `radius_m` defaults
       // and a coordinate call doesn't look up a visit.
       const { visit_id: visitId, ...rest } = Object.fromEntries(Object.entries(input).filter(([, value]) => value !== null));
@@ -121,7 +129,7 @@ export class AgentDataQueries {
       if (id.length > 512) throw new DataRequestError(400, "invalid_query", "Invalid place_id");
       const details = await this.geoapify.placeDetails(id);
       if (!details) throw this.lookupError();
-      const timeZone = details.time_zone ?? await this.timeZone(owner, this.now());
+      const timeZone = details.time_zone ?? await this.timeZone(owner, this.now(), observedSince);
       data = { ...details, ...openNow(details.opening_hours, timeZone, this.now()), hours_time_zone: timeZone, attribution: GEOAPIFY_ATTRIBUTION,
         note: "From OpenStreetMap: hours and details can be missing or out of date. open_now is null when the hours are unknown or can't be read." };
     } else if (tool === "location_recent") {
@@ -139,9 +147,9 @@ export class AgentDataQueries {
       if (tool === "location_context") {
         const id = string("contact_id", true)!;
         await this.contacts.get(owner, id, policy);
-        data = await this.locations.contactContext(owner, id, query);
-      } else if (tool === "location_visits") data = await this.locations.visits(owner, { ...query, ...page, order: string("order") });
-      else data = await this.locations.list(owner, { ...query, ...page, kind: string("kind") });
+        data = await this.locations.contactContext(owner, id, query, observedSince);
+      } else if (tool === "location_visits") data = await this.locations.visits(owner, { ...query, ...page, order: string("order") }, policy);
+      else data = await this.locations.list(owner, { ...query, ...page, kind: string("kind") }, policy);
     }
     await this.sources.requireOn(owner, scopes);
     const current = await this.grants.require(owner, scopes);
@@ -198,7 +206,7 @@ export class AgentDataQueries {
     const found = await this.geoapify.searchNearby({ lat: from.coordinate.lat, lon: from.coordinate.lon, radiusM,
       categories: categories as string[] | undefined, text: text as string | undefined });
     if (!found) throw this.lookupError();
-    const timeZone = await this.timeZone(owner, this.now());
+    const timeZone = await this.timeZone(owner, this.now(), observedSince);
     return { from, ...(recent ? { recent } : {}), radius_m: radiusM, hours_time_zone: timeZone,
       places: found.map(place => ({ ...place, ...openNow(place.opening_hours, timeZone, this.now()) })),
       attribution: GEOAPIFY_ATTRIBUTION,

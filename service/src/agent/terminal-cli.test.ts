@@ -14,31 +14,33 @@ import { auditEventTable, budMachineTable, budTable, machineTable, terminalSessi
 import { decodeGrpcLegacyJsonEnvelope, encodeGrpcLegacyJsonEnvelope } from "../grpc/envelope-codec.js";
 import { decodeBudEnvelopePayloadCase, decodeBudFrame, encodeBudFrame } from "../proto/wire.js";
 import { checkAutomationPolicy } from "../personal-data/automation-policy.js";
+import { Geoapify, DailyCredits } from "../personal-data/geoapify.js";
 import { ContactQueries } from "../personal-data/contact-queries.js";
 import { TerminalSessionStore } from "../runtime/terminal/session-store.js";
 import { BrowserRepository } from "../browser/repository.js";
 import { hydratedImageIds } from "../browser/image-references.js";
 import { AgentTranscriptWriter } from "./transcript-writer.js";
 import { grpcRead, websocketRead, workOnce } from "./data-cli-fixture.js";
-import type { ContactCommand } from "./data-cli.js";
+import type { DataCommand } from "./data-cli.js";
 import { supportsTerminalCli } from "./cli-version.js";
 import { TerminalCli } from "./terminal-cli.js";
 import { TerminalCliRuntime } from "./terminal-cli-runtime.js";
 import { TerminalCliStore, type CliInput } from "./terminal-cli-store.js";
 
 const frame = (type: string) => ({
-  type, id: ulid(), ts: Date.now(), proto: PROTO_VERSION, ext: {}, cli_version: 6,
+  type, id: ulid(), ts: Date.now(), proto: PROTO_VERSION, ext: {}, cli_version: 7,
   shell_generation: 'a'.repeat(64), execution_generation: randomUUID(),
   session_id: "sess_" + ulid(), binding_id: ulid(), request_id: ulid(),
 });
 
-test("both carriers require the entire CLI v6 command set", () => {
+test("both carriers require the entire CLI v7 command set", () => {
   const operations = ["context", "receipt", "web_view.open", "web_view.list", "web_view.close", "web_view.disable",
-    "browser.exec", "browser.handoff", "contacts.search", "contacts.get", "contacts.history"];
-  assert.ok(supportsTerminalCli({ version: 6, operations }));
-  assert.ok(!supportsTerminalCli({ version: 5, operations }));
-  assert.ok(!supportsTerminalCli({ version: 6, operations: operations.slice(0, -1) }));
-  assert.ok(!supportsTerminalCli({ version: 6 }));
+    "browser.exec", "browser.handoff", "contacts.search", "contacts.get", "contacts.history",
+    "location.timeline", "location.recent", "location.visits", "location.context", "places.list", "places.nearby", "places.details", "places.save"];
+  assert.ok(supportsTerminalCli({ version: 7, operations }));
+  assert.ok(!supportsTerminalCli({ version: 6, operations }));
+  assert.ok(!supportsTerminalCli({ version: 7, operations: operations.slice(0, -1) }));
+  assert.ok(!supportsTerminalCli({ version: 7 }));
 });
 
 test("both CLI control codecs preserve typed frames", () => {
@@ -77,7 +79,8 @@ test("terminal CLI authorization and recovery", {
   // Install the actual deployment SQL, including its lifecycle triggers.
   for (const name of ["machine", "bud", "bud_machine", "thread", "terminal_session", "audit_event",
     "transport_session", "browser_session", "browser_resource", "browser_handoff", "agent_invocation_action", "llm_call", "llm_call_item", "agent_invocation", "thread_wait", "message", "automation", "automation_revision",
-    "automation_delivery", "data_owner_state", "data_access_log", "data_installation_source_state", "contact", "contact_revision", "contact_scan", "data_source_setting", "bud_data_grant", "bud_data_machine", "agent_data_grant", "data_domain_event", "automation_bootstrap_group", "automation_bootstrap"]) {
+    "automation_delivery", "data_owner_state", "data_access_log", "data_installation_source_state", "contact", "contact_revision", "location_visit", "location_observation", "location_visit_name", "place", "place_presence_event", "data_event",
+    "contact_scan", "data_source_setting", "bud_data_grant", "bud_data_machine", "agent_data_grant", "data_domain_event", "automation_bootstrap_group", "automation_bootstrap"]) {
     await pool.query(`create table "${name}" (like public."${name}" including all)`);
   }
   const migration = await readFile(new URL("../../drizzle/migrations/0091_terminal_cli.sql", import.meta.url), "utf8");
@@ -92,6 +95,8 @@ test("terminal CLI authorization and recovery", {
     values ('before', 'old', 'session', 'binding', 'shell', 'transport', gen_random_uuid(), 'bud',
       gen_random_uuid(), 'context', 'hash', 'completed', now(), now(), 'owner')`);
   await pool.query(await readFile(new URL("../../drizzle/migrations/0097_cli_contacts.sql", import.meta.url), "utf8"));
+  const upgrade = await readFile(new URL("../../drizzle/migrations/0098_cli_location_places.sql", import.meta.url), "utf8");
+  for (const stmt of upgrade.split("--> statement-breakpoint")) if (stmt.trim().startsWith('ALTER TABLE "terminal_cli_action"')) await pool.query(stmt);
   assert.deepEqual((await pool.query("select state, read_rows, read_bytes from terminal_cli_action where request_id='old'")).rows,
     [{ state: "completed", read_rows: null, read_bytes: null }]);
   await pool.query("alter table thread_wait disable trigger cli_wait_epoch");
@@ -135,6 +140,19 @@ test("terminal CLI authorization and recovery", {
     await cli.receive(channel, req);
     return [...replies].reverse().find(row => row.request_id === req.request_id);
   }
+  async function exchangeData(shell: Awaited<ReturnType<typeof open>>, exchange: typeof grpcRead | typeof websocketRead, command: DataCommand) {
+    await cli.status(channel, shell.ready);
+    const current = (await shell.input()).generation;
+    for (let i = 0; i < 100 && shell.generation() !== current; i++) await sleep(10);
+    assert.equal(shell.generation(), current);
+    const request = { ...shell.next(), deadline_ms: Date.now() + 9000, ...command };
+    return exchange(request, async raw => {
+      await Promise.all([cli.receive(channel, raw), workOnce(schema, workerId)]);
+      const response = replies.find(row => row.request_id === request.request_id);
+      assert.ok(response);
+      return { id: ulid(), ts: Date.now(), proto: PROTO_VERSION, ext: {}, ...response };
+    });
+  }
   const start = async ({ threadId, budId }: { threadId: string; budId: string }, origin: "human" | "automation" = "human") => {
     const id = ulid();
     await db.insert(tables.agentInvocationTable).values({ threadId, budId, origin, id, turnId: ulid(), createdByUserId, tenantId,
@@ -153,9 +171,9 @@ test("terminal CLI authorization and recovery", {
   await t.test("personal data requires the active turn and a reviewed grant for this terminal", async () => {
     const shell = await open("data");
     const sibling = await open("data", "t2", shell.threadId);
-    const input = async (contacts: ContactCommand, terminal = shell): Promise<CliInput> =>
-      ({ ...await terminal.input(), operation: contacts.operation, contacts });
-    const search = (args = {}): ContactCommand => ({ operation: "contacts.search", args });
+    const input = async (contacts: DataCommand, terminal = shell): Promise<CliInput> =>
+      ({ ...await terminal.input(), operation: contacts.operation, personalData: contacts });
+    const search = (args = {}): DataCommand => ({ operation: "contacts.search", args });
     const read = async () => store.admit(await input(search()), () => true);
     assert.equal(await read(), "denied");
     const update = await start(shell);
@@ -181,13 +199,13 @@ test("terminal CLI authorization and recovery", {
     await db.insert(tables.contactScanTable).values({ id: scan, sourceId: "source", scanId: "scan", generation: 1, createdByUserId });
     await db.insert(tables.contactRevisionTable).values({ id: revision, contactId: first, scanId: scan,
       fields: { given_name: "Original", organization: "Withheld" }, visible: true, observedAt: at, createdByUserId });
-    const prepare = async (command: ContactCommand, terminal = shell) => {
+    const prepare = async (command: DataCommand, terminal = shell) => {
       const job = await queued(await input(command, terminal));
       assert.ok(await worker.work(workerId));
       assert.equal(await store.outcome(job), "ready");
       return job;
     };
-    const deliver = async (command: ContactCommand) => store.deliverRead(await prepare(command), () => true);
+    const deliver = async (command: DataCommand) => store.deliverRead(await prepare(command), () => true);
     const job = await prepare(search({ search: "Private Fixture" }));
     assert.equal((await worker.deliverRead(job, () => true)).code, "DENIED");
     const page = await store.deliverRead(job, () => true);
@@ -205,7 +223,7 @@ test("terminal CLI authorization and recovery", {
     assert.equal((await deliver(search({ cursor: data.next_cursor }))).code, "invalid_cursor");
     assert.deepEqual(((await deliver(search({ search: "Withheld" }))).result?.data as typeof data).items, []);
     assert.deepEqual(((await deliver(search({ visibility: "hidden" }))).result?.data as typeof data).items.map(r => r.id), [hidden]);
-    const get = (contact_id: string, revision_id?: string): ContactCommand => ({ operation: "contacts.get", args: { contact_id, revision_id } });
+    const get = (contact_id: string, revision_id?: string): DataCommand => ({ operation: "contacts.get", args: { contact_id, revision_id } });
     assert.equal((await deliver(get(huge))).code, "projection_too_large");
     assert.equal((await deliver(get(old))).code, "not_found");
     assert.equal((await deliver(get(second, revision))).code, "not_found");
@@ -253,21 +271,9 @@ test("terminal CLI authorization and recovery", {
     await store.cancel(stopped);
     assert.equal((await store.deliverRead(stopped, () => true)).code, "DENIED");
 
-    await cli.status(channel, shell.ready);
-    const current = (await shell.input()).generation;
-    for (let i = 0; i < 100 && shell.generation() !== current; i++) await sleep(10);
-    assert.equal(shell.generation(), current);
     for (const [kind, exchange] of [["h2_grpc", grpcRead], ["websocket", websocketRead]] as const) {
       await db.update(tables.transportSessionTable).set({ transportKind: kind });
-      const run = (command: ContactCommand) => {
-        const request = { ...shell.next(), deadline_ms: Date.now() + 9000, ...command };
-        return exchange(request, async raw => {
-          await Promise.all([cli.receive(channel, raw), workOnce(schema, workerId)]);
-          const response = replies.find(row => row.request_id === request.request_id);
-          assert.ok(response);
-          return { id: ulid(), ts: Date.now(), proto: PROTO_VERSION, ext: {}, ...response };
-        });
-      };
+      const run = (command: DataCommand) => exchangeData(shell, exchange, command);
       const reply = await run(search({ visibility: "hidden" }));
       assert.equal(reply.code, "OK");
       assert.deepEqual((reply.result as { data: typeof data }).data.items.map(row => row.id), [hidden]);
@@ -295,6 +301,135 @@ test("terminal CLI authorization and recovery", {
     await later({ status: "waiting_for_user", reservesThread: false, workerId: null, leaseExpiresAt: null });
     assert.equal(await read(), "denied");
     await later({ status: "canceled" });
+    await db.delete(tables.agentDataGrantTable);
+  });
+
+  await t.test("location checks both sources, guards each disclosure and settles a save once", async () => {
+    const shell = await open("geo");
+    const update = await start(shell);
+    const [link] = await db.select().from(budMachineTable).where(eq(budMachineTable.budId, shell.budId));
+    await db.insert(tables.dataSourceSettingTable).values({ createdByUserId, source: "location", enabled: true, changedBy: "web" });
+    await db.insert(tables.agentDataGrantTable).values({ createdByUserId, updatedByUserId: createdByUserId,
+      contactFields: ["names"], scopes: ["contacts.read", "location.read"], version: 1 });
+    for (const source of ["contacts", "location"]) {
+      const key = { createdByUserId, budId: shell.budId, source };
+      await db.insert(tables.budDataGrantTable).values({ ...key, version: 1, allowed: true });
+      await db.insert(tables.budDataMachineTable).values({ ...key, machineId, grantId: link.grantId });
+    }
+    const grant = (source: string, allowed: boolean, save = false) => pool.query(
+      "update bud_data_grant set allowed=$1, can_save_places=$2, version=version+1 where source=$3 and bud_id=$4",
+      [allowed, save, source, shell.budId]);
+    const at = new Date(Date.now() - 100000), contact = ulid();
+    const position = { latitude: 37.7812345, longitude: -122.401, horizontalAccuracyM: 10, receivedAt: at };
+    await db.insert(tables.contactTable).values({ id: contact, sourceId: "s", sourceContactId: contact, visible: true,
+      generation: 1, firstObservedAt: at, observedAt: at, fields: { given_name: "Geo" }, createdByUserId });
+    const [visit, next, foreign, ancient] = [ulid(), ulid(), ulid(), ulid()];
+    await db.insert(tables.locationVisitTable).values([visit, next, foreign, ancient].map(id => ({
+      ...position, id, visitKey: id, arrivalAt: id === ancient ? new Date(0) : at, startedAt: id === ancient ? new Date(0) : at,
+      createdByUserId: id === foreign ? "other" : createdByUserId, firstEventId: id, lastEventId: id })));
+    await db.insert(tables.locationObservationTable).values([visit, next].map(id => ({
+      ...position, id, rawEventId: id, epochId: ulid(), occurredAt: at, kind: "point", createdByUserId })));
+    const input = async (personalData: DataCommand): Promise<CliInput> =>
+      ({ ...await shell.input(), operation: personalData.operation, personalData });
+    const prepare = async (command: DataCommand, gateway = store) => {
+      const job = await gateway.admit(await input(command), () => true);
+      assert.ok(typeof job !== "string", String(job));
+      assert.ok(await worker.work(workerId));
+      return job;
+    };
+    const run = async (command: DataCommand, gateway = store) => gateway.deliverRead(await prepare(command, gateway), () => true);
+    const window = { from: new Date(Date.now() - 3600000).toISOString(), to: new Date().toISOString() };
+    const logs = async (request: string) => (await pool.query("select * from data_access_log where request_id=$1", [request])).rows;
+    const context: DataCommand = { operation: "location.context", args: { ...window, contact_id: contact } };
+    const combined = await prepare(context);
+    const result = await store.deliverRead(combined, () => true);
+    assert.equal(result.code, "OK");
+    assert.match(JSON.stringify(result), /37\.7812345/);
+    assert.deepEqual((await logs(combined.requestId)).map(e => e.source).sort(), ["contacts", "location"]);
+    await db.update(tables.contactTable).set({ visible: false }).where(eq(tables.contactTable.id, contact));
+    assert.equal((await run(context)).code, "not_found");
+    await db.update(tables.contactTable).set({ visible: true, firstObservedAt: new Date(0) }).where(eq(tables.contactTable.id, contact));
+    assert.equal((await run(context)).code, "not_found");
+    await db.update(tables.contactTable).set({ firstObservedAt: at }).where(eq(tables.contactTable.id, contact));
+    for (const source of ["contacts", "location"]) {
+      const pending = await prepare(context);
+      await grant(source, false);
+      assert.equal((await store.deliverRead(pending, () => true)).code, "data_permission_required");
+      await grant(source, true);
+    }
+    for (const operation of ["location.timeline", "location.visits"] as const) {
+      const args = { ...window, limit: 1 };
+      const page = await run({ operation, args });
+      assert.equal(page.code, "OK");
+      const first = page.result!.data as { items: { id: string }[]; next_cursor: string };
+      assert.ok(first.next_cursor);
+      const more = { operation, args: { ...args, cursor: first.next_cursor } };
+      const second = (await run(more)).result!.data as typeof first;
+      assert.deepEqual([first.items[0].id, second.items[0].id].sort(), [visit, next].sort());
+      assert.equal(second.next_cursor, null);
+      await grant("location", true);
+      assert.equal((await run(more)).code, "invalid_cursor");
+    }
+    assert.equal((await run({ operation: "location.recent", args: {} })).code, "OK");
+    const save = (visit_id: string): DataCommand => ({ operation: "places.save", args: { name: "Private venue", visit_id } });
+    assert.equal(await store.admit(await input(save(visit)), () => true), "place_save_required");
+    await sleep(1050);
+    await grant("location", true, true);
+    for (const id of [foreign, ancient]) assert.equal((await run(save(id))).code, "visit_not_found");
+    const denied = await prepare(save(visit));
+    await grant("location", true);
+    assert.notEqual((await store.deliverRead(denied, () => true)).code, "OK");
+    await grant("location", true, true);
+    const broken = await prepare(save(visit));
+    await pool.query("alter table data_access_log add constraint fail_save check(false) not valid");
+    try { await assert.rejects(store.deliverRead(broken, () => true), /insert into "data_access_log"/i); }
+    finally { await pool.query("alter table data_access_log drop constraint fail_save"); }
+    await store.cancel(broken);
+    const job = await prepare(save(visit));
+    assert.equal((await store.deliverRead(job, () => true)).code, "OK");
+    assert.equal((await store.deliverRead(job, () => true)).code, "DENIED");
+    const receipt = await queued({ ...await shell.input(), operation: "receipt", targetRequestId: job.requestId });
+    await worker.work(workerId);
+    assert.deepEqual((await store.deliver(receipt))?.result, { request_id: job.requestId, operation: "places.save", state: "completed" });
+    const saved = await db.select().from(tables.placeTable);
+    assert.deepEqual(saved.map(p => [p.createdBy, p.createdByUserId, p.latitude]), [["agent", createdByUserId, position.latitude]]);
+    assert.match(JSON.stringify(await run({ operation: "places.list", args: {} })), /Private venue/);
+    assert.doesNotMatch(JSON.stringify(await logs(job.requestId)), /Private venue|37\.7812345/);
+
+    await sleep(1050);
+    for (const [kind, exchange] of [["h2_grpc", grpcRead], ["websocket", websocketRead]] as const) {
+      await db.update(tables.transportSessionTable).set({ transportKind: kind });
+      const reply = await exchangeData(shell, exchange, context);
+      assert.equal(reply.code, "OK");
+      assert.match(JSON.stringify(reply.result), /37\.7812345/);
+    }
+    const nearby: DataCommand = { operation: "places.nearby", args: { visit_id: visit, categories: ["catering.cafe"] } };
+    const gateway = (provider: Geoapify) => new TerminalCliStore(db, undefined, provider);
+    assert.equal((await run(nearby, gateway(new Geoapify("")))).code, "place_lookup_unavailable");
+    let requests = 0;
+    const response = { ok: true, status: 200, json: async () => ({ features: [{ properties: {
+      name: "Coffee", place_id: "coffee", categories: ["catering.cafe"], lat: 37.781, lon: -122.401, distance: 26 } }] }) };
+    const limited = gateway(new Geoapify("fixture", new DailyCredits(2), async () => { requests++; return response; }));
+    assert.match(JSON.stringify(await run(nearby, limited)), /Coffee/);
+    assert.equal((await run({ operation: "places.details", args: { place_id: "coffee" } }, limited)).code, "OK");
+    assert.equal((await run(nearby, limited)).code, "place_lookup_failed");
+    assert.equal(requests, 2);
+    const failed = gateway(new Geoapify("fixture", new DailyCredits(1), async () => ({ ...response, ok: false, status: 503 })));
+    const failedRequest = await prepare(nearby, failed);
+    assert.equal((await failed.deliverRead(failedRequest, () => true)).code, "place_lookup_failed");
+    assert.equal((await logs(failedRequest.requestId)).filter(e => e.actor_kind === "processor").length, 1);
+    const interrupt = gateway(new Geoapify("fixture", new DailyCredits(2), async () => {
+      requests++;
+      await grant("location", false);
+      return response;
+    }));
+    const pending = await prepare({ operation: "places.nearby", args: { visit_id: visit, text: "Private search" } }, interrupt);
+    assert.equal((await interrupt.deliverRead(pending, () => true)).result, undefined);
+    assert.equal(requests, 3, "revocation prevents sending the second group");
+    const activity = await logs(pending.requestId);
+    assert.equal(activity.filter(e => e.actor_kind === "processor").length, 1);
+    assert.doesNotMatch(JSON.stringify(activity), /37\.7812345|Private search|fixture|Coffee/);
+    await update({ status: "succeeded", reservesThread: false, workerId: null, leaseExpiresAt: null });
     await db.delete(tables.agentDataGrantTable);
   });
 
@@ -395,7 +530,7 @@ test("terminal CLI authorization and recovery", {
     assert.equal(await existing(), a.ready.session_id);
     assert.equal(await store.admit(await a.input(), () => true), "denied");
     const [turn] = await change({ fence: 2 });
-    const automationId = ulid(), scopes = ["contacts.read"];
+    const automationId = ulid(), scopes = ["contacts.read", "location.read"];
     const definition = { name: "Scheduled", instruction: "Summarize recent changes", event_type: "schedule",
       schedule: { local_time: "08:30", weekdays: [1], timezone: "America/Los_Angeles" },
       bud_id: a.budId, target: { mode: "existing_thread", thread_id: a.threadId }, model: "model", reasoning_effort: "low",
@@ -413,10 +548,15 @@ test("terminal CLI authorization and recovery", {
     await assert.rejects(checkAutomationPolicy(turn, true, db, () => true), /data_permission_changed/);
     const [link] = await db.select().from(budMachineTable).where(eq(budMachineTable.budId, a.budId));
     await db.insert(tables.budDataMachineTable).values({ createdByUserId, budId: a.budId, source: "contacts", machineId, grantId: link.grantId });
+    await db.insert(tables.budDataGrantTable).values({ createdByUserId, budId: a.budId, source: "location", allowed: true, version: 1, canSavePlaces: true });
+    await assert.rejects(checkAutomationPolicy(turn, true, db, () => true), /data_permission_changed/);
+    await db.insert(tables.budDataMachineTable).values({ createdByUserId, budId: a.budId, source: "location", machineId, grantId: link.grantId });
     assert.equal(await checkAutomationPolicy(turn, true, db, id => id === "unselected"), "waiting_for_machine");
     assert.equal(await checkAutomationPolicy(turn, true, db, id => id === machineId), "ready");
+    assert.equal(await store.admit({ ...await b.input(), operation: "places.save", personalData: {
+      operation: "places.save", args: { name: "Forbidden", latitude: 10, longitude: 10 } } }, () => true), "denied");
     const read = await queued({ ...await b.input(), operation: "contacts.search",
-      contacts: { operation: "contacts.search", args: { visibility: "hidden" } } });
+      personalData: { operation: "contacts.search", args: { visibility: "hidden" } } });
     assert.ok(await worker.work(workerId));
     const page = await store.deliverRead(read, () => true);
     assert.equal(page.code, "OK");

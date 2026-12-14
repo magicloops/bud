@@ -147,16 +147,28 @@ function foundPlace(row: Record<string, unknown>): FoundPlace | null {
     cuisine: string(record(row.catering)?.cuisine), opening_hours: string(row.opening_hours), coordinate: { lat, lon }, distance_m: distance };
 }
 
+// Each gateway request uses a fresh guard, but shares the process allowance.
+const sharedCredits = new DailyCredits(config.geoapifyDailyCredits);
+export type LookupOperation = "reverse_geocode" | "nearby_search" | "place_details";
 export class Geoapify {
   constructor(private readonly key: string | null = config.geoapifyApiKey,
-    private readonly credits = new DailyCredits(config.geoapifyDailyCredits),
-    private readonly fetcher: Fetch = (url, init) => fetch(url, init)) {}
+    private readonly credits = sharedCredits,
+    private readonly fetcher: Fetch = (url, init) => fetch(url, { ...init, redirect: "error" }),
+    private readonly beforeSend?: (operation: LookupOperation) => Promise<void>) {}
+
+  guarded(beforeSend: (operation: LookupOperation) => Promise<void>) {
+    return new Geoapify(this.key, this.credits, this.fetcher, beforeSend);
+  }
 
   get available() { return Boolean(this.key); }
 
   /** One credit, or null when there's no key, the day's credits are spent, or the call fails. */
   private async get(path: string, params: Record<string, string>): Promise<unknown | null> {
     if (!this.key || !this.credits.take()) return null;
+    // Run after quota admission and immediately before each individual
+    // outbound attempt, including the second category group.
+    if (this.beforeSend) await this.beforeSend(path === "/v1/geocode/reverse" ? "reverse_geocode"
+      : path === "/v2/place-details" ? "place_details" : "nearby_search");
     const url = `${BASE}${path}?${new URLSearchParams({ ...params, apiKey: this.key })}`;
     try {
       const response = await this.fetcher(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });

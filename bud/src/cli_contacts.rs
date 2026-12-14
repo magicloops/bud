@@ -188,7 +188,11 @@ pub(crate) struct Output {
 
 impl Output {
     pub(crate) fn render(&self, op: &str, as_json: bool, id: &str) -> Option<String> {
-        if self.operation != op || !op.starts_with("contacts.") {
+        if self.operation != op
+            || !["contacts.", "location.", "places."]
+                .iter()
+                .any(|group| op.starts_with(group))
+        {
             return None;
         }
         if as_json {
@@ -201,7 +205,7 @@ impl Output {
         if let Some(notes) = &self.collection {
             lines.push(format!("Collection · {notes}"));
         }
-        if op == "contacts.get" {
+        if self.data.get("items").is_none() {
             lines.push(serde_json::to_string_pretty(&self.data).ok()?);
         } else {
             let rows = self.data["items"].as_array()?;
@@ -221,16 +225,16 @@ pub(crate) fn error(code: &str) -> Option<(i32, &'static str)> {
             2,
             "Check bud contacts help. Use --file - alone for JSON input.",
         ),
-        "invalid_cursor" => (2, "Start a new search or history query without a cursor."),
-        "not_found" => (1, "Check the contact ID, revision and approved history."),
+        "invalid_cursor" => (2, "Start the query again without a cursor."),
+        "not_found" => (1, "Check the record ID, visibility and approved history."),
         "projection_too_large" => (
             1,
-            "A contact exceeds the reply limit. Reduce the approved fields in Data sources.",
+            "A record exceeds the reply limit. Narrow the request or approved fields.",
         ),
         "read_budget_exceeded" => (3, "The running turn reached its data limit. Stop reading."),
         "data_permission_required" | "source_off" => (
             3,
-            "Ask the owner to review Contacts for this Bud and machine in Data sources.",
+            "Ask the owner to review the required sources for this Bud and machine in Data sources.",
         ),
         _ => return None,
     })

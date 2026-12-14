@@ -627,7 +627,7 @@ regression covers worst-case escaping and rejection of oversized other commands.
 - `cli_web_view.rs` defines list, open, close and disable, validates literal HTTP loopback targets and renders results and errors.
 - `cli.rs` implements context, receipt and web view clients, bounded Unix listener and process identity checks. It manages `term/.cli/v1.sock` and the per-installation executable link.
 - `config.rs`, `main.rs` and `lib.rs` parse and run the commands without starting daemon services. `app.rs` owns listener lifetime and advertises availability.
-- [Terminal manager](terminal/terminal.spec.md#terminal-cli) owns attachment checks and pending requests. `proto_wire.rs` maps [control fields 192–195](../../docs/proto.md#terminal-cli-v6).
+- [Terminal manager](terminal/terminal.spec.md#terminal-cli) owns attachment checks and pending requests. `proto_wire.rs` maps [control fields 192–195](../../docs/proto.md#terminal-cli-v7).
 
 ## Repository mirror
 
@@ -637,3 +637,10 @@ hard-links objects by digest and mode, publishes sealed commit trees with
 an atomic current link, probes declared commands in the login shell, reports
 readiness and removes released trees. A marker distinguishes managed Bud
 directories. Tests cover confinement, integrity, cleanup and prerequisites.
+
+## Location and Places CLI
+
+`cli_location.rs` defines both clap command groups and validates their flags,
+JSON stdin and socket arguments. `cli.rs` shares the personal-data output
+format and error handling with `cli_contacts.rs`. `app.rs` advertises the
+complete [v7 operation set](../../docs/proto.md#terminal-cli-v7).

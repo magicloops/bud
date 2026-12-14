@@ -2071,8 +2071,10 @@ export const budDataGrantTable = pgTable("bud_data_grant", {
   budId: text("bud_id").notNull(), source: text("source").notNull(),
   createdByUserId: text("created_by_user_id").notNull(), tenantId: text("tenant_id"),
   version: integer("version").notNull(), allowed: boolean("allowed").notNull(),
+  canSavePlaces: boolean("can_save_places").notNull().default(false),
 }, t => ({
   pk: primaryKey({ name: "bud_data_grant_pk", columns: [t.budId, t.source, t.createdByUserId] }),
+  save: check("bud_data_grant_save", sql`not ${t.canSavePlaces} or (${t.allowed} and ${t.version} > 0 and ${t.source} = 'location')`),
   bud: foreignKey({ name: "bud_data_grant_bud_fk", columns: [t.budId, t.createdByUserId],
     foreignColumns: [budTable.budId, budTable.createdByUserId] }).onDelete("cascade"),
   valid: check("bud_data_grant_valid", sql`${t.version} >= 0 and ${t.source} in ('contacts','location','health')`),
@@ -2094,8 +2096,10 @@ export const budDataDecisionTable = pgTable("bud_data_decision", {
   createdByUserId: text("created_by_user_id").notNull(), tenantId: text("tenant_id"),
   decidedByUserId: text("decided_by_user_id").notNull(), decidedAt: timestamp("decided_at", { withTimezone: true }).notNull().defaultNow(),
   version: integer("version").notNull(), allowed: boolean("allowed").notNull(),
+  canSavePlaces: boolean("can_save_places").notNull().default(false),
   grantIds: jsonb("grant_ids").$type<string[]>().notNull(),
 }, t => ({
+  save: check("bud_data_decision_save", sql`not ${t.canSavePlaces} or (${t.allowed} and ${t.version} > 0 and ${t.source} = 'location')`),
   actor: check("bud_data_decision_actor", sql`${t.decidedByUserId} = ${t.createdByUserId}`),
   history: index("bud_data_decision_history").on(t.createdByUserId, t.source, t.decidedAt),
 }));
@@ -2865,7 +2869,7 @@ export const terminalCliActionTable = pgTable("terminal_cli_action", {
   invocationId: text("invocation_id"),
   workerId: text("worker_id"),
   fence: integer("fence"),
-  operation: text("operation", { enum: ["context", "receipt", "web_view.list", "web_view.open", "web_view.close", "web_view.disable", "browser.exec", "browser.handoff", "contacts.search", "contacts.get", "contacts.history"] }).notNull(),
+  operation: text("operation", { enum: ["context", "receipt", "web_view.list", "web_view.open", "web_view.close", "web_view.disable", "browser.exec", "browser.handoff", "contacts.search", "contacts.get", "contacts.history", "location.timeline", "location.recent", "location.visits", "location.context", "places.list", "places.nearby", "places.details", "places.save"] }).notNull(),
   readRows: integer("read_rows"),
   readBytes: integer("read_bytes"),
   // Exact arguments and target snapshot live only while a web view request is queued.
@@ -2894,17 +2898,17 @@ export const terminalCliActionTable = pgTable("terminal_cli_action", {
   lease: check("cli_action_lease", sql`num_nonnulls(${t.invocationId},${t.fence},${t.workerId}) in (0,3)`),
   stateCheck: check("cli_action_state", sql`${t.state} in ('queued','ready','completed','denied','canceled','expired','pending','unknown')
     and (${t.state} in ('queued','ready')) = (${t.settledAt} is null)
-    and (${t.state} <> 'ready' or ${t.operation} in ('browser.exec','contacts.search','contacts.get','contacts.history'))
+    and (${t.state} <> 'ready' or ${t.operation} in ('browser.exec','contacts.search','contacts.get','contacts.history','location.timeline','location.recent','location.visits','location.context','places.list','places.nearby','places.details','places.save'))
     and (${t.browserImages} is null or (${t.operation} = 'browser.exec' and ${t.state} in ('completed','unknown')
       and jsonb_array_length(${t.browserImages}) between 1 and 2))`),
-  readBudget: check("cli_action_read_budget", sql`case when ${t.operation} in ('contacts.search','contacts.get','contacts.history')
+  readBudget: check("cli_action_read_budget", sql`case when ${t.operation} in ('contacts.search','contacts.get','contacts.history','location.timeline','location.recent','location.visits','location.context','places.list','places.nearby','places.details','places.save')
     and ${t.state} = 'completed' then ${t.readRows} is not null and ${t.readRows} >= 0 and ${t.readBytes} is not null and ${t.readBytes} > 0
     else ${t.readRows} is null and ${t.readBytes} is null end`),
   operationCheck: check("cli_action_operation", sql`(${t.operation} = 'browser.handoff' and ${t.invocationId} is not null
       and ${t.targetRequestId} is null and ${t.webViewInput} is null and (${t.state} = 'queued') = (${t.handoffInput} is not null))
     or (${t.handoffInput} is null and ((${t.operation} = 'context' and ${t.targetRequestId} is null and ${t.webViewInput} is null)
     or (${t.operation} = 'receipt' and ${t.targetRequestId} is not null and ${t.webViewInput} is null)
-    or (${t.operation} in ('browser.exec','contacts.search','contacts.get','contacts.history') and ${t.invocationId} is not null and ${t.targetRequestId} is null and ${t.webViewInput} is null)
+    or (${t.operation} in ('browser.exec','contacts.search','contacts.get','contacts.history','location.timeline','location.recent','location.visits','location.context','places.list','places.nearby','places.details','places.save') and ${t.invocationId} is not null and ${t.targetRequestId} is null and ${t.webViewInput} is null)
     or (${t.operation} in ('web_view.list','web_view.open','web_view.close','web_view.disable')
       and ${t.targetRequestId} is null and (${t.state} = 'queued') = (${t.webViewInput} is not null))))`),
 }));

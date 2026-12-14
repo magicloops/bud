@@ -13,15 +13,18 @@ import {
 import { closeDisabledSiteStreams } from "../proxy/proxied-site.js";
 import { webViewCommand, deliverWebView, executeWebView, isDefaultSource, prepareWebView, type WebViewCommand } from "./web-view-cli.js";
 import { getThreadMachine } from "../machines/grants.js";
+import { Geoapify } from "../personal-data/geoapify.js";
+import { AccessLog, GEOAPIFY } from "../personal-data/access-log.js";
+import { DataRequestError } from "../personal-data/contracts.js";
 import { lockDataOwner } from "../personal-data/grants.js";
-import { checkBudget, contactCommand, contactOperation, logRead, queryContacts, readError, readProof, type ContactCommand } from "./data-cli.js";
+import { checkBudget, dataCommand, dataOperation, logRead, queryData, readError, readProof, type DataCommand } from "./data-cli.js";
 import { loadAutomationDataCeiling } from "../personal-data/automation-policy.js";
 
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 export type CliAction = typeof actions.$inferSelect;
 type Binding = typeof bindings.$inferSelect;
 export type CliSource = Pick<Binding, "machineId" | "sessionId" | "bindingId" | "transportId" | "shellGeneration">;
-export type CliInput = CliSource & Pick<CliAction, "generation" | "operation" | "requestId" | "targetRequestId" | "deadline"> & { contacts?: ContactCommand; webView?: WebViewCommand; browser?: BrowserCliInput; handoff?: { reason: string; boot: string } };
+export type CliInput = CliSource & Pick<CliAction, "generation" | "operation" | "requestId" | "targetRequestId" | "deadline"> & { personalData?: DataCommand; webView?: WebViewCommand; browser?: BrowserCliInput; handoff?: { reason: string; boot: string } };
 const key = (input: Pick<CliInput, "machineId" | "requestId">) =>
   and(eq(actions.machineId, input.machineId), eq(actions.requestId, input.requestId));
 const attachment = (input: CliSource) => and(eq(bindings.sessionId, input.sessionId),
@@ -155,7 +158,7 @@ type LocalEffect = (tx: Tx, action: CliAction, scope: Authority) => Promise<Outc
 
 // Effects run inside the claim transaction. No user or carrier wait here.
 const dispatch: LocalEffect = async (tx, action, scope) => {
-  if (contactOperation(action.operation)) {
+  if (dataOperation(action.operation)) {
     const code = await checkRead(tx, action, scope);
     if (!code) return { state: "ready" };
     await logRead(tx, action, scope, code);
@@ -236,11 +239,12 @@ export async function claimCliWait(tx: Tx, turn: typeof invocation.$inferSelect)
 }
 
 export class TerminalCliStore {
-  constructor(private readonly database: Database = db, private readonly effect: LocalEffect = dispatch) {}
+  constructor(private readonly database: Database = db, private readonly effect: LocalEffect = dispatch,
+    private readonly geoapify = new Geoapify()) {}
 
   // One-shot capability keyed by the original in-memory admission. A row
   // loaded by another connection, a receipt or a retry cannot redeem it.
-  private readonly reads = new WeakMap<CliAction, ContactCommand>();
+  private readonly reads = new WeakMap<CliAction, DataCommand>();
 
   async verifySchema(): Promise<void> {
     // A partial local schema push without the triggers could otherwise
@@ -254,6 +258,7 @@ export class TerminalCliStore {
         ('transport_session'::regclass,'cli_transport_retired')
       )`);
     if (check.rows[0].installed !== 4) throw new Error("terminal_cli_requires_migration_0091");
+    await this.database.execute(sql`select can_save_places from bud_data_grant limit 0`);
     await this.database.execute(sql`select a.generation, a.read_rows, a.read_bytes, a.web_view_input, a.handoff_input, a.browser_images, b.shell_generation, e.generation
       from terminal_cli_action a, terminal_cli_binding b, terminal_cli_epoch e limit 0`);
   }
@@ -295,22 +300,22 @@ export class TerminalCliStore {
       .innerJoin(epochs, eq(epochs.threadId, bindings.threadId)).where(eq(bindings.transportId, transportId));
   }
 
-  admit(input: CliInput, current: () => boolean): Promise<CliAction | "denied" | "busy" | "data_permission_required" | "source_off"> {
+  admit(input: CliInput, current: () => boolean): Promise<CliAction | "denied" | "busy" | "data_permission_required" | "source_off" | "place_save_required"> {
     return this.transaction(async tx => {
       const scope = await authorize(tx, input);
       if (!scope || !current()) return "denied" as const;
       if (!await capacity(tx, input, scope)) return "busy" as const;
       if (!current()) return "denied" as const;
-      const { webView, browser, handoff, contacts, ...source } = input;
-      if (contacts ? contacts.operation !== input.operation : contactOperation(input.operation)) return "denied" as const;
-      const command = contacts ? contactCommand.parse(contacts) : null;
+      const { webView, browser, handoff, personalData, ...source } = input;
+      if (personalData ? personalData.operation !== input.operation : dataOperation(input.operation)) return "denied" as const;
+      const command = personalData ? dataCommand.parse(personalData) : null;
       let proof: string | null = null;
       if (command) {
         try { proof = await readProof(tx, input, scope); }
         catch (error) {
           const code = readError(error);
           await logRead(tx, input, scope, code);
-          if (code === "data_permission_required" || code === "source_off") return code;
+          if (code === "data_permission_required" || code === "source_off" || code === "place_save_required") return code;
         }
         if (!proof) return "denied" as const;
       }
@@ -342,16 +347,44 @@ export class TerminalCliStore {
     const command = this.reads.get(action);
     this.reads.delete(action);
     if (!command || !current() || command.operation !== action.operation) return { code: "DENIED" };
-    // Do the potentially expensive query outside the release lock. Re-read
-    // every authority afterwards, including consent changed during the query.
-    const page = await this.transaction(async tx => {
+    const approved = async (tx: Tx) => {
       const [row] = await tx.select().from(actions).where(and(key(action), eq(actions.state, "ready")));
-      if (!row || row.fingerprint !== action.fingerprint || row.bindingId !== action.bindingId) return null;
+      if (!row || row.fingerprint !== action.fingerprint || row.bindingId !== action.bindingId ||
+          row.generation !== action.generation || row.operation !== command.operation || row.transportId !== action.transportId) return null;
       const scope = await authorize(tx, row);
-      if (!sameAuthority(action, scope) || !current() || await checkRead(tx, row, scope)) return null;
-      try { return await queryContacts(tx, row, command, scope.ceiling); }
-      catch (error) { return { code: readError(error) }; }
-    });
+      return sameAuthority(action, scope) && current() && !await checkRead(tx, row, scope) ? scope : null;
+    };
+    const saving = command.operation === "places.save";
+    const external = command.operation === "places.nearby" || command.operation === "places.details";
+    const prepare = async () => {
+      if (saving) return null;
+      try {
+        if (!external) return await this.transaction(async tx => {
+          const scope = await approved(tx);
+          return scope ? queryData(tx, action, command, scope.ceiling) : null;
+        });
+        // Never wait for the provider while holding SQL locks. Independently
+        // commit the outbound record even if a later lookup or release fails.
+        const initial = await this.transaction(approved);
+        if (!initial) return null;
+        const provider = this.geoapify.guarded(async operation => {
+          await this.transaction(async tx => {
+            await lockDataOwner(tx, action.createdByUserId);
+            const scope = await approved(tx);
+            if (!scope?.invocationId) throw new DataRequestError(403, "DENIED", "Lookup no longer authorized");
+            await new AccessLog(tx).record({ owner: scope.createdByUserId, tenantId: scope.tenantId, operation,
+              actor: { kind: "processor", ref: GEOAPIFY, threadId: scope.threadId, turnId: scope.turnId },
+              sources: ["location"], requestId: action.requestId, channel: "processor", recordCount: 1,
+              budId: scope.budId, machineId: action.machineId, invocationId: action.invocationId!,
+              terminalSessionId: action.sessionId, automationIds: scope.ceiling?.automationIds }, tx);
+            if (!await approved(tx)) throw new DataRequestError(403, "DENIED", "Lookup no longer authorized");
+          });
+          if (!current()) throw new DataRequestError(403, "DENIED", "Caller disconnected");
+        });
+        return await queryData(this.database, action, command, initial.ceiling, provider);
+      } catch (error) { return { code: readError(error) }; }
+    };
+    let page = await prepare();
     return this.transaction(async tx => {
       await lockDataOwner(tx, action.createdByUserId);
       const [row] = await tx.select().from(actions).where(and(key(action), eq(actions.state, "ready"))).for("update");
@@ -361,9 +394,19 @@ export class TerminalCliStore {
       const scope = await authorize(tx, row);
       const valid = sameAuthority(action, scope) && scope.invocationId && current();
       const blocked = valid && scope ? await checkRead(tx, row, scope) : "DENIED";
+      if (saving && !blocked && scope) {
+        // A failed projection or quota check must roll the insert back too.
+        try {
+          page = await tx.transaction(async nested => {
+            const saved = await queryData(nested, row, command, scope.ceiling);
+            await checkBudget(nested, row.invocationId!, saved.rows, saved.bytes);
+            return saved;
+          });
+        } catch (error) { page = { code: readError(error) }; }
+      }
       let code = blocked ?? (!page ? "DENIED" : "code" in page ? page.code : "OK");
       const ready = page && "result" in page ? page : null;
-      if (ready && code === "OK") {
+      if (!saving && ready && code === "OK") {
         try { await checkBudget(tx, row.invocationId!, ready.rows, ready.bytes); }
         catch (error) { code = readError(error); }
       }
@@ -372,7 +415,8 @@ export class TerminalCliStore {
       if (scope && sameAuthority(action, scope)) {
         await logRead(tx, row, scope, success ? "ok" : code, success?.rows, success?.result.permission.version);
       }
-      await tx.update(actions).set({ state, settledAt: now, readRows: success?.rows, readBytes: success?.bytes }).where(key(row));
+      await tx.update(actions).set({ state, settledAt: now,
+        outcomeRef: saving && success ? (success.result.data as { id: string }).id : null, readRows: success?.rows, readBytes: success?.bytes }).where(key(row));
       await audit(tx, row, state);
       if (success) {
         const live = await authorize(tx, row);
@@ -472,7 +516,7 @@ export class TerminalCliStore {
 
   deliver(action: CliAction, webView?: WebViewCommand): Promise<{ code: string; result?: Record<string, unknown> } | null> {
     return this.transaction(async tx => {
-      if (contactOperation(action.operation)) return null;
+      if (dataOperation(action.operation)) return null;
       const [record] = await tx.select().from(actions).where(key(action));
       if (!record || record.fingerprint !== fingerprint({ ...action, webView }) || record.bindingId !== action.bindingId ||
         record.generation !== action.generation || record.transportId !== action.transportId) return null;

@@ -1080,3 +1080,14 @@ machine only through its Bud's grant.
 - [ ] Confirm receipts on another thread cannot recover records. Revoke while
   a page is pending and inspect the owner's activity. Confirm an existing
   app key and a web view link retain only their own authority.
+
+## Location and places CLI v7
+
+- [x] Enforce both machine selections on contact context. Check visibility,
+  old detections, revocation, foreign visits and visit history limits.
+- [x] Require separate save permission, deny automation writes and roll back
+  the insert on log failure. Check duplicate delivery and receipt recovery.
+- [x] Verify rounded app results, per-attempt processor activity and suppression
+  of late responses after Location is disabled.
+- [ ] With two owners on paired machines, verify that only the approving owner
+  can edit the saved place and see the corresponding activity.

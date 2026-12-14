@@ -10,6 +10,7 @@ import { PostgresIngestRepository } from "./repository.js";
 import { parseBatch } from "./parser.js";
 import { LocationQueries } from "./location.js";
 import { DailyCredits, Geoapify } from "./geoapify.js";
+import { phoneTimeZone } from "./automation-trigger-text.js";
 import { VisitNaming } from "./visit-naming.js";
 
 test("v2 visits project as visits and status reports location receipt and recency per owner", {
@@ -27,7 +28,7 @@ test("v2 visits project as visits and status reports location receipt and recenc
   });
   await admin.query(`create schema "${namespace}"`);
   // Isolated copies keep fixture jobs away from the running development processor.
-  for (const table of ["data_owner_state", "data_installation", "data_collection_epoch", "data_event", "data_processing_job",
+  for (const table of ["data_source_setting", "data_access_log", "data_owner_state", "data_installation", "data_collection_epoch", "data_event", "data_processing_job",
     "location_observation", "health_workout", "health_sleep_segment", "health_sample_deletion", "data_domain_event",
     "contact_source", "contact_scan", "contact_scan_record", "location_visit_name", "location_visit", "place", "place_presence",
     "place_presence_event"])
@@ -36,7 +37,8 @@ test("v2 visits project as visits and status reports location receipt and recenc
   const upload = async (owner: string, values: Array<[string, Date, object]>) => {
     const context = { userId: owner, installationId: "phone", collectionEpoch: "legacy", batchId: randomUUID() };
     const lines = values.map(([type, at, payload]) => JSON.stringify({ schema_version: 1, event_id: randomUUID(), event_type: type,
-      occurred_at: at.toISOString(), recorded_at: at.toISOString(), actor: { user_id: owner, installation_id: "phone" }, payload }));
+      occurred_at: at.toISOString(), recorded_at: at.toISOString(), actor: { user_id: owner, installation_id: "phone" },
+      context: { time_zone: "America/Los_Angeles" }, payload }));
     await repository.persist(context, await parseBatch(Buffer.from(lines.join("\n")), "", context));
     while (await processor.processNext()) { /* drain */ }
   };
@@ -61,11 +63,32 @@ test("v2 visits project as visits and status reports location receipt and recenc
   await upload("owner", [["location.visit_named.v1", new Date("2026-10-14T09:00:00.000Z"), { visit_key: "key", source: "apple",
     named_at: "2026-10-14T09:00:00.000Z", address: { full: "1 Main St, Oakland", short: "1 Main St", city: "Oakland" }, place: null }]]);
   assert.equal((await db.select().from(s.locationVisitNameTable)).length, 0, "the phone's name isn't kept");
+  const now = new Date();
+  assert.equal(await phoneTimeZone(db, "owner", now), "America/Los_Angeles");
+  assert.equal(await phoneTimeZone(db, "owner", new Date(now.getTime() + 2000), new Date(now.getTime() + 1000)), null);
   const bodies: Record<string, unknown> = {
     "/v1/geocode/reverse": { results: [{ formatted: "1 Main Street, San Francisco, CA 94105, United States of America",
       address_line1: "1 Main Street", city: "San Francisco", state_code: "CA", country: "United States", country_code: "us" }] },
     "/v2/places": { features: [{ properties: { name: "Blue Bottle Coffee", place_id: "bb1", categories: ["catering.cafe"], lat: 37.7701, lon: -122.4201, distance: 15 } }] } };
   const geoapify = new Geoapify("key", new DailyCredits(10), async url => ({ ok: true, status: 200, json: async () => bodies[new URL(url).pathname] }));
+  await db.insert(s.dataSourceSettingTable).values({ source: "location", enabled: true, createdByUserId: "owner", changedBy: "web" });
+  const toggle = (enabled: boolean) => db.update(s.dataSourceSettingTable).set({ enabled, changedAt: new Date() });
+  for (const disableAt of [1, 3]) {
+    let sent = 0;
+    const worker = new VisitNaming(db, new Geoapify("fixture", new DailyCredits(10), async url => {
+      if (++sent === disableAt) await toggle(false);
+      return { ok: true, status: 200, json: async () => bodies[new URL(url).pathname] };
+    }), () => new Date(visitAt.getTime() + 3600_000));
+    await toggle(false);
+    assert.equal(await worker.nameNext(), false);
+    assert.equal(sent, 0);
+    await toggle(true);
+    assert.equal(await worker.nameNext(), true);
+    assert.equal(sent, disableAt);
+    assert.equal((await db.select().from(s.locationVisitNameTable)).length, 0);
+    assert.equal(await worker.nameNext(), false);
+  }
+  await toggle(true);
   const naming = new VisitNaming(db, geoapify, () => new Date(visitAt.getTime() + 3600_000));
   assert.equal(await naming.nameNext(), true);
   assert.equal(await naming.nameNext(), false, "named once, until a later report");

@@ -215,7 +215,7 @@ export class AutomationAdmission {
     const nearby = nearbyLine(row.name?.nearby, nearbyRadius(row.visit.horizontalAccuracyM));
     // November 10: the nearest named place was a school, the cafe 30 m away wasn't listed.
     const unclear = row.name?.nearby?.length && nearbyMatch(row.name.nearby, row.visit.horizontalAccuracyM) !== "clear"
-      ? "None of these is a clear match: before naming the place, search with places_nearby (this visit ID) for what fits the time and how long the visit was." : null;
+      ? "None of these is a clear match: before naming the place, use the places skill to search nearby (this visit ID) for what fits the time and how long the visit was." : null;
     const since = new Date(now.getTime() - historyDays * 86400_000);
     const earlier = await earlierVisits(tx, owner, { lat: row.visit.latitude, lon: row.visit.longitude }, row.visit.startedAt, since);
     const day = (at: Date) => at.toLocaleDateString("en-US", { timeZone: zone ?? "UTC", month: "short", day: "numeric" });

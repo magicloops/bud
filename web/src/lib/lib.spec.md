@@ -628,3 +628,7 @@ nullable commit. This is the public projection of the grant report.
 request attribution. `defaultSelection` honors saved choices even if the last
 selected grant was removed. `budDecision` binds the selected grant IDs to the
 review shown by the client. `data-sources.test.ts` covers the selection rules.
+
+`data-sources.ts` carries `can_save_places` in the owner review and serializes
+it only for Location settings. `data-sources.test.ts` covers the default
+and explicit opt-in.

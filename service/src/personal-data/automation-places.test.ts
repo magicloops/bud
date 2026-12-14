@@ -115,7 +115,7 @@ test("visits at saved places publish arrival, departure and visit end once, matc
   await db.insert(s.budMachineTable).values({ budId, machineId: "machine", isDefault: true, createdByUserId: owner });
   await db.insert(s.threadTable).values({ threadId: originThread, budId, createdByUserId: owner, modelId: "gpt-6-astra", reasoningEffort: "medium" });
   await db.insert(s.budDataGrantTable).values(["location"].map(source => ({
-      budId: budId, createdByUserId: owner, version: 0, allowed: true, source,
+      budId: budId, createdByUserId: owner, version: 1, allowed: true, source,
     })));
   await db.insert(s.dataSourceSettingTable).values({ createdByUserId: owner, source: "location", enabled: true, changedBy: "web" });
   await db.insert(s.agentDataGrantTable).values({ createdByUserId: owner, updatedByUserId: owner, version: 1,
@@ -264,7 +264,7 @@ test("visits at saved places publish arrival, departure and visit end once, matc
   const unknownRun = await invocationFor("ended-any", await visitId("u"));
   assert.match(unknownRun.input.content, /- Nearby \(OpenStreetMap, within 100 m; candidates, not verified\): Finjan Qahwa \(café, 19 m\), Cappstone \(shop, 25 m\)\.\n/);
   // November 10: no clear match, so the text says to search rather than naming the nearest.
-  assert.match(unknownRun.input.content, /- None of these is a clear match: before naming the place, search with places_nearby \(this visit ID\)/);
+  assert.match(unknownRun.input.content, /- None of these is a clear match: before naming the place, use the places skill to search nearby \(this visit ID\)/);
   assert.match(unknownRun.input.content, /- Visited within 50 m 3 times before, since [A-Z][a-z]{2} \d+; usually near Finjan Qahwa\.\n/);
   const unknownEvidence = JSON.parse((await db.transaction(tx => automationStartEvidence(tx, unknownRun.invocation)))!.split("\n").at(-1)!);
   assert.deepEqual([unknownEvidence.visit.nearby_places.length, unknownEvidence.visit.match, unknownEvidence.visit.earlier_visits.count,

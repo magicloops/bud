@@ -506,7 +506,7 @@ no browser route. `image-references.ts` selects the newest eight cell images,
 including authorized images emitted before a later
 cell exception. Hydration rechecks owner/thread/call and vision/evidence authority.
 Context accounting counts selected images, not tool-result blocks.
-Deploy the matching prepared add-on, daemon and [v6 CLI](../../../docs/proto.md#terminal-cli-v6) together.
+Deploy the matching prepared add-on, daemon and [v7 CLI](../../../docs/proto.md#terminal-cli-v7) together.
 
 
 ## REPL standard output — Phase 5

@@ -83,5 +83,5 @@ export async function automationVisitContext(tx: Transaction, invocation: Invoca
     "record; a reading-based change (source reading) was decided by a precise fix or point; its reading, when present, is the phone's precise location; a visit's likely place is the nearest point of interest in OpenStreetMap (via Geoapify), not a verified place, and " +
     "its address is the nearest street address; away from saved places, nearby_places are candidates within the visit's " +
     "accuracy (nearest first, not verified), match says how clear the nearest one is, and earlier_visits counts earlier visits " +
-    "within 50 m; saved places are the user's labels, and a saved place's address is the one the user gave. location_visits and location_recent can retrieve more.\n" + JSON.stringify(evidence);
+    "within 50 m; saved places are the user's labels, and a saved place's address is the one the user gave. Load the location skill for further evidence.\n" + JSON.stringify(evidence);
 }

@@ -1,4 +1,4 @@
-import { contactCommand, contactOperation } from "./data-cli.js";
+import { dataCommand, dataOperation } from "./data-cli.js";
 import { z } from "zod";
 import { type MachineId } from "../db/schema.js";
 import { ProxiedSiteValidationError } from "../proxy/proxied-site.js";
@@ -167,7 +167,7 @@ export class TerminalCli {
     }
     const reply = { cli_version: CLI_VERSION, binding_id, shell_generation, execution_generation, request_id };
     const now = Date.now();
-    if (data.deadline_ms <= now || data.deadline_ms > now + (data.operation.startsWith("browser.") ? 70_000 : 10_000) || this.pending.has(request_id)) return;
+    if (data.deadline_ms <= now || data.deadline_ms > now + (data.operation.startsWith("browser.") ? 70_000 : ["places.nearby", "places.details"].includes(data.operation) ? 25_000 : 10_000) || this.pending.has(request_id)) return;
     if (entry.generation !== execution_generation) {
       this.refresh(channel);
       await channel.send("cli_result", { ...reply, code: "DENIED" });
@@ -202,19 +202,19 @@ export class TerminalCli {
       }
       handoff = { reason: reason.trim(), boot: carrier.bootId };
     }
-    const contacts = "args" in data && contactOperation(data.operation)
-      ? contactCommand.safeParse({ operation: data.operation, args: data.args }) : null;
-    if (contacts && !contacts.success) {
-      await channel.send("cli_result", { ...reply, code: "contacts_invalid_arguments" });
+    const personalData = "args" in data && dataOperation(data.operation)
+      ? dataCommand.safeParse({ operation: data.operation, args: data.args }) : null;
+    if (personalData && !personalData.success) {
+      await channel.send("cli_result", { ...reply, code: data.operation.startsWith("contacts.") ? "contacts_invalid_arguments" : "data_invalid_arguments" });
       return;
     }
-    const webView = "args" in data && !browser && !handoff && !contacts ? webViewCommand.safeParse({ ...data.args, operation: data.operation }) : null;
-    if ("args" in data && !browser && !handoff && !contacts && ("operation" in data.args || !webView?.success)) {
+    const webView = "args" in data && !browser && !handoff && !personalData ? webViewCommand.safeParse({ ...data.args, operation: data.operation }) : null;
+    if ("args" in data && !browser && !handoff && !personalData && ("operation" in data.args || !webView?.success)) {
       await channel.send("cli_result", { ...reply, code: "invalid_web_view" });
       return;
     }
     const input: CliInput = { ...entry.source, generation: execution_generation, requestId: request_id,
-      operation: data.operation, contacts: contacts?.data, handoff, browser: browser ?? undefined, webView: webView?.data, deadline: new Date(data.deadline_ms),
+      operation: data.operation, personalData: personalData?.data, handoff, browser: browser ?? undefined, webView: webView?.data, deadline: new Date(data.deadline_ms),
       targetRequestId: data.operation === "receipt" ? data.target_request_id : null };
     const abort = new AbortController();
     this.pending.set(request_id, { input, abort });
@@ -249,14 +249,14 @@ export class TerminalCli {
         }
         if (!current()) { await this.store.cancel(input); return; }
       }
-      const result = contacts ? await this.store.deliverRead(action, current)
+      const result = personalData ? await this.store.deliverRead(action, current)
         : browser ? await runBrowserCli(this.store, action, browser, abort.signal, current)
         : await this.store.deliver(action, input.webView);
       if (current()) await channel.send("cli_result", { ...reply, ...(result ?? { code: "DENIED" }) });
     } catch (error) {
-      if (contacts) await this.store.cancel(input).catch(() => {});
+      if (personalData) await this.store.cancel(input).catch(() => {});
       if (current()) await channel.send("cli_result", { ...reply, code: error instanceof ProxiedSiteValidationError
-        ? error.code : browser || handoff || input.operation.startsWith("web_view.") ? "UNKNOWN" : "UNAVAILABLE" });
+        ? error.code : browser || handoff || input.operation === "places.save" || input.operation.startsWith("web_view.") ? "UNKNOWN" : "UNAVAILABLE" });
     } finally {
       this.pending.delete(request_id);
     }

@@ -413,6 +413,11 @@ impl TerminalManager {
         }
         let budget = if command.operation.starts_with("browser.") {
             65_000
+        } else if matches!(
+            command.operation.as_str(),
+            "places.nearby" | "places.details"
+        ) {
+            20_000
         } else {
             5_000
         };

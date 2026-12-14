@@ -41,6 +41,8 @@ test("0096 preserves service grants, isolates Buds, and binds each machine appro
   await pool.query("insert into data_access_log (id,created_by_user_id,actor_kind,actor_ref,source,operation,outcome) values ('old','alice','agent','a','contacts','contacts_search','ok')");
   const migration = await readFile(new URL("../../drizzle/migrations/0096_bud_data_access.sql", import.meta.url), "utf8");
   await pool.query(migration.replaceAll('"public".', ""));
+  const upgrade = await readFile(new URL("../../drizzle/migrations/0098_cli_location_places.sql", import.meta.url), "utf8");
+  for (const stmt of upgrade.split("--> statement-breakpoint")) if (stmt.trim().startsWith('ALTER TABLE "bud_data_')) await pool.query(stmt);
   assert.equal((await db.select().from(s.dataAccessLogTable))[0].channel, null);
   const access = new BudAccess(db);
   await registerPersonalDataRoutes(app, {
@@ -93,5 +95,14 @@ test("0096 preserves service grants, isolates Buds, and binds each machine appro
   assert.equal((await access.list(owner)).grant.version, 7);
   const history = await db.select().from(s.budDataDecisionTable);
   assert.equal(history.length, 3);
+  const location = async () => (await access.list(owner, budId)).items.find(i => i.source === "location")!;
+  const decision = async () => ({ ...choice, source: "location", review: (await location()).review, grant_ids: [current.machines[0].grant_id] });
+  await access.save(owner, { decisions: [await decision()] });
+  assert.equal((await location()).can_save_places, false);
+  await access.save(owner, { decisions: [{ ...await decision(), can_save_places: true }] });
+  assert.equal((await location()).can_save_places, true);
+  await assert.rejects(access.save(owner, { decisions: [{ ...choice, review: (await review()).review, can_save_places: true }] }));
+  await access.save(owner, { decisions: [{ ...await decision(), allowed: false, grant_ids: [] }] });
+  assert.equal((await location()).can_save_places, false);
   assert.ok(history.every(r => r.createdByUserId === owner && r.decidedByUserId === owner && r.tenantId === tenantId));
 });
