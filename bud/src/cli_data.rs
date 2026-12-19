@@ -1,4 +1,4 @@
-//! Location and place commands share bounded, operation-specific arguments
+//! Location, place and health commands share bounded, operation-specific arguments
 //! between clap, structured stdin and the local socket.
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
@@ -113,6 +113,52 @@ pub enum Places {
     },
 }
 
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
+pub enum Health {
+    /// Workouts by inclusive start time, up to 366 days. Default page size 50.
+    #[command(after_help = format!("Example: bud health workouts --from 2026-12-01T00:00:00Z --to 2026-12-08T00:00:00Z --activity-type running --order desc --json\n{HELP}"))]
+    Workouts {
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        to: Option<String>,
+        #[arg(long)]
+        activity_type: Option<String>,
+        #[arg(long, value_parser = ["asc", "desc"])]
+        order: Option<String>,
+        #[arg(long)]
+        limit: Option<u16>,
+        #[arg(long)]
+        cursor: Option<String>,
+    },
+    /// Sleep by local night (noon to noon). Up to 92 days, 1–31 nights per page, default 14.
+    #[command(after_help = format!("Example: bud health sleep --from 2026-12-01T12:00:00Z --to 2026-12-07T12:00:00Z --timezone Europe/London --json\n{HELP}"))]
+    Sleep {
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        to: Option<String>,
+        /// IANA time zone. Defaults to UTC.
+        #[arg(long)]
+        timezone: Option<String>,
+        #[arg(long)]
+        limit: Option<u16>,
+        #[arg(long)]
+        cursor: Option<String>,
+    },
+}
+
+impl Health {
+    pub(crate) fn arguments(self, file: Option<String>) -> Option<(&'static str, Value)> {
+        let op = match self {
+            Self::Workouts { .. } => "health.workouts",
+            Self::Sleep { .. } => "health.sleep",
+        };
+        arguments(op, json!(self), file)
+    }
+}
+
 impl Location {
     pub(crate) fn arguments(self, file: Option<String>) -> Option<(&'static str, Value)> {
         let op = match self {
@@ -174,6 +220,7 @@ pub(crate) fn valid(op: &str, args: &Value) -> bool {
     }
     let tagged = json!({(name): args});
     let typed = match group {
+        "health" => serde_json::from_value::<Health>(tagged).is_ok(),
         "location" => serde_json::from_value::<Location>(tagged).is_ok(),
         "places" => serde_json::from_value::<Places>(tagged).is_ok(),
         _ => false,
@@ -193,6 +240,16 @@ pub(crate) fn valid(op: &str, args: &Value) -> bool {
     }
     let time = || text("from", 48) && text("to", 48);
     match op {
+        "health.workouts" => {
+            time()
+                && matches!(args["order"].as_str(), None | Some("asc" | "desc"))
+                && (!fields.contains_key("activity_type") || text("activity_type", 64))
+        }
+        "health.sleep" => {
+            time()
+                && (!fields.contains_key("limit") || between("limit", 1., 31.))
+                && (!fields.contains_key("timezone") || text("timezone", 64))
+        }
         "location.timeline" => {
             time()
                 && matches!(
@@ -242,9 +299,10 @@ pub(crate) fn error(code: &str) -> Option<(i32, &'static str)> {
             2,
             "Check the subcommand help and supply one valid set of arguments.",
         ),
+        "invalid_timezone" => (2, "Provide an IANA timezone such as America/Los_Angeles."),
         "invalid_time_window" => (
             2,
-            "Use ISO timestamps with a timezone, at most 31 days apart.",
+            "Use ISO timestamps with a timezone within the command’s date range.",
         ),
         "history_outside_grant" => (3, "Choose a range within approved history."),
         "place_save_required" => (
@@ -267,6 +325,22 @@ pub(crate) fn error(code: &str) -> Option<(i32, &'static str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn health_inputs_are_operation_specific() {
+        let mut args = json!({"from":"2026-10-01T00:00Z","to":"2026-10-02T00:00Z","order":"desc"});
+        assert!(valid("health.workouts", &args));
+        assert!(!valid("health.sleep", &args));
+        args.as_object_mut().unwrap().remove("order");
+        args["timezone"] = json!("UTC");
+        assert!(valid("health.sleep", &args));
+        assert!(!valid("health.workouts", &args));
+        args["limit"] = json!(32);
+        assert!(!valid("health.sleep", &args));
+        args["limit"] = json!(1);
+        args["owner"] = json!("other");
+        assert!(!valid("health.sleep", &args));
+    }
+
     #[test]
     fn scoped_inputs() {
         assert!(finite("NaN").is_err());

@@ -137,7 +137,7 @@ test("exact lookup uses contact/revision IDs and preserves field, history and re
     (error: unknown) => error instanceof DataRequestError && error.code === "grant_changed");
 });
 
-test("health tools need the health scope and the matching health type, within approved history", async () => {
+test("health reads need the health scope and the matching health type, within approved history", async () => {
   const f = fixture();
   const window = { from: "2026-09-01T00:00:00Z", to: "2026-09-04T00:00:00Z" };
   await assert.rejects(f.adapter.execute("alice", "health_workouts", window), { code: "data_permission_required" });
@@ -146,6 +146,12 @@ test("health tools need the health scope and the matching health type, within ap
   assert.deepEqual(f.calls.at(-1), { method: "workouts", args: ["alice", { ...window, limit: 10, cursor: undefined, activity_type: "running", order: undefined }] });
   await f.adapter.execute("alice", "health_sleep", { ...window, timezone: "America/New_York" });
   assert.deepEqual(f.calls.at(-1), { method: "sleep", args: ["alice", { ...window, timezone: "America/New_York" }, { notBefore: new Date("2026-08-05T12:00:00Z") }] });
+  const cutoff = new Date("2026-08-05T12:00:00Z");
+  for (const operation of ["health_workouts", "health_sleep"] as const) {
+    await f.adapter.execute("alice", operation, { ...window, from: cutoff.toISOString() });
+    await assert.rejects(f.adapter.execute("alice", operation, { ...window, from: new Date(+cutoff - 1).toISOString() }),
+      { code: "history_outside_grant" });
+  }
   f.setHealthTypes(["workouts"]);
   await assert.rejects(f.adapter.execute("alice", "health_sleep", window), { code: "data_permission_required" });
   await assert.rejects(f.adapter.execute("alice", "health_workouts", { ...window, from: "2026-07-01T00:00:00Z" }), { code: "history_outside_grant" });

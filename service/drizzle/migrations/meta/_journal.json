@@ -694,6 +694,13 @@
       "when": 1797244263025,
       "tag": "0098_cli_location_places",
       "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1797246226302,
+      "tag": "0099_cli_health",
+      "breakpoints": true
     }
   ]
 }

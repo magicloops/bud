@@ -15,6 +15,7 @@ import { decodeGrpcLegacyJsonEnvelope, encodeGrpcLegacyJsonEnvelope } from "../g
 import { decodeBudEnvelopePayloadCase, decodeBudFrame, encodeBudFrame } from "../proto/wire.js";
 import { checkAutomationPolicy } from "../personal-data/automation-policy.js";
 import { Geoapify, DailyCredits } from "../personal-data/geoapify.js";
+import { HealthQueries } from "../personal-data/health.js";
 import { ContactQueries } from "../personal-data/contact-queries.js";
 import { TerminalSessionStore } from "../runtime/terminal/session-store.js";
 import { BrowserRepository } from "../browser/repository.js";
@@ -28,19 +29,20 @@ import { TerminalCliRuntime } from "./terminal-cli-runtime.js";
 import { TerminalCliStore, type CliInput } from "./terminal-cli-store.js";
 
 const frame = (type: string) => ({
-  type, id: ulid(), ts: Date.now(), proto: PROTO_VERSION, ext: {}, cli_version: 7,
+  type, id: ulid(), ts: Date.now(), proto: PROTO_VERSION, ext: {}, cli_version: 8,
   shell_generation: 'a'.repeat(64), execution_generation: randomUUID(),
   session_id: "sess_" + ulid(), binding_id: ulid(), request_id: ulid(),
 });
 
-test("both carriers require the entire CLI v7 command set", () => {
+test("both carriers require the entire CLI v8 command set", () => {
   const operations = ["context", "receipt", "web_view.open", "web_view.list", "web_view.close", "web_view.disable",
     "browser.exec", "browser.handoff", "contacts.search", "contacts.get", "contacts.history",
-    "location.timeline", "location.recent", "location.visits", "location.context", "places.list", "places.nearby", "places.details", "places.save"];
-  assert.ok(supportsTerminalCli({ version: 7, operations }));
-  assert.ok(!supportsTerminalCli({ version: 6, operations }));
-  assert.ok(!supportsTerminalCli({ version: 7, operations: operations.slice(0, -1) }));
-  assert.ok(!supportsTerminalCli({ version: 7 }));
+    "location.timeline", "location.recent", "location.visits", "location.context", "places.list", "places.nearby", "places.details", "places.save",
+    "health.workouts", "health.sleep"];
+  assert.ok(supportsTerminalCli({ version: 8, operations }));
+  assert.ok(!supportsTerminalCli({ version: 7, operations }));
+  assert.ok(!supportsTerminalCli({ version: 8, operations: operations.slice(0, -1) }));
+  assert.ok(!supportsTerminalCli({ version: 8 }));
 });
 
 test("both CLI control codecs preserve typed frames", () => {
@@ -80,6 +82,7 @@ test("terminal CLI authorization and recovery", {
   for (const name of ["machine", "bud", "bud_machine", "thread", "terminal_session", "audit_event",
     "transport_session", "browser_session", "browser_resource", "browser_handoff", "agent_invocation_action", "llm_call", "llm_call_item", "agent_invocation", "thread_wait", "message", "automation", "automation_revision",
     "automation_delivery", "data_owner_state", "data_access_log", "data_installation_source_state", "contact", "contact_revision", "location_visit", "location_observation", "location_visit_name", "place", "place_presence_event", "data_event",
+    "health_workout", "health_sleep_segment", "health_sample_deletion",
     "contact_scan", "data_source_setting", "bud_data_grant", "bud_data_machine", "agent_data_grant", "data_domain_event", "automation_bootstrap_group", "automation_bootstrap"]) {
     await pool.query(`create table "${name}" (like public."${name}" including all)`);
   }
@@ -97,6 +100,8 @@ test("terminal CLI authorization and recovery", {
   await pool.query(await readFile(new URL("../../drizzle/migrations/0097_cli_contacts.sql", import.meta.url), "utf8"));
   const upgrade = await readFile(new URL("../../drizzle/migrations/0098_cli_location_places.sql", import.meta.url), "utf8");
   for (const stmt of upgrade.split("--> statement-breakpoint")) if (stmt.trim().startsWith('ALTER TABLE "terminal_cli_action"')) await pool.query(stmt);
+  await assert.rejects(store.verifySchema(), /terminal_cli_requires_migration_0099/);
+  await pool.query(await readFile(new URL("../../drizzle/migrations/0099_cli_health.sql", import.meta.url), "utf8"));
   assert.deepEqual((await pool.query("select state, read_rows, read_bytes from terminal_cli_action where request_id='old'")).rows,
     [{ state: "completed", read_rows: null, read_bytes: null }]);
   await pool.query("alter table thread_wait disable trigger cli_wait_epoch");
@@ -429,6 +434,118 @@ test("terminal CLI authorization and recovery", {
     const activity = await logs(pending.requestId);
     assert.equal(activity.filter(e => e.actor_kind === "processor").length, 1);
     assert.doesNotMatch(JSON.stringify(activity), /37\.7812345|Private search|fixture|Coffee/);
+    await update({ status: "succeeded", reservesThread: false, workerId: null, leaseExpiresAt: null });
+    await db.delete(tables.agentDataGrantTable);
+  });
+
+  await t.test("Health scopes, whole nights, attributable pages and revocation on both carriers", async () => {
+    const shell = await open("wellness");
+    const update = await start(shell);
+    const key = { createdByUserId, budId: shell.budId, source: "health" };
+    const [link] = await db.select().from(budMachineTable).where(eq(budMachineTable.budId, shell.budId));
+    await db.insert(tables.dataSourceSettingTable).values({ createdByUserId, source: "health", enabled: true, changedBy: "web" });
+    await db.insert(tables.agentDataGrantTable).values({ createdByUserId, updatedByUserId: createdByUserId,
+      healthTypes: ["workouts"], scopes: ["health.read"], historyDays: 10, version: 1 });
+    await db.insert(tables.budDataGrantTable).values({ ...key, version: 0, allowed: true });
+    const grant = (healthTypes: string[]) => db.update(tables.agentDataGrantTable)
+      .set({ healthTypes, version: sql`version + 1` }).where(eq(tables.agentDataGrantTable.createdByUserId, createdByUserId));
+    const startAt = new Date();
+    startAt.setUTCDate(startAt.getUTCDate() - 2);
+    startAt.setUTCHours(23, 0, 0, 0);
+    const sample = { createdByUserId, sourceName: "SensitiveDevice", sourceBundleId: "example.private", epochId: ulid(),
+      startAt, endAt: new Date(+startAt + 3600000), receivedAt: new Date(), importMode: "incremental" };
+    const ids = [ulid(), ulid()].sort();
+    await db.insert(tables.healthWorkoutTable).values(ids.map(id => ({
+      ...sample, id, hkUuid: id, durationS: 3600, rawEventId: ulid(), activityType: "running" })));
+    await db.insert(tables.healthSleepSegmentTable).values({ ...sample, id: ulid(), hkUuid: ulid(),
+      rawEventId: ulid(), stage: "asleep_core", value: 3 });
+    const window = { from: new Date(+startAt - 86400000).toISOString(), to: startAt.toISOString(), limit: 1 };
+    const workouts: DataCommand = { operation: "health.workouts", args: { ...window, activity_type: "running", order: "desc" } };
+    const sleepQuery: DataCommand = { operation: "health.sleep", args: { ...window, timezone: "UTC" } };
+    const admit = async (personalData: DataCommand) => store.admit({ ...await shell.input(),
+      operation: personalData.operation, personalData }, () => true);
+    const run = async (command: DataCommand) => {
+      const job = await admit(command);
+      assert.ok(typeof job !== "string", String(job));
+      assert.ok(await worker.work(workerId));
+      return { ...await store.deliverRead(job, () => true), requestId: job.requestId };
+    };
+    assert.equal(await admit(workouts), "data_permission_required");
+    await db.update(tables.budDataGrantTable).set({ version: 1 }).where(eq(tables.budDataGrantTable.budId, shell.budId));
+    assert.equal(await admit(workouts), "data_permission_required");
+    await db.insert(tables.budDataMachineTable).values({ ...key, machineId, grantId: link.grantId });
+    assert.equal(await admit(sleepQuery), "data_permission_required");
+    const first = await run(workouts);
+    assert.equal(first.code, "OK");
+    const page = first.result!.data as { items: { id: string }[]; next_cursor: string };
+    assert.equal(page.items[0].id, ids[1]);
+    const more = { ...workouts, args: { ...workouts.args, cursor: page.next_cursor } };
+    assert.equal(((await run(more)).result!.data as typeof page).items[0].id, ids[0]);
+    assert.equal((await run({ ...more, args: { ...more.args, order: "asc" } })).code, "invalid_cursor");
+    const receipt = await queued({ ...await shell.input(), operation: "receipt", targetRequestId: first.requestId });
+    await worker.work(workerId);
+    assert.deepEqual((await store.deliver(receipt))?.result, { request_id: first.requestId, operation: "health.workouts", state: "completed" });
+    const [event] = await db.select().from(tables.dataAccessLogTable).where(eq(tables.dataAccessLogTable.requestId, first.requestId));
+    assert.deepEqual([event.channel, event.source, event.operation, event.machineId, event.recordCount, event.outcome],
+      ["cli", "health", "health_workouts", machineId, 1, "ok"]);
+    const action = (await pool.query("select * from terminal_cli_action where request_id=$1", [first.requestId])).rows;
+    // The model receives the terminal program's output. The CLI must never
+    // append private fields to that command as it does with browser images.
+    const writer = new AgentTranscriptWriter({ emit: () => "cursor", markThinking() {} } as never);
+    const output = JSON.stringify({ count: page.items.length });
+    await writer.recordToolResult({
+      threadId: shell.threadId, turnId: event.turnId!, ownerUserId: createdByUserId, clientId: randomUUID(),
+      terminalInvocation: { id: event.invocationId!, fence: 1, workerId },
+      execution: { directive: { type: "tool_call", tool: "terminal.send", text: "python3 aggregate.py", callId: "aggregate" },
+        result: { kind: "command" }, args: {}, summary: "script", outputTruncationReason: null,
+        payload: { tool: "terminal.send", call_id: "aggregate", output } },
+      timing: { startedAt: new Date(), finishedAt: new Date(), durationMs: 0 },
+      modelSelection: { model: "fixture", reasoningEffort: "low", source: "explicit_request" },
+    });
+    const messages = (await pool.query("select content, metadata from message where thread_id=$1", [shell.threadId])).rows;
+    assert.deepEqual(messages.map(m => JSON.parse(m.content).output), [output]);
+    assert.doesNotMatch(JSON.stringify(messages), /SensitiveDevice|example\.private|running|activity_type|hk_uuid/);
+    assert.doesNotMatch(JSON.stringify([event, action]), /SensitiveDevice|example\.private|running|duration_s|activity_type/);
+    await grant(["sleep"]);
+    assert.equal(await admit(workouts), "data_permission_required");
+    const empty = (await run(sleepQuery)).result!.data as { items: { asleep_minutes: number }[]; nights_without_records: string[]; next_cursor: string };
+    assert.deepEqual(empty.items, []);
+    assert.deepEqual(empty.nights_without_records, [window.from.slice(0, 10)]);
+    const next = { ...sleepQuery, args: { ...sleepQuery.args, cursor: empty.next_cursor } };
+    const night = (await run(next)).result!.data as typeof empty;
+    assert.equal(night.items[0].asleep_minutes, 60);
+    assert.equal(night.next_cursor, null);
+    assert.equal((await run({ ...next, args: { ...next.args, timezone: "Asia/Tokyo" } })).code, "invalid_cursor");
+    await grant(["sleep", "workouts"]);
+    assert.equal((await run(next)).code, "invalid_cursor");
+    assert.equal((await run({ ...sleepQuery, args: { ...window, timezone: "Mars/Base" } })).code, "invalid_timezone");
+    assert.equal((await run({ ...workouts, args: { ...window, from: new Date(+startAt - 12 * 86400000).toISOString() } })).code,
+      "history_outside_grant");
+    await sleep(1050);
+    for (const [kind, exchange] of [["h2_grpc", grpcRead], ["websocket", websocketRead]] as const) {
+      await db.update(tables.transportSessionTable).set({ transportKind: kind });
+      const response = await exchangeData(shell, exchange, workouts);
+      assert.equal(response.code, "OK");
+      assert.match(JSON.stringify(response.result), /SensitiveDevice/);
+      const original = HealthQueries.prototype.workouts;
+      const revoke = t.mock.method(HealthQueries.prototype, "workouts", async function(this: HealthQueries, ...args: Parameters<typeof original>) {
+        const records = await original.apply(this, args);
+        if (kind === "h2_grpc") await grant(["sleep"]);
+        else await pool.query("update data_source_setting set enabled=false, changed_at=clock_timestamp() where source='health'");
+        return records;
+      });
+      try {
+        const refused = await exchangeData(shell, exchange, workouts);
+        assert.equal(refused.result, undefined);
+        assert.equal(refused.code, kind === "h2_grpc" ? "data_permission_required" : "source_off");
+        const [denial] = await db.select().from(tables.dataAccessLogTable).where(eq(tables.dataAccessLogTable.requestId, String(refused.request_id)));
+        assert.equal(denial.outcome, refused.code);
+      } finally {
+        revoke.mock.restore();
+        await grant(["sleep", "workouts"]);
+        await pool.query("update data_source_setting set enabled=true, changed_at=clock_timestamp() where source='health'");
+      }
+    }
     await update({ status: "succeeded", reservesThread: false, workerId: null, leaseExpiresAt: null });
     await db.delete(tables.agentDataGrantTable);
   });

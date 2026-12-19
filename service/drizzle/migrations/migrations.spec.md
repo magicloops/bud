@@ -1003,3 +1003,10 @@ web views are unchanged by this SQL.
 Extends the CLI operation, ready state and budget constraints. Adds default-off
 `can_save_places` to current grants and owner decisions. Apply after 0097
 before starting [Phase 6c](../../../plan/skills-and-cli/phase-6c-location.md).
+
+## 0099_cli_health.sql
+
+Extends the CLI operation, ready state and read-budget constraints for
+`health.workouts` and `health.sleep`. No new columns or grant updates.
+Apply after 0098 before [Phase 6d](../../../plan/skills-and-cli/phase-6d-health.md).
+Startup checks for both operations in all three constraints.

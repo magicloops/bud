@@ -8,9 +8,10 @@ import { budTable as buds, machineTable as machines, budMachineTable as links,
   dataSourceSettingTable as settings, proxiedSiteShareTable as shares,
   automationTable as rules, automationRevisionTable as revisions, dataSourceRequestTable as requests,
   agentDataGrantTable as limits } from "../db/schema.js";
+import type { HealthDataType } from "./health.js";
 import { DataRequestError } from "./contracts.js";
 import { DataGrants, lockDataOwner } from "./grants.js";
-import { SOURCES, serviceGrantActive, sourcesOfScopes, type SourceId } from "./sources.js";
+import { SOURCES, sourcesOfScopes, type SourceId } from "./sources.js";
 
 type Reader = Pick<Database, "select">;
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -34,15 +35,16 @@ export function selectedMachines(reader: Reader, owner: string, budId: string, s
       machineId === undefined ? undefined : eq(selections.machineId, machineId), eq(selections.source, source)));
 }
 
-export async function budReadVersion(reader: Reader, owner: string, budId: string, source: SourceId, machineId?: string): Promise<string | null> {
+export async function budReadVersion(reader: Reader, owner: string, budId: string, source: SourceId, machineId?: string, healthType?: HealthDataType): Promise<string | null> {
   const scope = source + ".read";
   const [row] = await reader.select({ version: policies.version, account: limits.version, changed: settings.changedAt })
     .from(policies)
     .innerJoin(settings, and(eq(settings.createdByUserId, owner), eq(settings.source, source), eq(settings.enabled, true)))
     .innerJoin(limits, and(eq(limits.createdByUserId, owner), sql`${limits.scopes} ? ${scope}`))
     .where(and(eq(policies.createdByUserId, owner), eq(policies.budId, budId),
-      eq(policies.source, source), eq(policies.allowed, true)));
-  if (!row || (machineId !== undefined ? !row.version : !serviceGrantActive(source, row.version))) return null;
+      eq(policies.source, source), eq(policies.allowed, true),
+      healthType ? sql`${limits.healthTypes} ? ${healthType}` : undefined));
+  if (!row || row.version <= 0) return null;
   let binding = "";
   if (machineId !== undefined) {
     const [selection] = await selectedMachines(reader, owner, budId, source, machineId);
@@ -59,15 +61,16 @@ export async function triggerAllowed(reader: Reader, owner: string, definition: 
   // has no trigger source, so check the data it explicitly requested.
   const source = triggerSource(definition.event_type);
   for (const required of source ? [source] : sourcesOfScopes(definition.data_access.scopes)) {
-    if (!await budReadVersion(reader, owner, definition.bud_id, required)) return false;
+    const type = definition.event_type === "workout.completed" ? "workouts" : undefined;
+    if (!await budReadVersion(reader, owner, definition.bud_id, required, undefined, type)) return false;
   }
   return true;
 }
 
-export async function readVersions(reader: Reader, owner: string, budId: string, sources: SourceId[], machineId?: string): Promise<string> {
+export async function readVersions(reader: Reader, owner: string, budId: string, sources: SourceId[], machineId?: string, healthType?: HealthDataType): Promise<string> {
   const versions = [];
   for (const source of sources) {
-    const version = await budReadVersion(reader, owner, budId, source, machineId);
+    const version = await budReadVersion(reader, owner, budId, source, machineId, source === "health" ? healthType : undefined);
     if (!version) throw denied(source);
     versions.push(version);
   }
@@ -123,7 +126,7 @@ export class BudAccess {
         pending: pending.filter(r => r.bud === bud.id && r.source === source).length,
         enabled: !!setting?.enabled, account_allowed: grant.scopes.includes(scope),
         can_save_places: policy?.canSavePlaces ?? false,
-        allowed: !!policy?.allowed && serviceGrantActive(source, policy.version), legacy: policy?.version === 0, version: policy?.version ?? 0 };
+        allowed: !!policy?.allowed && policy.version > 0, legacy: policy?.version === 0, version: policy?.version ?? 0 };
     }));
     return { items, grant };
   }

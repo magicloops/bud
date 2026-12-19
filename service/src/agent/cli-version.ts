@@ -1,7 +1,8 @@
-export const CLI_VERSION = 7;
+export const CLI_VERSION = 8;
 export const operations = ["web_view.open", "web_view.list", "web_view.close", "web_view.disable", "browser.exec", "browser.handoff",
   "contacts.search", "contacts.get", "contacts.history",
-  "location.timeline", "location.recent", "location.visits", "location.context", "places.list", "places.nearby", "places.details", "places.save"] as const;
+  "location.timeline", "location.recent", "location.visits", "location.context", "places.list", "places.nearby", "places.details", "places.save",
+  "health.workouts", "health.sleep"] as const;
 
 export function supportsTerminalCli(value: unknown): boolean {
   const cli = value as { version?: unknown; operations?: unknown } | null;

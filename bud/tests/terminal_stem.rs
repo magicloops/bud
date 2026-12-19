@@ -3538,7 +3538,7 @@ async fn cli_context_uses_only_the_live_holder_session() {
         let binding = ready["info"]["cli_binding_id"].as_str().unwrap().to_owned();
         manager
             .handle_cli_frame(
-                json!({"type":"cli_bound","cli_version":7,"binding_id":binding,"session_id":id,"shell_generation":ready["info"]["cli_shell_generation"],"execution_generation":"00000000-0000-4000-a000-000000000000"}),
+                json!({"type":"cli_bound","cli_version":8,"binding_id":binding,"session_id":id,"shell_generation":ready["info"]["cli_shell_generation"],"execution_generation":"00000000-0000-4000-a000-000000000000"}),
             )
             .await;
         bindings.push(binding);
@@ -3562,7 +3562,7 @@ async fn cli_context_uses_only_the_live_holder_session() {
             assert_eq!(req["session_id"],id);
             assert_eq!(req["binding_id"],bindings[i]);
             for j in [1-i,i] {
-                manager.handle_cli_frame(json!({"type":"cli_result","cli_version":7,
+                manager.handle_cli_frame(json!({"type":"cli_result","cli_version":8,
                     "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],"request_id":req["request_id"],"binding_id":bindings[j],"code":"OK",
                     "result":{"machine":format!("machine-{j}"),"terminal":"t1","available":true}})).await;
             }
@@ -3622,7 +3622,7 @@ with http.server.HTTPServer(("127.0.0.1",0),Handler) as server:
                 .await;
                 assert_eq!(req["operation"], "contacts.search");
                 assert_eq!(req["args"]["search"], "Ada");
-                let mut reply = json!({"type":"cli_result","cli_version":7,"binding_id":bindings[0],
+                let mut reply = json!({"type":"cli_result","cli_version":8,"binding_id":bindings[0],
                     "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],
                     "request_id":req["request_id"],"code":"data_permission_required"});
                 if i + 1 == requests {
@@ -3698,7 +3698,7 @@ with http.server.HTTPServer(("127.0.0.1",0),Handler) as server:
             .await;
             assert_eq!(req["operation"], op);
             assert_eq!(req["args"], args);
-            manager.handle_cli_frame(json!({"type":"cli_result","cli_version":7,"binding_id":bindings[0],
+            manager.handle_cli_frame(json!({"type":"cli_result","cli_version":8,"binding_id":bindings[0],
                 "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],
                 "request_id":req["request_id"],"code":"OK","result":{"operation":op,"permission":{},
                     "interpretation":"Observation","data":{"id":"saved"}}})).await;
@@ -3713,6 +3713,82 @@ with http.server.HTTPServer(("127.0.0.1",0),Handler) as server:
             serde_json::from_slice(&std::fs::read(tmp.path().join("geo")).unwrap()).unwrap();
         assert_eq!(value["operation"], op);
         assert_eq!(value["data"]["id"], "saved");
+    }
+
+    // Run the exact built-in comparison through the real CLI and holder.
+    // The program receives private rows, but PTY history retains only its output.
+    let skill = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../service/src/agent/skills/health/SKILL.md"
+    ))
+    .unwrap();
+    let script = skill
+        .split_once("```python\n")
+        .unwrap()
+        .1
+        .split_once("\n```")
+        .unwrap()
+        .0;
+    std::fs::write(tmp.path().join("compare.py"), script).unwrap();
+    for (id, command, pages) in [
+        ("weeks", "python3 compare.py", 2),
+        ("missing", "python3 compare.py", 2),
+        ("revoked", "python3 compare.py >partial; test ! -s partial && echo withheld", 2),
+        ("raw", "bud health workouts --from 2026-11-16T00:00:00Z --to 2026-11-30T00:00:00Z --activity-type running --order desc --json", 1),
+    ] {
+        let send = manager.handle_send(send_frame("sess-cli-one", id, command, Some(TerminalSendAwait::Command)));
+        let respond = async {
+            for i in 0..pages {
+                let req = wait_frame(&mut rx, Duration::from_secs(8), "Health request", |v| is_type(v,"cli_request")).await;
+                let op = if id == "raw" { "health.workouts" } else { "health.sleep" };
+                assert_eq!(req["operation"], op);
+                let mut reply = json!({"type":"cli_result","cli_version":8,"binding_id":bindings[0],
+                    "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],
+                    "request_id":req["request_id"],"code":"OK"});
+                if id == "revoked" && i == 1 {
+                    reply["code"] = json!("data_permission_required");
+                } else {
+                    let data = if id == "raw" {
+                        assert_eq!(req["args"]["activity_type"], "running");
+                        assert_eq!(req["args"]["order"], "desc");
+                        json!({"items":[{"source":{"name":"PrintedWorkout"}}],"next_cursor":null})
+                    } else {
+                        assert_eq!(req["args"]["timezone"], "America/New_York");
+                        assert_eq!(req["args"]["limit"], 7);
+                        assert_eq!(req["args"]["cursor"].as_str(), (i == 1).then_some("page2"));
+                        let mut items = vec![];
+                        let mut missing = vec![];
+                        for day in 16 + 7*i..23 + 7*i {
+                            let date = format!("2026-11-{day}");
+                            if id == "missing" && day == 16 { missing.push(date); continue; }
+                            items.push(json!({"night_of":date, "complete":true, "asleep_minutes":420+30*i,
+                                "sleep_start":"PrivateSleepTime","source":{"name":"PrivateSleepSensor"}}));
+                        }
+                        json!({"items":items, "nights_without_records":missing,"next_cursor":(i==0).then_some("page2")})
+                    };
+                    reply["result"] = json!({"operation":op,"permission":{},"data":data,"interpretation":"Observation"});
+                }
+                manager.handle_cli_frame(reply).await;
+            }
+        };
+        let (sent, _) = tokio::join!(send, respond);
+        sent.unwrap();
+        wait_frame(&mut rx, Duration::from_secs(5), "Health output", |v| is_result_for(v,"terminal_send_result",id)).await;
+        let mut output = String::new();
+        for view in ["history", "screen"] {
+            manager.handle_observe(observe_frame("sess-cli-one", id, view)).await.unwrap();
+            let observed = wait_frame(&mut rx, Duration::from_secs(5),"Health observation", |v| is_result_for(v,"terminal_observe_result",id)).await;
+            output.push_str(&decoded_output(&observed));
+        }
+        let output = output.replace(['\r','\n',' '], "");
+        assert!(!output.contains("PrivateSleep"), "{output}");
+        assert!(output.contains(match id {
+            "weeks" => r#""mean_minutes_change":30"#,
+            "missing" => r#""complete_nights":[6,7]"#,
+            "revoked" => "Healthreadfailed.Nocomparison.",
+            _ => "PrintedWorkout",
+        }), "{output}");
+        if id == "revoked" { assert!(std::fs::read(tmp.path().join("partial")).unwrap().is_empty()); }
     }
 
     // A new session that inherits the discovery hint cannot use the old one.
@@ -3752,11 +3828,11 @@ with http.server.HTTPServer(("127.0.0.1",0),Handler) as server:
         .await;
         assert_eq!(req["operation"], "browser.handoff");
         assert_eq!(req["args"], json!({"reason":"Sign in"}));
-        manager.handle_cli_frame(json!({"type":"cli_bound", "cli_version":7,
+        manager.handle_cli_frame(json!({"type":"cli_bound", "cli_version":8,
             "binding_id":bindings[0], "session_id":"sess-cli-one", "shell_generation":req["shell_generation"],
             "execution_generation":"00000000-0000-4000-a000-000000000001"})).await;
         manager
-            .handle_cli_frame(json!({"type":"cli_result","cli_version":7,
+            .handle_cli_frame(json!({"type":"cli_result","cli_version":8,
             "binding_id":bindings[0],"shell_generation":req["shell_generation"],
             "execution_generation":req["execution_generation"],"request_id":req["request_id"],
             "code":"PENDING","result":{"secret":"discard"}}))
@@ -3788,7 +3864,7 @@ with http.server.HTTPServer(("127.0.0.1",0),Handler) as server:
         })
         .await;
         let next = "00000000-0000-4000-a000-000000000002";
-        manager.handle_cli_frame(json!({"type":"cli_bound", "cli_version":7,
+        manager.handle_cli_frame(json!({"type":"cli_bound", "cli_version":8,
           "binding_id":bindings[1], "session_id":"sess-cli-two", "shell_generation":first["shell_generation"],
           "execution_generation":next})).await;
         let second = wait_frame(&mut rx, Duration::from_secs(8), "new generation", |v| {
@@ -3798,7 +3874,7 @@ with http.server.HTTPServer(("127.0.0.1",0),Handler) as server:
         assert_ne!(first["request_id"], second["request_id"]);
         assert_eq!(second["execution_generation"], next);
         for (frame, name) in [(first, "stale"), (second, "fresh")] {
-            manager.handle_cli_frame(json!({"type":"cli_result", "cli_version":7,
+            manager.handle_cli_frame(json!({"type":"cli_result", "cli_version":8,
               "binding_id":bindings[1], "shell_generation":frame["shell_generation"],
               "execution_generation":frame["execution_generation"],"request_id":frame["request_id"],"code":"OK",
               "result":{"machine":name,"terminal":"t1","available":true}})).await;
@@ -3841,7 +3917,7 @@ with http.server.HTTPServer(("127.0.0.1",0),Handler) as server:
         .await;
         assert_ne!(ready["info"]["cli_binding_id"], bindings[0]);
         manager
-            .handle_cli_frame(json!({"type":"cli_result","cli_version":7,
+            .handle_cli_frame(json!({"type":"cli_result","cli_version":8,
             "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],"request_id":req["request_id"],"binding_id":bindings[0],"code":"OK",
             "result":{"machine":"stale","terminal":"t1","available":true}}))
             .await;
@@ -3902,13 +3978,13 @@ async fn cli_rejects_unsafe_socket_paths_and_invalid_frames() {
     for request in [
         Some(json!({"version":3, "operation":"context"})),
         Some(
-            json!({"version":7, "operation":"browser.exec","args":{"code":"1","summary":"test","thread_id":"other"}}),
+            json!({"version":8, "operation":"browser.exec","args":{"code":"1","summary":"test","thread_id":"other"}}),
         ),
         Some(
-            json!({"version":7, "operation":"browser.handoff","args":{"reason":"test","session_id":"other"}}),
+            json!({"version":8, "operation":"browser.handoff","args":{"reason":"test","session_id":"other"}}),
         ),
-        Some(json!({"version":7, "operation":"context","session_id":"other"})),
-        Some(json!({"version":7, "operation":"web_view.open"})),
+        Some(json!({"version":8, "operation":"context","session_id":"other"})),
+        Some(json!({"version":8, "operation":"web_view.open"})),
         None,
     ] {
         let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();

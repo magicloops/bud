@@ -1,7 +1,7 @@
 import { ContactQueries, LEGACY_CONTACT_FIELDS, type ContactField, type ContactReadPolicy } from "./contact-queries.js";
-import { DataRequestError, isRecord } from "./contracts.js";
+import { boundedRows, DataRequestError, isRecord } from "./contracts.js";
 import { DataGrants, type DataScope } from "./grants.js";
-import { boundedRows, LocationQueries, locationWindow } from "./location.js";
+import { LocationQueries, locationWindow } from "./location.js";
 import { HealthQueries, healthWindow } from "./health.js";
 import { Places } from "./places.js";
 import { Geoapify, GEOAPIFY_ATTRIBUTION } from "./geoapify.js";
@@ -15,7 +15,7 @@ import type { PersonalDataTool } from "./tool-names.js";
 export const NEARBY_MIN_RADIUS_M = 30, NEARBY_MAX_RADIUS_M = 1000, NEARBY_COORDINATE_RADIUS_M = 50;
 export type AgentDataCeiling = { scopes: DataScope[]; historyDays: number; grantVersion: number; binding: string;
   /** The automation the run belongs to, for the access log. */
-  automationId?: string; automationIds?: string[] };
+  automationId?: string; automationIds?: string[]; workoutsOnly?: boolean };
 
 /** The scopes a tool reads, and so the sources it touches. */
 export function scopesOfTool(tool: PersonalDataTool): DataScope[] {
@@ -42,7 +42,7 @@ export class AgentDataQueries {
 
   static forCli(tx: Omit<Database, "$client">, provider?: Geoapify) {
     return new AgentDataQueries(new ContactQueries(tx), new LocationQueries(tx), new DataGrants(tx),
-      undefined, undefined, new Places(tx), provider, (owner, at, since) => phoneTimeZone(tx, owner, at, since), new DataSources(tx));
+      undefined, new HealthQueries(tx), new Places(tx), provider, (owner, at, since) => phoneTimeZone(tx, owner, at, since), new DataSources(tx));
   }
 
   async execute(owner: string, tool: PersonalDataTool, input: unknown, ceiling?: AgentDataCeiling,
@@ -62,7 +62,7 @@ export class AgentDataQueries {
       places_nearby: ["visit_id", "latitude", "longitude", "categories", "text", "radius_m"],
       place_details: ["place_id"],
       health_workouts: ["from", "to", "activity_type", "order", "limit", "cursor"],
-      health_sleep: ["from", "to", "timezone"],
+      health_sleep: ["from", "to", "timezone", ...(delivery ? ["limit", "cursor"] : [])],
     };
     if (!keys[tool] || Object.keys(input).some(key => !keys[tool].includes(key)))
       throw new DataRequestError(400, "invalid_query", "Unsupported query argument");
@@ -71,6 +71,8 @@ export class AgentDataQueries {
     await this.sources.requireOn(owner, scopes);
     const grant = await this.grants.require(owner, scopes);
     const healthType = tool === "health_workouts" ? "workouts" : tool === "health_sleep" ? "sleep" : null;
+    if (healthType === "sleep" && ceiling?.workoutsOnly)
+      throw new DataRequestError(403, "automation_data_scope", "Workout triggers cannot read sleep");
     if (healthType && !grant.health_types.includes(healthType))
       throw new DataRequestError(403, "data_permission_required", `Approve ${healthType} access in Personal data settings`);
     if (ceiling && (!scopes.every(scope => ceiling.scopes.includes(scope)) || ceiling.grantVersion !== grant.version))
@@ -136,10 +138,11 @@ export class AgentDataQueries {
       data = await this.locations.recent(owner, { notBefore: observedSince });
     } else if (healthType) {
       const query = { from: string("from", true)!, to: string("to", true)! };
-      if (healthWindow(query, 366).from < observedSince) throw new DataRequestError(403, "history_outside_grant", "Requested time window exceeds approved history");
+      if (healthWindow(query, healthType === "workouts" ? 366 : 92).from < observedSince) throw new DataRequestError(403, "history_outside_grant", "Requested time window exceeds approved history");
       data = healthType === "workouts"
         ? await this.health.workouts(owner, { ...query, ...page, activity_type: string("activity_type"), order: string("order") })
-        : await this.health.sleep(owner, { ...query, timezone: string("timezone") }, { notBefore: observedSince });
+        : await this.health.sleep(owner, { ...query, timezone: string("timezone") }, { notBefore: observedSince,
+          ...(delivery && { page: { ...page, pageBytes: delivery.pageBytes } }) });
     } else {
       const query = { from: string("from", true)!, to: string("to", true)! };
       const window = locationWindow(query);

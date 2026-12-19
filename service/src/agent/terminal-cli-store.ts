@@ -258,6 +258,15 @@ export class TerminalCliStore {
         ('transport_session'::regclass,'cli_transport_retired')
       )`);
     if (check.rows[0].installed !== 4) throw new Error("terminal_cli_requires_migration_0091");
+    // 0099 extends only constraints. A column probe alone cannot distinguish
+    // 0098, which rejects Health actions after the CLI has already bound.
+    const health = await this.database.execute(sql`
+      select count(*)::int as installed from pg_constraint
+      where conrelid = 'terminal_cli_action'::regclass
+        and conname in ('cli_action_operation', 'cli_action_read_budget', 'cli_action_state')
+        and pg_get_constraintdef(oid) like '%health.workouts%'
+        and pg_get_constraintdef(oid) like '%health.sleep%'`);
+    if (health.rows[0].installed !== 3) throw new Error("terminal_cli_requires_migration_0099");
     await this.database.execute(sql`select can_save_places from bud_data_grant limit 0`);
     await this.database.execute(sql`select a.generation, a.read_rows, a.read_bytes, a.web_view_input, a.handoff_input, a.browser_images, b.shell_generation, e.generation
       from terminal_cli_action a, terminal_cli_binding b, terminal_cli_epoch e limit 0`);

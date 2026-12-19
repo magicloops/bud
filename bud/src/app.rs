@@ -1713,7 +1713,7 @@ impl BudApp {
             },
         });
         if self.terminal_manager.cli_enabled() {
-            capabilities["cli"] = json!({"version": crate::cli::VERSION, "operations": ["context","receipt","web_view.list","web_view.open","web_view.close","web_view.disable","browser.exec","browser.handoff","contacts.search","contacts.get","contacts.history","location.timeline","location.recent","location.visits","location.context","places.list","places.nearby","places.details","places.save"]});
+            capabilities["cli"] = json!({"version": crate::cli::VERSION, "operations": ["context","receipt","web_view.list","web_view.open","web_view.close","web_view.disable","browser.exec","browser.handoff","contacts.search","contacts.get","contacts.history","location.timeline","location.recent","location.visits","location.context","places.list","places.nearby","places.details","places.save","health.workouts","health.sleep"]});
         }
         if stream_frames_supported {
             if let Some(llm) = self.local_llm_manager.capability() {

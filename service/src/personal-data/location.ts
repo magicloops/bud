@@ -4,7 +4,7 @@ import { ulid } from "ulid";
 import { db, type Database } from "../db/client.js";
 import { locationObservationTable as locations, contactTable as contacts, dataEventTable as rawEvents, locationVisitNameTable as names,
   locationVisitTable as visits } from "../db/schema.js";
-import { DataRequestError, isRecord } from "./contracts.js";
+import { boundedRows, DataRequestError, isRecord } from "./contracts.js";
 import { distanceM, matchingPlaces, placesForOwner, publishVisitEvents, visitPlaces } from "./places.js";
 import { earlierVisits, placeContext } from "./place-context.js";
 import { FIX_MAX_ACCURACY_M, POINT_MAX_ACCURACY_M } from "./place-presence.js";
@@ -142,19 +142,6 @@ export function locationWindow(query: Pick<LocationQuery, "from" | "to">) {
 }
 
 type LocationPolicy = { cursorBinding: string; observedSince?: Date; pageBytes?: number };
-export function boundedRows<T>(rows: T[], budget?: number): T[] {
-  if (!budget) return rows;
-  let remaining = budget;
-  for (let i = 0; i < rows.length; i++) {
-    remaining -= Buffer.byteLength(JSON.stringify(rows[i])) + 1;
-    if (remaining < 0) {
-      if (!i) throw new DataRequestError(413, "projection_too_large", "Location record exceeds reply limit");
-      return rows.slice(0, i);
-    }
-  }
-  return rows;
-}
-
 // A recently uploaded completion can describe a stay that began outside
 // the approved history. Do not disclose its arrival or linked name.
 function withinHistory(since?: Date) {

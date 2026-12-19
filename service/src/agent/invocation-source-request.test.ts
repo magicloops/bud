@@ -7,8 +7,6 @@ import { Pool } from "pg";
 import { config } from "../config.js";
 import { pool as defaultPool } from "../db/client.js";
 import * as schema from "../db/schema.js";
-import { PersonalDataToolExecutor } from "./personal-data-tool-executor.js";
-import { AgentDataQueries } from "../personal-data/agent-queries.js";
 import { AccessLog } from "../personal-data/access-log.js";
 import { DataGrants } from "../personal-data/grants.js";
 import { DataSources } from "../personal-data/sources.js";
@@ -184,25 +182,6 @@ test("a request for a data source parks the turn, is settled by the service and 
   await database.insert(schema.budDataGrantTable).values({ budId: bud, createdByUserId: owner, source: "health", version: 1, allowed: true });
   await sources.set(owner, "health", { enabled: true }, "ios");
   await sources.report(owner, "phone-a", { reported_at: new Date().toISOString(), sources: { health: { permission: "unknowable" } } });
-  // Exercise the live executor and its release transaction in the same schema.
-  const workouts = (executor: PersonalDataToolExecutor) => executor.execute(first.thread, {
-    type: "tool_call", callId: randomUUID(), tool: "health_workouts",
-    args: { from: new Date(Date.now() - 3600000).toISOString(), to: new Date().toISOString() },
-  }, owner, undefined, afterLie.resumed.turnId);
-  const result = await workouts(new PersonalDataToolExecutor());
-  assert.equal(result.result.ok, true);
-  const changed = await workouts(new PersonalDataToolExecutor({ execute: async (...args) => {
-    const queried = await new AgentDataQueries().execute(...args);
-    await sources.set(owner, "health", { enabled: false }, "web");
-    await sources.set(owner, "health", { enabled: true }, "web");
-    return queried;
-  } }));
-  assert.equal(changed.result.error, "data_permission_changed");
-  assert.equal(changed.payload.data, undefined);
-  const reads = await database.select().from(schema.dataAccessLogTable).where(eq(schema.dataAccessLogTable.invocationId, afterLie.resumed.id));
-  assert.deepEqual(reads.map(row => row.outcome).sort(), ["data_permission_changed", "ok"]);
-  assert.ok(reads.every(row => row.budId === bud && row.channel === "service" && row.requestId));
-
   const fourth = await call(first.thread, afterLie.resumed, { source: "health", purpose: "check your sleep" });
   const inOrder = await repo.parkSourceRequest(afterLie.resumed, fourth.callId, fourth.clientId, { source: "health", purpose: "check your sleep" });
   assert.deepEqual(inOrder.kind === "settled" && { outcome: inOrder.result.outcome, asked: inOrder.result.asked }, { outcome: "granted", asked: false });

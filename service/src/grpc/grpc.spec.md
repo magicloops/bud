@@ -116,12 +116,12 @@ The capability `terminal_close_confirmed` is parsed and stored with the machine.
 
 `control-gateway.ts` owns the authenticated listener watch for capable gRPC machines. `envelope-codec.ts` maps `listener_watch` and `listener_status` on the control stream. Superseded trackers cannot update or cancel a newer watch.
 
-## Terminal CLI v7
+## Terminal CLI v8
 
-`envelope-codec.ts` maps the four [CLI control payloads](../../../docs/proto.md#terminal-cli-v7).
+`envelope-codec.ts` maps the four [CLI control payloads](../../../docs/proto.md#terminal-cli-v8).
 `control-gateway.ts` acknowledges ready bindings and passes requests and
 cancellations to the same connection-local TerminalCli used by WebSocket.
-The shared CLI v7 check includes Contacts, Location and Places. Bindings include the active transport ID. Closing the gateway releases
+The shared CLI v8 check includes Contacts, Location, Places and Health. Bindings include the active transport ID. Closing the gateway releases
 subscriptions and pending callers with or without a data stream.
 
 ## Repository mirror v1

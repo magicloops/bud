@@ -56,7 +56,7 @@ export function BudPermissions({ onSave }: { onSave: () => void }) {
     <h2 className="font-semibold">Buds and machines</h2>
     <DataDisclosure />
     <p className="text-sm">Allowing a Bud also enables the account permission for that source. This can restore access for previously approved Buds. Collection is controlled separately below.</p>
-    {document?.items.some(item => item.legacy) && <p role="status">Review existing access. Buds need approval to resume reading contacts and location. Unreviewed Health permissions still allow service access. Unreviewed permissions never include machines.</p>}
+    {document?.items.some(item => item.legacy) && <p role="status">Review existing access. Select machines and approve each source before your Buds can resume reading contacts, location or health data.</p>}
     {document?.items.map(item => {
       const value = draft[item.review]?.ids
       const ids = value ?? defaultSelection(item)

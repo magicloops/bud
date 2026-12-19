@@ -189,7 +189,7 @@ pub(crate) struct Output {
 impl Output {
     pub(crate) fn render(&self, op: &str, as_json: bool, id: &str) -> Option<String> {
         if self.operation != op
-            || !["contacts.", "location.", "places."]
+            || !["contacts.", "location.", "places.", "health."]
                 .iter()
                 .any(|group| op.starts_with(group))
         {
@@ -208,6 +208,18 @@ impl Output {
         if self.data.get("items").is_none() {
             lines.push(serde_json::to_string_pretty(&self.data).ok()?);
         } else {
+            if op.starts_with("health.") {
+                for key in [
+                    "coverage",
+                    "timezone",
+                    "nights_without_records",
+                    "selection_rule",
+                ] {
+                    if let Some(value) = self.data.get(key) {
+                        lines.push(format!("{key} · {value}"));
+                    }
+                }
+            }
             let rows = self.data["items"].as_array()?;
             lines.push(format!("{} records", rows.len()));
             lines.extend(rows.iter().map(Value::to_string));

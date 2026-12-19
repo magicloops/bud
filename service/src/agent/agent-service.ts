@@ -76,7 +76,6 @@ import {
 } from "./environment.js";
 import { TerminalToolExecutor, UnknownTerminalError } from "./terminal-tool-executor.js";
 import { AgentTranscriptWriter } from "./transcript-writer.js";
-import { PersonalDataToolExecutor } from "./personal-data-tool-executor.js";
 import { ThreadToolExecutor, parseThreadWaitArgs, threadToolResult, threadWaitResult, type ExecutedThreadTool } from "./thread-tool-executor.js";
 import { BudToolExecutor, budToolResult } from "./bud-tool-executor.js";
 import { ThreadWaitError } from "./thread-waits.js";
@@ -126,7 +125,6 @@ export class AgentService {
   private readonly googleToolExecutor = new GoogleAgentExecutor();
   private readonly webRetrievalToolExecutor = new WebRetrievalToolExecutor(undefined,
     metrics => this.logger.info({ component: "web_retrieval", ...metrics }, "Web retrieval completed"));
-  private readonly personalDataToolExecutor = new PersonalDataToolExecutor();
   // `thread_stop` interrupts work running in memory on the stopped thread, as the Stop button does.
   private readonly threadToolExecutor = Object.assign(new ThreadToolExecutor(), { stopThread: (id: string) => this.cancelThread(id, { interruptCommands: true }) });
   private readonly budToolExecutor = new BudToolExecutor();
@@ -1025,7 +1023,7 @@ export class AgentService {
             } else if (isWebRetrievalToolDirective(effectiveToolCall)) {
               execution = await this.webRetrievalToolExecutor.execute(threadId, effectiveToolCall, ownerUserId, controller.signal, turnId);
             } else if (isPersonalDataToolDirective(effectiveToolCall)) {
-              execution = await this.personalDataToolExecutor.execute(threadId, effectiveToolCall, ownerUserId, controller.signal, turnId);
+              throw new Error("personal_data_tool_retired");
             } else if (isAutomationToolDirective(effectiveToolCall)) {
               if (!this.automationToolsEnabled || !args.executionHooks?.executeAutomationTool)
                 throw new Error("automation_tools_unavailable");

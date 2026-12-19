@@ -939,3 +939,7 @@ Places. The existing machine and request key identifies a save. The place,
 access event, action outcome and place ID reference commit together.
 `bud_data_grant` and `bud_data_decision` add `can_save_places`, default false
 and constrained to reviewed, allowed Location decisions.
+
+Migration [0099](../../drizzle/migrations/0099_cli_health.sql) applies the
+same live invocation, queue and completion counter constraints to Health.
+Neither the date filters nor the resulting records go into CLI action rows.

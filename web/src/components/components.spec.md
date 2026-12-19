@@ -556,3 +556,6 @@ are service-only. The existing owner-scoped decision API is unchanged.
 
 `bud-data-access.tsx` offers a separate save-places choice for each Bud's
 selected Location machines. It clears the choice when access is removed.
+
+`bud-data-access.tsx` explains that unreviewed Health, Location and
+Contacts permissions need owner approval before reads resume.

@@ -1091,3 +1091,15 @@ machine only through its Bud's grant.
   of late responses after Location is disabled.
 - [ ] With two owners on paired machines, verify that only the approving owner
   can edit the saved place and see the corresponding activity.
+
+## Health CLI v8
+
+- [x] Deny unreviewed or unselected machines. Check workout-only, sleep-only
+  and combined grants. Revoke a type or switch off the source during the
+  read and check the access event and withheld response on both carriers.
+- [x] Verify workout-trigger scope, optional Location, both thread modes,
+  a parked and resumed run, and deletion after admission.
+- [x] Check that a piped comparison leaves raw samples out of receipts,
+  activity and terminal output. Confirm transcript persistence of summary only.
+- [ ] Repeat on paired devices with two owners and verify that app keys
+  retain only their original types.

@@ -109,8 +109,8 @@ for the API and transaction boundaries.
    access only for the original Bud and source. Any explicit restriction
    takes effect immediately. No new daemon capability, CLI command, WSS
    or SSE event ships here.
-4. At each family cutover update `serviceGrantActive` in
-   [sources.ts](../../service/src/personal-data/sources.ts). Phase 6b replaces
+4. At each family cutover require review for that source. Phase 6d removes
+   the last service-only exception in [sources.ts](../../service/src/personal-data/sources.ts). Phase 6b replaces
    the provisional guard with `TerminalCliStore.deliverRead`. Recheck every
    page and extend automation preflight to each new CLI family. Consent
    changes block access. A selected machine being offline defers the run

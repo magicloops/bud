@@ -12,7 +12,10 @@ export async function validateAccess(owner: string, budId: string, tool: Persona
   if (ceiling && !scopes.every(scope => ceiling.scopes.includes(scope)))
     throw new DataRequestError(403, "automation_data_scope", "Outside this automation's permissions");
   await new DataSources(store).requireOn(owner, scopes);
-  return readVersions(store, owner, budId, sourcesOfScopes(scopes), machineId);
+  const type = tool === "health_workouts" ? "workouts" : tool === "health_sleep" ? "sleep" : undefined;
+  if (ceiling?.workoutsOnly && type === "sleep")
+    throw new DataRequestError(403, "automation_data_scope", "Workout triggers cannot read sleep");
+  return readVersions(store, owner, budId, sourcesOfScopes(scopes), machineId, type);
 }
 
 export function readEvent(owner: string, actor: AccessActor, tool: PersonalDataTool, args: unknown,

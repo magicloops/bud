@@ -16,7 +16,7 @@ use tokio::time::timeout;
 
 use crate::terminal::TerminalManager;
 
-pub(crate) const VERSION: u8 = 7;
+pub(crate) const VERSION: u8 = 8;
 pub const SOCKET_ENV: &str = "BUD_CLI_SOCKET";
 // JSON escaping can expand each source byte to six ASCII characters.
 const MAX_REQUEST: usize = 400 * 1024;
@@ -30,7 +30,7 @@ pub(crate) enum Args {
     Contacts(crate::cli_contacts::Args),
     Browser(crate::cli_browser::Cell),
     Handoff(crate::cli_browser::Handoff),
-    Location(Value),
+    Data(Value),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -121,7 +121,7 @@ impl Response {
         ) {
             reply.code = frame["code"].as_str().map(String::from);
         } else if let Some(code) = frame["code"].as_str().filter(|code| {
-            crate::cli_location::error(code).is_some()
+            crate::cli_data::error(code).is_some()
                 || crate::cli_web_view::error(code).is_some()
                 || crate::cli_contacts::error(code).is_some()
         }) {
@@ -170,12 +170,20 @@ pub async fn run(command: crate::config::BudCommand) -> i32 {
     let (as_json, operation, target, args) = match command {
         BudCommand::Context { json } => (json, "context", None, None),
         BudCommand::Receipt { json, request_id } => (json, "receipt", Some(request_id), None),
+        BudCommand::Health {
+            json,
+            command,
+            file,
+        } => match command.arguments(file) {
+            Some((op, args)) => (json, op, None, Some(Args::Data(args))),
+            None => return report(json, Response::error("data_invalid_arguments")),
+        },
         BudCommand::Location {
             json,
             command,
             file,
         } => match command.arguments(file) {
-            Some((op, args)) => (json, op, None, Some(Args::Location(args))),
+            Some((op, args)) => (json, op, None, Some(Args::Data(args))),
             None => return report(json, Response::error("data_invalid_arguments")),
         },
         BudCommand::Places {
@@ -183,7 +191,7 @@ pub async fn run(command: crate::config::BudCommand) -> i32 {
             command,
             file,
         } => match command.arguments(file) {
-            Some((op, args)) => (json, op, None, Some(Args::Location(args))),
+            Some((op, args)) => (json, op, None, Some(Args::Data(args))),
             None => return report(json, Response::error("data_invalid_arguments")),
         },
         BudCommand::Contacts {
@@ -314,8 +322,8 @@ fn report(as_json: bool, response: Response) -> i32 {
             "DENIED",
             "Use a live Bud terminal with a current machine grant.",
         ),
-        Some(code) if crate::cli_location::error(code).is_some() => {
-            let (exit,next) = crate::cli_location::error(code).unwrap();
+        Some(code) if crate::cli_data::error(code).is_some() => {
+            let (exit,next) = crate::cli_data::error(code).unwrap();
             (exit,code,next)
         }
         Some(code) if crate::cli_contacts::error(code).is_some() => {
@@ -516,8 +524,10 @@ impl Listener {
                             ("receipt", Some(id), None) if request_id(id).is_ok() => {}
                             // Empty objects and cursor fields overlap other untagged argument types.
                             (op, None, Some(args))
-                                if (op.starts_with("location.") || op.starts_with("places."))
-                                    && crate::cli_location::valid(op, &json!(args)) => {}
+                                if (op.starts_with("health.")
+                                    || op.starts_with("location.")
+                                    || op.starts_with("places."))
+                                    && crate::cli_data::valid(op, &json!(args)) => {}
                             (op, None, Some(Args::Contacts(args))) if args.valid(op) => {}
                             (op, None, Some(Args::Web(args))) if args.valid(op) => {}
                             ("browser.exec", None, Some(Args::Browser(cell))) if cell.valid() => {}

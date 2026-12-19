@@ -426,7 +426,7 @@ Plan: [location and health agent data](../../../plan/location-and-health-agent-d
 - Both return coverage with `last_received_at` and `read_access: unknown`.
   `HealthQueries.status` adds last-received times to `/api/data/status`.
 - Agent grant: `health.read` scope plus `health_types` (`workouts`, `sleep`;
-  default both, migration 0052). Tools `health_workouts` / `health_sleep` need
+  default both, migration 0052). Commands `bud health workouts` and `bud health sleep` need
   the scope and the matching type, stay within approved history, and honor
   automation ceilings. Automation definitions may request `health.read`.
 - App policies add `health_types` (defaulting to `[]`, so stored policies parse
@@ -900,7 +900,7 @@ Bud (`AppKeys.siteMachine`), so removing a grant also stops the keys issued thro
   separate. The chat Allow route takes one matching decision and enables collection.
   A phone response can settle the request but cannot grant access.
 - Migration 0096 gives existing Buds version zero only for the owner's existing scopes.
-  Only Health accepts zero for service reads via `serviceGrantActive`. Terminal delivery
+  All three sources require a reviewed, positive version for agent and trigger reads. Terminal delivery
   always requires a reviewed selection with the current grant UUID. Removing and
   regranting a machine cannot restore the old selection. App keys have separate authority.
 - `triggerAllowed` checks event sources or the scopes requested by a schedule.
@@ -919,17 +919,17 @@ Bud (`AppKeys.siteMachine`), so removing a grant also stops the keys issued thro
 ## Contacts CLI reads
 
 `agent-access.ts` shares source, scope, Bud version and event construction
-between service tools and [CLI reads](../agent/data-cli.ts).
+across [CLI reads](../agent/data-cli.ts).
 `agent-queries.ts` runs the same owner-scoped, field-filtered queries on
 the caller's transaction. `contact-queries.ts` bounds pages by serialized
 whole rows. CLI cursors authenticate the last returned ID with an HMAC over
 the owner, query, projection, grant, policy versions and automation context.
 History is evaluated again on every page.
 
-`sources.ts` and `bud-access.ts` require review for version-zero Contacts and Location
+`sources.ts` and `bud-access.ts` require review for version-zero Contacts, Location and Health
 permissions even for trigger evidence and combined location context.
 `automation-policy.ts` checks the approved rules and evidence. Preflight
-waits for a selected machine with CLI v7. Missing consent or a removed
+waits for a selected machine with CLI v8. Missing consent or a removed
 selection requires owner review. New CLI reads commit their access event
 before release. [Rollout and limits](../../../plan/skills-and-cli/phase-6b-contacts.md).
 
@@ -954,3 +954,23 @@ before release. [Rollout and limits](../../../plan/skills-and-cli/phase-6b-conta
   nearby and details results to the approved history window.
 - `automation-policy.ts` checks machine readiness per required CLI source.
   Optional workout enrichment stays optional. See [Phase 6c](../../../plan/skills-and-cli/phase-6c-location.md).
+
+## Phase 6d · Health CLI
+
+- `bud-access.ts` checks the specific Health type in the owner grant for
+  every CLI authorization and before matching a workout. All source grants
+  now require a positive version. App keys keep their independent policy.
+- `agent-access.ts` intersects the Health type with the rule. A workout
+  trigger cannot authorize sleep. `agent-queries.ts` constructs HealthQueries
+  on the caller's connection. The same query projections serve the app API.
+- `health.ts` pages workouts by start and ID, and CLI sleep by calendar night.
+  Sleep intervals are clipped at local noon and the approved cutoff. The
+  interval sweep tracks overlapping stages without rescanning all samples.
+  Missing dates advance the cursor. `contracts.ts` shares whole-row byte
+  bounds with Location. The app sleep response stays unpaged.
+- `automation-policy.ts` requires an online approved Health CLI for required
+  Health access, and checks workout lineage, deletion, type and history on
+  resume. `automation-workout-context.ts` excludes earlier visits and
+  omits optional location evidence when permission is unavailable.
+- [Validation](../../../debug/phase-6d-validation.md) covers DST, missing
+  nights, restricted types, resumed automation runs and CLI release.

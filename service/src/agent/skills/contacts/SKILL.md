@@ -11,7 +11,7 @@ Use an existing terminal on an approved machine during this turn. The Bud's
 default machine can differ from the one the owner selected. Use
 `terminal_list` to find the machine and `terminal_open` with its name if
 you need another shell. If no machine is online, help the user reconnect. If the command is missing, check
-the installed Bud CLI and daemon with the owner. Both need CLI version 7.
+the installed Bud CLI and daemon with the owner. Both need CLI version 8.
 
 ## Choose the smallest read
 

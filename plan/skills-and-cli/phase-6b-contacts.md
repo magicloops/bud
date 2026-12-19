@@ -12,7 +12,7 @@ records without printing them. Reuse the same delivery rules for 6c and 6d.
    transport, terminal and shell generation. Require the original running
    invocation, execution generation, worker lease and fence. Deny idle,
    waiting, parked, canceled, expired and displaced runs.
-2. Extract the policy and audit logic from the [agent executor](../../service/src/agent/personal-data-tool-executor.ts)
+2. Extract the policy and audit logic into [shared access checks](../../service/src/personal-data/agent-access.ts)
    and [queries](../../service/src/personal-data/agent-queries.ts). Check
    source, Bud decision, scope, fields and history. For automations require
    the approved revision, target, grant version, evidence and applicable

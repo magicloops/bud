@@ -20,11 +20,16 @@ unsafe paths, malformed framing and offline exits for context and receipt.
 
 `terminal_stem.rs` also checks the v3 socket and offline web view commands. The CLI module tests literal loopback targets, selected pages and rejected aliases.
 
-`terminal_stem.rs` exercises CLI v7 framing and the payload-free handoff acknowledgement after generation rotation, rejects extra browser authority fields and checks offline help and invalid files. `cli_browser.rs` tests UTF-8 source limits and safe terminal display.
+`terminal_stem.rs` exercises CLI v8 framing and the payload-free handoff acknowledgement after generation rotation, rejects extra browser authority fields and checks offline help and invalid files. `cli_browser.rs` tests UTF-8 source limits and safe terminal display.
 
 The live holder test runs a local HTTP server that invokes `bud contacts`
 with JSON stdin twice. It checks empty stdout on denial and observes the
 terminal history and screen after an aggregate and a printed page.
 
-`terminal_stem.rs` also runs the v7 Location and Places executable in a
+`terminal_stem.rs` also runs the v8 Location and Places executable in a
 real holder, checking the recent, nearby and stdin save requests and JSON replies.
+
+`terminal_stem.rs` runs the [Health example](../../service/src/agent/skills/health/SKILL.md)
+with Python 3.9+ and zoneinfo. It checks complete weeks, missing nights,
+denial on the second page and the difference between printed and piped
+output in terminal history.

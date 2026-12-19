@@ -478,10 +478,11 @@ export class AutomationAdmission {
         .where(and(eq(events.id, delivery.domainEventId), eq(events.createdByUserId, owner),
           sql`not exists (select 1 from health_sample_deletion d where d.created_by_user_id = ${owner} and d.hk_uuid = ${workouts.hkUuid})`)).limit(1);
       if (!workout) return "workout_evidence_unavailable";
-      // The same approved-history bound the health tools apply (by workout start).
+      // The same approved-history bound Health queries apply (by workout start).
       if (!withinHistory(workout.startAt, workout.now, Math.min(grantHistoryDays, definition.data_access.history_days)))
         return "history_outside_grant";
-      const zone = await phoneTimeZone(tx, owner, workout.publishedAt);
+      const zone = await phoneTimeZone(tx, owner, workout.publishedAt,
+        new Date(workout.now.getTime() - Math.min(grantHistoryDays, definition.data_access.history_days) * 86400_000));
       return {
         at: workout.endAt,
         event: `Finished a ${Math.max(1, Math.round(workout.durationS / 60))}-minute ${workout.activityType.replaceAll("_", " ")} workout ${localTime(workout.endAt, zone, now)}.`,

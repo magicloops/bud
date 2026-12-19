@@ -977,7 +977,7 @@ matching the thread's attachment can present a view. The built-in
 [web-view skill](service/src/agent/skills/web-view/SKILL.md) teaches safe
 local previews with `bud web-view`.
 
-[CLI v7](docs/proto.md#terminal-cli-v7) also supports `bud context` and
+[CLI v8](docs/proto.md#terminal-cli-v8) also supports `bud context` and
 `bud receipt`. The daemon verifies the caller and the service binds its
 shell to a granted machine and thread. Idle commands run at the gateway.
 During a turn the worker applies the invocation's policy. Site disable
@@ -1005,8 +1005,9 @@ for retention, shared-machine access, deployment and validation.
 account limits and an owner decision per Bud and source. [Phase 6b](plan/skills-and-cli/phase-6b-contacts.md) moves Contacts reads to
 `bud contacts` during a running turn on a selected machine. [Phase 6c](plan/skills-and-cli/phase-6c-location.md)
 adds `bud location` and `bud places`. Saving a place requires separate owner
-consent and a human-origin turn. Health alone retains service access for
-unreviewed grants. Apply migrations through 0098,
-upgrade the service and workers together and restart the daemon with CLI v7.
+consent and a human-origin turn. [Phase 6d](plan/skills-and-cli/phase-6d-health.md)
+adds `bud health workouts` and `bud health sleep`. All three sources
+require owner review for legacy grants. Apply migrations through 0099,
+upgrade the service and workers together and restart the daemon with CLI v8.
 App keys remain independent.
 See [service policy](service/src/personal-data/personal-data.spec.md#bud-and-machine-consent).

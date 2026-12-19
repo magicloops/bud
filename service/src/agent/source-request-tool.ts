@@ -3,8 +3,8 @@ import type { CanonicalTool } from "../llm/index.js";
 /** Asks the user for a data source the agent can't use (bud-mobile `plan/data-sources-ux`, Phase 2b). */
 export const SOURCE_REQUEST_CANONICAL_TOOL: CanonicalTool = {
   name: "data_source_request",
-  description: "Ask the user to turn on one of their personal data sources (location, health, contacts). Call this whenever the task needs data that a data tool "
-    + "couldn't give because access is missing: a refusal with reason source_off or agent_not_allowed, or a collection note such as permission_not_asked or "
+  description: "Ask the user to turn on one of their personal data sources (location, health, contacts). Call this whenever the task needs data that a Bud CLI command "
+    + "couldn't read because access is missing. Look for source_off, data_permission_required or a collection note such as permission_not_asked or "
     + "permission_denied. Call it too when the user asks you to turn a source on. Prefer it to telling the user to change settings. Also use it for "
     + "location when the last reading is stale and the user wants where they are now: it takes a fresh reading even when access is in order. "
     + "This pauses the turn for the user to review this Bud, its machines and collection permissions. Only the user can approve access. "

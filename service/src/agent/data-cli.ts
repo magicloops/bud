@@ -28,6 +28,10 @@ export const dataCommand = z.discriminatedUnion("operation", [
     visibility: z.enum(["visible", "hidden", "all"]).optional() }).strict() }),
   z.object({ operation: z.literal("contacts.get"), args: z.object({ contact_id: id, revision_id: id.optional() }).strict() }),
   z.object({ operation: z.literal("contacts.history"), args: z.object({ ...page, contact_id: id }).strict() }),
+  z.object({ operation: z.literal("health.workouts"), args: z.object({ ...window, ...page,
+    activity_type: text(64).optional(), order: z.enum(["asc", "desc"]).optional() }).strict() }),
+  z.object({ operation: z.literal("health.sleep"), args: z.object({ ...window, ...page,
+    timezone: text(64).optional(), limit: z.number().int().min(1).max(31).optional() }).strict() }),
   z.object({ operation: z.literal("location.timeline"), args: z.object({ ...window, ...page, kind: z.enum(["visits", "points", "all"]).optional() }).strict() }),
   z.object({ operation: z.literal("location.recent"), args: z.object({}).strict() }),
   z.object({ operation: z.literal("location.visits"), args: z.object({ ...window, ...page, order: z.enum(["asc", "desc"]).optional() }).strict() }),
@@ -41,6 +45,7 @@ export const dataCommand = z.discriminatedUnion("operation", [
 ]);
 export type DataCommand = z.infer<typeof dataCommand>;
 const tools = { "contacts.search": "contacts_search", "contacts.get": "contacts_get", "contacts.history": "contacts_history",
+  "health.workouts": "health_workouts", "health.sleep": "health_sleep",
   "location.timeline": "timeline_query", "location.recent": "location_recent", "location.visits": "location_visits",
   "location.context": "location_context", "places.list": "places_list", "places.nearby": "places_nearby",
   "places.details": "place_details", "places.save": "places_create" } as const;
@@ -81,7 +86,7 @@ export async function logRead(tx: Tx, input: Request, scope: ReadScope, outcome:
 export function readError(error: unknown): string {
   if (!(error instanceof DataRequestError)) throw error;
   switch (error.code) {
-    case "invalid_place": case "invalid_query": case "invalid_time_window": case "history_outside_grant":
+    case "invalid_timezone": case "invalid_place": case "invalid_query": case "invalid_time_window": case "history_outside_grant":
     case "place_lookup_failed": case "place_lookup_unavailable": case "place_limit_reached": case "place_save_required":
     case "visit_not_found": case "no_recent_location":
     case "not_found": case "invalid_cursor": case "projection_too_large": case "source_off":
@@ -92,12 +97,12 @@ export function readError(error: unknown): string {
 
 // Only the gateway holding the original request ever sees the filter and
 // result. Reserve space for the bounded metadata and both wire envelopes.
-// Authenticate the native location cursor and page size before SQL. Contacts
+// Authenticate the native query cursor and page size before SQL. Contacts
 // already sign their own cursors. No query strings go into the token.
 function cursorCodec(action: CliAction, command: DataCommand) {
   const args = { ...command.args, cursor: undefined };
   const sign = (cursor: string) => createHmac("sha256", config.betterAuthSecret)
-    .update(JSON.stringify(["location-v1", action.fingerprint, command.operation, args, cursor])).digest("base64url");
+    .update(JSON.stringify(["data-v1", action.fingerprint, command.operation, args, cursor])).digest("base64url");
   return {
     wrap: (cursor: string) => sign(cursor) + cursor,
     unwrap(cursor: string) {

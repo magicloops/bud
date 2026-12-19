@@ -20,10 +20,6 @@ export const SOURCES = [
   { id: "contacts", scope: "contacts.read", eventPrefix: "contacts.", label: "Contacts" },
 ] as const;
 export type SourceId = typeof SOURCES[number]["id"];
-// Remove each service-only exception at that family's CLI cutover.
-export function serviceGrantActive(source: SourceId, version: number) {
-  return version > 0 || source === "health";
-}
 export const SOURCE_IDS = SOURCES.map(source => source.id) as SourceId[];
 
 /** The source an uploaded event belongs to; null for types outside every source. */
@@ -220,7 +216,7 @@ export class DataSources {
         installations: phoneStates.filter(state => state.source === source.id).map(state => ({
           installation_id: state.installationId, permission: state.permission, level: state.level, caveats: state.caveats,
           asked_at: state.askedAt, reported_at: state.reportedAt, last_received_at: lastReceived.get(state.installationId) ?? null })),
-        allowed_buds: readers.filter(r => r.source === source.id && serviceGrantActive(source.id, r.version)).map(r => r.name),
+        allowed_buds: readers.filter(r => r.source === source.id && r.version > 0).map(r => r.name),
         agent: { allowed: grant.scopes.includes(source.scope), grant_version: grant.version, detail: detail(source.id) },
         apps: keys.filter(key => appScopes(key.definition).includes(source.scope)).map(key => ({
           key_id: key.id, label: typeof key.definition.app_label === "string" ? key.definition.app_label : null,

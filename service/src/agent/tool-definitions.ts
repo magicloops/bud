@@ -6,7 +6,6 @@ import type { CanonicalTool } from "../llm/index.js";
 import type { AgentEnvironmentSnapshot } from "./environment.js";
 import { estimateCanonicalToolsTokens } from "./context-budget.js";
 import { ASK_USER_QUESTIONS_TOOL } from "./user-question-contracts.js";
-import { PERSONAL_DATA_CANONICAL_TOOLS } from "./personal-data-tools.js";
 import { APP_PERMISSION_TOOL } from "./app-permission-tool.js";
 import { SOURCE_REQUEST_CANONICAL_TOOL } from "./source-request-tool.js";
 import { THREAD_CANONICAL_TOOLS } from "./thread-tools.js";
@@ -14,7 +13,6 @@ import { BUD_APPLY_PATCH_CANONICAL_TOOL, BUD_READ_CANONICAL_TOOL, SKILL_LOAD_CAN
 
 // Canonical tool definitions using standard JSON Schema.
 export const AGENT_CANONICAL_TOOLS: CanonicalTool[] = [
-  ...PERSONAL_DATA_CANONICAL_TOOLS,
   {
     name: "terminal_send",
     description:

@@ -1183,16 +1183,11 @@ From `../config.js`:
 
 ## Personal-data query integration
 
-- `personal-data-tools.ts`: canonical schemas for location, contact-location context, places and health. Descriptions state consent, uncertainty and imported-data boundaries; service-only queries remain in the offline catalog.
-- `personal-data-tool-executor.ts`: validates thread and Bud ownership before the grant-aware adapter and again after the query/ceiling check, withholding results if ownership changes or the thread is deleted. Propagates cancellation through the final check and returns structured consent/query failures without raw database errors. Every call for an owned thread is written to the access log (`personal-data/access-log.ts`): a successful result is logged before it is returned and withheld if the log can't be written; a refusal is logged with its code.
-- `personal-data-tools.test.ts`: offline catalog/parser/replay checks, executor authorization/error/cancellation tests, ownership-loss-during-read and final-check cancellation fixtures, and an agent-loop fixture proving result delivery to the next model step with owner attribution. Provider calls and persistence are mocked in that loop fixture.
-
-Contracts, model parsing, execution, transcript serialization and conversation reload support the four underscore tool names. Query arguments cannot choose an owner; provider-strict optional nulls normalize to omitted options. Live results have `kind: "personal_data"` and `ok`; canonical messages retain the approved result and permission version. Queries require the current owner-wide data grant, and delivery rechecks that version. This adds no daemon protocol or terminal permission restriction. Real-provider and cross-client validation remain phase gates.
+- `personal-data-tools.test.ts` checks the online and offline catalogs, rejection of live provider calls and historical directive replay.
+- The [terminal CLI](../../../docs/proto.md#terminal-cli-v8) handles all new reads. Consent and app permission requests retain their own flows.
 
 Agent query results now include effective `permission.contact_fields`; the
-adapter uses the same approved list for search and contact/history reads. Tool
-executor fixtures use the actual adapter return type to keep permission metadata
-aligned. Persistent agent grants still supply only the legacy field categories.
+adapter uses the same approved list for search and contact/history reads. Persistent agent grants still supply only the legacy field categories.
 
 ## Durable invocation foundation (not enabled)
 
@@ -1829,14 +1824,16 @@ runs reach the model as an origin-tagged automation input naming the window and
 the previous run; data tools stay limited to the rule's approved scopes (none
 when it requested none). No daemon change.
 
-## Health tools
+## Health commands
 
-`personal-data-tools.ts` adds `health_workouts` (window ≤ 366 days, optional
-`activity_type` and `order`, paging) and `health_sleep` (complete nights for each
-local date in a window ≤ 92 days, `timezone` labels nights, history-limited
-nights marked partial). Both execute through `AgentDataQueries` with the `health.read`
-scope and the matching grant `health_types`. Provider-strict nulls for
-`activity_type` and `timezone` are dropped like the paging keys.
+The [Health skill](skills/health/health.spec.md) covers workout pages,
+local sleep nights and an aggregate-only example. New Health queries use
+the same CLI admission, execution and release checks as other sources.
+`data-cli.ts` validates filters and binds the cursor to the approved policy.
+`terminal-cli-store.ts` checks that migration 0099 installed all three CLI constraints at startup.
+`terminal-cli.test.ts` exercises both carriers and verifies that receipts,
+activity and transcript metadata contain no hidden records.
+
 `data_request_api_key` requires `health_types` (empty unless `health.read`).
 
 ## Workout automation tools
@@ -1850,7 +1847,7 @@ fields are dropped.
 
 Use the [Location](skills/location/SKILL.md) and [Places](skills/places/SKILL.md)
 skills for observations, freshness, candidate places and saving places.
-Earlier provider calls can be replayed. Only Health uses the service executor.
+Earlier provider calls can be replayed.
 
 The automation definition accepts `place.arrived` and `place.departed` with
 `place_trigger.place_ids`, and `visit.ended` with `visit_filter`. Agent defaults
@@ -1948,7 +1945,7 @@ The shared proxied-site serializer includes `listener_state` in web view open an
 
 ## Terminal CLI
 
-- [Protocol](../../../docs/proto.md#terminal-cli-v7). `terminal-cli.ts`
+- [Protocol](../../../docs/proto.md#terminal-cli-v8). `terminal-cli.ts`
   binds the authenticated transport, session and shell. It validates requests,
   coalesces generation changes and drops replies after cancellation or rebind.
 - `terminal-cli-store.ts` resolves owner, tenant, Bud, machine grant,
@@ -2024,7 +2021,7 @@ the selected terminal. Existing CLI invocation and default-machine checks apply.
 
 ## Phase 6a · Personal data
 
-`personal-data-tool-executor.ts` resolves the active leased turn, thread owner,
+`terminal-cli-store.ts` resolves the active leased turn, thread owner,
 Bud and automation ceiling. It checks read versions before querying and commits
 the success log only after rechecking permissions, lease, fence and cancellation.
 `source-request-tool.ts` and the prompt describe human review of the Bud and machines.
@@ -2034,9 +2031,9 @@ See [6a](../../../plan/skills-and-cli/phase-6a-authorization.md).
 
 - [Built-in skills](skills/skills.spec.md) include [Contacts](skills/contacts/contacts.spec.md).
   New turns use terminal commands. Historical tool rows and the source review flow remain.
-- `cli-version.ts` defines the CLI v7 capability shared by the control carriers,
+- `cli-version.ts` defines the CLI v8 capability shared by the control carriers,
   skill prerequisites and automation preflight. `invocation-executor.ts` checks
-  that a selected machine with that capability is online for required Contacts and Location rules.
+  that a selected machine with that capability is online for each required Contacts, Location and Health source.
 - `data-cli.ts` validates operation arguments, binds consent versions, runs
   the permitted projection, checks serialized bytes, enforces invocation quotas
   and records access. `terminal-cli-store.ts` retains the query in gateway
@@ -2047,9 +2044,8 @@ See [6a](../../../plan/skills-and-cli/phase-6a-authorization.md).
 
 ## Phase 6c · Location and places
 
-The [skills](skills/skills.spec.md) teach the eight [v7 commands](../../../docs/proto.md#location-and-places-commands).
-The model runner and service executor accept only Health queries from the
-personal-data tool family. Historical tool definitions remain for replay.
+The [skills](skills/skills.spec.md) teach the eight [Location and Places commands](../../../docs/proto.md#location-and-places-commands).
+The model runner no longer accepts personal-data queries as tools. Historical tool definitions remain for replay.
 `data-cli.ts` binds cursors to the approved sources, machine, query and policy.
 `terminal-cli-store.ts` rechecks authorization before each Geoapify request
 and again before release. A save runs only inside final settlement, with the

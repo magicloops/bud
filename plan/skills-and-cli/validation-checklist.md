@@ -97,9 +97,13 @@ separately for each [phase](phase-6-personal-data.md).
   See [local evidence](../../debug/phase-6c-validation.md).
 - [ ] **6c rollout** Pair a v7 daemon and check Location review, a saved place
   in the owner editor and attribution with configured Geoapify. Use synthetic coordinates.
-- [ ] **6d** Exercise independent workout and sleep grants, location
+- [x] **6d** Exercise independent workout and sleep grants, location
   enrichment, missing days and daylight saving changes. Compare a piped
   aggregate with printed records in terminal history and model context.
+  See [local evidence](../../debug/phase-6d-validation.md).
+- [ ] **6d rollout** With a paired v8 daemon, review Health access on
+  the web and compare a recent workout and a week of sleep with the phone.
+  Repeat the comparison with a missing night and a revoked selection.
 - [ ] **6e.1** Use the app API and explicit CLI mode outside a turn and
   during a broader one. Verify both installation types, API limits, no
   identity fallback, restored bindings and independent permanent revocation.

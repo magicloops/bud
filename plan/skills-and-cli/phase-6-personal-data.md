@@ -2,7 +2,7 @@
 
 [Parent plan](implementation-spec.md) · [Authorization review](phase-6-authorization-review.md) · [Validation](validation-checklist.md#personal-data--phase-6)
 
-**6a–6c implemented.** Contacts, Location and Places use CLI v7. Health and independent application access remain in 6d–6e.
+**6a–6d implemented.** Contacts, Location, Places and Health use CLI v8. Independent application access and the activity dashboard remain in 6e.
 
 Phases 4 and 5 provide durable consent handling and reusable
 scripts. This phase lets a Bud use approved records during a task and lets
