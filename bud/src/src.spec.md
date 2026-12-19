@@ -628,7 +628,7 @@ regression covers worst-case escaping and rejection of oversized other commands.
 - `cli_web_view.rs` defines list, open, close and disable, validates literal HTTP loopback targets and renders results and errors.
 - `cli.rs` implements context, receipt and web view clients, bounded Unix listener and process identity checks. It manages `term/.cli/v1.sock` and the per-installation executable link.
 - `config.rs`, `main.rs` and `lib.rs` parse and run the commands without starting daemon services. `app.rs` owns listener lifetime and advertises availability.
-- [Terminal manager](terminal/terminal.spec.md#terminal-cli) owns attachment checks and pending requests. `proto_wire.rs` maps [control fields 192–195](../../docs/proto.md#terminal-cli-v10).
+- [Terminal manager](terminal/terminal.spec.md#terminal-cli) owns attachment checks and pending requests. `proto_wire.rs` maps [control fields 192–195](../../docs/proto.md#terminal-cli-v11).
 
 ## Repository mirror
 
@@ -644,7 +644,7 @@ directories. Tests cover confinement, integrity, cleanup and prerequisites.
 `cli_data.rs` defines all three clap command groups and validates their flags,
 JSON stdin and socket arguments. `cli.rs` shares the personal-data output
 format and error handling with `cli_contacts.rs`. `app.rs` advertises the
-complete [v10 operation set](../../docs/proto.md#terminal-cli-v10).
+complete [v11 operation set](../../docs/proto.md#terminal-cli-v11).
 
 ## CLI permissions
 
@@ -658,5 +658,14 @@ commands. The app client never retries under the live Bud identity.
 `cli_integrations.rs` supplies typed search and read commands, staged
 Google commands with bounded file or stdin input, result binding and
 terminal-safe display. `cli.rs` checks the operation at the socket.
-The manager grants a 65-second deadline for these commands. CLI v10
-requires service migration 0101 and a matching daemon restart.
+The manager grants a 65-second deadline for these commands. CLI v11
+requires service migration 0102 and a matching daemon restart.
+
+## Automation management
+
+`config.rs` and `lib.rs` route `bud automation` to `cli.rs`.
+`cli_integrations.rs` implements eight named commands with a shared
+60 KiB JSON reader and operation-bound output. `app.rs` advertises
+the full [v11 operation set](../../docs/proto.md#terminal-cli-v11).
+Only payload-free pending acknowledgements for the two automation
+reviews may cross execution generation changes.

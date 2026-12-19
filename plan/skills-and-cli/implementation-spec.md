@@ -43,6 +43,11 @@ need their own release and deletion checks before terminal delivery. [Public web
 eligibility and budgets. CLI v10 retires both public web tools. Google
 remains synthetic only. See [current status](phase-7-integrations.md).
 
+**[Phase 8a](phase-8-agent-operations.md)** · CLI v11 adds automation
+management during human turns and requires migration 0102. Automated
+work waits for a granted online CLI. The destination thread still owns
+the terminal. See [the protocol](../../docs/proto.md#automation-commands).
+
 ## Shared command contract
 
 - Extend the installed `bud` binary. Preserve install, lifecycle, diagnosis,

@@ -1,7 +1,6 @@
 import { isThreadToolName } from "./thread-tools.js";
 import { isBudToolName } from "./bud-tools.js";
 import { hydrateBrowserImages } from "../browser/image-artifacts.js";
-import { isAutomationToolName, parseAutomationToolInput } from "../personal-data/automation-tool-contracts.js";
 import { ulid } from "ulid";
 import type { FastifyBaseLogger } from "fastify";
 import { config, type ReasoningEffortSetting } from "../config.js";
@@ -667,8 +666,6 @@ export class AgentModelRunner {
 
   private extractToolCallDirective(toolCall: CanonicalToolCall): AgentToolCallDirective | null {
     const args = toolCall.input;
-    if (isAutomationToolName(toolCall.name)) return { type: "tool_call", tool: toolCall.name, callId: toolCall.id,
-      args: parseAutomationToolInput(toolCall.name, args) };
 
     // Kept as given: invalid arguments are answered with a tool error when the call runs.
     if (isThreadToolName(toolCall.name)) return { type: "tool_call", tool: toolCall.name, callId: toolCall.id, args };

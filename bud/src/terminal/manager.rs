@@ -397,7 +397,11 @@ impl TerminalManager {
                     snapshot.clone(),
                     matches!(
                         command.operation.as_str(),
-                        "browser.handoff" | "app.request" | "source.request"
+                        "browser.handoff"
+                            | "app.request"
+                            | "source.request"
+                            | "automation.request-activation"
+                            | "automation.request-existing-contacts"
                     ),
                     tx,
                 ),
@@ -459,7 +463,11 @@ impl TerminalManager {
             || (entry.cli_generation.lock().unwrap().as_ref() != Some(&snapshot.generation)
                 && !(matches!(
                     command.operation.as_str(),
-                    "browser.handoff" | "app.request" | "source.request"
+                    "browser.handoff"
+                        | "app.request"
+                        | "source.request"
+                        | "automation.request-activation"
+                        | "automation.request-existing-contacts"
                 ) && response.pending_ack()))
             || !peer.live()
         {

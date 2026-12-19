@@ -1,3 +1,5 @@
+import { isManagement, managementCommands } from "../personal-data/automation-management.js";
+import { AUTOMATION_TOOL_SCHEMAS } from "../personal-data/automation-tool-contracts.js";
 import { integrationCommand, isIntegration } from "./integration-cli.js";
 import { appKeyRequestSchema } from "../personal-data/app-key-contracts.js";
 import { parseSourceRequestInput } from "../personal-data/source-requests.js";
@@ -212,6 +214,19 @@ export class TerminalCli {
       return;
     }
     let permission: CliInput["permission"];
+    let automation: CliInput["automation"];
+    if ("args" in data && (isManagement(data.operation) || data.operation === "automation.request-activation" ||
+        data.operation === "automation.request-existing-contacts")) {
+      const name = isManagement(data.operation) ? managementCommands[data.operation]
+        : data.operation === "automation.request-activation" ? "automations_request_activation" : "automations_request_existing_contacts";
+      const parsed = AUTOMATION_TOOL_SCHEMAS[name].safeParse(data.args);
+      if (!parsed.success || Buffer.byteLength(JSON.stringify(data)) > 64 * 1024) {
+        await channel.send("cli_result", { ...reply, code: "invalid_automation" });
+        return;
+      }
+      if (isManagement(data.operation)) automation = parsed.data;
+      else permission = parsed.data;
+    }
     if ("args" in data && (data.operation === "app.request" || data.operation === "source.request")) {
       try {
         if (data.operation === "source.request") permission = parseSourceRequestInput(data.args);
@@ -231,13 +246,14 @@ export class TerminalCli {
       await channel.send("cli_result", { ...reply, code: "invalid_input" });
       return;
     }
-    const webView = "args" in data && !browser && !handoff && !permission && !personalData && !integration ? webViewCommand.safeParse({ ...data.args, operation: data.operation }) : null;
-    if ("args" in data && !browser && !handoff && !permission && !personalData && !integration && ("operation" in data.args || !webView?.success)) {
+    const webView = "args" in data && data.operation.startsWith("web_view.")
+      ? webViewCommand.safeParse({ ...data.args, operation: data.operation }) : null;
+    if (webView && "args" in data && ("operation" in data.args || !webView.success)) {
       await channel.send("cli_result", { ...reply, code: "invalid_web_view" });
       return;
     }
     const input: CliInput = { ...entry.source, generation: execution_generation, requestId: request_id,
-      operation: data.operation, integration: integration?.data, personalData: personalData?.data, handoff, permission, browser: browser ?? undefined, webView: webView?.data, deadline: new Date(data.deadline_ms),
+      operation: data.operation, automation, integration: integration?.data, personalData: personalData?.data, handoff, permission, browser: browser ?? undefined, webView: webView?.data, deadline: new Date(data.deadline_ms),
       targetRequestId: data.operation === "receipt" ? data.target_request_id : null };
     const abort = new AbortController();
     this.pending.set(request_id, { input, abort });
@@ -257,7 +273,9 @@ export class TerminalCli {
         while (attached()) {
           const state = await this.store.outcome(action);
           if (state !== "queued") {
-            if (attached()) await channel.send("cli_result", { ...reply, code: state === "pending" ? "PENDING" : state === "completed" ? "ALREADY_ALLOWED" : "DENIED" });
+            const completed = data.operation === "automation.request-existing-contacts" ? "NO_WORK" : "ALREADY_ALLOWED";
+            const code = state === "pending" ? "PENDING" : state === "completed" ? completed : "DENIED";
+            if (attached()) await channel.send("cli_result", { ...reply, code });
             return;
           }
           if (!current()) await this.store.cancel(input);
@@ -272,15 +290,16 @@ export class TerminalCli {
         }
         if (!current()) { await this.store.cancel(input); return; }
       }
-      const result = integration ? await this.store.deliverIntegration(action, abort.signal, current)
+      const result = automation ? await this.store.deliverAutomation(action, current)
+        : integration ? await this.store.deliverIntegration(action, abort.signal, current)
         : personalData ? await this.store.deliverRead(action, current)
         : browser ? await runBrowserCli(this.store, action, browser, abort.signal, current)
         : await this.store.deliver(action, input.webView);
       if (current()) await channel.send("cli_result", { ...reply, ...(result ?? { code: "DENIED" }) });
     } catch (error) {
-      if (personalData || integration) await this.store.cancel(input).catch(() => {});
+      if (automation || personalData || integration) await this.store.cancel(input).catch(() => {});
       if (current()) await channel.send("cli_result", { ...reply, code: error instanceof ProxiedSiteValidationError
-        ? error.code : integration || browser || handoff || permission || input.operation === "places.save" || input.operation.startsWith("web_view.") ? "UNKNOWN" : "UNAVAILABLE" });
+        ? error.code : automation || integration || browser || handoff || permission || input.operation === "places.save" || input.operation.startsWith("web_view.") ? "UNKNOWN" : "UNAVAILABLE" });
     } finally {
       this.pending.delete(request_id);
     }

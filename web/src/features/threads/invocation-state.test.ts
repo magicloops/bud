@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { ApiAgentInvocation, ApiAgentState, ApiPendingQuestion } from '../../lib/api-types.ts'
 import { dismissInvocationNotice, invocationAllowsLiveActivity, invocationNotice, invocationReviewPrompt, invocationSummary, isInvocationEvent, mergeInvocationEvent } from './invocation-state.ts'
-import { applyAgentStateOverlay } from './thread-message-state.ts'
+import { applyAgentStateOverlay, buildPendingToolMessageFromToolCall } from './thread-message-state.ts'
 
 const invocation = (overrides: Partial<ApiAgentInvocation> = {}): ApiAgentInvocation => ({
   invocation_id: 'inv-1', turn_id: 'turn-1', input_message_id: 'input-1', origin: 'human',
@@ -84,6 +84,9 @@ test('automation reviews recover once and completed decisions beat stale pending
   assert.equal(rows[0].client_id, pending.client_id)
   assert.equal(rows[0].created_at, pending.created_at)
   assert.equal(rows[0].tool_payload?.proposal_id, pending.proposal_id)
+  const terminal = buildPendingToolMessageFromToolCall({ turnId: pending.turn_id, callId: pending.call_id,
+    clientId: pending.client_id!, name: 'terminal.send', args: { text: 'bud automation' } })
+  assert.deepEqual(applyAgentStateOverlay([terminal], snapshot), rows)
   assert.deepEqual(applyAgentStateOverlay(rows, snapshot), rows)
   const runtime = { client_id: 'review-client', call_id: pending.call_id,
     name: 'automations_request_activation', args: pending.proposal }
@@ -120,6 +123,9 @@ test('existing-contact reviews recover once and completed decisions beat stale p
   assert.equal(rows[0].client_id, pending.client_id)
   assert.equal(rows[0].created_at, pending.created_at)
   assert.equal(rows[0].tool_payload?.proposal_id, pending.proposal_id)
+  const terminal = buildPendingToolMessageFromToolCall({ turnId: pending.turn_id, callId: pending.call_id,
+    clientId: pending.client_id!, name: 'terminal.send', args: { text: 'bud automation' } })
+  assert.deepEqual(applyAgentStateOverlay([terminal], snapshot), rows)
   assert.deepEqual(applyAgentStateOverlay(rows, snapshot), rows)
   const runtime = { client_id: 'review-client', call_id: pending.call_id,
     name: 'automations_request_existing_contacts', args: pending.proposal }

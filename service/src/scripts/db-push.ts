@@ -82,12 +82,12 @@ async function main() {
         where conrelid = 'terminal_cli_action'::regclass
           and to_regclass('google_agent_task') is not null
           and conname in ('cli_action_state','cli_action_operation')
-          and pg_get_constraintdef(oid) not like '%web.read%'`);
-      if (installed.rows[0].old_checks === 2) {
-        const upgrade = await readFile(new URL("../../drizzle/migrations/0101_cli_integrations.sql", import.meta.url), "utf8");
+          and pg_get_constraintdef(oid) not like '%automation.list%'`);
+      if (installed.rows[0].old_checks > 0) {
+        const upgrade = await readFile(new URL("../../drizzle/migrations/0102_cli_automations.sql", import.meta.url), "utf8");
         const statements = upgrade.split("--> statement-breakpoint")
           .filter(part => part.trim().startsWith('ALTER TABLE "terminal_cli_action"'));
-        if (statements.length !== 4) throw new Error("Missing CLI integration checks in 0101");
+        if (statements.length !== 4) throw new Error("Missing CLI automation checks in 0102");
         // One simple query with multiple statements runs atomically in PostgreSQL.
         await pool.query(statements.join("\n"));
       }

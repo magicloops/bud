@@ -1,7 +1,7 @@
 # Public research through the Bud CLI
 
 Load the [research skill](../service/src/agent/skills/research/SKILL.md) and
-use a running Bud terminal with [CLI v10](proto.md#terminal-cli-v10).
+use a running Bud terminal with [CLI v11](proto.md#terminal-cli-v11).
 Historical `web_search` and `web_read` tool messages retain their original
 links. New results reach the user through normal terminal output. A quiet
 pipeline still creates an owner-stamped CLI receipt and audit record.
@@ -39,7 +39,7 @@ days and share 10 MiB per thread. The service caps upstream bodies at 2 MiB,
 snapshot text at 256 KiB and projected results at 24,000 bytes. Pagination
 of a saved page makes no provider request. Use the final URL in citations.
 
-Apply migrations through 0101, set FIRECRAWL_API_KEY and deploy CLI v10
+Apply migrations through 0102, set FIRECRAWL_API_KEY and deploy CLI v11
 with the matching service and workers. WEB_RETRIEVAL_ENABLED defaults on.
 Set it to 0 and restart to disable retrieval. A missing key or disabled
 configuration yields web_unavailable. No local fallback or automatic retry.

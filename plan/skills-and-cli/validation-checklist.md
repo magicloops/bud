@@ -101,7 +101,7 @@ separately for each [phase](phase-6-personal-data.md).
   enrichment, missing days and daylight saving changes. Compare a piped
   aggregate with printed records in terminal history and model context.
   See [local evidence](../../debug/phase-6d-validation.md).
-- [ ] **6d rollout** With a paired v10 daemon, review Health access on
+- [ ] **6d rollout** With a paired v11 daemon, review Health access on
   the web and compare a recent workout and a week of sleep with the phone.
   Repeat the comparison with a missing night and a revoked selection.
 - [x] **6e.1** Exercise API and CLI reads for a named job and a web
@@ -113,7 +113,7 @@ separately for each [phase](phase-6-personal-data.md).
 - [x] **6e.3** Verify owner isolation, grouped activity, denials, decision
   times, share indicators and web and iOS controls in automated tests.
   See [local evidence](../../debug/phase-6e-validation.md).
-- [ ] **6e rollout** Pair a v10 daemon and phone. Check a live broader Bud grant
+- [ ] **6e rollout** Pair a v11 daemon and phone. Check a live broader Bud grant
   against a narrower app grant and compare requests and reads on both clients.
   Interrupt setup, restart, retry and revoke. Check a second signed-in owner,
   live event delivery, receipts, diagnostics and mirrored skills for disclosure.
@@ -155,8 +155,13 @@ on both carriers. Record local evidence and rollout checks separately.
 
 ## Agent operations · Phase 8
 
-- [ ] Check automation activation, pause, bootstrap, expiry and zero
-  machines. Verify delegated waits deliver once and arbitrary terminal
+- [x] **8a** Test draft creation and replacement, version conflicts, pause,
+  activation and existing-contact decisions, permitted fields, grant loss,
+  grouped rule attribution, shell continuity and separate new-thread runs.
+  Exercise zero grants, deadlines and retry. See [evidence](../../debug/phase-8a-cli.md).
+- [ ] **8a rollout** Confirm owner warnings, cancellation, pending reviews
+  after a client restart, expiry offline and reconnect with a live daemon.
+- [ ] **8b and 8c** Verify delegated waits deliver once and arbitrary terminal
   code cannot approve an action. Restore an edited skill from history.
 
 ## Completion · Phase 9 and each rollout

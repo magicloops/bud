@@ -58,14 +58,10 @@ export class ServiceInvocationExecutor implements InvocationExecutor {
       }
       registerBudLocalModelsFromCapabilities(machine.machineId, machine.capabilities);
     }
-    // An automation on a Bud with no machine runs: there is nothing to wait
-    // for, and the turn gets the same "no machine" environment as a chat. On a
-    // Bud that has machines it waits while none of them is online.
-    // Known gap: an automation that only needs service-side data could run
-    // with its machines offline, but whether a turn uses the terminal is
-    // decided while it responds, so preflight cannot tell. It waits.
-    if (invocation.origin === "automation" && environment.machines.length > 0 &&
-      !environment.machines.some(machine => machine.status === "online")) return "waiting_for_machine";
+    // Even schedules without data scopes need a live CLI. Human turns
+    // remain available to help the owner reconnect a machine.
+    if (invocation.origin === "automation" && !bud.machines.some(machine =>
+      online(machine.machineId) && supportsTerminalCli(machine.capabilities.cli))) return "waiting_for_machine";
     const fallback = bud.machines.find(machine => machine.isDefault) ?? null;
     if (isDs4ProductModel(invocation.model) && !this.directDs4 &&
       (environment.mode !== "normal" || !fallback || !hasHealthyBudLocalDs4Capability(fallback.capabilities))) return "waiting_for_model";

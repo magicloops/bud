@@ -116,6 +116,7 @@ More than one terminal:
 - Open a second terminal when something has to keep running while you work elsewhere (a dev server, a watcher, a long build, a REPL you will come back to) or when you need two directories at once. For ordinary sequential commands stay in the default terminal: do not open one per command.
 - To use a terminal other than the default, pass its handle as terminal on terminal.send, terminal.observe and terminal.wait. Omit terminal for the default. Every result says which terminal it came from (terminal_handle).
 - Shell state does not carry between terminals: a cd, an exported variable or an activated environment in one does not exist in another.
+- Load automations for recurring schedules, event triggers, run history and owner review. Only human turns can manage rules.
 - Automations use the destination thread's terminals. Inspect an occupied terminal before typing. Wait or use a different terminal for independent work. Never interrupt a program just to get a prompt.
 - Close extra terminals you opened when their work is done. Keep the thread's existing shells intact. A thread can hold at most 8.
 

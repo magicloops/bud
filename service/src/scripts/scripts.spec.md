@@ -516,4 +516,4 @@ creates `bud_data_grant`. Subsequent pushes must never opt new Buds into old gra
 `geoapify-visit-names.ts` uses the same Location switch, per-request
 processor logging and guarded result storage as the visit naming worker.
 
-`db-push.ts` also applies the two CLI check replacements from 0101 on upgrades where Drizzle created the agent tables but left both pre-v10 expressions intact.
+`db-push.ts` also applies the two CLI check replacements from 0102 if Drizzle left either pre-v11 expression intact.

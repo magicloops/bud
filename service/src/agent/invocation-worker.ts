@@ -2,13 +2,11 @@ import { isModelSelectionError } from "../llm/reasoning-policy.js";
 import { randomUUID } from "node:crypto";
 import { InvocationError, InvocationRepository, type Invocation } from "./invocation-repository.js";
 import type { AgentExecutionHooks, AgentTurnOutcome } from "./execution-lifecycle.js";
-import { AutomationManagement } from "../personal-data/automation-management.js";
-import { DataRequestError } from "../personal-data/contracts.js";
 
 type Repository = Partial<Pick<InvocationRepository, "parkTerminalCliWait" | "parkUserBrowserHandoff" | "registerThreadWait">>
   & Pick<InvocationRepository,
     | "claim" | "recoverExpired" | "expireQueued" | "heartbeat" | "start" | "defer" | "recordAction" | "completeAction"
-    | "parkQuestion" | "parkAutomationProposal" | "parkBootstrapProposal"
+    | "parkQuestion"
     | "prepareQuestionContinuation" | "finish">;
 export type InvocationPreflight = "ready" | "waiting_for_machine" | "waiting_for_model" | "retry_wait";
 export interface InvocationExecutor {
@@ -34,7 +32,6 @@ export class InvocationWorker {
     private readonly repository: Repository = new InvocationRepository(),
     private readonly reportError: (code: string) => void = () => {},
     private readonly concurrency = 4,
-    private readonly automationManagement: Pick<AutomationManagement, "read" | "mutate"> = new AutomationManagement(),
   ) {
     if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 32) throw new Error("invalid_worker_concurrency");
   }
@@ -202,55 +199,6 @@ export class InvocationWorker {
           await renew();
           return this.repository.registerThreadWait!(invocation, callId, clientId, input);
         } } : {}),
-        parkAutomationProposal: async (callId, clientId, input) => {
-          await renew();
-          ended = true;
-          if (heartbeat) clearTimeout(heartbeat);
-          try {
-            const proposal = await this.repository.parkAutomationProposal(invocation, callId, clientId, input);
-            parked = true;
-            return proposal;
-          } catch (error) {
-            // Validation rejects before the atomic park commits. The original
-            // lease still owns the invocation and can record a tool error.
-            if (error instanceof DataRequestError && !controller.signal.aborted) {
-              ended = false;
-              scheduleHeartbeat();
-            }
-            throw error;
-          }
-        },
-        parkBootstrapProposal: async (callId, clientId, input) => {
-          await renew();
-          ended = true;
-          if (heartbeat) clearTimeout(heartbeat);
-          try {
-            const result = await this.repository.parkBootstrapProposal(invocation, callId, clientId, input);
-            if (result.kind === "proposal") {
-              parked = true;
-            } else {
-              // Nothing was parked or released. Continue through the ordinary
-              // result/checkpoint path, retaining heartbeat renewal.
-              ended = false;
-              scheduleHeartbeat();
-            }
-            return result;
-          } catch (error) {
-            if (error instanceof DataRequestError && !controller.signal.aborted) {
-              ended = false;
-              scheduleHeartbeat();
-            }
-            throw error;
-          }
-        },
-        executeAutomationTool: async (name, callId, input) => {
-          await renew();
-          const context = { owner: invocation.createdByUserId, invocationId: invocation.id,
-            workerId: invocation.workerId ?? "", fence: invocation.fence, callId };
-          return name === "automations_list" || name === "automations_get" || name === "automations_history"
-            ? this.automationManagement.read(context, name, input)
-            : this.automationManagement.mutate(context, name, input);
-        },
         afterTool: async (directive, execution, messageId) => {
           await renew();
           // Store references and compact facts, not contacts/credentials or

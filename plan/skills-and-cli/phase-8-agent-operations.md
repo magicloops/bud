@@ -2,7 +2,24 @@
 
 [Parent plan](implementation-spec.md) · Requires phases 4, 5 and 6
 
-## Automations
+## 8a · Automations
+
+**Implemented in CLI v11.** [Skill](../../service/src/agent/skills/automations/SKILL.md) · [Validation](../../debug/phase-8a-cli.md)
+
+Use `bud automation` with JSON input. The service resolves owner, Bud,
+thread, machine grant and human invocation from the bound terminal. A
+worker releases one-shot reads and mutations. Complete local effects
+and the child receipt together. Route the two owner decisions through
+the terminal permission boundary and existing proposal cards. The
+owner's authenticated automation list identifies rules missing a
+machine. Preserve existing admission and retry machinery.
+
+Update the [agent](../../service/src/agent/agent.spec.md),
+[automation](../../service/src/personal-data/personal-data.spec.md),
+[daemon](../../bud/src/src.spec.md) and [protocol](../../docs/proto.md)
+specs. Apply 0102 before upgrading workers and service, then restart
+daemons with the corresponding CLI. Validate against PostgreSQL and a
+real terminal holder.
 
 Move list, detail, history, create and update drafts, activation, pause and
 existing-contact review to an automation skill. Support structured input by
@@ -20,14 +37,14 @@ Repeat the [6a regression tests](phase-6a-authorization.md#6a1--repair-existing-
 for CLI proposals, including permitted-field matching and attribution of
 all contributing rules.
 
-Today the [invocation preflight](../../service/src/agent/invocation-executor.ts)
-can run an automation on a Bud with zero grants. Inventory those rules and
+Before this phase the [invocation preflight](../../service/src/agent/invocation-executor.ts)
+could run an automation on a Bud with zero grants. Inventory those rules and
 inform the owner that they need a machine. Defer through the existing
 scheduler when no eligible machine exists. Preserve deadlines, pauses,
 cancellation and expiry. Revalidate scope before running overdue work.
 Do not replay interrupted effects on reconnect.
 
-## Delegation
+## 8b · Delegation
 
 Move Bud inventory, thread start, send, wait and stop to ordinary commands.
 Preserve owner checks, machine grant subsets, fork and clone semantics,
@@ -40,7 +57,7 @@ attributed message. A browser handoff parks the turn. Keep those distinct
 even when the CLI exits before either result arrives. Ensure duplicate
 requests cannot start duplicate threads or deliveries.
 
-## Bud content
+## 8c · Bud content
 
 Move `bud_read` and `bud_apply_patch` to content commands. Preserve fresh
 reads, expected-parent conflicts, owner checks and the single acceptance

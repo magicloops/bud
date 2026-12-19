@@ -1024,3 +1024,10 @@ Adds three empty Google agent tables with ownership and decision checks.
 Expands CLI operation and ready-state checks for public web research and
 staged Google commands. No grant backfill. Apply before CLI v10 service
 and worker startup. Retain these additive tables on rollback.
+
+## 0102 · CLI automation management
+
+[0102_cli_automations.sql](0102_cli_automations.sql) replaces the two
+terminal CLI action checks. Existing rules, deliveries, grants, proposal
+decisions and terminal receipts remain intact. Run before deploying
+the v11 service and workers, then restart daemons with the matching CLI.

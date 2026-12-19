@@ -36,16 +36,12 @@ grant-version checks continue to fence any subsequent permission expansion.
   persisted field choices, legacy defaults, old-client preservation, owner
   isolation, invalid categories, empty allowlists and stale versions.
 
-Agent existing-contact selection is now also registered in
-`automation-tool-contracts.ts` as `automations_request_existing_contacts`. It
-shares the strict bootstrap review schema, rejects human authority fields and
-remains separately gated from activation. Worker and agent-loop integration
-preserve the repository's proposal/no-work distinction; startup and client review
-enablement remain pending. See the agent bootstrap review plan for validation.
+The existing-contact CLI request uses the strict bootstrap schema,
+separate owner review and a snapshot matched only against permitted fields.
 
 ## Purpose
 
-App requests use the [CLI v10 permission commands](../../../docs/proto.md#permission-commands).
+App requests use the [CLI v11 permission commands](../../../docs/proto.md#permission-commands).
 `app-key-contracts.ts` validates named installations and legacy site requests.
 `app-keys.ts` checks ownership, the original Bud and machine grant, and the
 original private site when present. The authenticated inventory includes
@@ -138,8 +134,8 @@ changes, with rollback of the surrounding decision transaction.
 - `automation-proposal-maintenance.test.ts`: explicit/idempotent start, shutdown draining, no subsequent batch work after stop and error reporting. Route tests additionally verify mounted inventory precedence and approval/capability agreement.
 - `automation-proposal-contracts.ts`: strict initial agent draft/default, activation proposal request and human decision/cancel schemas plus bounded expiry/inventory constants. Agent bodies cannot carry owner, approval, grant or bootstrap authority. Shape normalization preserves server-selected defaults; repository checks supply execution and decision authorization.
 - `automation-proposal-contracts.test.ts`: default preservation, explicit target selection, injected authority rejection, unsupported trigger/limit rejection and immutable decision body coverage.
-- `automation-tool-contracts.ts`: strict schemas and name guard for seven automation management operations. Optional top-level provider nulls normalize only for known optional fields; injected authority and unknown fields remain rejected. Full replacement draft edits and explicit pause cancellation scopes are required. Agent runtime execution remains pending.
-- `automation-management.ts`: fenced human-origin list/get/history and draft/create/update/pause execution. Reads require the matching live action intent and recheck invocation authority before returning. Owner and invocation locks precede writes; transaction-scoped rule mutations and frozen JSON action receipts commit together. Same-lease retries return the stored result without repeating writes and changed arguments fail. Omitted or provider-null create targets use the server-owned originating invocation thread; explicit targets and stored receipts remain unchanged. Defaults use the exact invocation Bud/model/reasoning and bounded requested data access without creating consent. Worker hooks supply server-owned context; agent-loop dispatch remains pending. Isolated invocation proposal tests cover read authority, receipt dedupe, defaults, origin/fence rejection and receipt-write rollback.
+- `automation-tool-contracts.ts` supplies eight strict schemas shared with the automation CLI. Historical provider names still identify saved cards and transcripts.
+- `automation-management.ts` implements six read and mutation operations in the transaction authorized by the [terminal CLI](../agent/agent.spec.md). The service binds the acting Bud, owner and thread and applies defaults, expected versions and explicit cancellation choices. Reviews remain separate.
 - `automation-proposal-storage.test.ts`: executes migration `0033` in a rolled-back isolated PostgreSQL schema; verifies owner/rule/thread/Bud/action associations, duplicate proposal and decision rejection, complete human attribution, expiry/version bounds and same-rule approved revision linkage. Runtime proposal lifecycle remains pending.
 
 - `automation-contracts.ts`: strict snake_case draft/revision, activation, pause and existing-contact processing schemas. Explicit target/model/grant settings, bounded work and separate standing-work/rerun acknowledgements; shape validation does not authorize targets or activate rules.
@@ -292,9 +288,13 @@ selection despite draft edits. Full contract and rollout: [phase 15](../../../pl
 ## Thread-scoped agent authoring
 
 `automation-tool-contracts.ts` accepts optional `scope: thread | all` for listing;
-omission/provider-null defaults to thread. `AutomationManagement` resolves the
+omission/provider-null defaults to thread. `manageAutomation` resolves the
 Bud/thread from the live fenced human invocation and reuses `Automations.list`
-SQL owner/active-target filters. Explicit all remains owner-wide; reads recheck
+SQL owner/active-target filters. The owner inventory includes machine_required
+for each destination Bud without a live grant. This check uses the saved
+execution revision when one exists. The scheduler admits the original target
+and keeps the original deadline. Invocation preflight waits for an online
+CLI v11 machine even for schedules without personal data. Explicit all remains owner-wide; reads recheck
 invocation authority before returning. Results include scope/current_thread_id.
 New-thread-per-run rules are visible through all scope, not attached-thread scope.
 
@@ -940,7 +940,7 @@ History is evaluated again on every page.
 `sources.ts` and `bud-access.ts` require review for version-zero Contacts, Location and Health
 permissions even for trigger evidence and combined location context.
 `automation-policy.ts` checks the approved rules and evidence. Preflight
-waits for a selected machine with CLI v10. Missing consent or a removed
+waits for a selected machine with CLI v11. Missing consent or a removed
 selection requires owner review. New CLI reads commit their access event
 before release. [Rollout and limits](../../../plan/skills-and-cli/phase-6b-contacts.md).
 

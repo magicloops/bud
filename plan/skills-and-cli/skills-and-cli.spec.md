@@ -1,10 +1,11 @@
 # Skills and the Bud CLI
 
 **Status** · Phases 1–6 are implemented. Phase 5 has [manual checks pending](validation-checklist.md#phase-5-evidence).
-CLI v10 covers context, receipts, web views, browser scripts, durable
+[Phase 8a](phase-8-agent-operations.md) adds automation management. Delegation and Bud content remain on provider tools.
+CLI v11 covers context, receipts, web views, browser scripts, durable
 browser handoffs, Contacts, Location, Places and Health. Phase 4c retires the browser tools. Phase 5 adds the
 repository mirror and an installable [preview skill](preview/preview.spec.md).
-[Phase 6a](phase-6a-authorization.md) implements consent and authorization. [6b](phase-6b-contacts.md) implements Contacts. [6c](phase-6c-location.md) implements Location and Places. [6d](phase-6d-health.md) implements Health. [6e](phase-6e-applications.md) adds standing app access, owner reviews and activity. [Phase 6 rollout checks](validation-checklist.md#personal-data--phase-6) remain open. [7a review](phase-7a-review.md) is complete. [7d](phase-7d-web-research.md) runs on CLI v10. [7b and 7c](phase-7-integrations.md) have a [synthetic pilot skill](google/google.spec.md) outside the live catalog.
+[Phase 6a](phase-6a-authorization.md) implements consent and authorization. [6b](phase-6b-contacts.md) implements Contacts. [6c](phase-6c-location.md) implements Location and Places. [6d](phase-6d-health.md) implements Health. [6e](phase-6e-applications.md) adds standing app access, owner reviews and activity. [Phase 6 rollout checks](validation-checklist.md#personal-data--phase-6) remain open. [7a review](phase-7a-review.md) is complete. [7d](phase-7d-web-research.md) runs on CLI v11. [7b and 7c](phase-7-integrations.md) have a [synthetic pilot skill](google/google.spec.md) outside the live catalog.
 
 [Implementation spec](implementation-spec.md) ·
 [Execution and authorization](../../design/cli-execution-and-authorization.md) ·

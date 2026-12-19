@@ -16,7 +16,7 @@ test("live and idle catalogs exclude both browser tools even on a capable defaul
   t.after(() => sessions.delete(machineId));
   const makeService = (durable: boolean) => new AgentService(
     {} as never, {} as never, { info() {}, warn() {}, error() {} } as never,
-    false, false, durable ? {} as never : undefined, false, false,
+    false, false, durable ? {} as never : undefined,
   );
   const environment = buildAgentEnvironmentSnapshot({ budId, machines: [{ machineId, name: "Fixture", os: "test", online: true, isDefault: true }] });
   const hooks: AgentExecutionHooks = {

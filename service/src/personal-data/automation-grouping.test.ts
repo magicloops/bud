@@ -11,7 +11,7 @@ import { PostgresIngestRepository } from "./repository.js";
 import { parseBatch } from "./parser.js";
 import { AutomationMatcher } from "./automation-matcher.js";
 import { AutomationAdmission } from "./automation-admission.js";
-import { checkAutomationPolicy } from "./automation-policy.js";
+import { checkAutomationPolicy, loadAutomationDataCeiling } from "./automation-policy.js";
 import { automationStartEvidence } from "./automation-contact-context.js";
 import { Places } from "./places.js";
 
@@ -121,7 +121,7 @@ test("location triggers for one conversation combine into one timeline run, one 
     ["Leave Home, Visit ended and Arrive at Office", 3, 3]);
   const evidence = await db.transaction(tx => automationStartEvidence(tx, invocation));
   const [log] = await db.select().from(s.dataAccessLogTable).where(eq(s.dataAccessLogTable.invocationId, invocation.id));
-  assert.equal(log.automationIds?.length, 3);
+  assert.deepEqual(log.automationIds?.slice().sort(), ["arrive-office", "ended", "leave-home"]);
   assert.equal(log.recordCount, 3);
   const json = JSON.parse(evidence!.slice(evidence!.indexOf("{")));
   assert.deepEqual(json.events.map((entry: { trigger: string }) => entry.trigger), ["place.departed", "visit.ended", "place.arrived"]);
@@ -154,6 +154,8 @@ test("location triggers for one conversation combine into one timeline run, one 
   // Once the run has started, a straggler can't join: it's a quiet entry, with no run and no push.
   await db.update(s.agentInvocationTable).set({ status: "running", workerId: "worker", leaseExpiresAt: ago(-5) })
     .where(eq(s.agentInvocationTable.id, invocation.id));
+  const ceiling = await loadAutomationDataCeiling(thread, owner, invocation.turnId, db);
+  assert.deepEqual(ceiling?.automationIds, ["arrive-office", "ended", "leave-home"]);
   await upload([visit("y", ago(60), ago(30), 37.76)]);
   while (await matcher.matchNext(owner)) { /* drain */ }
   while (await admission.admitNext(owner)) { /* drain */ }

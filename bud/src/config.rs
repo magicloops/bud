@@ -100,6 +100,18 @@ pub enum BudCommand {
         #[command(subcommand)]
         command: crate::cli_integrations::Web,
     },
+    /// Manage drafts, inspect runs and request owner review during a human turn.
+    #[command(
+        after_help = "Provide a JSON object with --file PATH or --file - for stdin. Exit 5 means stop for owner review. Check receipts before retrying changes."
+    )]
+    Automation {
+        #[arg(long, global = true)]
+        json: bool,
+        #[arg(long, global = true)]
+        file: Option<String>,
+        #[command(subcommand)]
+        command: crate::cli_integrations::Automation,
+    },
     /// Staged Google commands. Owner review required. Real accounts unavailable.
     #[command(
         after_help = "Supply reviewed JSON with --file PATH or --file - for stdin. Exit 5 requires owner input. Never retry exit 6 automatically."

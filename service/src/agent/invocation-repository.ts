@@ -656,7 +656,10 @@ export class InvocationRepository {
       if (!queued) return this.parkCliWait(tx, row, boundary);
       const { row: cli, permission } = queued;
       const app = cli.operation === "app.request";
-      const kind = app ? APP_KEY_REQUEST_TOOL : SOURCE_REQUEST_TOOL;
+      const activation = cli.operation === "automation.request-activation";
+      const bootstrap = cli.operation === "automation.request-existing-contacts";
+      const kind = activation ? AUTOMATION_PROPOSAL_TOOL : bootstrap ? BOOTSTRAP_PROPOSAL_TOOL
+        : app ? APP_KEY_REQUEST_TOOL : SOURCE_REQUEST_TOOL;
       const context = { owner: row.createdByUserId, invocationId: row.id, callId: boundary.callId,
         machineId: cli.machineId, workerId: row.workerId!, fence: row.fence };
       try {
@@ -669,17 +672,39 @@ export class InvocationRepository {
               inArray(action.kind, ["terminal.send", "terminal.wait", "terminal.observe"]),
               eq(action.status, "intent"), eq(action.fence, row.fence))).returning();
           if (!intent) throw new InvocationError("permission_action_not_pending");
-          const result = app
-            ? { kind: "request" as const, request: await new AppKeys(this.database).requestInTransaction(nested, context, permission) }
-            : await new SourceRequests(this.database).requestInTransaction(nested, context, permission);
-          if (result.kind === "settled") {
-            await nested.update(action).set({ kind: boundary.tool }).where(eq(action.id, intent.id));
-            await settlePermission(nested, cli, result.result.usable && result.result.outcome === "granted" ? "completed" : "denied");
-            return null;
+          let review: Record<string, unknown>;
+          let requestId: string;
+          let reference: string;
+          if (activation) {
+            const proposal = await new AutomationProposals(this.database).requestInTransaction(nested, context, permission);
+            review = proposal;
+            requestId = proposal.proposal_id;
+            reference = "automation_proposal_id";
+          } else if (bootstrap) {
+            const result = await new AutomationBootstrapProposals(this.database).requestInTransaction(nested, context, permission);
+            if (result.kind === "no_work") {
+              await nested.update(action).set({ kind: boundary.tool }).where(eq(action.id, intent.id));
+              await settlePermission(nested, cli, "completed");
+              return null;
+            }
+            review = result.proposal;
+            requestId = result.proposal.proposal_id;
+            reference = "bootstrap_proposal_id";
+          } else {
+            const result = app
+              ? { kind: "request" as const, request: await new AppKeys(this.database).requestInTransaction(nested, context, permission) }
+              : await new SourceRequests(this.database).requestInTransaction(nested, context, permission);
+            if (result.kind === "settled") {
+              await nested.update(action).set({ kind: boundary.tool }).where(eq(action.id, intent.id));
+              await settlePermission(nested, cli, result.result.usable && result.result.outcome === "granted" ? "completed" : "denied");
+              return null;
+            }
+            review = result.request;
+            requestId = result.request.request_id;
+            reference = app ? "data_access_request_id" : "data_source_request_id";
           }
-          const requestId = result.request.request_id;
           await nested.update(action).set({ status: "waiting_for_user", fence: row.fence + 1, evidence: {
-            [app ? "data_access_request_id" : "data_source_request_id"]: requestId, tool_client_id: boundary.clientId,
+            [reference]: requestId, tool_client_id: boundary.clientId,
             cli_request_id: cli.requestId, terminal_tool: boundary.tool,
           } }).where(eq(action.id, intent.id));
           await settlePermission(nested, cli, "pending", requestId);
@@ -687,11 +712,11 @@ export class InvocationRepository {
             reservesThread: true, workerId: null, leaseExpiresAt: null, fence: row.fence + 1, updatedAt: sql`clock_timestamp()` })
             .where(and(eq(inv.id, row.id), sql`least(${inv.leaseExpiresAt}, ${cli.deadline.toISOString()}::timestamptz) > clock_timestamp()`)).returning();
           if (!parked) throw new DataRequestError(409, "cli_wait_expired", "Permission request expired");
-          return result.request;
+          return review;
         });
         if (!request) return null;
         recordInvocationChange(tx, row.id);
-        return { permission: app ? "app.request" : "source.request", request,
+        return { permission: cli.operation, request,
           client_id: boundary.clientId, call_id: boundary.callId } as CliPermission;
       } catch (error) {
         if (!(error instanceof DataRequestError)) throw error;

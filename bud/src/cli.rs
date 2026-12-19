@@ -16,7 +16,7 @@ use tokio::time::timeout;
 
 use crate::terminal::TerminalManager;
 
-pub(crate) const VERSION: u8 = 10;
+pub(crate) const VERSION: u8 = 11;
 pub const SOCKET_ENV: &str = "BUD_CLI_SOCKET";
 // JSON escaping can expand each source byte to six ASCII characters.
 const MAX_REQUEST: usize = 400 * 1024;
@@ -119,7 +119,12 @@ impl Response {
         if matches!(
             frame["code"].as_str(),
             Some(
-                "ALREADY_ALLOWED" | "DENIED" | "PENDING" | "UNKNOWN" | "browser_invalid_arguments"
+                "NO_WORK"
+                    | "ALREADY_ALLOWED"
+                    | "DENIED"
+                    | "PENDING"
+                    | "UNKNOWN"
+                    | "browser_invalid_arguments"
             )
         ) {
             reply.code = frame["code"].as_str().map(String::from);
@@ -175,6 +180,14 @@ pub async fn run(command: crate::config::BudCommand) -> i32 {
         BudCommand::Web { json, command } => match command.arguments() {
             Some((op, args)) => (json, op, None, Some(Args::Data(args))),
             None => return report(json, Response::error("invalid_input")),
+        },
+        BudCommand::Automation {
+            json,
+            file,
+            command,
+        } => match command.arguments(file) {
+            Some((op, args)) => (json, op, None, Some(Args::Data(args))),
+            None => return report(json, Response::error("invalid_automation")),
         },
         BudCommand::Google {
             json,
@@ -356,6 +369,19 @@ pub async fn run(command: crate::config::BudCommand) -> i32 {
             1
         };
     }
+    if operation == "automation.request-existing-contacts"
+        && response.code.as_deref() == Some("NO_WORK")
+    {
+        println!(
+            "{}",
+            if as_json {
+                r#"{"outcome":"no_work","member_count":0}"#
+            } else {
+                "No eligible contacts. No review or work created."
+            }
+        );
+        return 0;
+    }
     if operation == "source.request" && response.code.as_deref() == Some("ALREADY_ALLOWED") {
         println!(
             "{}",
@@ -382,6 +408,7 @@ fn report_for(as_json: bool, response: Response, operation: &str) -> i32 {
         Some("UNKNOWN") if operation.starts_with("google.") => (6, "UNKNOWN", "Check the original receipt and reconcile with the owner. Never repeat a change automatically."),
         Some("PENDING") => (5, "PENDING", "Stop the script. Bud resumes separately after the owner responds."),
         Some("UNKNOWN") => (6, "UNKNOWN", "Check bud receipt before retrying."),
+        Some("DENIED") if operation.starts_with("automation.") => (3, "DENIED", "Check the human turn, rule version, machine and owner permissions."),
         Some("DENIED") => (
             3,
             "DENIED",
@@ -583,6 +610,7 @@ impl Listener {
                         ensure!(
                             request.operation == "browser.exec"
                                 || ((request.operation.starts_with("web.")
+                                    || request.operation.starts_with("automation.")
                                     || request.operation.starts_with("google."))
                                     && serde_json::to_vec(&request)?.len() <= 62464)
                                 || (request.operation == "app.request"

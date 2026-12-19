@@ -1131,3 +1131,5 @@ A fresh service-issued `browser_request_handoff` still reveals Browser.
 Terminal output from `bud browser exec` and retained screenshot references
 leave pane selection alone. On reload the existing pending card recovers
 from the thread's authorized state. See the [browser pane](../browser/browser.spec.md).
+
+`invocation-state.test.ts` checks both automation cards replace the pending terminal row with the same client ID exactly once when durable state arrives.

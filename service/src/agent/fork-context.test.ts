@@ -424,7 +424,7 @@ test("fork and clone: read-through, boundaries, compaction, ownership", { skip: 
   const withBuiltIns = await load(plainBud.threadId);
   const catalogAt = withBuiltIns.sources.findIndex(entry => entry.kind === "bud_content");
   assert.deepEqual(withBuiltIns.sources[catalogAt], { kind: "bud_content", bud_id: otherBud, commit: null });
-  assert.match(textOf(withBuiltIns.messages[catalogAt]!), /^# Skills\n[\s\S]*\n- app-data: [^\n]+\n- browser: [^\n]+\n- contacts: [^\n]+\n- frontend: [^\n]+\n- health: [^\n]+\n- location: [^\n]+\n- places: [^\n]+\n- research: [^\n]+\n- web-view: [^\n]+$/);
+  assert.match(textOf(withBuiltIns.messages[catalogAt]!), /^# Skills\n[\s\S]*\n- app-data: [^\n]+\n- automations: [^\n]+\n- browser: [^\n]+\n- contacts: [^\n]+\n- frontend: [^\n]+\n- health: [^\n]+\n- location: [^\n]+\n- places: [^\n]+\n- research: [^\n]+\n- web-view: [^\n]+$/);
   assert.deepEqual(withBuiltIns.messages.filter((_, i) => i !== catalogAt), barePrompt.loaded.messages);
   assert.ok(estimateCanonicalMessagesBreakdown(withBuiltIns.messages).bud_content > 0);
   assert.equal(estimateCanonicalMessagesBreakdown(barePrompt.loaded.messages).bud_content, 0);

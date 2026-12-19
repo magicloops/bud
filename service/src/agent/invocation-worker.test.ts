@@ -63,8 +63,6 @@ function repository(events: string[]) {
     recordAction: async () => { events.push("intent"); return {} as never; },
     parkQuestion: async () => { events.push("park"); },
     parkTerminalCliWait: async () => { events.push("park_permission"); return { permission: "app.request", request: { request_id: "request" } } as never; },
-    parkAutomationProposal: async () => { events.push("park_automation"); return { proposal_id: "proposal" } as never; },
-    parkBootstrapProposal: async () => { events.push("park_bootstrap"); return { kind: "proposal", proposal: { proposal_id: "bp-proposal" } } as never; },
     prepareQuestionContinuation: async () => { events.push("restore"); return []; },
     completeAction: async (_row: unknown, _call: string, evidence: unknown) => { events.push("evidence"); assert.doesNotMatch(JSON.stringify(evidence), /private contact/); },
     finish: async (_row: unknown, status: string) => { events.push(status); },
@@ -181,111 +179,6 @@ test("a parked app permission releases execution without renewing or completing"
   assert.ok(!events.includes("succeeded"));
   assert.ok(!events.includes("failed"));
 });
-
-test("a parked automation review releases execution without renewing or completing", async () => {
-  const events: string[] = [];
-  const repo = repository(events);
-  repo.heartbeat = async () => { assert.ok(!events.includes("park_automation")); events.push("fence"); };
-  const worker = new InvocationWorker({ preflight: async () => "ready", execute: async (_row, _signal, hooks) => {
-    assert.ok(hooks.parkAutomationProposal);
-    const proposal = await hooks.parkAutomationProposal("call", "client", {});
-    assert.equal(proposal.proposal_id, "proposal");
-    return { status: "waiting_for_user" };
-  } }, repo);
-  await worker.runOnce();
-  assert.equal(events.at(-1), "park_automation");
-  assert.ok(!events.includes("succeeded"));
-  assert.ok(!events.includes("failed"));
-});
-
-test("parked existing-contact review releases execution and binds the invocation context", async () => {
-  const events: string[] = [];
-  const repo = repository(events);
-  let observed: unknown;
-  const park = repo.parkBootstrapProposal;
-  const boundRepo = { ...repo, parkBootstrapProposal: async (...args: unknown[]) => { observed = args; return park(); } };
-  boundRepo.heartbeat = async () => { assert.ok(!events.includes("park_bootstrap")); events.push("fence"); };
-  const worker = new InvocationWorker({ preflight: async () => "ready", execute: async (_row, _signal, hooks) => {
-    const result = await hooks.parkBootstrapProposal!("call", "client", { automation_id: "rule" });
-    assert.equal(result.kind, "proposal");
-    return { status: "waiting_for_user" };
-  } }, boundRepo);
-  await worker.runOnce();
-  assert.deepEqual(observed, [invocation, "call", "client", { automation_id: "rule" }]);
-  assert.equal(events.at(-1), "park_bootstrap");
-  assert.ok(!events.includes("failed"));
-  assert.ok(!events.includes("succeeded"));
-});
-
-for (const outcome of ["no_work", "validation_error"] as const) {
-  test(`existing-contact ${outcome} retains renewal and ordinary completion`, async t => {
-    const { DataRequestError } = await import("../personal-data/contracts.js");
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    const events: string[] = [];
-    const repo = repository(events);
-    repo.parkBootstrapProposal = async () => {
-      events.push(outcome);
-      if (outcome === "validation_error") throw new DataRequestError(409, "bootstrap_review_stale", "Review again");
-      return { kind: "no_work", member_count: 0, automation_id: "rule" } as never;
-    };
-    const worker = new InvocationWorker({ preflight: async () => "ready", execute: async (_row, signal, hooks) => {
-      if (outcome === "no_work") assert.equal((await hooks.parkBootstrapProposal!("call", "client", {})).kind, "no_work");
-      else await assert.rejects(hooks.parkBootstrapProposal!("call", "client", {}), DataRequestError);
-      assert.equal(signal.aborted, false);
-      const renewals = events.filter(event => event === "fence").length;
-      t.mock.timers.tick(15_000);
-      await new Promise<void>(resolve => setImmediate(resolve));
-      assert.equal(events.filter(event => event === "fence").length, renewals + 1);
-      await hooks.afterTool(directive, { result: { kind: "automation" } } as never, "ordinary-result");
-      return { status: "succeeded" };
-    } }, repo);
-    await worker.runOnce();
-    assert.ok(events.indexOf("evidence") > events.indexOf(outcome));
-    assert.equal(events.at(-1), "succeeded");
-  });
-}
-
-test("automation execution hooks bind the current lease and choose read versus mutation", async () => {
-  const events: string[] = [];
-  const observed: unknown[] = [];
-  const worker = new InvocationWorker({ preflight: async () => "ready", execute: async (_row, _signal, hooks) => {
-    assert.ok(hooks.executeAutomationTool);
-    await hooks.executeAutomationTool("automations_list", "read-call", {});
-    await hooks.executeAutomationTool("automations_create_draft", "write-call", { name: "Draft", instruction: "Read evidence" });
-    return { status: "succeeded" };
-  } }, repository(events), () => {}, 4, {
-    read: async (context, name, input) => { observed.push(["read", context, name, input]); return {}; },
-    mutate: async (context, name, input) => { observed.push(["mutate", context, name, input]); return {}; },
-  });
-  await worker.runOnce();
-  assert.deepEqual(observed, [
-    ["read", { owner: "owner", invocationId: "inv", workerId: "worker", fence: 1, callId: "read-call" }, "automations_list", {}],
-    ["mutate", { owner: "owner", invocationId: "inv", workerId: "worker", fence: 1, callId: "write-call" }, "automations_create_draft", { name: "Draft", instruction: "Read evidence" }],
-  ]);
-});
-
-test("rejected automation parking retains a usable lease for the error result and later tools", async t => {
-  const { DataRequestError } = await import('../personal-data/contracts.js');
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const events: string[] = [];
-  const repo = repository(events);
-  repo.parkAutomationProposal = async () => { events.push("rejected"); throw new DataRequestError(409, "automation_proposal_conflict", "Reload draft"); };
-  const worker = new InvocationWorker({ preflight: async () => "ready", execute: async (_row, signal, hooks) => {
-    await assert.rejects(hooks.parkAutomationProposal!("call", "client", {}), DataRequestError);
-    assert.equal(signal.aborted, false);
-    const renewals = events.filter(event => event === "fence").length;
-    t.mock.timers.tick(15_000);
-    await new Promise<void>(resolve => setImmediate(resolve));
-    assert.equal(events.filter(event => event === "fence").length, renewals + 1);
-    await hooks.checkpoint();
-    await hooks.afterTool(directive, { result: { kind: "automation" } } as never, "error-result");
-    return { status: "succeeded" };
-  } }, repo);
-  await worker.runOnce();
-  assert.ok(events.indexOf("evidence") > events.indexOf("rejected"));
-  assert.equal(events.at(-1), "succeeded");
-});
-
 
 test("unavailable model records an actionable failure before running", async () => {
   const events: string[] = [];

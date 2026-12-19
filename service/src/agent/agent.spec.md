@@ -1190,7 +1190,7 @@ From `../config.js`:
 ## Personal-data query integration
 
 - `personal-data-tools.test.ts` checks the online and offline catalogs, rejection of live provider calls and historical directive replay.
-- The [terminal CLI](../../../docs/proto.md#terminal-cli-v10) handles all new reads. Consent and app permission requests retain their own flows.
+- The [terminal CLI](../../../docs/proto.md#terminal-cli-v11) handles all new reads. Consent and app permission requests retain their own flows.
 
 Agent query results now include effective `permission.contact_fields`; the
 adapter uses the same approved list for search and contact/history reads. Persistent agent grants still supply only the legacy field categories.
@@ -1282,7 +1282,7 @@ versioned compatibility endpoint, without a separate acknowledgement checkbox.
 
 ### Automation dispatch authority
 
-The service invocation executor calls the personal-data automation policy before preflight and at provider/tool execution checkpoints. Automation invocations require an admitted, same-owner delivery and immutable target/model match, current grant and non-revoked source lineage. Preflight pause returns `retry_wait`, releasing an unstarted reservation while keeping continuation reservations. Running work ignores pause alone but still rechecks revocation; explicit active cancellation remains separate. Executor fixtures verify policy deferral and revoked-authority rejection before tool dispatch. Matching/admission scheduling and the atomic pause/start boundary remain unfinished.
+The service invocation executor calls the personal-data automation policy before preflight and at provider/tool execution checkpoints. Automation invocations require an admitted, same-owner delivery and immutable target/model match, current grant and non-revoked source lineage. Preflight pause returns `retry_wait`, releasing an unstarted reservation while keeping continuation reservations. Running work ignores pause alone but still rechecks revocation; explicit active cancellation remains separate. Executor fixtures verify policy deferral and revoked-authority rejection before tool dispatch.
 
 ### Pause/start ordering and transactional cancellation
 
@@ -1296,41 +1296,21 @@ Bootstrap invocations now resolve their admitted group and immutable revision at
 
 ### Durable automation proposal continuation
 
-Draft-creation tool and field descriptions explicitly tell agents to omit model
-and reasoning_effort (or use null) unless the user requests an override. Both
-inherit the admitted chat invocation's exact selection, including on mobile;
-invalid explicit pairs remain errors with targeted recovery guidance.
+The [automations skill](skills/automations/automations.spec.md) and
+[CLI v11](../../../docs/proto.md#automation-commands) replace all eight
+automation provider tools. `automation-tools.test.ts` checks retirement
+and argument validation. The service supplies draft defaults and inherits the
+conversation model unless the owner requests an explicit override.
 
-`automation-tools.ts` defines the seven opt-in automation management tool schemas:
-list/get/history, create/update draft, request activation and pause. Descriptions
-preserve exact server defaults and separate data consent, human activation and
-existing-contact processing. No raw approval tool exists. `automation-tools.test.ts`
-checks catalog/parser parity, forbidden authority fields, optional-null handling,
-bounded history and explicit pause scope. The catalog is registered behind an
-explicit `automations` option and omitted by default; the model runner validates
-these calls through the strict automation parser. Common tool-name/argument
-serialization preserves them unchanged.
-
-The isolated proposal fixture also covers `AutomationManagement` mutations:
-creation/edit/pause receipts commit with rule changes, same-lease retries preserve
-the result, default targets/models remain exact and failed receipt writes roll
-back the mutation. The durable action remains unresolved until its transcript is
-persisted; a crash still requires existing invocation review rather than blind replay.
-
-`AgentExecutionHooks.executeAutomationTool` binds list/get/history and
-create/update/pause execution to the worker's current invocation owner, worker ID,
-fence and call ID. Read authority is checked before and after the bounded query.
-Worker tests verify context binding and read/mutation dispatch; isolated database
-tests reject foreign owners and missing/completed read intents. AgentService now
-consumes the hook behind its optional automation setting and durable hooks, with
-structured validation failures and standard tool-result persistence. Activation
-requests park atomically before emitting the committed proposal through
-`agent.tool_call`; `emitAutomationProposal` sets the waiting-user runtime snapshot.
-The loop returns without executing trailing calls. Actual selected catalog size
-is included in compaction accounting. Production composition still leaves this
-setting disabled. `automation-agent-loop.test.ts` verifies intent/park/prompt
-ordering and no post-park checkpoint or trailing dispatch with mocked provider
-and persistence; real end-to-end execution remains unverified.
+`terminal-cli-store.ts` restricts management to live human turns. The owning
+worker releases one-shot operations. The issuing gateway locks the data owner,
+invocation and child action and verifies the bound session, grant identity,
+deadline and generation before applying a change and committing its receipt.
+`parkTerminalCliWait` claims reviews against the dispatched terminal intent.
+The worker stops renewal for committed waits. A rejected proposal or empty
+selection leaves the original intent and invocation active. The service emits
+the existing public card only after commit and defers later calls in the step.
+`automation-agent-loop.test.ts` covers both review events.
 
 `conversation-loader.ts` preserves automation management and proposal decision
 results as recorded tool results. With the original provider ledger it does not
@@ -1339,7 +1319,7 @@ the proposal's automation ID/draft version, never from a human decision payload.
 `automation-replay.test.ts` covers every proposal outcome plus ordinary/deferred
 management results and verifies that orphan repair injects no replacement result.
 
-`InvocationRepository.parkAutomationProposal` captures a frozen proposal and
+`InvocationRepository.parkTerminalCliWait` captures a frozen proposal and
 parks the matching action/invocation in one transaction, retaining the thread
 reservation and fencing the old executor. Resolved proposals make the same
 invocation claimable; availability waits retain the reservation. Continuation
@@ -1353,10 +1333,7 @@ prompt recovery; route exposure and maintenance reconciliation remain pending.
 `invocation-automation-proposal.test.ts` exercises atomic parking rollback,
 pending recovery, stale fences, same-turn reclaim, model waits, idempotent ledger
 restoration and approve/decline/expiry/stale/cancel outcomes in an isolated schema
-invisible to the live development worker. `AgentExecutionHooks.parkAutomationProposal`
-and the worker now connect atomic parking, stop lease renewal before parking and
-leave the waiting invocation unfinished. The worker fixture verifies that boundary.
-Agent tool and client integration are not yet connected.
+invisible to the live development worker.
 
 ### Durable app permission continuation
 
@@ -1389,7 +1366,7 @@ owner/thread/invocation/action joins, returning stable client IDs and public
 request metadata. PostgreSQL tests verify fresh-repository recovery, foreign
 owner/thread exclusion and removal after approval/cancellation.
 The [app-data skill](skills/app-data/app-data.spec.md) explains standing
-permissions and encrypted installation. CLI v10 replaces the two permission
+permissions and encrypted installation. CLI v11 replaces the two permission
 provider tools. `terminal-cli.ts` validates the public proposal.
 `terminal-cli-store.ts` admits only live human work, keeps the queued
 input until claim and erases it on cancellation, expiry or settlement.
@@ -1400,17 +1377,9 @@ and provider IDs. The original invocation retains its reservation.
 exercises both waits and restart recovery. `source-request-tool.test.ts`
 guards catalog retirement and source argument validation.
 
-Automation activation request validation now returns through the normal tool
-result/transcript/ledger/action-completion path. Only `DataRequestError` from
-failed atomic parking is handled this way; unknown failures still escape to
-conservative invocation recovery. The existing action intent is reused, no
-proposal event is emitted for a rejected request, and later model steps may
-correct the draft. The worker resumes heartbeat scheduling after a known rejected
-park. Agent-loop and timer-driven worker tests verify continued execution,
-exactly one intent/result, and continued lease renewal.
 # Existing-contact review continuation
 
-`InvocationRepository.parkBootstrapProposal` atomically creates the separate
+`InvocationRepository.parkTerminalCliWait` atomically creates the separate
 existing-contact proposal and waiting action, retains the thread reservation and
 releases the worker lease. It advances the action fence with the parked invocation
 so review authority remains valid. Empty selections return `no_work` and keep the
@@ -1426,19 +1395,9 @@ PostgreSQL tests cover parking rollback, lease release, pending recovery, exact
 resume, model wait reservation, result dedupe and cancellation. HTTP agent-state
 recovery remains to connect.
 
-The worker's `parkBootstrapProposal` hook now stops renewal only for a committed
-review; no-work and known validation errors resume normal renewal/completion.
-`automations_request_existing_contacts` has a separate catalog capability and
-AgentService setting, both disabled by default. It accepts selection criteria
-only, requires the durable hook and never calls ordinary management dispatch.
-Committed proposals emit through `emitBootstrapProposal` and park before trailing
-calls. No-work and validation errors reuse the original intent and persist one
-normal result before continuing. Shared serialization recognizes the new name;
-canonical replay recovers bootstrap selection separately from activation input.
-Catalog, loop, worker and replay tests cover these paths, including every decision
-outcome with/without the original ledger. Startup and client integration remain.
-
-Phase 13: automation creation guidance defaults to the originating conversation, with explicit new-conversation overrides and destination disclosure before review. The management PostgreSQL fixture covers omitted/null targets, explicit destinations, retry preservation and unchanged existing rules.
+The CLI request accepts selection criteria only. Empty selections produce
+`NO_WORK`. The activation and existing-contact continuations keep separate
+action kinds. Historical calls and decisions still replay.
 
 ### Explicit Stop completion
 
@@ -1452,7 +1411,7 @@ No new schema or daemon protocol is required.
 
 ## Thread-scoped automation discovery
 
-`automation-tools.ts` defaults list discovery to the current conversation, with
+`bud automation` defaults list discovery to the current conversation, with
 explicit `scope: all` for owner-wide management. Guidance treats separate workflows
 sharing a trigger as independent; cross-conversation edits require user direction.
 `invocation-automation-proposal.test.ts` covers omitted/null/thread/all scopes,
@@ -1476,7 +1435,7 @@ Invocation preflight rejects retired model snapshots before execution. The worke
 
 ## Automation selection intent
 
-`automation-tools.ts` exposes `model_mode: inherit | explicit`. Create omits model
+`bud automation` exposes `model_mode: inherit | explicit`. Create omits model
 and effort by default; complete updates retain the policy returned by get.
 Inherited policy follows the source conversation on each admission, including
 origin-thread inheritance for new-thread runs. Retired persisted cloud choices
@@ -1818,7 +1777,7 @@ provider results retain their [original summaries](../../../plan/browser-operati
 
 ## Scheduled automation tools
 
-`automation-tools.ts` accepts `event_type: contact.added | schedule`. Schedule
+`bud automation` accepts `event_type: contact.added | schedule`. Schedule
 drafts carry `schedule { local_time, weekdays, timezone }` instead of `sources`
 and may request no data scopes; omitted `event_type` still means a new-contact
 rule. `parseAutomationToolInput` drops provider-strict nulls for the other
@@ -1865,7 +1824,7 @@ can't use (`location` | `health` | `contacts`; `level: "always"` for location on
 is at most 120 characters and is the only text of the agent's on the card). It replaced the
 `source_access` kind of `ask_user_questions`, which no longer exists: a permission is not a
 form field. It parks the turn like `bud app request` and
-`automations_request_activation`.
+`bud automation request-activation`.
 
 - Only a human turn can request a review. The CLI returns exit 5 on pending.
 - `../personal-data/source-requests.ts` (`SourceRequests`): the request row
@@ -1929,8 +1888,7 @@ See [the phase 2 plan](/Users/adam/bud/plan/bud-agent-architecture/phase-2-machi
 - `invocation-executor.ts` preflight: a machine-local model (`machine-local:<machine_id>:…`)
   is checked against the machine named in its id, which need not be the default. A machine
   the Bud has not been granted is an error for a human turn (`model_machine_not_granted`)
-  and a wait for an automation. Automations still wait (`waiting_for_machine`) while the
-  environment is not `normal`.
+  and a wait for an automation. Automations defer as `waiting_for_machine` until a granted machine is online with CLI v11, including when there are zero grants. Data scopes also require current consent and eligible selected machines.
 - `browser-tool-executor.ts`: the context carries `budId` and `machineId`; `authorize` also
   requires the grant.
 - `web-view-cli.ts` requires the current default grant.
@@ -1944,7 +1902,7 @@ The shared proxied-site serializer includes `listener_state` in web view open an
 
 ## Terminal CLI
 
-- [Protocol](../../../docs/proto.md#terminal-cli-v10). `terminal-cli.ts`
+- [Protocol](../../../docs/proto.md#terminal-cli-v11). `terminal-cli.ts`
   binds the authenticated transport, session and shell. It validates requests,
   coalesces generation changes and drops replies after cancellation or rebind.
 - `terminal-cli-store.ts` resolves owner, tenant, Bud, machine grant,
@@ -2030,7 +1988,7 @@ See [6a](../../../plan/skills-and-cli/phase-6a-authorization.md).
 
 - [Built-in skills](skills/skills.spec.md) include [Contacts](skills/contacts/contacts.spec.md).
   New turns use terminal commands. Historical tool rows and the source review flow remain.
-- `cli-version.ts` defines the CLI v10 capability shared by the control carriers,
+- `cli-version.ts` defines the CLI v11 capability shared by the control carriers,
   skill prerequisites and automation preflight. `invocation-executor.ts` checks
   that a selected machine with that capability is online for each required Contacts, Location and Health source.
 - `data-cli.ts` validates operation arguments, binds consent versions, runs

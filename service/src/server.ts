@@ -193,8 +193,6 @@ export async function buildServer(): Promise<FastifyInstance> {
     config.agentDebug,
     config.agentOpenaiDebug,
     invocations,
-    invocationSettings.automationProposalsEnabled,
-    invocationSettings.bootstrapProposalsEnabled,
   );
   const invocationWorker = invocations ? new InvocationWorker(
     new ServiceInvocationExecutor(agentService, undefined, undefined, undefined,

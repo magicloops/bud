@@ -962,3 +962,11 @@ and selected grant UUIDs. google_agent_task holds a five-minute encrypted
 proposal, session and invocation binding and one-use owner decision.
 Disconnect cascades to the staged permissions and tasks. No existing
 credential or transcript rows migrate. See [agent accounts](../google/google.spec.md#staged-agent-accounts).
+
+## CLI v11 automation commands
+
+Migration [0102](../../drizzle/migrations/0102_cli_automations.sql) extends
+the operation and state checks on terminal_cli_action. Six management
+operations can enter ready under a running invocation. Two owner review
+operations keep permission_input only while queued. Their outcome_ref
+identifies the existing activation or bootstrap proposal. No new tables.

@@ -1,4 +1,4 @@
-//! Public web research and staged Workspace operations. No provider credentials.
+//! Automation management, public web research and staged Workspace operations. No provider credentials.
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -117,20 +117,60 @@ impl Google {
             Self::CreateDraft => "google.create-draft",
             Self::Star => "google.star",
         };
-        let path = file?;
-        let input: Box<dyn Read> = if path == "-" {
-            Box::new(std::io::stdin())
-        } else {
-            Box::new(std::fs::File::open(path).ok()?)
-        };
-        let mut bytes = Vec::new();
-        input.take(61441).read_to_end(&mut bytes).ok()?;
-        if bytes.len() > 61440 {
-            return None;
-        }
-        let args = serde_json::from_slice(&bytes).ok()?;
-        valid(op, &args).then_some((op, args))
+        file_arguments(op, file?)
     }
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum Automation {
+    /// Show this thread's rules by default. Supply {"scope":"all"} for all.
+    List,
+    /// Read a rule by automation_id.
+    Get,
+    /// Read deliveries by automation_id, optional limit and cursor.
+    History,
+    /// Save an inactive draft with name and instruction.
+    CreateDraft,
+    /// Replace definition using automation_id and expected_version.
+    UpdateDraft,
+    /// Pause at expected_version with cancel_pending and cancel_active.
+    Pause,
+    /// Request owner review of automation_id at expected_version.
+    RequestActivation,
+    /// Request separate owner review for a bounded contact selection.
+    RequestExistingContacts,
+}
+
+impl Automation {
+    pub(crate) fn arguments(self, file: Option<String>) -> Option<(&'static str, Value)> {
+        let op = match self {
+            Self::List if file.is_none() => return Some(("automation.list", json!({}))),
+            Self::List => "automation.list",
+            Self::Get => "automation.get",
+            Self::History => "automation.history",
+            Self::CreateDraft => "automation.create-draft",
+            Self::UpdateDraft => "automation.update-draft",
+            Self::Pause => "automation.pause",
+            Self::RequestActivation => "automation.request-activation",
+            Self::RequestExistingContacts => "automation.request-existing-contacts",
+        };
+        file_arguments(op, file?)
+    }
+}
+
+fn file_arguments(op: &'static str, path: String) -> Option<(&'static str, Value)> {
+    let input: Box<dyn Read> = if path == "-" {
+        Box::new(std::io::stdin())
+    } else {
+        Box::new(std::fs::File::open(path).ok()?)
+    };
+    let mut bytes = Vec::new();
+    input.take(61441).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > 61440 {
+        return None;
+    }
+    let args = serde_json::from_slice(&bytes).ok()?;
+    valid(op, &args).then_some((op, args))
 }
 pub(crate) fn valid(op: &str, args: &Value) -> bool {
     matches!(
@@ -151,6 +191,14 @@ pub(crate) fn valid(op: &str, args: &Value) -> bool {
             | "google.create-draft"
             | "google.star"
             | "google.resume"
+            | "automation.list"
+            | "automation.get"
+            | "automation.history"
+            | "automation.create-draft"
+            | "automation.update-draft"
+            | "automation.pause"
+            | "automation.request-activation"
+            | "automation.request-existing-contacts"
     ) && args.is_object()
         && args.to_string().len() <= 61440
 }
@@ -164,7 +212,7 @@ pub(crate) struct Output {
 }
 impl Output {
     pub(crate) fn render(&self, op: &str, as_json: bool, id: &str) -> Option<String> {
-        if !matches!((self.kind.as_str(),op.split_once('.')?),("web_retrieval",("web",name))|("google",("google",name)) if name==self.operation)
+        if !matches!((self.kind.as_str(),op.split_once('.')?),("web_retrieval",("web",name))|("automation",("automation",name))|("google",("google",name)) if name==self.operation)
             || self.data.get("ok")? != true
         {
             return None;
@@ -194,6 +242,15 @@ impl Output {
 }
 pub(crate) fn error(code: &str) -> Option<(i32, &'static str)> {
     Some(match code {
+        "invalid_automation" => (
+            2,
+            "Check the JSON object, required fields and --file input.",
+        ),
+        "automation_conflict" => (
+            3,
+            "Reload the rule and review the current version before making changes.",
+        ),
+        "automation_too_large" => (3, "Narrow the query or lower the history limit."),
         "invalid_input" | "invalid_url" | "invalid_offset" => {
             (2, "Check arguments, public URL or saved page offset.")
         }

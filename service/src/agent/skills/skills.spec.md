@@ -5,6 +5,7 @@
 The [agent](../agent.spec.md) lists descriptions and loads instructions
 on demand. A Bud's own skill with the same name takes precedence.
 
+- [Automations](automations/automations.spec.md) covers schedules, event rules, history and owner review.
 - [Browser](browser/browser.spec.md) covers scripted browsing and user handoff.
 - [Contacts](contacts/contacts.spec.md) covers approved terminal reads and local filtering.
 - [Frontend](frontend/frontend.spec.md) guides interface implementation.

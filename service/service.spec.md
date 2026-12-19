@@ -10,7 +10,8 @@ references, independently of the model provider. Configure the optional
 set `0` or `false` to disable it explicitly.
 See [web retrieval](src/web-retrieval/web-retrieval.spec.md). The environment
 template leaves the key empty, so tools remain unavailable until configured;
-CLI v10 requires a coordinated service, worker and daemon upgrade.
+Apply migration 0102 before the coordinated CLI v11 service, worker and daemon upgrade.
+[Automation management](../docs/proto.md#automation-commands) requires a running human turn.
 
 The service is the central hub of the Bud system:
 - **REST API** - CRUD for buds, threads, messages, and terminal sessions

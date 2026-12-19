@@ -7,7 +7,6 @@ import { captureContextBaseline } from "./context-accounting.js";
 import { loadLatestContextUsageAnchor } from "../llm/provider-ledger.js";
 import type { AgentToolCallDirective } from "./contracts.js";
 import { isWebRetrievalToolDirective } from "./contracts.js";
-import { DataRequestError } from "../personal-data/contracts.js";
 import type { AgentExecutionHooks, AgentTurnOutcome } from "./execution-lifecycle.js";
 import type { InvocationRepository } from "./invocation-repository.js";
 import { ulid } from "ulid";
@@ -146,8 +145,6 @@ export class AgentService {
     debugEnabled: boolean,
     openaiDebugEnabled: boolean,
     readonly durableInvocations?: InvocationRepository,
-    private readonly automationToolsEnabled = false,
-    private readonly existingContactReviewsEnabled = false,
   ) {
     this.terminalSessionManager = terminalSessionManager;
     this.runtime = runtime;
@@ -275,8 +272,6 @@ export class AgentService {
     return resolveAgentToolsForEnvironment(environment, {
       google: Boolean(ownerUserId && googleConfigured() &&
         (hooks ? hooks.googleEnabled && hooks.invocation : this.durableInvocations)),
-      automations: this.automationToolsEnabled && (hooks ? Boolean(hooks.executeAutomationTool && hooks.parkAutomationProposal) : durable),
-      existingContactReviews: this.existingContactReviewsEnabled && (hooks ? Boolean(hooks.parkBootstrapProposal) : durable),
       // Handing work to other threads needs a durable invocation: for attribution, and to register a wait.
       threads: Boolean(ownerUserId) && (hooks ? Boolean(hooks.invocation && hooks.registerThreadWait) : durable),
       // The Bud's own files need a durable invocation, for attribution.
@@ -815,40 +810,6 @@ export class AgentService {
             await args.executionHooks?.checkpoint();
             const toolClientId = generateMessageClientId();
             const startedAt = new Date();
-            let reviewRequestFailure: DataRequestError | null = null;
-            let bootstrapNoWork: Record<string, unknown> | null = null;
-            if (toolCall.tool === "automations_request_activation") {
-              if (!this.automationToolsEnabled || !args.executionHooks?.parkAutomationProposal) throw new Error("automation_tools_unavailable");
-              await args.executionHooks.beforeTool(toolCall);
-              if (controller.signal.aborted) throw new Error("agent_canceled");
-              try {
-                const proposal = await args.executionHooks.parkAutomationProposal(toolCall.callId, toolClientId, toolCall.args);
-                this.transcriptWriter.emitAutomationProposal(threadId, turnId, toolCall.callId, toolClientId, startedAt, proposal);
-                this.cancellations.clear(threadId);
-                return { status: "waiting_for_user" };
-              } catch (failure) {
-                if (!(failure instanceof DataRequestError)) throw failure;
-                reviewRequestFailure = failure;
-              }
-            }
-            if (toolCall.tool === "automations_request_existing_contacts") {
-              if (!this.automationToolsEnabled || !this.existingContactReviewsEnabled || !args.executionHooks?.parkBootstrapProposal)
-                throw new Error("existing_contact_reviews_unavailable");
-              await args.executionHooks.beforeTool(toolCall);
-              if (controller.signal.aborted) throw new Error("agent_canceled");
-              try {
-                const result = await args.executionHooks.parkBootstrapProposal(toolCall.callId, toolClientId, toolCall.args);
-                if (result.kind === "proposal") {
-                  this.transcriptWriter.emitBootstrapProposal(threadId, turnId, toolCall.callId, toolClientId, startedAt, result.proposal);
-                  this.cancellations.clear(threadId);
-                  return { status: "waiting_for_user" };
-                }
-                bootstrapNoWork = { outcome: "no_work", member_count: 0, automation_id: result.automation_id };
-              } catch (failure) {
-                if (!(failure instanceof DataRequestError)) throw failure;
-                reviewRequestFailure = failure;
-              }
-            }
             // A wait on other threads is delegation: it returns their results at once if they
             // are already done, or registers a delivery and ends the turn after this step.
             let threadWaitSettled: ExecutedThreadTool | null = null;
@@ -937,7 +898,7 @@ export class AgentService {
 	                : null
 	              : null;
 
-            if (!reviewRequestFailure && !bootstrapNoWork && !threadWaitSettled) await args.executionHooks?.beforeTool(effectiveToolCall);
+            if (!threadWaitSettled) await args.executionHooks?.beforeTool(effectiveToolCall);
             if (controller.signal.aborted) throw new Error("agent_canceled");
             if (durableQuestionRequestId && args.executionHooks?.parkQuestion) {
               await args.executionHooks.parkQuestion(effectiveToolCall, durableQuestionRequestId);
@@ -956,8 +917,12 @@ export class AgentService {
                 if ("wait" in result) {
                   const handoff = result.wait;
                   if ("permission" in handoff) {
-                    const emit = handoff.permission === "app.request" ? "emitAppPermissionRequest" : "emitSourceRequest";
-                    this.transcriptWriter[emit](threadId, turnId, handoff.call_id, handoff.client_id, startedAt, handoff.request);
+                    const emit = {
+                      "app.request": "emitAppPermissionRequest", "source.request": "emitSourceRequest",
+                      "automation.request-activation": "emitAutomationProposal",
+                      "automation.request-existing-contacts": "emitBootstrapProposal",
+                    } as const;
+                    this.transcriptWriter[emit[handoff.permission]](threadId, turnId, handoff.call_id, handoff.client_id, startedAt, handoff.request);
                   } else this.transcriptWriter.emitBrowserHandoff(threadId, turnId, handoff, startedAt);
                   this.cancellations.clear(threadId);
                   this.settleTerminalWaitFinalizer(threadId);
@@ -983,30 +948,7 @@ export class AgentService {
             } else if (isPersonalDataToolDirective(effectiveToolCall)) {
               throw new Error("personal_data_tool_retired");
             } else if (isAutomationToolDirective(effectiveToolCall)) {
-              if (!this.automationToolsEnabled || !args.executionHooks?.executeAutomationTool)
-                throw new Error("automation_tools_unavailable");
-              let data: Record<string, unknown>;
-              let error: string | undefined;
-              try {
-                if (reviewRequestFailure) throw reviewRequestFailure;
-                if (effectiveToolCall.tool === "automations_request_existing_contacts") {
-                  if (!bootstrapNoWork) throw new Error("bootstrap_request_not_parked");
-                  data = bootstrapNoWork;
-                } else {
-                  if (effectiveToolCall.tool === "automations_request_activation") throw new Error("automation_request_not_parked");
-                  data = await args.executionHooks.executeAutomationTool(effectiveToolCall.tool, effectiveToolCall.callId, effectiveToolCall.args);
-                }
-              }
-              catch (failure) {
-                if (!(failure instanceof DataRequestError)) throw failure;
-                error = failure.code;
-                data = { error: failure.code, message: failure.message };
-              }
-              const summary = error ? "Automation operation was not applied: " + error : bootstrapNoWork ? "No eligible existing contacts matched; no review or work was created." : "Automation operation completed.";
-              execution = { directive: effectiveToolCall, args: effectiveToolCall.args, summary, outputTruncationReason: null,
-                result: { kind: "automation", ok: !error, error },
-                payload: { tool: effectiveToolCall.tool, call_id: effectiveToolCall.callId, args: effectiveToolCall.args,
-                  kind: "automation", ok: !error, ...data, summary } };
+              throw new Error("automation_tool_retired");
             } else if (isUserQuestionToolDirective(effectiveToolCall)) {
               if (!pendingQuestionResponse) {
                 throw new Error("missing_pending_question_response");

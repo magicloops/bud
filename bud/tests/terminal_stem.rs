@@ -3538,7 +3538,7 @@ async fn cli_context_uses_only_the_live_holder_session() {
         let binding = ready["info"]["cli_binding_id"].as_str().unwrap().to_owned();
         manager
             .handle_cli_frame(
-                json!({"type":"cli_bound","cli_version":10,"binding_id":binding,"session_id":id,"shell_generation":ready["info"]["cli_shell_generation"],"execution_generation":"00000000-0000-4000-a000-000000000000"}),
+                json!({"type":"cli_bound","cli_version":11,"binding_id":binding,"session_id":id,"shell_generation":ready["info"]["cli_shell_generation"],"execution_generation":"00000000-0000-4000-a000-000000000000"}),
             )
             .await;
         bindings.push(binding);
@@ -3562,7 +3562,7 @@ async fn cli_context_uses_only_the_live_holder_session() {
             assert_eq!(req["session_id"],id);
             assert_eq!(req["binding_id"],bindings[i]);
             for j in [1-i,i] {
-                manager.handle_cli_frame(json!({"type":"cli_result","cli_version":10,
+                manager.handle_cli_frame(json!({"type":"cli_result","cli_version":11,
                     "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],"request_id":req["request_id"],"binding_id":bindings[j],"code":"OK",
                     "result":{"machine":format!("machine-{j}"),"terminal":"t1","available":true}})).await;
             }
@@ -3574,6 +3574,49 @@ async fn cli_context_uses_only_the_live_holder_session() {
         assert_eq!(value["machine"], format!("machine-{i}"));
         std::fs::remove_file(path).unwrap();
     }
+
+    // A single script uses both input forms. The review is a hard stop.
+    std::fs::write(
+        tmp.path().join("draft.json"),
+        r#"{"name":"Morning","instruction":"Report"}"#,
+    )
+    .unwrap();
+    let send = manager.handle_send(send_frame("sess-cli-one", "automation",
+        r#"bud automation create-draft --file draft.json --json >draft.out && printf '%s' '{"automation_id":"a","expected_version":1}' | bud automation request-activation --file - --json 2>review.err && touch unexpected; echo $? >review.status"#,
+        Some(TerminalSendAwait::Command)));
+    let respond = async {
+        for (op, code) in [
+            ("automation.create-draft", "OK"),
+            ("automation.request-activation", "PENDING"),
+        ] {
+            let req = wait_frame(&mut rx, Duration::from_secs(8), "automation", |v| {
+                is_type(v, "cli_request")
+            })
+            .await;
+            assert_eq!(req["operation"], op);
+            if code == "OK" {
+                assert_eq!(req["args"]["name"], "Morning");
+            } else {
+                assert_eq!(req["args"]["expected_version"], 1);
+            }
+            manager.handle_cli_frame(json!({"type":"cli_result","cli_version":11,
+                "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],
+                "request_id":req["request_id"],"binding_id":bindings[0],"code":code,
+                "result":{"kind":"automation","ok":true,"operation":"create-draft","automation_id":"a"}})).await;
+        }
+    };
+    let (sent, _) = tokio::join!(send, respond);
+    sent.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("review.status"))
+            .unwrap()
+            .trim(),
+        "5"
+    );
+    assert!(!tmp.path().join("unexpected").exists());
+    let created: Value =
+        serde_json::from_slice(&std::fs::read(tmp.path().join("draft.out")).unwrap()).unwrap();
+    assert_eq!(created["automation_id"], "a");
 
     for (op, command, code) in [
         (
@@ -3611,7 +3654,7 @@ async fn cli_context_uses_only_the_live_holder_session() {
                     json!({"query":"train times","limit":3,"domains":["example.org"]})
                 );
             }
-            manager.handle_cli_frame(json!({"type":"cli_result","cli_version":10,
+            manager.handle_cli_frame(json!({"type":"cli_result","cli_version":11,
                 "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],
                 "request_id":req["request_id"],"binding_id":bindings[0],"code":code,
                 "result":{"kind":"web_retrieval","ok":true,"operation":"search","results":[{"url":"https://example.org"}]}})).await;
@@ -3682,7 +3725,7 @@ with http.server.HTTPServer(("127.0.0.1",0),Handler) as server:
                 .await;
                 assert_eq!(req["operation"], "contacts.search");
                 assert_eq!(req["args"]["search"], "Ada");
-                let mut reply = json!({"type":"cli_result","cli_version":10,"binding_id":bindings[0],
+                let mut reply = json!({"type":"cli_result","cli_version":11,"binding_id":bindings[0],
                     "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],
                     "request_id":req["request_id"],"code":"data_permission_required"});
                 if i + 1 == requests {
@@ -3758,7 +3801,7 @@ with http.server.HTTPServer(("127.0.0.1",0),Handler) as server:
             .await;
             assert_eq!(req["operation"], op);
             assert_eq!(req["args"], args);
-            manager.handle_cli_frame(json!({"type":"cli_result","cli_version":10,"binding_id":bindings[0],
+            manager.handle_cli_frame(json!({"type":"cli_result","cli_version":11,"binding_id":bindings[0],
                 "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],
                 "request_id":req["request_id"],"code":"OK","result":{"operation":op,"permission":{},
                     "interpretation":"Observation","data":{"id":"saved"}}})).await;
@@ -3802,7 +3845,7 @@ with http.server.HTTPServer(("127.0.0.1",0),Handler) as server:
                 let req = wait_frame(&mut rx, Duration::from_secs(8), "Health request", |v| is_type(v,"cli_request")).await;
                 let op = if id == "raw" { "health.workouts" } else { "health.sleep" };
                 assert_eq!(req["operation"], op);
-                let mut reply = json!({"type":"cli_result","cli_version":10,"binding_id":bindings[0],
+                let mut reply = json!({"type":"cli_result","cli_version":11,"binding_id":bindings[0],
                     "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],
                     "request_id":req["request_id"],"code":"OK"});
                 if id == "revoked" && i == 1 {
@@ -3888,11 +3931,11 @@ with http.server.HTTPServer(("127.0.0.1",0),Handler) as server:
         .await;
         assert_eq!(req["operation"], "browser.handoff");
         assert_eq!(req["args"], json!({"reason":"Sign in"}));
-        manager.handle_cli_frame(json!({"type":"cli_bound", "cli_version":10,
+        manager.handle_cli_frame(json!({"type":"cli_bound", "cli_version":11,
             "binding_id":bindings[0], "session_id":"sess-cli-one", "shell_generation":req["shell_generation"],
             "execution_generation":"00000000-0000-4000-a000-000000000001"})).await;
         manager
-            .handle_cli_frame(json!({"type":"cli_result","cli_version":10,
+            .handle_cli_frame(json!({"type":"cli_result","cli_version":11,
             "binding_id":bindings[0],"shell_generation":req["shell_generation"],
             "execution_generation":req["execution_generation"],"request_id":req["request_id"],
             "code":"PENDING","result":{"secret":"discard"}}))
@@ -3947,9 +3990,9 @@ with http.server.HTTPServer(("127.0.0.1",0),Handler) as server:
                     .starts_with("-----BEGIN PUBLIC KEY-----"));
                 assert!(req["args"]["destination"].get("proxied_site_id").is_none());
             }
-            manager.handle_cli_frame(json!({"type":"cli_bound","cli_version":10,"binding_id":bindings[0],
+            manager.handle_cli_frame(json!({"type":"cli_bound","cli_version":11,"binding_id":bindings[0],
                 "session_id":"sess-cli-one","shell_generation":req["shell_generation"],"execution_generation":generation})).await;
-            manager.handle_cli_frame(json!({"type":"cli_result","cli_version":10,"binding_id":bindings[0],
+            manager.handle_cli_frame(json!({"type":"cli_result","cli_version":11,"binding_id":bindings[0],
                 "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],
                 "request_id":req["request_id"],"code":"PENDING"})).await;
             req
@@ -3980,7 +4023,7 @@ with http.server.HTTPServer(("127.0.0.1",0),Handler) as server:
         })
         .await;
         let next = "00000000-0000-4000-a000-000000000002";
-        manager.handle_cli_frame(json!({"type":"cli_bound", "cli_version":10,
+        manager.handle_cli_frame(json!({"type":"cli_bound", "cli_version":11,
           "binding_id":bindings[1], "session_id":"sess-cli-two", "shell_generation":first["shell_generation"],
           "execution_generation":next})).await;
         let second = wait_frame(&mut rx, Duration::from_secs(8), "new generation", |v| {
@@ -3990,7 +4033,7 @@ with http.server.HTTPServer(("127.0.0.1",0),Handler) as server:
         assert_ne!(first["request_id"], second["request_id"]);
         assert_eq!(second["execution_generation"], next);
         for (frame, name) in [(first, "stale"), (second, "fresh")] {
-            manager.handle_cli_frame(json!({"type":"cli_result", "cli_version":10,
+            manager.handle_cli_frame(json!({"type":"cli_result", "cli_version":11,
               "binding_id":bindings[1], "shell_generation":frame["shell_generation"],
               "execution_generation":frame["execution_generation"],"request_id":frame["request_id"],"code":"OK",
               "result":{"machine":name,"terminal":"t1","available":true}})).await;
@@ -4033,7 +4076,7 @@ with http.server.HTTPServer(("127.0.0.1",0),Handler) as server:
         .await;
         assert_ne!(ready["info"]["cli_binding_id"], bindings[0]);
         manager
-            .handle_cli_frame(json!({"type":"cli_result","cli_version":10,
+            .handle_cli_frame(json!({"type":"cli_result","cli_version":11,
             "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],"request_id":req["request_id"],"binding_id":bindings[0],"code":"OK",
             "result":{"machine":"stale","terminal":"t1","available":true}}))
             .await;
@@ -4094,13 +4137,13 @@ async fn cli_rejects_unsafe_socket_paths_and_invalid_frames() {
     for request in [
         Some(json!({"version":3, "operation":"context"})),
         Some(
-            json!({"version":10, "operation":"browser.exec","args":{"code":"1","summary":"test","thread_id":"other"}}),
+            json!({"version":11, "operation":"browser.exec","args":{"code":"1","summary":"test","thread_id":"other"}}),
         ),
         Some(
-            json!({"version":10, "operation":"browser.handoff","args":{"reason":"test","session_id":"other"}}),
+            json!({"version":11, "operation":"browser.handoff","args":{"reason":"test","session_id":"other"}}),
         ),
-        Some(json!({"version":10, "operation":"context","session_id":"other"})),
-        Some(json!({"version":10, "operation":"web_view.open"})),
+        Some(json!({"version":11, "operation":"context","session_id":"other"})),
+        Some(json!({"version":11, "operation":"web_view.open"})),
         None,
     ] {
         let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();

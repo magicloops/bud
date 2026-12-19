@@ -1118,3 +1118,12 @@ machine only through its Bud's grant.
 - [x] Search and continue saved pages over the two carriers. Reject a missing invocation, deleted thread, foreign owner and same-owner sibling thread. Recheck the grant after a held request.
 - [x] Exercise staged Google account and task reads and decisions with synthetic owners. Reject wrong session, subject, untrusted Origin, foreign decisions and duplicate choices. Only the selected account appears on the granted machine. Verify no raw input in receipts or opaque state in owner review.
 - [ ] Before enabling the agent client test signed-out 401, foreign 404, browser Back, regrant, revoked grants, stale reviews, a lost Google response and account removal across all supported clients. Verify independent cleanup and absence of provider details in diagnostics.
+
+## CLI v11 automations
+
+- [x] Check human invocation, owner, grant, execution generation, duplicate
+  requests, stale versions and cancellation for rule management. Assert
+  foreign approvals fail and that a hidden contact field cannot match.
+- [ ] Open Automations as two owners and verify only the owner sees the
+  machine warning, including after a draft retargets an active rule.
+  Reconnect while each review is pending and verify one card per request.

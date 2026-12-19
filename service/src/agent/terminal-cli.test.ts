@@ -1,3 +1,8 @@
+import { AutomationAdmission } from "../personal-data/automation-admission.js";
+import { AutomationProposals } from "../personal-data/automation-proposals.js";
+import { AutomationBootstrapProposals } from "../personal-data/automation-bootstrap-proposals.js";
+import { Automations } from "../personal-data/automations.js";
+import type { ManagementOperation } from "../personal-data/automation-management.js";
 import Fastify from "fastify";
 import { googleRetentionInventory } from "../google/retention.js";
 import { AgentAccounts } from "../google/mcp-accounts.js";
@@ -42,20 +47,21 @@ import { TerminalCliRuntime } from "./terminal-cli-runtime.js";
 import { TerminalCliStore, type CliInput } from "./terminal-cli-store.js";
 
 const frame = (type: string) => ({
-  type, id: ulid(), ts: Date.now(), proto: PROTO_VERSION, ext: {}, cli_version: 10,
+  type, id: ulid(), ts: Date.now(), proto: PROTO_VERSION, ext: {}, cli_version: 11,
   shell_generation: 'a'.repeat(64), execution_generation: randomUUID(),
   session_id: "sess_" + ulid(), binding_id: ulid(), request_id: ulid(),
 });
 
-test("both carriers require the entire CLI v10 command set", () => {
+test("both carriers require the entire CLI v11 command set", () => {
   const operations = ["context", "receipt", "web_view.open", "web_view.list", "web_view.close", "web_view.disable",
     "browser.exec", "browser.handoff", "source.request", "app.request", "contacts.search", "contacts.get", "contacts.history",
     "location.timeline", "location.recent", "location.visits", "location.context", "places.list", "places.nearby", "places.details", "places.save",
-    "health.workouts", "health.sleep", "web.search", "web.read", "google.accounts", "google.calendars", "google.events", "google.event", "google.threads", "google.thread", "google.message", "google.drafts", "google.draft", "google.labels", "google.file", "google.create-draft", "google.star", "google.resume"];
-  assert.ok(supportsTerminalCli({ version: 10, operations }));
-  assert.ok(!supportsTerminalCli({ version: 9, operations }));
-  assert.ok(!supportsTerminalCli({ version: 10, operations: operations.slice(0, -1) }));
-  assert.ok(!supportsTerminalCli({ version: 10 }));
+    "health.workouts", "health.sleep", "web.search", "web.read", "google.accounts", "google.calendars", "google.events", "google.event", "google.threads", "google.thread", "google.message", "google.drafts", "google.draft", "google.labels", "google.file", "google.create-draft", "google.star", "google.resume",
+    "automation.list", "automation.get", "automation.history", "automation.create-draft", "automation.update-draft", "automation.pause", "automation.request-activation", "automation.request-existing-contacts"];
+  assert.ok(supportsTerminalCli({ version: 11, operations }));
+  assert.ok(!supportsTerminalCli({ version: 10, operations }));
+  assert.ok(!supportsTerminalCli({ version: 11, operations: operations.slice(0, -1) }));
+  assert.ok(!supportsTerminalCli({ version: 11 }));
 });
 
 test("both CLI control codecs preserve typed frames", () => {
@@ -93,8 +99,8 @@ test("terminal CLI authorization and recovery", {
   });
   // Install the actual deployment SQL, including its lifecycle triggers.
   for (const name of ["agent_context_checkpoint", "google_connection", "web_retrieval_request", "web_retrieval_artifact", "google_agent_account", "google_agent_grant", "google_agent_task", "machine", "bud", "bud_machine", "thread", "terminal_session", "audit_event",
-    "transport_session", "browser_session", "browser_resource", "browser_handoff", "agent_invocation_action", "llm_call", "llm_call_item", "agent_invocation", "thread_wait", "message", "automation", "automation_revision",
-    "automation_delivery", "data_access_request", "data_app_key", "data_source_request",
+    "transport_session", "browser_session", "browser_resource", "browser_handoff", "agent_invocation_action", "llm_call", "llm_call_item", "agent_invocation", "thread_wait", "thread_wait_target", "message", "automation", "automation_revision",
+    "automation_delivery", "automation_bootstrap_member", "automation_bootstrap_proposal_member", "contact_source", "data_collection_epoch", "data_access_request", "data_app_key", "data_source_request",
     "proxied_site", "bud_commit_hold", "push_notification_outbox", "data_installation", "agent_question_request", "automation_proposal", "automation_bootstrap_proposal", "data_owner_state", "data_access_log", "data_installation_source_state", "contact", "contact_revision", "location_visit", "location_observation", "location_visit_name", "place", "place_presence_event", "data_event",
     "health_workout", "health_sleep_segment", "health_sample_deletion",
     "contact_scan", "data_source_setting", "bud_data_grant", "bud_data_machine", "agent_data_grant", "data_domain_event", "automation_bootstrap_group", "automation_bootstrap"]) {
@@ -122,6 +128,8 @@ test("terminal CLI authorization and recovery", {
   await assert.rejects(store.verifySchema(), /terminal_cli_requires_migration_0101/);
   const integrations = await readFile(new URL("../../drizzle/migrations/0101_cli_integrations.sql", import.meta.url), "utf8");
   for (const stmt of integrations.split("--> statement-breakpoint")) if (stmt.trim().startsWith('ALTER TABLE "terminal_cli_action"')) await pool.query(stmt);
+  await assert.rejects(store.verifySchema(), /terminal_cli_requires_migration_0102/);
+  await pool.query(await readFile(new URL("../../drizzle/migrations/0102_cli_automations.sql", import.meta.url), "utf8"));
   assert.deepEqual((await pool.query("select state, read_rows, read_bytes from terminal_cli_action where request_id='old'")).rows,
     [{ state: "completed", read_rows: null, read_bytes: null }]);
   await pool.query("alter table thread_wait disable trigger cli_wait_epoch");
@@ -165,7 +173,7 @@ test("terminal CLI authorization and recovery", {
     await cli.receive(channel, req);
     return [...replies].reverse().find(row => row.request_id === req.request_id);
   }
-  async function exchangeData(shell: Awaited<ReturnType<typeof open>>, exchange: typeof grpcRead | typeof websocketRead, command: DataCommand | Integration) {
+  async function exchangeData(shell: Awaited<ReturnType<typeof open>>, exchange: typeof grpcRead | typeof websocketRead, command: DataCommand | Integration | { operation: ManagementOperation; args: Record<string, unknown> }) {
     await cli.status(channel, shell.ready);
     const current = (await shell.input()).generation;
     for (let i = 0; i < 100 && shell.generation() !== current; i++) await sleep(10);
@@ -909,6 +917,152 @@ test("terminal CLI authorization and recovery", {
     assert.equal((await worker.deliver(human))?.code, "OK");
   });
 
+  await t.test("only the issuing human terminal can settle management work, including after a lost reply", async () => {
+    const shell = await open("rules");
+    const draft = { name: "Fixture", instruction: "Summarize new contacts" };
+    const create = async () => ({ ...await shell.input(), operation: "automation.create-draft" as const, automation: draft });
+    assert.equal(await store.admit(await create(), () => true), "denied");
+    const change = await start(shell);
+    for (const origin of ["automation", "agent"] as const) {
+      await change({ origin });
+      assert.equal(await store.admit(await create(), () => true), "denied");
+    }
+    const [turn] = await change({ origin: "human" });
+    const req = await create();
+    const job = await queued(req);
+    assert.equal(job.invocationId, turn.id);
+    assert.equal(job.budId, shell.budId);
+    assert.equal(job.createdByUserId, createdByUserId);
+    assert.equal(await worker.work(workerId), true);
+    assert.equal((await worker.deliverAutomation(job, () => true)).code, "DENIED");
+    const saved = await store.deliverAutomation(job, () => true);
+    assert.equal(saved.code, "OK");
+    assert.equal(saved.result?.active_revision, null);
+    assert.deepEqual((saved.result?.draft as { target: unknown }).target, { mode: "existing_thread", thread_id: shell.threadId });
+    assert.equal((await store.deliverAutomation(job, () => true)).code, "DENIED");
+    assert.equal(await store.admit(req, () => true), "denied");
+    const receipt = await queued({ ...await shell.input(), operation: "receipt", targetRequestId: req.requestId });
+    await worker.work(workerId);
+    assert.equal((await store.deliver(receipt))?.result?.state, "completed");
+    const automation_id = String(saved.result?.automation_id);
+    const execute = async (operation: ManagementOperation, automation: Record<string, unknown>) => {
+      const next = await queued({ ...await shell.input(), operation, automation });
+      await worker.work(workerId);
+      return store.deliverAutomation(next, () => true);
+    };
+    const list = await exchangeData(shell, grpcRead, { operation: "automation.list", args: {} });
+    assert.equal(list.code, "OK");
+    const items = (list.result as { items: { machine_required: boolean }[] }).items;
+    assert.equal(items.length, 1);
+    assert.equal(items[0].machine_required, false);
+    const read = await exchangeData(shell, websocketRead, { operation: "automation.get", args: { automation_id } });
+    assert.equal(read.code, "OK");
+    assert.equal((await execute("automation.get", { automation_id: "not-mine" })).code, "DENIED");
+    assert.deepEqual((await execute("automation.history", { automation_id })).result?.items, []);
+    const edit = { automation_id, expected_version: 0, definition: { ...saved.result?.draft as object, name: "Revision" } };
+    assert.equal((await execute("automation.update-draft", edit)).result?.version, 1);
+    assert.equal((await execute("automation.update-draft", edit)).code, "automation_conflict");
+    assert.equal((await execute("automation.pause", { automation_id, expected_version: 1,
+      cancel_pending: true, cancel_active: false })).result?.state, "paused");
+    // An audit persistence failure after draft insertion must roll back both.
+    await pool.query("alter table audit_event add constraint reject_fixture check (event_type <> 'terminal_cli.automation.create-draft') not valid");
+    const rollback = await queued(await create());
+    await worker.work(workerId);
+    try { await assert.rejects(store.deliverAutomation(rollback, () => true), /audit_event/); }
+    finally { await pool.query("alter table audit_event drop constraint reject_fixture"); }
+    await store.cancel(rollback);
+    const canceled = await queued(await create());
+    await worker.work(workerId);
+    await store.cancel(canceled);
+    assert.equal((await store.deliverAutomation(canceled, () => true)).code, "DENIED");
+    const delayed = await queued(await create());
+    await worker.work(workerId);
+    await change({ status: "succeeded", workerId: null, reservesThread: false, leaseExpiresAt: null });
+    await start(shell);
+    assert.equal((await store.deliverAutomation(delayed, () => true)).code, "DENIED");
+    const replaced = await queued(await create());
+    await worker.work(workerId);
+    await db.delete(budMachineTable).where(eq(budMachineTable.budId, shell.budId));
+    const inventory = await new Automations(db).list(createdByUserId, { bud_id: shell.budId });
+    assert.equal(inventory.items.length, 1);
+    assert.equal(inventory.items[0].machine_required, true);
+    await db.insert(budMachineTable).values({ budId: shell.budId, machineId, createdByUserId, isDefault: true });
+    assert.equal((await store.deliverAutomation(replaced, () => true)).code, "DENIED");
+    assert.equal((await new Automations(db).list(createdByUserId, { bud_id: shell.budId })).items.length, 1);
+  });
+
+  await t.test("CLI reviews freeze exact drafts and only match contacts through permitted fields", async () => {
+    const shell = await open("rule-review");
+    const repo = new InvocationRepository(db);
+    const owner = createdByUserId;
+    await db.insert(tables.budDataGrantTable).values({ createdByUserId, budId: shell.budId, source: "contacts", allowed: true, version: 1 });
+    const grant = { contactFields: ["organization"], version: 2, scopes: ["contacts.read"] };
+    await db.insert(tables.agentDataGrantTable).values({ createdByUserId, updatedByUserId: owner, ...grant })
+      .onConflictDoUpdate({ target: tables.agentDataGrantTable.createdByUserId, set: grant });
+    await db.insert(tables.dataInstallationTable).values({ id: "installation", installationId: "phone", createdByUserId });
+    await db.insert(tables.dataCollectionEpochTable).values({ id: "epoch", installationId: "installation", collectionEpoch: "epoch", createdByUserId });
+    await db.insert(tables.contactSourceTable).values({ id: "source", epochId: "epoch", storeId: "store", createdByUserId });
+    let automation_id = "";
+    for (const operation of ["automation.request-activation", "automation.request-existing-contacts"] as const) {
+      const change = await start(shell);
+      const [turn] = await change({ fence: 2 });
+      if (!automation_id) {
+        const created = await exchangeData(shell, websocketRead, { operation: "automation.create-draft",
+          args: { name: "Review contacts", instruction: "Summarize", target: { mode: "new_thread" } } });
+        assert.equal(created.code, "OK");
+        automation_id = (created.result as { automation_id: string }).automation_id;
+      }
+      const callId = ulid(), clientId = randomUUID(), llmCallId = randomUUID();
+      await repo.recordAction(turn, callId, "terminal.send");
+      await db.insert(tables.llmCallTable).values({ llmCallId, threadId: shell.threadId, turnId: turn.turnId,
+        stepIndex: 0, provider: "openai", model: "fixture", requestMode: "openai_responses", createdByUserId });
+      await db.insert(tables.llmCallItemTable).values({ llmCallId, llmCallItemId: ulid(), threadId: shell.threadId,
+        direction: "output", kind: "tool_use", sequence: 0, toolCallId: callId, createdByUserId,
+        canonicalPayload: { type: "tool_use", id: callId, name: "terminal_send", input: { text: "bud automation" } } });
+      await cli.status(channel, shell.ready);
+      const generation = (await shell.input()).generation;
+      for (let i = 0; i < 100 && shell.generation() !== generation; i++) await sleep(10);
+      const review = async (args: Record<string, unknown>) => {
+        const frame = { ...shell.next(), operation, args };
+        const response = send(frame);
+        for (let i = 0; i < 100 && !(await worker.waitingInvocations(workerId)).includes(turn.id); i++) await sleep(10);
+        const wait = await repo.parkTerminalCliWait(turn, { tool: "terminal.send", callId, clientId });
+        return { wait, frame, reply: await response };
+      };
+      const activation = operation === "automation.request-activation";
+      const args = activation ? { automation_id, expected_version: 0 } : { automation_id, expected_version: 1,
+        sources: { source_ids: [] }, search: "Withheld", max_contacts: 10, mode: "batched", exclude_previously_delivered: true };
+      const injected = { ...shell.next(), operation, args: { ...args, decision: "approve" } };
+      assert.equal((await send(injected))?.code, "invalid_automation");
+      if (activation) assert.equal((await review({ ...args, expected_version: 9 })).reply?.code, "DENIED");
+      else {
+        const empty = await review({ ...args, search: "Original" });
+        assert.equal(empty.reply?.code, "NO_WORK");
+        assert.equal(empty.wait, null);
+      }
+      const { wait, frame, reply } = await review(args);
+      assert.equal(reply?.code, "PENDING");
+      assert.ok(wait && "permission" in wait && wait.permission === operation);
+      assert.equal(wait.request.automation_id, automation_id);
+      assert.equal(wait.request.bud_id, shell.budId);
+      if (!activation) assert.equal(wait.request.member_count, 1);
+      assert.doesNotMatch(JSON.stringify(wait), /contact_revision_ids/);
+      const id = String(wait.request.proposal_id);
+      const decision = { decision: activation ? "approve" : "decline", expected_version: 0, idempotency_key: ulid() };
+      const proposals = activation ? new AutomationProposals(db) : new AutomationBootstrapProposals(db);
+      await assert.rejects(proposals.decide("other-owner", id, decision));
+      await proposals.decide(owner, id, decision);
+      const lease = await repo.claim("resumed", owner);
+      assert.equal(lease?.id, turn.id);
+      await repo.start(lease!);
+      const messages = await repo.prepareQuestionContinuation(lease!);
+      assert.equal(messages.length, 1);
+      assert.equal(JSON.parse(messages[0].content!).cli_request_id, frame.request_id);
+      assert.deepEqual(await repo.prepareQuestionContinuation(lease!), []);
+      await change({ status: "succeeded", workerId: null, reservesThread: false, leaseExpiresAt: null });
+    }
+  });
+
   await t.test("CLI consent is a human-only wait and a decision resumes the original terminal call once", async () => {
     const public_key = generateKeyPairSync("rsa", { modulusLength: 3072 }).publicKey.export({ type: "spki", format: "pem" }).toString();
     const repo = new InvocationRepository(db);
@@ -971,6 +1125,51 @@ test("terminal CLI authorization and recovery", {
       assert.deepEqual(await restarted.prepareQuestionContinuation(lease!), []);
       await change({ status: "succeeded", workerId: null, reservesThread: false, leaseExpiresAt: null });
     }
+  });
+
+  await t.test("two scheduled admissions with new_thread select independent terminals across deferral", async () => {
+    const budId = "new-per-run";
+    const source = await open(budId);
+    const repo = new InvocationRepository(db);
+    const rules = new Automations(db);
+    const rule = await rules.create(createdByUserId, { name: "Daily", instruction: "Report", event_type: "schedule",
+      schedule: { local_time: "09:00", weekdays: [1], timezone: "UTC" }, bud_id: budId,
+      model_mode: "inherit", origin_thread_id: source.threadId, target: { mode: "new_thread" },
+      data_access: { scopes: [], history_days: 1 }, latest_start_seconds: 3600, max_invocations_per_day: 5 });
+    await rules.activate(createdByUserId, rule.automation_id, { expected_version: 0, expected_grant_version: 2, acknowledge_standing_work: true });
+    await db.delete(budMachineTable).where(eq(budMachineTable.budId, budId));
+    const sessions = new Set([source.ready.session_id]);
+    for (const offset of [2, 1]) {
+      const id = ulid();
+      await db.insert(tables.automationDeliveryTable).values({ id, automationId: rule.automation_id, revision: 1,
+        scheduledFor: new Date(Date.now() - offset * 60_000), latestStartAt: new Date(Date.now() + 3600_000),
+        status: "pending", createdByUserId });
+      assert.ok(await new AutomationAdmission(db).admitNext(createdByUserId));
+      const [delivery] = await db.select().from(tables.automationDeliveryTable).where(eq(tables.automationDeliveryTable.id, id));
+      let lease = await repo.claim(workerId, createdByUserId);
+      assert.ok(lease && lease.id === delivery.invocationId);
+      assert.equal(lease.origin, "automation");
+      assert.equal(lease.budId, budId);
+      if (offset === 2) {
+        await repo.defer(lease, "waiting_for_machine");
+        await db.insert(budMachineTable).values({ createdByUserId, machineId, budId, isDefault: true });
+        await db.update(tables.agentInvocationTable).set({ nextAttemptAt: new Date() }).where(eq(tables.agentInvocationTable.id, lease.id));
+        const retry = await repo.claim(workerId, createdByUserId);
+        assert.ok(retry && retry.id === lease.id);
+        assert.equal(retry.threadId, lease.threadId);
+        assert.deepEqual(retry.latestStartAt, lease.latestStartAt);
+        lease = retry;
+      }
+      await repo.start(lease);
+      const target = await open(budId, "t1", lease.threadId);
+      sessions.add(target.ready.session_id);
+      const context = await queued(await target.input());
+      assert.equal(context.invocationId, lease.id);
+      await worker.work(workerId);
+      assert.equal((await store.deliver(context))?.code, "OK");
+      await repo.finish(lease, "succeeded", "completed");
+    }
+    assert.equal(sessions.size, 3);
   });
 
   await t.test("browser handoff rejects untrusted fields, missing sessions and non-human turns", async () => {
