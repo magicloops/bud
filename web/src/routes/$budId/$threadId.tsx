@@ -91,6 +91,7 @@ import type {
   ApiThread,
 } from '@/lib/api-types'
 import type { OpenFileCandidate } from '@/lib/file-paths'
+import { WebViewEvents, type ViewChange } from '@/features/threads/web-view-events'
 import { getToolName } from '@/lib/agent-message-metadata'
 import type { TranscriptMode, ViewMode, WorkbenchStatus } from '@/components/workbench/workspace-top-bar'
 import { useBudRouteContext } from '@/contexts/bud-route-context'
@@ -235,15 +236,20 @@ function ThreadViewContent() {
   useEffect(() => {
     setTranscriptMode('chat')
   }, [threadId])
-  const [viewMode, setViewMode] = useState<ViewMode>(() =>
+  const [viewMode, changeView] = useState<ViewMode>(() =>
     resolveInitialViewMode(
       typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches,
       readStoredWorkbenchView(typeof window !== 'undefined' ? window.localStorage : null),
     ),
   )
-  const revealBrowser = useCallback(() => setViewMode('browser'), [])
-  const browserPane = useBrowserPane(threadId, initialMessagePage.messages, initialAgentState, revealBrowser)
-  const browserNotice = browserPane.notice
+  const viewRevision = useRef(0)
+  const setViewMode = useCallback((view: ViewMode) => {
+    viewRevision.current++
+    changeView(view)
+  }, [])
+  const [webViewEvents] = useState(() => new WebViewEvents(initialMessagePage.messages))
+  const revealBrowser = useCallback(() => setViewMode('browser'), [setViewMode])
+  const browserPane = useBrowserPane(threadId, initialMessagePage.messages, initialAgentState, revealBrowser, viewRevision)
   const [browserControlError, setBrowserControlError] = useState<{sessionId: string; message: string} | null>(null)
   const [browserReturnAction, setBrowserReturnAction] = useState<BrowserReturnAction | null>(null)
   const handleViewChange = useCallback((view: ViewMode) => {
@@ -252,7 +258,7 @@ function ThreadViewContent() {
     const next = view === viewMode && view !== 'chat' ? (isMobile ? 'chat' : 'none') : view
     setViewMode(next)
     writeStoredWorkbenchView(typeof window !== 'undefined' ? window.localStorage : null, next)
-  }, [isMobile, viewMode])
+  }, [setViewMode, isMobile, viewMode])
   // Growing past md with 'chat' selected: chat is no longer a peer view.
   // Shrinking below md: land on the chat view (the desktop viewer selection
   // must not carry over), and 'none' has no mobile meaning either.
@@ -267,7 +273,7 @@ function ThreadViewContent() {
     } else if (isMobile && (!wasMobile || viewMode === 'none')) {
       setViewMode('chat')
     }
-  }, [isMobile, viewMode])
+  }, [setViewMode, isMobile, viewMode])
   const { models, selectedModel, setSelectedModel, defaultReasoningEffort } = useAvailableModels(budId)
   const initializedModelSelectionThreadRef = useRef<string | null>(null)
   const persistModelSelectionSeqRef = useRef(0)
@@ -372,7 +378,7 @@ function ThreadViewContent() {
       followToolTerminal(target)
       setViewMode('terminal')
     },
-    [followToolTerminal, isMobile],
+    [setViewMode, followToolTerminal, isMobile],
   )
   const {
     activeEntry: activeFileEntry,
@@ -628,12 +634,20 @@ function ThreadViewContent() {
     setError(null)
     setViewMode('file')
     void openFileCandidate(candidate)
-  }, [openFileCandidate])
+  }, [setViewMode, openFileCandidate])
 
   const handleCloseFileViewer = useCallback(() => {
     closeFileViewer()
     setViewMode('terminal')
-  }, [closeFileViewer])
+  }, [setViewMode, closeFileViewer])
+
+  const presentWebView = useCallback((change: ViewChange | null) => {
+    if (!change) return
+    const revision = viewRevision.current
+    void refreshThreadWebView(change).then(current => {
+      if (current && change.kind === 'open' && revision === viewRevision.current) setViewMode('web')
+    })
+  }, [refreshThreadWebView, setViewMode])
 
   const handleToolResultMessage = useCallback((message: Parameters<typeof applyToolResultMessage>[0]) => {
     const resultTool = getToolName(message)
@@ -649,19 +663,12 @@ function ThreadViewContent() {
       maybeAutoOpenTerminalForTool(resultTool, toolTerminalTarget(message.tool_payload))
     }
     applyToolResultMessage(message)
-    if (message.role === 'tool' && message.tool_payload) {
-      browserNotice(message.tool_payload)
-    }
     if (getToolName(message) === 'ask_user_questions') {
       setQuestionSubmitError(null)
       setStatus((current) => (current === 'dispatching' ? current : 'streaming'))
     }
-    const tool = getToolName(message)
-    if (tool?.startsWith('web_view.')) {
-      setViewMode('web')
-      void refreshThreadWebView()
-    }
-  }, [applyTerminalToolPayload, applyToolResultMessage, maybeAutoOpenTerminalForTool, refreshStartedThreads, refreshThreadWaits, refreshThreadWebView, browserNotice])
+    presentWebView(webViewEvents.accept(message))
+  }, [applyTerminalToolPayload, applyToolResultMessage, maybeAutoOpenTerminalForTool, refreshStartedThreads, refreshThreadWaits, presentWebView, webViewEvents])
 
   const handleAssistantMessageStart = applyAssistantMessageStart
   const handleAssistantMessageDelta = applyAssistantMessageDelta
@@ -768,6 +775,7 @@ function ThreadViewContent() {
     ensureConnected: ensureAgentStreamConnected,
     setStreamCursor: setAgentStreamCursor,
   } = useAgentStream({
+    onWebViewChanged: data => { if (threadId) presentWebView(webViewEvents.acceptNotice(threadId, data)) },
     onPendingRequestsChanged: refreshPendingRequests,
     onInvocationChanged: (invocation) => {
       const next = mergeInvocationEvent(durableStateRef.current, invocation)

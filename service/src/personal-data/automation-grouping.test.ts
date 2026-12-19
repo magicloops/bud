@@ -33,7 +33,7 @@ test("location triggers for one conversation combine into one timeline run, one 
     "location_observation", "location_visit", "location_visit_name", "place", "place_presence", "place_presence_event",
     "health_workout", "data_domain_event",
     "automation", "automation_revision", "automation_delivery", "automation_bootstrap", "automation_bootstrap_member", "automation_bootstrap_group",
-    "agent_invocation", "agent_invocation_action", "agent_data_grant", "agent_data_grant_history", "data_access_log", "machine", "bud", "bud_machine", "thread", "message", "browser_handoff"])
+    "agent_invocation", "agent_invocation_action", "data_source_setting", "bud_data_grant", "agent_data_grant", "agent_data_grant_history", "data_access_log", "machine", "bud", "bud_machine", "thread", "message", "browser_handoff"])
     await admin.query(`create table "${namespace}"."${table}" (like public."${table}" including all)`);
 
   const owner = "grouping-owner", budId = "bud", thread = randomUUID();
@@ -70,6 +70,10 @@ test("location triggers for one conversation combine into one timeline run, one 
   await db.insert(s.budTable).values({ budId, name: "Fixture", createdByUserId: owner });
   await db.insert(s.budMachineTable).values({ budId, machineId: "machine", isDefault: true, createdByUserId: owner });
   await db.insert(s.threadTable).values({ threadId: thread, budId, createdByUserId: owner, modelId: "gpt-6-astra", reasoningEffort: "medium" });
+  await db.insert(s.budDataGrantTable).values(["location"].map(source => ({
+      budId: budId, createdByUserId: owner, version: 1, allowed: true, source,
+    })));
+  await db.insert(s.dataSourceSettingTable).values({ createdByUserId: owner, source: "location", enabled: true, changedBy: "web" });
   await db.insert(s.agentDataGrantTable).values({ createdByUserId: owner, updatedByUserId: owner, version: 1, scopes: ["location.read"], historyDays: 90 });
   const common = { instruction: "", bud_id: budId, model_mode: "inherit", origin_thread_id: thread, model: "", reasoning_effort: "none",
     target: { mode: "existing_thread", thread_id: thread }, latest_start_seconds: 3600, max_invocations_per_day: 10,
@@ -116,6 +120,9 @@ test("location triggers for one conversation combine into one timeline run, one 
   assert.deepEqual([input.metadata?.automation_name, (input.metadata?.automation_names as string[]).length, (input.metadata?.delivery_ids as string[]).length],
     ["Leave Home, Visit ended and Arrive at Office", 3, 3]);
   const evidence = await db.transaction(tx => automationStartEvidence(tx, invocation));
+  const [log] = await db.select().from(s.dataAccessLogTable).where(eq(s.dataAccessLogTable.invocationId, invocation.id));
+  assert.equal(log.automationIds?.length, 3);
+  assert.equal(log.recordCount, 3);
   const json = JSON.parse(evidence!.slice(evidence!.indexOf("{")));
   assert.deepEqual(json.events.map((entry: { trigger: string }) => entry.trigger), ["place.departed", "visit.ended", "place.arrived"]);
 

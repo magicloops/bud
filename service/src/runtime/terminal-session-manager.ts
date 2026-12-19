@@ -847,6 +847,7 @@ export class TerminalSessionManager {
     interaction: SendInteraction,
     options: {
       timeoutMs?: number;
+      onDispatched?: ObserveOptions["onDispatched"];
       rejectPendingRequestsWith?: string;
       onPendingRequestsRejected?: (count: number) => void;
     } = {}

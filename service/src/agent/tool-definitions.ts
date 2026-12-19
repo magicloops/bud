@@ -1,5 +1,4 @@
 import { GOOGLE_AGENT_TOOLS } from "../google/agent-tools.js";
-import { BROWSER_REPL_TOOLS, BROWSER_TOOL_NAMES } from "./browser-tools.js";
 import { WEB_CANONICAL_TOOLS } from "./web-retrieval-tools.js";
 import { retrievalAvailable } from "../web-retrieval/config.js";
 import { AUTOMATION_CANONICAL_TOOLS, EXISTING_CONTACTS_REVIEW_TOOL } from "./automation-tools.js";
@@ -7,15 +6,11 @@ import type { CanonicalTool } from "../llm/index.js";
 import type { AgentEnvironmentSnapshot } from "./environment.js";
 import { estimateCanonicalToolsTokens } from "./context-budget.js";
 import { ASK_USER_QUESTIONS_TOOL } from "./user-question-contracts.js";
-import { PERSONAL_DATA_CANONICAL_TOOLS } from "./personal-data-tools.js";
-import { APP_PERMISSION_TOOL } from "./app-permission-tool.js";
-import { SOURCE_REQUEST_CANONICAL_TOOL } from "./source-request-tool.js";
 import { THREAD_CANONICAL_TOOLS } from "./thread-tools.js";
 import { BUD_APPLY_PATCH_CANONICAL_TOOL, BUD_READ_CANONICAL_TOOL, SKILL_LOAD_CANONICAL_TOOL } from "./bud-tools.js";
 
 // Canonical tool definitions using standard JSON Schema.
 export const AGENT_CANONICAL_TOOLS: CanonicalTool[] = [
-  ...PERSONAL_DATA_CANONICAL_TOOLS,
   {
     name: "terminal_send",
     description:
@@ -151,80 +146,6 @@ export const AGENT_CANONICAL_TOOLS: CanonicalTool[] = [
     },
   },
   {
-    name: "web_view_open",
-    description:
-      "Attach a running local HTTP server to this thread. Before launching a new project, check its port with web_view_list. After a successful open, test local_url and give the user a Markdown link to web_view.view_url.",
-    parameters: {
-      type: "object",
-      properties: {
-        target_port: {
-          type: "integer",
-          minimum: 1,
-          maximum: 65535,
-          description: "Loopback port where the local web server is listening.",
-        },
-        target_host: {
-          type: "string",
-          enum: ["127.0.0.1", "localhost", "::1"],
-          description:
-            "Loopback host. A port alone reuses its only active web view. Defaults to localhost for new views. If the user names localhost, 127.0.0.1, or ::1 explicitly, preserve that exact host.",
-        },
-        allow_distinct_host: {
-          type: "boolean",
-          description: "After a proxied_site_overlap, set true only if the user chooses a separate view for the requested host.",
-        },
-        path: {
-          type: "string",
-          description: "Absolute path to open on the local app. Defaults to /.",
-        },
-        title: {
-          type: "string",
-          description: "Short display name for the proxied site.",
-        },
-      },
-      required: ["target_port"],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "web_view_close",
-    description:
-      "Detach the current thread web view. Optionally disable the proxied site when the user asked to stop exposing it.",
-    parameters: {
-      type: "object",
-      properties: {
-        proxied_site_id: {
-          type: "string",
-          description: "Optional proxied site id to close. Defaults to the current thread web view.",
-        },
-        disable: {
-          type: "boolean",
-          description: "When true, disable the proxied site in addition to detaching it.",
-        },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "web_view_list",
-    description:
-      "List up to 50 saved web views on the thread's default machine. Before starting an unrelated project, check its proposed target_port. Any matching view may carry old traffic, even when the server is stopped. The current thread attachment is returned separately.",
-    parameters: {
-      type: "object",
-      properties: {
-        target_port: {
-          type: "integer",
-          minimum: 1,
-          maximum: 65535,
-          description: "Filter saved views by port across all loopback hosts and states. This does not test or reserve the socket.",
-        },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-  },
-  {
     name: ASK_USER_QUESTIONS_TOOL,
     description:
       "Ask the user one or more structured, skippable questions before continuing the current task. Use only when the answer is needed to proceed. "
@@ -296,7 +217,7 @@ export const AGENT_CANONICAL_TOOLS: CanonicalTool[] = [
                 properties: {
                   name: { type: "string", description: "The place's name, e.g. Home or Office." },
                   query: { type: "string", description: "Address or search text the map starts from, e.g. 3327 26th St, San Francisco." },
-                  place_id: { type: "string", description: "A saved place to move or resize instead of creating one (from places_list)." },
+                  place_id: { type: "string", description: "A saved place to move or resize instead of creating one (from the places skill)." },
                   radius_m: { type: "number", minimum: 50, maximum: 2000, description: "Suggested radius; the user sets the final one. Defaults to 100 for a new place." },
                 },
                 required: ["name"],
@@ -335,24 +256,14 @@ const TERMINAL_TOOL_NAMES: ReadonlySet<string> = new Set([
   "terminal_close",
   "terminal_list",
 ]);
-// These run on the Bud's default machine.
-const DEFAULT_MACHINE_TOOL_NAMES: ReadonlySet<string> = new Set([
-  ...BROWSER_TOOL_NAMES,
-  "web_view_open",
-  "web_view_close",
-  "web_view_list",
-]);
 
 export function resolveAgentToolsForEnvironment(
   environment: AgentEnvironmentSnapshot,
-  options: { google?: boolean; browser?: boolean; browserHandoff?: boolean; webRetrieval?: boolean; appPermissions?: boolean; sourceRequests?: boolean; automations?: boolean; existingContactReviews?: boolean; threads?: boolean; budContent?: boolean; budContentEdit?: boolean } = {},
+  options: { google?: boolean; webRetrieval?: boolean; automations?: boolean; existingContactReviews?: boolean; threads?: boolean; budContent?: boolean; budContentEdit?: boolean } = {},
 ): CanonicalTool[] {
   const tools = [...AGENT_CANONICAL_TOOLS,
     ...(options.google ? GOOGLE_AGENT_TOOLS : []),
-    ...(options.browser ? BROWSER_REPL_TOOLS.filter(tool => options.browserHandoff || tool.name !== "browser_request_handoff") : []),
     ...((options.webRetrieval ?? retrievalAvailable()) ? WEB_CANONICAL_TOOLS : []),
-    ...(options.appPermissions ? [APP_PERMISSION_TOOL] : []),
-    ...(options.sourceRequests ? [SOURCE_REQUEST_CANONICAL_TOOL] : []),
     ...(options.automations ? AUTOMATION_CANONICAL_TOOLS : []),
     ...(options.automations && options.existingContactReviews ? [EXISTING_CONTACTS_REVIEW_TOOL] : []),
     // Last, so adding them leaves the position of every other tool unchanged.
@@ -361,13 +272,7 @@ export function resolveAgentToolsForEnvironment(
     ...(options.budContent ? [BUD_READ_CANONICAL_TOOL] : []),
     ...(options.budContent && options.budContentEdit ? [BUD_APPLY_PATCH_CANONICAL_TOOL] : []),
     ...(options.budContent ? [SKILL_LOAD_CANONICAL_TOOL] : [])];
-  // Terminal tools are offered while any granted machine is online; tools tied
-  // to the default machine follow it.
-  return tools.filter((tool) => {
-    if (TERMINAL_TOOL_NAMES.has(tool.name)) return environment.tools.terminal === "available";
-    if (DEFAULT_MACHINE_TOOL_NAMES.has(tool.name)) return environment.tools.web_view === "available";
-    return true;
-  });
+  return tools.filter(tool => !TERMINAL_TOOL_NAMES.has(tool.name) || environment.tools.terminal === "available");
 }
 
 export const AGENT_TOOL_SCHEMA_TOKENS = estimateCanonicalToolsTokens(AGENT_CANONICAL_TOOLS);

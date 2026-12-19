@@ -226,8 +226,7 @@ return { messagePage, agentState, thread }
    - When terminal recovery transitions back to connected, the route triggers a
      guarded Web view refresh only if an active Web view has an unavailable HTTP
      transport snapshot
-   - Agent `web_view.*` tool-result rows switch the right pane to Web view and
-     refresh proxied-site/thread attachment state
+   - Live `web_view.changed` events refresh the owned attachment. An open reveals Web only when its revision still matches and the user has not switched panes during refresh. Detach clears the attachment. Historical tool rows remain readable.
 
 10. **Ask User Questions**
    - Pending `ask_user_questions` rows render the `QuestionRequestCard` inside the timeline
@@ -426,7 +425,7 @@ or terminal states still clear it; no cosmetic timer masks the transition.
 `useBrowserPane` owns one event-driven inventory reader and visit-local reveal identities.
 Its thread-scoped `stateFeed` is passed to BrowserViewer and shared with lifecycle
 controls, avoiding separate subscriptions or healthy metadata polls.
-Canonical successful browser_open results and committed handoff tool events reveal
+Only new committed handoffs reveal
 Browser once. Existing history and first inventory are baselines; repeated events
 never override dismissal. Explicit inline links use the same open context. The
 shared viewer uses the right split pane (narrow layouts: a peer view); its identity
@@ -533,3 +532,9 @@ that thread, and links to other threads go through their own loaders.
 ## Web view listener availability
 
 `$threadId.tsx` passes Web pane visibility into `useWebView` to limit site inventory polling to the active pane.
+
+## Content links
+
+`content.tsx` accepts optional `path` and `commit` search parameters.
+The content screen opens the selected file at the current or historical
+revision through the normal owner-scoped Bud content API.

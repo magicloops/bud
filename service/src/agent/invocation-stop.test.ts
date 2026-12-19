@@ -40,7 +40,7 @@ test("Stop releases uncertain work without a second acknowledgement", { skip: pr
         await db.insert(schema.agentQuestionRequestTable).values({ questionRequestId: questionId,
           threadId, turnId: lease.turnId, callId: "question", clientId: randomUUID(), createdByUserId: owner });
         await db.insert(schema.dataAccessRequestTable).values({ id: requestId, invocationId: lease.id,
-          threadId, budId: bud, machineId: machine, callId: "permission", proxiedSiteId: "fixture", definition: {},
+          threadId, budId: bud, machineId: machine, callId: "permission", proxiedSiteId: "fixture", definition: { destination: { proxied_site_id: "fixture" } },
           definitionHash: "fixture", expiresAt: new Date(Date.now() + 60000), createdByUserId: owner });
         const next = await repo.admit({ ...input, idempotencyKey: randomUUID() });
         await assert.rejects(repo.requestCancel("foreign", lease.id), /invocation_not_found/);

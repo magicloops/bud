@@ -1000,7 +1000,7 @@ Rejected file opens and resolves use the same frame-family shape with
 }
 ```
 
-- When `mode` is `machine_offline` or `no_machine`, provider calls use a machine-tool denylist: `terminal_send`, `terminal_observe`, `terminal_wait`, `web_view_open`, `web_view_close`, and `web_view_list` are omitted. Service-level tools that need no machine remain available by default.
+- When `mode` is `machine_offline` or `no_machine`, provider calls use a machine-tool denylist: `terminal_send`, `terminal_observe` and `terminal_wait` are omitted. Service-level tools that need no machine remain available by default.
 - `context_budget` reports the shared service utilization/compaction total. Compatible completed provider input plus estimated appended canonical content drives `estimated_input_tokens`; otherwise it falls back to `message_estimated_tokens + tool_schema_tokens`. Raw output/reasoning usage is not added. `basis` is `provider_token_count` for unchanged measured input, `provider_usage_trigger` for measured input plus estimated additions, or `model_agnostic_estimate` for fallback. Optional `provider_usage_estimate` describes the same validated anchor, not independent accounting. Provenance (`source`, `phase`, `turn_id`, `checked_at`) is unchanged.
 - `breakdown` entries `{kind,tokens,percent_of_estimated_input}` describe **estimated composition** across system_prompt, bud_content (the Bud's own instructions, `BUD.md`, and the skill catalog), runtime_instructions, compaction_summary, user_messages, assistant_text, reasoning, tool_calls, tool_output, images and tool_schemas. Their sum is the heuristic message/tool total, which may differ from primary usage; percentages use that composition sum. `compaction_count` is completed checkpoints or null when not counted. Existing field shapes remain compatible; clients must not treat categories as measured attribution. Model-context top-level/per-message estimates remain heuristic composition; its nested `context_budget` carries shared utilization.
 
@@ -1011,7 +1011,7 @@ Rejected file opens and resolves use the same frame-family shape with
 - `phase` may be `waiting_for_terminal` while the agent is parked on `terminal.wait` (idle until the daemon reports the terminal settled / the command finished); clients should present it as waiting, not loading, keep the composer enabled (a follow-up message supersedes the wait), and keep cancel available
 - For terminal tools, `pending_tool.args` mirrors the model-facing schema (`terminal.run` `{command}`, `terminal.send` `{raw_text|key}`, `terminal.observe` `{view?, lines?}`, `terminal.wait` `{}`); there is no `wait_for` field
 - For `terminal.send`, browser-facing `pending_tool.args` uses the model-facing gesture fields: exactly one of `command`, `raw_text`, or `key`. `command` means text plus Enter; `raw_text` means literal text without an implicit Enter; `key` means one semantic key gesture.
-- For web-view tools, `pending_tool.args` contains only product fields such as
+- For historical web-view tools, `pending_tool.args` contains only product fields such as
   `target_port`, `path`, `title`, `proxied_site_id`, and `disable`; viewer
   grants, cookies, and daemon stream identifiers are never exposed to the model
   or clients through pending-tool state
@@ -2524,7 +2524,7 @@ All browser-facing streams must authorize the viewer before attaching listeners 
 - `agent.tool_call`
   - `{ "turn_id": "01TURN...", "client_id": "uuidv7", "call_id": "call_123", "name": "terminal.send", "args": { ... }, "started_at": "2026-04-21T19:00:01.000Z" }`
   - Terminal tool `args` mirror the model-facing schemas: `terminal.run` exposes `{ "command": "whoami" }`; `terminal.send` exposes exactly one gesture — `{ "raw_text": "partial" }` or `{ "key": "ctrl+c" }`; `terminal.observe` exposes `{ "view": "delta" }`-style args; `terminal.wait` exposes `{ "until": "settled" }`-style args. `wait_for` and legacy `text`/`submit`/`command`-on-send fields do not exist.
-  - For web-view tools, `args` contains product fields only; examples include
+  - For historical web-view tools, `args` contains product fields only; examples include
     `target_host`, `target_port`, `path`, `title`, `proxied_site_id`, and
     `disable`. When `web_view.open` omits `target_host`, the service reuses
     the sole live view or defaults to localhost for creation. Multiple live
@@ -2566,13 +2566,13 @@ All browser-facing streams must authorize the viewer before attaching listeners 
   - completed `terminal.send` results expose gesture metadata in addition to the low-level `submitted` dispatch acknowledgement: `input_dispatched`, `command_sent`, `raw_text_sent`, `key_sent`, and `enter_requested`. Clients should prefer those fields over interpreting `submitted` as "Enter was pressed."
   - terminal tool messages may carry `message.metadata.path_context_before` and `message.metadata.path_context_after` when the service has cached daemon cwd context
   - terminal transport failures are recorded as structured tool results instead of uncaught agent-loop failures. Known offline cases include `error: "machine_offline"`, `code: "MACHINE_DISCONNECTED"`, `retryable: true`, and `ok: false`; timed-out waits use `TIMEOUT`, canceled waits use `CANCELED`, and unavailable sessions use `EXEC_FAILED`.
-  - web-view tool results include a `web_view` payload with owned proxied-site
+  - historical web-view tool results include a `web_view` payload with owned proxied-site
     and thread-attachment state. HTTP and WebSocket proxy availability
     describe transport capabilities. Each site's `listener_state` reports
     the last fresh probe or unknown. Neither verifies the application.
     On successful open the agent tests `local_url` and links the user to
     `web_view.view_url` for the selected page. The site's default URL can differ.
-  - web-view transport unavailability is also exposed as a structured tool result with `code: "MACHINE_DISCONNECTED"`, `retryable: true`, and `ok: false`
+  - older tool results can include structured web-view transport failures
   - all tool details above are in `message.tool_payload`; duplicated outer fields are removed
   - `ask_user_questions` results use `message.tool_payload.result` with
     `schema: "ask_user_questions_tool_result_v1"` and `summary_markdown`.
@@ -2610,8 +2610,7 @@ Resume rules:
 - clients must quarantine `agent.resync_required.provided_cursor` and suppress reconnect paths that would reuse it while bootstrap recovery is in flight
 - browser clients using native `EventSource` should also treat a `CONNECTING` error with an existing cursor as a stale-cursor recovery signal: close the native source, refresh `/messages` plus `/agent/state`, and attach only after a fresh cursor is available
 
-Personal-data queries use the existing agent tool events above with names
-`contacts_search`, `contacts_history`, `location_context`, and `timeline_query`.
+Earlier personal-data tool rows replay. New [Contacts](#contacts-commands), [Location and Places](#location-and-places-commands) and [Health](#health-commands) commands use terminal frames.
 Their `args` contain query fields only; ownership is derived from the admitted
 thread and checked against its Bud owner. Results add `kind: "personal_data"`,
 `ok`, and optional `error`/`retryable` to the live tool event. The canonical
@@ -2640,11 +2639,10 @@ cutover are required before enabling this mode. No daemon wire change.
 
 #### App data permission requests and recovery
 
-`APP_DATA_KEYS_ENABLED=1` requires durable invocation mode and enables both
-the `data_request_api_key` tool and human approval issuance. The default is off;
-`GET /api/data/status` reports the effective `features.app_keys` capability.
-Client integration exists on web and mobile; a running environment must still
-be checked before attempting an approval.
+Use the [permission commands](#permission-commands) from a live human
+turn. The durable service reports issuance through `features.app_keys`
+in `GET /api/data/status`. Both permission names remain presentation
+and continuation identifiers after their removal from the provider catalog.
 
 After the request and parked invocation commit together, `agent.tool_call`
 uses `name: "data_request_api_key"` and `args` containing the public serialized
@@ -2669,7 +2667,7 @@ not rely on SSE replay or a process-local `pending_tool` alone.
 
 Review and decisions use the normal authenticated first-party API:
 `POST /api/data/access-requests/:id/decision` accepts
-`{decision:"approve"|"decline", expected_version, idempotency_key}`. The
+`{decision:"approve"|"decline", expected_version, idempotency_key, review_hash?}`. The
 server checks the viewer against the stored request before mutation. Opening a
 review or sending an ordinary chat message does not approve access.
 
@@ -2685,8 +2683,7 @@ query credentials, verification hashes or encrypted credential envelopes.
 The backend helper receives protected delivery through signed setup endpoints.
 See the [app data API](../plan/personal-data-ingestion-and-agent-triggers/implemented-app-data-api.md)
 and [handoff contract](../plan/personal-data-ingestion-and-agent-triggers/app-key-handoff.md)
-for exact request, decision, setup and revocation contracts. This adds no daemon
-frame or required daemon upgrade.
+for exact request, decision, setup and revocation contracts. Issuing new proposals requires CLI v9. Existing app API credentials remain valid.
 
 #### Automation activation reviews and recovery
 
@@ -3087,8 +3084,8 @@ If the Bud reconnects before a later provider step, the service refreshes enviro
   - bounded `/agent/state` + `/agent/stream` resume is the active browser runtime contract
   - `agent.resync_required.provided_cursor` is explicitly a rejected cursor; clients must refresh `/messages` plus `/agent/state` and reconnect with the fresh state cursor instead of retrying the same `after` URL
   - `/agent/state.environment` now reports the owning Bud's current availability on idle and active snapshots; Bud-offline message sends can start an LLM turn without terminal ensure, and create-message responses include `agent` startup metadata
-  - Bud-offline provider calls use a Bud-specific tool denylist that removes terminal and web-view tools while keeping service-level tools such as `ask_user_questions` available by default
-  - terminal and web-view transport failures during agent tools now persist structured tool results such as `MACHINE_DISCONNECTED`, `TIMEOUT`, `EXEC_FAILED`, or `CANCELED` instead of automatically failing the whole turn
+  - Bud-offline provider calls use a Bud-specific tool denylist that removes terminal tools while keeping service-level tools such as `ask_user_questions` available by default
+  - terminal transport failures during agent tools now persist structured tool results such as `MACHINE_DISCONNECTED`, `TIMEOUT`, `EXEC_FAILED`, or `CANCELED` instead of automatically failing the whole turn
   - `/agent/state.context_budget` and post-compaction budget snapshots expose
     `message_estimated_tokens` and `tool_schema_tokens`; the primary
     `estimated_input_tokens` includes normal agent tool-schema overhead for
@@ -3112,9 +3109,7 @@ If the Bud reconnects before a later provider step, the service refreshes enviro
   - human terminal interrupt is thread-scoped at `POST /api/threads/:thread_id/terminals/:session_id/interrupt` and sends `key:"ctrl+c"` through `terminal_send` while rejecting older pending waits as `interrupted`
   - model-facing `terminal.send` now uses `command`, `raw_text`, or `key` instead of `text` plus optional `submit`; browser-facing tool args follow the same shape while the service still adapts to the existing Bud `terminal_send{text|key, submit?}` wire frame
   - completed `terminal.send` tool results now include `input_dispatched`, `command_sent`, `raw_text_sent`, `key_sent`, and `enter_requested` so clients do not infer Enter behavior from `submitted`
-  - model-facing `web_view_open`, `web_view_close`, and `web_view_list` tools
-    let the agent attach/detach/list product web views without raw proxy-session
-    authority
+  - web views use the [terminal CLI](#terminal-cli-v9). Existing tool rows remain readable.
   - legacy standalone run transport and browser `/api/runs/*` streaming are removed from the supported protocol
 
 
@@ -3232,26 +3227,13 @@ the event and retain their previous visual behavior. See
 
 ### Browser agent tool results (Phase 1)
 
-Normal production composition emits existing `agent.tool_call` and
-`agent.tool_result` envelopes for `browser_open`, `browser_observe`, `browser_act`
-and `browser_close` on a capable online Bud. The prototype fifth tool
-`browser_request_handoff` is not advertised; a stale call gets a paired unsupported
-result without parking. Handoff below describes only retained Phase-0 fixtures.
-
-Ordinary results expose `kind: "browser"`, `ok`, optional `error`, and
-`retryable: false` in `message.tool_payload`. The canonical tool payload includes
-`tool`, `call_id`, validated `args`, `kind`, `ok`, `outcome`
-(`completed | rejected | unknown`), optional `error`/`data`, and `summary`.
-Unknown mutation outcomes require inspection; they are not safe-retry claims.
-
-A successful handoff park publishes `agent.tool_call` with the original
-call/client identity and `args: {reason, handoff_id, viewer_path}`, then sets
-`waiting_for_user`. The path alone grants no access. Private input, host tickets,
-CDP endpoints and control epochs do not appear in this payload. The injected
-backend must park before the event; trailing calls cannot execute. The spike
-uses fixture persistence and explicit viewer return with fresh observation;
-durable recovery and first-party handoff UI are not implemented. This is not an
-`ask_user_questions` request and its response endpoint cannot resume a browser.
+Historical provider calls and results remain readable in stored conversations.
+For live turns see [terminal CLI v9](#terminal-cli-v9) and
+[browser handoff](#browser-handoff). Browser script output travels through
+terminal results. The `browser_request_handoff` event name remains part of
+the UI protocol. Only the service can publish a handoff after a durable park.
+Viewer paths grant no access. Private input, tickets and control epochs stay
+out of that event.
 See [scope and limitations](../plan/bud-owned-browser/phase-0-agent-integration.md).
 
 ## Bud-owned browser control version 1
@@ -3268,7 +3250,7 @@ The active connection must advertise:
 {"browser":{"version":1,"available":true,"boot_id":"01BOOT...","managed":true,"profile_mode":"persistent","handoff":true,"workspace_idle_timeout_sec":86400}}
 ```
 
-Absent/false/incompatible capability omits browser tools. A new daemon does not
+Absent or incompatible capability prevents dispatch. A new daemon does not
 emit browser results unsolicited, so old service/new daemon and new service/old
 daemon preserve existing traffic. A daemon upgrade plus explicit configured Chrome
 for Testing runtime is required. The service follows control-carrier preference,
@@ -3438,8 +3420,8 @@ is outstanding. Native mobile viewer auth/integration is deferred to Phase 3.
 
 #### Durable handoff in chat
 
-`browser_request_handoff` parks the original invocation/action, releases its worker
-lease, retains the thread reservation and emits existing `agent.tool_call` with
+A successful `bud browser handoff` parks the invocation, releases its worker
+lease and thread reservation, and emits the existing `agent.tool_call` with
 public `handoff_id`, `reason`, `session_id` and `viewer_path`. `/agent/state` restores
 the same `pending_tool` from durable rows after restart. Human waiting has no work
 spinner. Return restores original call pairing once; subsequent undispatched calls
@@ -3988,22 +3970,14 @@ This document is append-only; the following statements supersede earlier
 sections where they conflict. See
 [Phase 3t](../plan/bud-owned-browser/phase-3t-review-cleanups.md).
 
-- Compact observation budgets ("Compact observations" section): the helper
-  bounds the complete serialized observation to **32 KiB** of UTF-8 JSON
-  (`browser-helper/compact.mjs` `OBSERVATION_BYTES`), not 8 KiB, and the
-  service guards the final persisted/model-facing tool envelope at **36 KiB**
-  (`browser-tool-executor.ts`), not 12 KiB.
+- The old compact observation limits were superseded by the REPL output budgets.
 - `POST /api/browser/sessions/:session_id/control` ("Web API and live media"):
   `operation` is one of `acquire`, `renew`, `release`, `return`, `close`,
   `recover` (with `recovery_ticket`), `reopen`, `show_window` or `hide_window`
   (the last two with optional `target_id`). This is the complete list; the
   Phase-2 list of five and the per-phase additions describe the same route.
-- `browser_request_handoff` ("Browser agent tool results (Phase 1)"): the
-  tool is advertised whenever the selected Bud's carrier reports the `handoff`
-  capability and durable execution hooks are available
-  (`tool-definitions.ts` filters it only when `browserHandoff` is false). The
-  "not advertised" sentence is obsolete; the paired unsupported result applies
-  only to a stale call on a Bud that lost the capability.
+- Browser help requires a handoff-capable carrier and a live, eligible
+  terminal invocation. See [browser handoff](#browser-handoff).
 - Relay demand ("Web API and live media"): the service sends
   `{target_id: string | null, pixel_ratio?: number}`. `target_id` is nullable,
   not omitted: `null` means the daemon's current workspace selection.
@@ -4366,7 +4340,9 @@ polling until reload; no permanent legacy polling mode is introduced.
 
 This section supersedes earlier old-tool catalogs, development-only selection,
 compact-observation negotiation, pagination and historical browser-result hydration.
-Only `browser_exec` and `browser_request_handoff` are exposed in every environment.
+The subsequent [CLI migration](#terminal-cli-v9) retires both REPL provider
+tools, `browser_exec` and `browser_request_handoff`. The browser skill teaches
+`bud browser exec` and `bud browser handoff`.
 `BUD_BROWSER_TOOL_MODE` has no effect. Old open/observe/act/close tool names reject
 before allocation/dispatch, with no translation or fallback. Exec requires the
 existing `repl` capability. Historical pre-REPL results have no compatibility layer.
@@ -4644,7 +4620,7 @@ reconciliation independently every 250ms. Restart invalidates earlier overrides;
 lost cleanup ACKs retry higher-epoch End without replaying human input. This uses
 the existing control receipt channel, not a new unsolicited expiry event.
 
-`browser_request_handoff` parks its task without pausing the browser. Taking control
+`bud browser handoff` parks its task without pausing the browser. Taking control
 associates its pending task with the override. Acknowledged end resolves eligible
 waits once with `resolution_reason`; automatic return has no fictitious human actor
 and continuation reports `task_completion_confirmed:false`. Normal chat redirects
@@ -4835,3 +4811,340 @@ offline or the listener is confirmed stopped receives state
 `not_available_now` without spending a use. Unknown availability alone
 does not prevent admission. No listener observation authorizes data access.
 See [share requests and rollout](../plan/web-view-sharing/implementation-spec.md).
+
+## Terminal CLI v9
+
+A daemon with a working listener advertises
+`capabilities.cli = {"version":9,"operations":["context","receipt","web_view.list","web_view.open","web_view.close","web_view.disable","browser.exec","browser.handoff","source.request","app.request","contacts.search","contacts.get","contacts.history","location.timeline","location.recent","location.visits","location.context","places.list","places.nearby","places.details","places.save","health.workouts","health.sleep"]}`.
+These four typed protobuf cases carry the base control envelope with
+`frame_json` at field 99 over authenticated WebSocket and gRPC control.
+They use the original control connection even with a separate data stream.
+Terminal proto 0.3, holder IPC, PTY offsets, command events and terminal SSE stay unchanged.
+
+On each new attachment, `terminal_status` ready includes a fresh ULID
+`info.cli_binding_id` and `info.cli_shell_generation`, a lowercase SHA-256
+digest of the holder child PID and OS birth time. Resize keeps the binding.
+The service binds it to the authenticated transport and live terminal in SQL.
+The service supplies a fresh per-thread UUID on execution state changes.
+All four frames carry `cli_version: 9`, `binding_id`, `shell_generation`
+and `execution_generation` in addition to the envelope.
+
+| Payload | Direction | Additional fields |
+| --- | --- | --- |
+| `cli_bound` (192) | Service to daemon | `session_id`. Enables the attachment or updates its execution generation. |
+| `cli_request` (193) | Daemon to service | `session_id`, fresh ULID `request_id`, absolute Unix `deadline_ms`, `operation`. Only `receipt` requires and accepts `target_request_id`, a ULID. Only `web_view.*`, `browser.*`, `contacts.*`, `location.*`, `places.*` and `health.*` commands require and accept an `args` object. |
+| `cli_result` (194) | Service to daemon | `request_id` and `code` of `OK`, `DENIED`, `UNAVAILABLE`, `PENDING`, `UNKNOWN` or an operation validation error. Only OK includes `result`. |
+| `cli_cancel` (195) | Daemon to service | `session_id` and `request_id`. Abandons the reply and cancels queued work. A committed action keeps its outcome. |
+
+A context result contains the machine display name `machine`, local handle
+`terminal` and `available: true`. A receipt returns only the target's
+`request_id`, `operation` and `state` for the same machine, owner, Bud
+and thread. It never returns previous output or grants authority.
+
+The [daemon socket](../bud/src/terminal/terminal.spec.md#terminal-cli)
+accepts one big-endian u32 length and UTF-8 JSON body per direction, up to
+400 KiB per request and 256 KiB per reply to accommodate JSON escaping.
+Requests other than browser cells retain a 4 KiB limit after parsing. Read commands use `{"version":8,"operation":"context"}` or
+`{"version":8,"operation":"receipt","target_request_id":"…"}`.
+The daemon snapshots the current binding and generation at accept, checks
+the peer against the live holder and supplies all acting identifiers.
+Before dispatch and delivery the same attachment and generation must
+still be valid. Reattachment, disconnect and generation changes invalidate
+old requests, except for the payload-free pending acknowledgement below. A surviving process can start a new call with current permissions.
+
+The daemon allows 65 seconds for a browser reply, 20 seconds for
+`places.nearby` and `places.details`, and five seconds for
+other operations. The gateway rejects unknown fields, unsupported operations,
+past deadlines and deadlines more than 70 seconds ahead for browser operations,
+25 seconds for those two external lookups or ten seconds otherwise. Per second the service admits at most 64 per machine, 16 per terminal
+and 32 per invocation, with outstanding limits of 32, 8 and 16 respectively.
+Duplicate machine/request IDs cannot run again. On ambiguous completion use
+`bud receipt REQUEST_ID --json`. A fresh execution gets a different ID.
+
+### Contacts commands
+
+All three require a live invocation, a reviewed Contacts grant for the Bud
+and the specific machine selected by the owner. They use the existing control
+frames. For example, the CLI sends this local socket request.
+
+```json
+{"version":8,"operation":"contacts.search","args":{"search":"Ada","limit":10}}
+```
+
+| Operation | Arguments |
+| --- | --- |
+| `contacts.search` | Optional `search` up to 200 characters, `visibility` of `visible` (default), `hidden` or `all`, `limit`, `cursor` |
+| `contacts.get` | `contact_id`, optional `revision_id` belonging to that contact |
+| `contacts.history` | `contact_id`, optional `limit`, `cursor` |
+
+IDs are ULIDs. The CLI accepts `--file -` for one JSON argument object on
+stdin in place of flags and IDs. Search and history default to 50 records
+and allow 1–200. A successful result includes `operation`, `data`,
+`permission`, `interpretation` and optional `collection`. JSON stdout adds
+`request_id`. Follow `data.next_cursor` with identical arguments until null.
+A page can end early at a complete record to fit the 256 KiB reply.
+The invocation shares 1,000 rows and 2 MiB across terminals.
+
+Errors include `contacts_invalid_arguments`, `invalid_cursor`, `not_found`,
+`projection_too_large`, `data_permission_required`, `source_off` and
+`read_budget_exceeded`. Errors leave stdout empty. Lost replies require
+fresh reads. The gateway retains the filter only for the original caller.
+The worker authorizes the action through the durable queue. The gateway
+rechecks authority and commits the access log and usage before release.
+See [Phase 6b](../plan/skills-and-cli/phase-6b-contacts.md).
+
+### Location and places commands
+
+Use the [Contacts envelope](#contacts-commands), stdin convention, per-turn
+budget and release checks. Select a reviewed Location machine for this Bud.
+Context requires both sources on the same machine. The service checks the
+source switches, grants, history and automation limits on every request.
+Times include a zone and windows span at most 31 days. Pages take optional
+`limit` (1–200) and `cursor`. Keep the other arguments unchanged.
+
+| Operation | Arguments |
+| --- | --- |
+| `location.timeline` | `from`, `to`, optional `kind` of `points`, `visits` or `all`, page |
+| `location.recent` | Empty object. Returns stored evidence with age and accuracy. |
+| `location.visits` | `from`, `to`, optional `order` of `asc` or `desc`, page |
+| `location.context` | `contact_id`, `from`, `to`. Only visible contacts with in-scope detection times. |
+| `places.list` | Page |
+| `places.nearby` | Optional center, `radius_m` (30–1000), `categories` (up to 20), `text` |
+| `places.details` | Geoapify `place_id` |
+| `places.save` | `name`, center, optional `radius_m` (50–2000), `note`, `address` |
+
+A center is an authorized `visit_id` or both `latitude` and `longitude`.
+Omitting it on nearby uses the latest available evidence. Geoapify receives
+coordinates and filters or a place ID. Each attempted external request has
+a separate processor access event. The original response is withheld on
+revocation. The service cannot recall an earlier disclosure.
+
+The existing owner access decision accepts `can_save_places: true` only
+in settings for an allowed Location grant. Omission means false, including
+chat approval. Automations cannot save. Place creation and action completion
+share one transaction. Check a lost reply with `bud receipt REQUEST_ID`
+and list saved places before considering another command. Errors include
+`data_invalid_arguments`, `visit_not_found`, `place_save_required`,
+`place_lookup_unavailable`, `place_lookup_failed` and `history_outside_grant`.
+No new mobile or SSE payloads are required.
+
+### Health commands
+
+Use the [Contacts response envelope](#contacts-commands) and shared turn
+budget. The service requires an active invocation, enabled Health source,
+reviewed Bud and machine selection, `health.read` and the specific type.
+The gateway validates the type again before releasing each page. A workout
+trigger cannot read sleep. The app API keeps its own credentials and shape.
+
+| Operation | Arguments and results |
+| --- | --- |
+| `health.workouts` | `from`, `to` (inclusive starts, at most 366 days), optional `activity_type`, `order` (`asc` by default or `desc`), `limit` (1–200, default 50), `cursor`. Ordered by start and ID. |
+| `health.sleep` | `from`, `to` (inclusive local dates, timestamps up to 92 days apart), optional IANA `timezone` (default UTC), `limit` (1–31 nights, default 14), `cursor`. A night runs from local noon to the following noon. |
+
+Use zoned ISO timestamps within the authorized history. Keep all other
+arguments unchanged when following `data.next_cursor`. Sleep counts
+calendar nights, including `nights_without_records`. An empty page can
+have a cursor. The service clips intervals at night and history boundaries,
+marks partial nights and never splits a night's summary across pages.
+Coverage includes the last receipt time when available. Missing or stale
+samples give no evidence of inactivity. Errors include `invalid_timezone`,
+`invalid_time_window`, `history_outside_grant` and the shared data errors.
+Use `--file -` for JSON arguments on stdin and `--json` for local pipelines.
+See the [example](../service/src/agent/skills/health/SKILL.md).
+
+### Web view commands
+
+The local socket uses the same operation names and argument objects as the
+control protocol, for example
+`{"version":8,"operation":"web_view.list","args":{"target_port":5173}}`.
+The CLI derives loopback host, port and path from a literal HTTP URL.
+
+| Operation | Strict arguments | Result with `action` |
+| --- | --- | --- |
+| `web_view.list` | Optional `target_port` or `after`, mutually exclusive | `proxied_sites` across states and hosts, `web_view` separately, `next_after` for inventory pages of 50. A filtered lookup is complete or fails. |
+| `web_view.open` | `target_port`, `path`, optional `target_host` of `localhost`, `127.0.0.1` or `::1`, optional `title` and `allow_distinct_host` | `proxied_site`, `reused`, `local_url`, `web_view` including `selected_path` and the private `view_url`. |
+| `web_view.close` | `{}` | `proxied_site_id`, `detached`, `disabled: false`. |
+| `web_view.disable` | `proxied_site_id` | `proxied_site_id`, `detached`, `disabled: true`. Revokes guest access. Requires an active turn. |
+
+List and open report `transport.available` and `websocket_transport.available`
+separately from site `listener_state`. An unavailable HTTP carrier fails
+with `machine_offline`. Other failures include `proxied_site_overlap`,
+`web_view_changed` and `web_view_list_too_large`. Results over 60,000
+JSON bytes fail. No command mints a guest link.
+
+The source must be the thread's current granted default machine. Admission
+captures the intended site and attachment. The service checks them again
+inside the transaction that applies a change. Queued input is cleared on
+settlement. Receipts carry status only. A list, open or close may also run
+when the thread is idle. A parked or expired turn gives no idle authority.
+
+### Web view presentation
+
+The authenticated thread agent stream at
+`GET /api/threads/:threadId/agent/stream` sends a live `web_view.changed`
+event after commit. It carries `request_id`, `thread_id` and `action`.
+An `open` also carries `machine_id`, `proxied_site_id` and `updated_at`
+for the attachment. A `detach` signals an empty attachment. The service
+checks the owner, current grant and committed result before sending.
+No SSE ID is assigned. There is no replay or change to the transcript
+cursor. The web app deduplicates requests, refreshes the owned attachment
+and respects intervening pane changes. Shell output never triggers a reveal.
+
+### Browser execution
+
+`bud browser exec --file - --json` reads a UTF-8 JavaScript cell. The local
+socket and control frame use `operation: "browser.exec"` and strict
+`args: {code, summary}`. Source is nonblank and at most 64 KiB. The CLI
+supplies a short summary by default. An explicit summary has 1–200 UTF-16
+code units. No authority, tab, image upload destination or session identifier
+is accepted as a command option.
+
+Only a live invocation on the granted default machine can use this command.
+The gateway retains the script in memory. The worker checks the request and
+changes its receipt from `queued` to `ready`. The gateway uses the existing
+browser broker on the originating transport. The browser transaction checks
+the lease, shell binding, execution generation, request fingerprint and
+browser control. It consumes the permit and records `unknown` before the
+single dispatch. Recovery never resends a cell. A confirmed result settles
+as `completed`, `denied` or `unknown`. Cancellation can retire a queued or
+ready permit. Workspace recovery and cell execution each retain their own
+30-second bound, subject to the lease and deadline.
+
+A transport `OK` carries the domain result `{action:"exec",ok,outcome,error?,data}`.
+The CLI includes `request_id` and uses the domain outcome for the exit code.
+On failure the diagnostic goes to stderr. A failed or interrupted cell can
+have partial effects and exits 6. Private or fenced output is withheld.
+`data.images` contains at most two authorized IDs. Only the service attaches
+`browser_cli_images: [{id, request_id}]` to the next terminal tool result
+of that invocation. The same transaction consumes the references and writes
+the message. The provider hydrates them under the shared eight-image budget
+after checking owner, thread, machine grant and CLI call. No image bytes
+are added to shell output or SSE. No pane change or wait is implied.
+
+### Permission commands
+
+The v9 terminal CLI accepts two more operations with strictly validated args.
+
+- `source.request` takes `source` (contacts, location or health), `purpose`
+  (1–120 characters) and optional `level` (always for location).
+  A current permission can return payload-free `ALREADY_ALLOWED` with
+  exit 0. Location can still ask for a fresh reading.
+- `app.request` takes `app_label`, `purpose`, `data_access` and
+  `destination` with `installation`, RSA `public_key` and optional
+  `proxied_site_id`. Only a named job may omit the site. The CLI requires
+  an explicit choice of `--site` or `--script`. The terminal supplies the
+  machine. The service resolves the owner, Bud, thread, invocation and lease.
+
+Only pending work during a dispatched terminal operation in a human turn
+can park. The worker rechecks the binding, execution generation and lease,
+stores the request and action, erases the queued input and parks atomically.
+The same thread remains reserved. A payload-free `PENDING` can acknowledge
+its own generation rotation. Exit 5 writes the receipt to stderr. On a lost
+reply use exit 6 and `bud receipt REQUEST_ID`. Receipts contain status,
+request ID and operation only. Never resend an uncertain proposal blindly.
+
+The UI uses `agent.tool_call` names `data_source_request` and
+`data_request_api_key` at the terminal call's client ID. Reconnect uses
+`pending_source_requests` or `pending_data_requests`. A decision resumes
+the original invocation once, pairs the result to the actual provider call
+and reports `terminal_outcome: "unknown"`. Unanswered CLI reviews expire
+after 24 hours. Owner approval requires the current review hash for named
+installations and any affected links. The service returns 409 on a changed
+snapshot. All still-active shares on the same owner, machine and port are
+suspended in that transaction. The share URLs and guest credentials never
+enter the review.
+
+`bud app install` and `bud app contacts|location|health` use the scoped
+[app API](../plan/personal-data-ingestion-and-agent-triggers/implemented-app-data-api.md)
+directly. They produce no CLI frames. The optional `X-Bud-App-Client: cli`
+header labels activity only. A registered destination does not prove where
+the caller ran.
+
+### Browser handoff
+
+`bud browser handoff --reason "Please sign in" --json` sends
+`operation: "browser.handoff"` with only `args: {reason}`. Supply a
+nonblank reason of up to 500 UTF-16 code units, without secrets.
+Use the same 65-second deadline as browser execution. This is a deadline
+to park, with no deadline imposed on the user by the CLI.
+
+The gateway verifies handoff support on the terminal's transport. The
+service requires a running human-origin invocation and a ready workspace
+for this thread on its granted default machine. Admission snapshots the
+session, boot, workspace generation and control epochs. Only the leased
+worker can park, during a dispatched terminal send or wait, or at the
+next safe step boundary. It rechecks the target, authority and deadline.
+The pending receipt, browser request, continuation and lease release commit
+together. No control changes until explicit takeover.
+
+A successful park returns `PENDING` to this request even if its generation
+has already rotated. Only this acknowledgement can cross the rotation.
+The original shell, binding, generation on the reply, request ID and
+transport must still match. No result is included. The CLI writes the
+receipt to stderr and exits 5. Stop the script. Only a verified browser
+return can resume work. Cancellation or terminal loss after commit
+cannot undo the park. A new authorized receipt lookup reports the handoff
+state. Completion means control returned and says nothing about task success.
+
+The existing `agent.tool_call` for `browser_request_handoff` presents
+the reason, workspace path and handoff ID once. While a terminal call
+is outstanding the handoff replaces its pending display using the same
+client ID. No shell output triggers presentation. After return the service
+records one continuation and marks trailing calls unexecuted. A later
+request preserves earlier results, using a service message when there is
+no outstanding provider call. Recheck the browser before acting.
+
+### Coordinated upgrade
+
+Apply `0091_terminal_cli.sql`, `0092_terminal_web_views.sql`,
+`0093_terminal_browser_exec.sql`, `0094_terminal_browser_handoff.sql` and subsequent migrations through
+`0100_app_installations.sql` before service startup. Drain prior workers, deploy
+the service, workers, web client and rebuilt iOS review UI, then restart the daemon with its
+matching v9 CLI. Earlier CLI capabilities leave the commands unavailable.
+Existing holders can reattach. Open a new terminal if a shell predates
+socket discovery. Keep the migrations on rollback.
+
+[Phase 4c](../plan/skills-and-cli/phase-4-browser.md) removes the provider
+tools. For a coordinated cutover, drain active calls and ensure the target
+machines have the matching v9 CLI, daemon and prepared browser before switching
+the service. Existing parked waits can resume. There is no additional migration,
+protocol version change or UI deployment for 4c.
+
+## Bud repository mirror v1
+
+The daemon advertises `hello.capabilities.bud_mirror = {version: 1, base_dir}`
+with its absolute base directory. The authenticated WebSocket and gRPC
+control connections use the JSON envelope (`proto: "0.1"`, `type`, `id`,
+`ts`, `ext`) via the existing `legacy_json` fallback. Terminal frames and
+CLI frames are independent of the mirror.
+
+- Service → daemon `bud_mirror_set` carries `set_id` (UUID), `complete: true`
+  and `buds`. Each entry carries `bud_id`, `current` (commit or null),
+  `keep` (commit IDs) and `commits` (same order). A commit descriptor has
+  `commit` (40 lowercase hex), `manifest_sha256`, `manifest_size` in bytes,
+  `manifest_url`, `files_url`, `ticket` and `ticket_expires_at` in Unix ms.
+  An entry with `unavailable: true` preserves its last good copy during a
+  source failure. Omission releases that Bud's managed directory. A new
+  complete set supersedes work in progress.
+- Daemon → service `bud_mirror_status` carries `set_id`, `bud_id`,
+  `state` (`ready` or `failed`), `current`, `held` (commit IDs) and
+  `unmet` (commit → skill name → missing command names). Each ready commit
+  has an entry, possibly empty. Failure codes in `error` are
+  `ticket_expired`, `download_failed`, `digest_mismatch`, `invalid_manifest`
+  and `io_error`. The service accepts only pending reports for the current
+  transport and set. Readiness requires exact current and held revisions.
+- GET `/api/machine-mirror/:bud/:commit/manifest` returns JSON bytes
+  `{bud_id, commit, files: [{path, size, sha256, executable}], skills: [{name, requires}]}`.
+  Append a listed SHA-256 digest to `files_url` to GET
+  `/api/machine-mirror/:bud/:commit/files/:digest`. Use HTTPS (HTTP only
+  on loopback), no redirects, and `Authorization: Bearer <ticket>`.
+  HMAC-SHA256 binds machine, Bud, commit and 15-minute expiry to a fresh
+  per-grant sync key. Both reads check current transport, ownership and
+  live grant before reading and before serving. Acknowledgement or a new
+  sync invalidates the key. Invalid access returns 404. Never log tickets.
+- Verify sizes and digests (manifest ≤1 MiB, file ≤256 KiB), build each
+  read-only tree at `<base_dir>/buds/<bud_id>/commits/<commit>` and
+  atomically replace the relative `current` link after successful assembly.
+  No skill executes on receipt. Reconcile on connect and check desired state
+  every three seconds. Retry reported failure after 15 seconds, missing
+  reports after five minutes, and refresh acknowledged sets hourly.

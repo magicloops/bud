@@ -914,3 +914,9 @@ list windows; empty-state copy is withheld until the first snapshot settles.
 ## Web view listener availability
 
 `web-view-pane.tsx` sorts running sites first, labels unknown sites and collapses stopped sites while retaining the selection. A stopped app offers Retry. The share dialog render tests also cover the selector, selection and explicit retry.
+
+## Sharing and personal data
+
+`share-web-view-dialog.tsx` warns that the server can pass data to guests,
+including data available during a Bud task even if the app has no data key.
+An active link does not establish which process used a terminal.

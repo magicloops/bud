@@ -1,10 +1,11 @@
 import { Link } from '@tanstack/react-router'
 import { useCallback, useEffect, useState } from 'react'
 import { apiFetchJson } from '@/lib/transport'
-import { phonePermission, sourceRequestClosedLine, sourceRequestPurpose, webAccessSteps, type DataSource, type SourceRequest } from '@/lib/data-sources'
+import { DataDisclosure, MachineChoices } from '../../bud-data-access'
+import { budDecision, defaultSelection, type BudAccess, type BudAccessDocument, phonePermission, sourceRequestClosedLine, sourceRequestPurpose, webAccessSteps, type DataSource, type SourceRequest } from '@/lib/data-sources'
 import type { ToolContentRendererProps } from '../types'
 
-type Document = { request: SourceRequest; source?: DataSource }
+type Document = { request: SourceRequest; source?: DataSource; access?: BudAccess; grant?: BudAccessDocument["grant"] }
 
 /**
  * The agent asked for a data source (tool `data_source_request`, bud-mobile
@@ -17,6 +18,7 @@ export function SourceRequestContent({ payload }: ToolContentRendererProps) {
   const given = payload.request && typeof payload.request === 'object' ? payload.request as Record<string, unknown> : payload
   const id = typeof given.request_id === 'string' && /^dsr_[0-9A-HJKMNP-TV-Z]{26}$/.test(given.request_id) ? given.request_id : null
   const [document, setDocument] = useState<Document | null>(null)
+  const [choices, setChoices] = useState<{ review: string; ids: string[] }>()
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [acted, setActed] = useState(false)
@@ -82,18 +84,34 @@ export function SourceRequestContent({ payload }: ToolContentRendererProps) {
     <Link className="underline underline-offset-4" to="/data">Manage</Link>
   </p>
 
+  const item = document?.access
+  const destination = item?.machines.find(m => m.machine_id === request.machine_id)
+  const initial = destination && item ? [...new Set([...item.machines.filter(m => m.selected).map(m => m.grant_id), destination.grant_id])]
+    : item ? defaultSelection(item) : []
+  const ids = item && choices?.review === item.review ? choices.ids : initial
+  const missing = !!request.machine_id && (!destination || !ids.includes(destination.grant_id))
   const allow = async () => {
+    if (!item || !ids.length || missing) return
     setActed(true); setBusy(true)
     try {
-      setDocument(await apiFetchJson<Document>(`/api/data/source-requests/${id}/allow`, { method: 'POST' }))
+      setDocument(await apiFetchJson<Document>(`/api/data/source-requests/${id}/allow`, { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(budDecision(item, ids)) }))
       setMessage('')
-    } catch { setMessage('That did not go through. Try again.') }
+    } catch { setActed(false); await load(); setMessage('Could not confirm access. Review the current choices.') }
     finally { setBusy(false) }
   }
   const step = steps[0]
   return <div className="settings-surface space-y-2">
     <p className="font-medium">{label}</p>
     <p>{sourceRequestPurpose(request.purpose)}</p>
+    {request.machine_id && <p>Requested from {destination?.name ?? 'a disconnected machine'} · {request.machine_id}</p>}
+    {missing && <p>Select the requesting machine to allow this request.</p>}
+    {step === 'turn_on' && item && document?.grant && <fieldset disabled={busy} className="space-y-2">
+      {item.can_save_places && <p>This approval is read-only. To keep allowing this Bud to save places, review its Location settings in Data sources instead.</p>}
+      <MachineChoices item={item} ids={ids} grant={document.grant} onChange={ids => setChoices({ review: item.review, ids })} />
+      <DataDisclosure />
+      <p>Existing permissions resume for {[...(source?.allowed_buds ?? []), ...(source?.apps.map(app => app.label ?? 'App') ?? [])].join(', ') || 'no other readers'}.</p>
+    </fieldset>}
     {step === 'turn_on' && <p className="text-muted-foreground">Bud will collect {label.toLowerCase()} from your phone and keep it in your account.
       Your agent, and the model provider it uses, can read it. Change it any time in Data sources.</p>}
     {step === 'continue_on_phone' && <>
@@ -105,7 +123,7 @@ export function SourceRequestContent({ payload }: ToolContentRendererProps) {
     {!step && <p className="text-muted-foreground">{label} is on and your agent can read it.{request.source === 'location' ? ' For a fresh reading, answer from your phone.' : ''}</p>}
     <div className="flex flex-wrap items-center justify-between gap-3">
       <button type="button" className="underline underline-offset-4" disabled={busy} onClick={() => void respond('declined')}>Not now</button>
-      {step === 'turn_on' && <button type="button" className="settings-action" disabled={busy} onClick={() => void allow()}>Turn on {label}</button>}
+      {step === 'turn_on' && <button type="button" className="settings-action" disabled={busy || missing || !ids.length} onClick={() => void allow()}>Allow {item?.name} and turn on {label}</button>}
       {!step && <button type="button" className="settings-action" disabled={busy} onClick={() => { setActed(true); void respond('granted') }}>Use {label}</button>}
     </div>
     {message && <p role="alert">{message}</p>}

@@ -265,18 +265,13 @@ test("invokeModel advertises only public wait modes and no timeout_ms", async (t
   const sendTool = capturedTools.find((tool) => tool.name === "terminal_send");
   const observeTool = capturedTools.find((tool) => tool.name === "terminal_observe");
   const waitTool = capturedTools.find((tool) => tool.name === "terminal_wait");
-  const webViewOpenTool = capturedTools.find((tool) => tool.name === "web_view_open");
-  const webViewCloseTool = capturedTools.find((tool) => tool.name === "web_view_close");
-  const webViewListTool = capturedTools.find((tool) => tool.name === "web_view_list");
   const askUserQuestionsTool = capturedTools.find((tool) => tool.name === "ask_user_questions");
   assert.ok(sendTool);
   // terminal_run is retired: terminal_send is the single input tool.
   assert.equal(capturedTools.some((tool) => tool.name === "terminal_run"), false);
   assert.ok(observeTool);
   assert.ok(waitTool);
-  assert.ok(webViewOpenTool);
-  assert.ok(webViewCloseTool);
-  assert.ok(webViewListTool);
+  assert.ok(!capturedTools.some(tool => tool.name.startsWith("web_view_")));
   assert.ok(askUserQuestionsTool);
 
   const sendProperties = sendTool.parameters.properties as Record<string, unknown>;
@@ -305,22 +300,6 @@ test("invokeModel advertises only public wait modes and no timeout_ms", async (t
   for (const retired of ["wait_for", "shell_ready", "screen_stable", "readiness", "looks_like", "observe_after_ms", "timeout_ms"]) {
     assert.equal(serializedTools.includes(retired), false, `tool schemas leak ${retired}`);
   }
-  assert.deepEqual(webViewOpenTool.parameters.required, ["target_port"]);
-  assert.deepEqual(webViewListTool.parameters.required, []);
-  const filter = webViewListTool.parameters.properties?.target_port;
-  assert.ok(filter && typeof filter === "object");
-  assert.equal(filter.type, "integer");
-  assert.equal(filter.minimum, 1);
-  assert.equal(filter.maximum, 65535);
-  const webViewOpenProperties = webViewOpenTool.parameters.properties as Record<string, unknown>;
-  assert.match(
-    (webViewOpenProperties.target_host as { description?: string }).description ?? "",
-    /Defaults to localhost/,
-  );
-  assert.match(
-    (webViewOpenProperties.target_host as { description?: string }).description ?? "",
-    /preserve that exact host/,
-  );
   const askProperties = askUserQuestionsTool.parameters.properties as Record<string, unknown>;
   const questionsSchema = askProperties.questions as { maxItems?: number; items?: { properties?: Record<string, unknown> } };
   assert.equal(questionsSchema.maxItems, undefined);
@@ -372,7 +351,7 @@ test("offline environment tool catalog removes Bud-specific tools only", async (
   );
 
   assert.deepEqual(capturedTools.map((tool) => tool.name), [
-    "contacts_get", "contacts_search", "contacts_history", "location_context", "timeline_query", "location_recent", "location_visits", "places_list", "places_create", "places_nearby", "place_details", "health_workouts", "health_sleep", "ask_user_questions",
+    "ask_user_questions",
   ]);
 });
 
@@ -827,7 +806,7 @@ test("extractToolCall parses terminal_send text and tolerates the legacy raw_tex
   );
 });
 
-test("extractToolCalls parses web view tool directives", () => {
+test("extractToolCalls ignores retired web view directives", () => {
   const runner = new AgentModelRunner(
     createRuntime() as never,
     createLogger() as never,
@@ -870,33 +849,7 @@ test("extractToolCalls parses web view tool directives", () => {
     ],
   });
 
-  assert.deepEqual(directives, [
-    {
-      type: "tool_call",
-      tool: "web_view.open",
-      targetHost: "localhost",
-      allowDistinctHost: true,
-      targetPort: 3000,
-      path: "/dashboard",
-      title: "Dashboard",
-      callId: "call_web_open",
-    },
-    {
-      type: "tool_call",
-      tool: "web_view.close",
-      proxiedSiteId: "site_test",
-      disable: true,
-      callId: "call_web_close",
-    },
-    {
-      type: "tool_call",
-      tool: "web_view.list",
-      callId: "call_web_list",
-    },
-    { type: "tool_call", tool: "web_view.list", callId: "strict_optional" },
-    { type: "tool_call", tool: "web_view.list", targetPort: 4173, callId: "check_port" },
-    { type: "tool_call", tool: "web_view.list", targetPort: "oops", callId: "bad_port" },
-  ]);
+  assert.deepEqual(directives, []);
 });
 
 test("extractToolCalls parses ask_user_questions directives", () => {

@@ -330,3 +330,59 @@ preservation remains unchanged. See [Phase 7](../plan/daemon-readiness/phase-7-b
 ## Web view listener availability
 
 The [proxy watcher](src/proxy/proxy.spec.md) reports TCP availability on requested loopback endpoints through the authenticated control session. It makes no identity claim.
+
+## Terminal commands
+
+Run `bud context [--json]` in a connected terminal to see the machine name
+and handle. JSON includes a request ID. Use `bud receipt REQUEST_ID [--json]`
+to recover the state on that machine in that thread. Local help works offline.
+Exit codes are 0 success, 1 output failure, 2 usage, 3 denial, 4 unavailable,
+5 pending and 6 unknown outcome. Errors go to stderr. Check the status
+and enable pipefail in pipelines. See [CLI v9](../docs/proto.md#terminal-cli-v9).
+
+Use `bud contacts search`, `get` or `history` on an approved machine during
+an active turn. Supply a JSON filter via `--file -` to keep it out of argv.
+Pipe JSON to a local program to keep records out of retained terminal output.
+See the [Contacts skill](../service/src/agent/skills/contacts/SKILL.md).
+
+Use `bud web-view list --port 5173 --json` before starting a new app.
+`bud web-view open 5173` reuses one live target. Supply a full loopback
+HTTP URL for a specific host and page. `close` detaches. `disable SITE_ID`
+requires an active turn and revokes guest links. The commands use the
+default machine only. A missing HTTP carrier leaves the port unchecked.
+
+In a live turn on the default machine, pipe JavaScript to
+`bud browser exec --file - --json` or pass a UTF-8 file. An optional
+`--summary` describes the intended action. Use
+`await repl.emitImage(await tab.screenshot())` to attach a screenshot for
+a vision-capable model. Error details go to stderr and exit 6 means effects
+are uncertain. Inspect the receipt and browser before retrying.
+
+For human help in that browser, run `bud browser handoff --reason "Please sign in" --json`.
+Exit 5 reports PENDING on stderr. Stop the script. The owning turn resumes
+separately after verified return of control. Check the page and terminal.
+
+## Skill scripts
+
+Daemons advertise repository mirror v1 and their absolute base directory.
+They synchronize read-only Bud trees for active grants, report prerequisites
+and remove released trees. A script runs only through a normal terminal.
+See [wire contract](../docs/proto.md#bud-repository-mirror-v1) and
+[rollout](../plan/skills-and-cli/phase-5-scripts.md#rollout).
+
+Use `bud location` for observations, visits and contact context and
+`bud places` for saved places and Geoapify lookups. The service holds the
+provider key. A save requires separate permission. Reconcile interrupted
+saves with `bud receipt`. See [commands](../docs/proto.md#location-and-places-commands).
+
+Use `bud health workouts` or `bud health sleep` for approved Health types.
+Both accept JSON arguments from stdin and return bounded pages. See the
+[v8 Health contract](../docs/proto.md#health-commands) and [comparison example](../service/src/agent/skills/health/SKILL.md).
+
+## Application commands
+
+Build from the repository checkout. `cli_app.rs` embeds the public backend
+helper from the service tree and requires Node 20+ at runtime for app work.
+Install the v9 binary and restart the daemon with the matching service.
+`bud app` queries can run between turns. `bud source request` and
+`bud app request` use the active human turn.

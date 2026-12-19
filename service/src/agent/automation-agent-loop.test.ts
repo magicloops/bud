@@ -29,7 +29,7 @@ test("agent parks automation review after intent and emits only committed public
       assert.deepEqual(pending.args, publicProposal); events.push("waiting");
     },
   };
-  const service = new AgentService({} as never, runtime as never, logger as never, false, false, undefined, false, true);
+  const service = new AgentService({} as never, runtime as never, logger as never, false, false, undefined, true);
   Reflect.set(service, "getEnvironmentForThread", async () => environment);
   Reflect.set(service, "compactConversationIfNeeded", async () => null);
   Reflect.set(service, "conversationLoader", { loadWithDiagnostics: async () => ({ messages: [], reconstruction: { mode: "canonical_only" } }) });
@@ -38,7 +38,7 @@ test("agent parks automation review after intent and emits only committed public
   mock.method(runner, "invokeModel", async (...args: unknown[]) => {
     assert.ok((args[6] as CanonicalTool[]).some(tool => tool.name === call.name));
     events.push("provider");
-    const calls = [call, { id: "later", name: "contacts_search", input: {} }];
+    const calls = [call, { id: "later", name: "bud_list", input: {} }];
     return { response: { id: "response", stopReason: "tool_use" as const,
       content: calls.map(tool => ({ type: "tool_use" as const, ...tool })), toolCalls: calls },
       assistantClientId: null, provider: "openai" as const, providerModel: "fixture", reasoningSegments: [], assistantTiming: null };
@@ -68,7 +68,7 @@ test("rejected activation records one tool error and the model can continue with
   mock.method(db, "insert", () => ({ values: () => ({}) }) as never);
   mock.method(db, "transaction", async (callback: (tx: unknown) => Promise<unknown>) => callback({ insert: db.insert.bind(db) }));
   const service = new AgentService({} as never, { markThinking() {}, setEnvironment() {}, finishTurn() {}, emit() {} } as never,
-    logger as never, false, false, undefined, false, true);
+    logger as never, false, false, undefined, true);
   Reflect.set(service, "getEnvironmentForThread", async () => environment);
   Reflect.set(service, "compactConversationIfNeeded", async () => null);
   Reflect.set(service, "conversationLoader", { loadWithDiagnostics: async () => ({ messages: [], reconstruction: { mode: "canonical_only" } }) });
@@ -133,7 +133,7 @@ test("agent parks existing-contact review before emitting and never executes tra
       assert.deepEqual(pending.args, publicProposal); events.push("waiting");
     },
   };
-  const service = new AgentService({} as never, runtime as never, logger as never, false, false, undefined, false, true, true);
+  const service = new AgentService({} as never, runtime as never, logger as never, false, false, undefined, true, true);
   Reflect.set(service, "getEnvironmentForThread", async () => environment);
   Reflect.set(service, "compactConversationIfNeeded", async () => null);
   Reflect.set(service, "conversationLoader", { loadWithDiagnostics: async () => ({ messages: [], reconstruction: { mode: "canonical_only" } }) });
@@ -142,7 +142,7 @@ test("agent parks existing-contact review before emitting and never executes tra
   mock.method(runner, "invokeModel", async (...args: unknown[]) => {
     assert.ok((args[6] as CanonicalTool[]).some(tool => tool.name === call.name));
     events.push("provider");
-    const calls = [call, { id: "later", name: "contacts_search", input: {} }];
+    const calls = [call, { id: "later", name: "bud_list", input: {} }];
     return { response: { id: "response", stopReason: "tool_use" as const,
       content: calls.map(tool => ({ type: "tool_use" as const, ...tool })), toolCalls: calls },
       assistantClientId: null, provider: "openai" as const, providerModel: "fixture", reasoningSegments: [], assistantTiming: null };
@@ -175,7 +175,7 @@ for (const outcome of ["no_work", "invalid"] as const) test(`existing-contact ${
   const input = { automation_id: "rule", expected_version: 0, sources: { source_ids: [] }, search: "", max_contacts: 50, mode: "batched", exclude_previously_delivered: true };
   const call = { id: "bootstrap", name: "automations_request_existing_contacts", input };
   const service = new AgentService({} as never, { markThinking() {}, setEnvironment() {}, finishTurn() {}, emit() {} } as never,
-    logger as never, false, false, undefined, false, true, true);
+    logger as never, false, false, undefined, true, true);
   Reflect.set(service, "getEnvironmentForThread", async () => environment);
   Reflect.set(service, "compactConversationIfNeeded", async () => null);
   Reflect.set(service, "conversationLoader", { loadWithDiagnostics: async () => ({ messages: [], reconstruction: { mode: "canonical_only" } }) });

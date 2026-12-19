@@ -137,3 +137,25 @@ See [the phase 2 plan](/Users/adam/bud/plan/bud-agent-architecture/phase-2-machi
   refused at once, the close is sent on reconnect (also after a service restart), survives
   `close_failed` and a bare `closed`, cannot be settled by another machine, and is cleared by
   `close_confirmed` even after the terminal row is gone.
+
+## Terminal CLI identity
+
+The [CLI store](../../agent/terminal-cli-store.ts) resolves a session by its
+machine and session ID. Only a live ready, active or idle terminal with
+a handle and matching owner on a granted machine is eligible. It creates
+no terminal or invocation. A new attachment requires a new acknowledgement.
+Automations keep the destination thread's default and named terminals.
+The execution generation changes separately from the shell. Existing
+threads keep their shells and newly admitted threads open their own on demand.
+
+`request-dispatcher.ts` offers a service-only callback after dispatch of
+a send or awaited observe. A committed CLI handoff can detach just that
+pending response and clear its timeout. Late replies cannot complete it.
+`request-dispatcher.test.ts` checks that unrelated waits remain active.
+
+## Bud content directory
+
+`session-store.ts` supplies `BUD_CONTENT_DIR` to new shells after resolving
+the session's machine grant and mirror capability. This path names the Bud
+directory. Use the skill load's pinned root for execution. Existing holders
+retain their environment across reconnects.

@@ -8,6 +8,7 @@ export type DataSource = {
   installations: { installation_id: string; permission: string; level: string | null; caveats: string[];
     asked_at: string | null; reported_at: string; last_received_at: string | null }[]
   agent: { allowed: boolean }
+  allowed_buds?: string[]
   apps: { key_id: string; label: string | null; last_used_at: string | null; reads_last_week?: number; last_read_at?: string | null }[]
   /** Who read this source in the last week, most recent first (the access log, plan phase 3). */
   recent_access?: AccessGroup[]
@@ -17,11 +18,13 @@ export type AccessThread = { id: string; turn_id?: string | null; title: string 
 export type AccessGroup = { actor: AccessActor; thread: AccessThread | null; reads: number; refused: number; last_at: string }
 /** One read, from `GET /api/data/access`. Never content: an operation, a window, a count and an outcome. */
 export type AccessEntry = { id: string; at: string; source: string; operation: string; outcome: string; actor: AccessActor
+  sources?: string[]; policy_version?: number | null; channel?: string | null; request_id?: string | null; bud_id?: string | null; machine_id?: string | null
+  invocation_id?: string | null; terminal_session_id?: string | null; automation_ids?: string[] | null; while_shared?: boolean
   thread: AccessThread | null; window: { from: string | null; to: string | null } | null; record_count: number | null }
 export type AccessPage = { items: AccessEntry[]; next_cursor: string | null }
 /** One change to who may read a source, from `GET /api/data/sources/:source/changes`. */
 export type SourceChange = { at: string; kind: 'switch' | 'agent' | 'agent_detail' | 'app' | 'request' | (string & {}); enabled?: boolean; by?: string
-  outcome?: string; thread_id?: string
+  outcome?: string; thread_id?: string; machine_count?: number
   allowed?: boolean; detail?: { history_days?: number; fields?: string[]; health_types?: string[] }; label?: string | null; action?: string }
 export type DataSourcesDocument = { sources: DataSource[] }
 
@@ -70,8 +73,8 @@ export const SOURCE_COLLECTS: Record<string, string> = {
 }
 
 /** Who can read a source, in one line. */
-export function readersSummary(source: Pick<DataSource, 'enabled' | 'agent' | 'apps'>): string {
-  const agent = source.agent.allowed ? 'Your agent' : null
+export function readersSummary(source: Pick<DataSource, 'enabled' | 'agent' | 'apps' | 'allowed_buds'>): string {
+  const agent = source.agent.allowed ? source.allowed_buds?.join(', ') ?? 'Your agent' : null
   const apps = source.apps.length ? `${source.apps.length} ${source.apps.length === 1 ? 'app' : 'apps'}` : null
   const who = [agent, apps].filter(Boolean).join(' and ')
   if (!who) return 'Nothing is allowed to read this.'
@@ -142,6 +145,7 @@ export function accessOutcome(entry: Pick<AccessEntry, 'outcome' | 'record_count
 /** One change to who may read a source, as a sentence. */
 export function sourceChangeLine(change: SourceChange): string {
   switch (change.kind) {
+    case 'bud': return (change.label ?? 'A Bud') + (change.allowed ? ' allowed on ' + (change.machine_count ?? 0) + (change.machine_count === 1 ? ' machine' : ' machines') : ' access removed')
     case 'switch': return `Turned ${change.enabled ? 'on' : 'off'}${change.by === 'ios' ? ' on the phone' : change.by === 'web' ? ' on the web'
       : change.by === 'migration' ? ' when switches were introduced' : ''}`
     case 'agent': return change.allowed ? 'Your agent was allowed to read this' : 'Your agent’s access was removed'
@@ -154,7 +158,7 @@ export function sourceChangeLine(change: SourceChange): string {
 }
 
 /** The agent's request for a data source (plan phase 2b), from `GET /api/data/source-requests/:id`. */
-export type SourceRequest = { request_id: string; source: string; purpose: string; level: string | null
+export type SourceRequest = { bud_id?: string; machine_id?: string | null; expires_at?: string | null; request_id: string; source: string; purpose: string; level: string | null
   status: 'pending' | 'granted' | 'declined' | 'unavailable' | 'superseded' | 'canceled' | (string & {})
   result?: { usable?: boolean; reading?: string } | null }
 
@@ -182,4 +186,22 @@ export function appAccessSummary(access: { scopes: string[]; history_days: numbe
   })
   const what = names.length ? new Intl.ListFormat('en', { type: 'conjunction' }).format(names) : 'No data'
   return `${what}, last ${access.history_days === 1 ? 'day' : `${access.history_days} days`}`
+}
+
+export type BudAccess = {
+  bud_id: string; name: string; source: string; review: string; version: number
+  enabled: boolean; account_allowed: boolean; allowed: boolean; legacy: boolean
+  pending: number; automations: string[]; can_save_places?: boolean
+  machines: { machine_id: string; grant_id: string; name: string; is_default: boolean; selected: boolean; shares: number }[]
+}
+export type BudAccessDocument = { items: BudAccess[]; grant: { fields: string[]; health_types: string[]; history_days: number } }
+
+export function defaultSelection(item: BudAccess) {
+  return item.machines.filter(m => item.version > 0 && item.allowed ? m.selected : item.machines.length === 1 || m.is_default)
+    .map(m => m.grant_id)
+}
+
+export function budDecision(item: BudAccess, ids: string[], save = false) {
+  return { bud_id: item.bud_id, source: item.source, review: item.review, allowed: ids.length > 0, grant_ids: ids,
+    ...(item.source === 'location' && { can_save_places: ids.length > 0 && save }) }
 }

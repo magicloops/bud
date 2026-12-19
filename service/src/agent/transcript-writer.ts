@@ -1,5 +1,6 @@
 import { serializeMessageView } from "./message-view.js";
-import { db } from "../db/client.js";
+import { db, type Database } from "../db/client.js";
+import { takeBrowserCliImages } from "./browser-cli.js";
 import { recordThreadAttentionMetadata, recordThreadMessageMetadata } from "../db/thread-metadata.js";
 import { budTable, messageTable, pushNotificationOutboxTable, threadTable } from "../db/schema.js";
 import type { AgentRuntimeStateManager } from "../runtime/agent-runtime-state.js";
@@ -94,10 +95,13 @@ export class AgentTranscriptWriter {
     return { modelArgs, clientArgs, cursor };
   }
 
-  emitBrowserHandoff(threadId: string, turnId: string, directive: AgentToolCallDirective,
-    clientId: string, startedAt: Date, handoff: { handoff_id: string; viewer_path: string }): void {
-    const pendingTool = { client_id: clientId, call_id: directive.callId, name: directive.tool,
-      args: { ...buildToolArgs(directive), ...handoff }, started_at: startedAt.toISOString() };
+  // A pending handoff reveals Browser. It is a UI event, independent of the
+  // terminal call (if any) whose result will be paired on return.
+  emitBrowserHandoff(threadId: string, turnId: string, handoff: {
+    handoff_id: string; viewer_path: string; client_id: string; call_id: string; reason: string;
+  }, startedAt = new Date()): void {
+    const pendingTool = { client_id: handoff.client_id, call_id: handoff.call_id, name: "browser_request_handoff",
+      args: { ...handoff }, started_at: startedAt.toISOString() };
     const cursor = this.runtime.emit(threadId, { event: "agent.tool_call", data: { turn_id: turnId, ...pendingTool } });
     this.runtime.setPendingUserQuestions(threadId, pendingTool, cursor);
   }
@@ -134,6 +138,7 @@ export class AgentTranscriptWriter {
     threadId: string;
     turnId: string;
     execution: ExecutedAgentTool;
+    terminalInvocation?: { id: string; fence: number; workerId: string };
     clientId: string;
     timing: ToolExecutionTiming;
     modelSelection: AgentMessageModelSelection;
@@ -157,36 +162,47 @@ export class AgentTranscriptWriter {
       terminalVisibility,
     } = args;
     const serializedTiming = serializeAgentMessageTiming(timing);
-    const persistedMetadata = {
-      ...execution.payload,
-      turn_id: turnId,
-      ...serializedTiming,
-      ...serializeModelSelectionMetadata(modelSelection),
-      ...(llmCallId ? { llm_call_id: llmCallId } : {}),
-      ...(pathContextBefore ? { path_context_before: pathContextBefore } : {}),
-      ...(pathContextAfter ? { path_context_after: pathContextAfter } : {}),
-      ...(terminalVisibility ? { terminal_visibility: terminalVisibility } : {}),
+    const persist = (database: Pick<Database, "insert">, payload: Record<string, unknown>) => {
+      const persistedMetadata = {
+        ...payload,
+        turn_id: turnId,
+        ...serializedTiming,
+        ...serializeModelSelectionMetadata(modelSelection),
+        ...(llmCallId ? { llm_call_id: llmCallId } : {}),
+        ...(pathContextBefore ? { path_context_before: pathContextBefore } : {}),
+        ...(pathContextAfter ? { path_context_after: pathContextAfter } : {}),
+        ...(terminalVisibility ? { terminal_visibility: terminalVisibility } : {}),
+      };
+      return database
+        .insert(messageTable)
+        .values({
+          clientId,
+          threadId,
+          role: "tool",
+          displayRole: "Tool",
+          content: JSON.stringify(payload),
+          createdByUserId: ownerUserId ?? undefined,
+          metadata: persistedMetadata,
+        })
+        .returning({
+          messageId: messageTable.messageId,
+          clientId: messageTable.clientId,
+          role: messageTable.role,
+          displayRole: messageTable.displayRole,
+          content: messageTable.content,
+          metadata: messageTable.metadata,
+          createdAt: messageTable.createdAt,
+        });
     };
-    const [toolMessage] = await db
-      .insert(messageTable)
-      .values({
-        clientId,
-        threadId,
-        role: "tool",
-        displayRole: "Tool",
-        content: JSON.stringify(execution.payload),
-        createdByUserId: ownerUserId ?? undefined,
-        metadata: persistedMetadata,
+    const { terminalInvocation } = args;
+    const { payload, toolMessage } = terminalInvocation && ownerUserId
+      ? await db.transaction(async tx => {
+        const images = await takeBrowserCliImages(tx, terminalInvocation, threadId, ownerUserId);
+        const payload = images.length ? { ...execution.payload, browser_cli_images: images } : execution.payload;
+        const [toolMessage] = await persist(tx, payload);
+        return { payload, toolMessage };
       })
-      .returning({
-        messageId: messageTable.messageId,
-        clientId: messageTable.clientId,
-        role: messageTable.role,
-        displayRole: messageTable.displayRole,
-        content: messageTable.content,
-        metadata: messageTable.metadata,
-        createdAt: messageTable.createdAt,
-      });
+      : { payload: execution.payload, toolMessage: (await persist(db, execution.payload))[0] };
 
     await recordThreadMessageMetadata(threadId, execution.summary);
 
@@ -209,7 +225,7 @@ export class AgentTranscriptWriter {
     this.runtime.markThinking(threadId, cursor);
 
     return {
-      payload: execution.payload,
+      payload,
       message: serializedMessage,
       cursor,
     };

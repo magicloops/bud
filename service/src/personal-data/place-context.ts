@@ -40,7 +40,7 @@ export function nearbyMatch(nearby: readonly Candidate[], accuracyM: number): Ma
 }
 
 /** What to do when the stored candidates don't settle it: search with intent. */
-export const SEARCH_STEP = "No single nearby place is a clear match, so none is named. Before naming one, search with places_nearby "
+export const SEARCH_STEP = "No single nearby place is a clear match, so none is named. Before naming one, use the places skill to search nearby "
   + "(this visit_id) for categories that fit the question, the time of day and how long the stay was (for example catering "
   + "for a short morning stop); nearby_places are only the nearest named places, which in a busy block crowd out the likely one.";
 

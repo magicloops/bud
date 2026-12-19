@@ -1,4 +1,6 @@
 import type { FastifyInstance } from "fastify";
+import { subscribeWebViews } from "../../agent/terminal-cli-runtime.js";
+import { webViewNotice } from "../../agent/web-view-cli.js";
 import { AgentService, getThreadContextBudgetSnapshot } from "../../agent/index.js";
 import { activeTurnContextBudget, loadThreadAgentState } from "./state-loader.js";
 import { AgentQuestionRequestError } from "../../agent/user-question-repository.js";
@@ -192,6 +194,13 @@ export async function registerThreadAgentRoutes(
       return;
     }
 
+    // Live only. Replaying an old presentation would override a dismissal.
+    let closed = false;
+    const unsubscribeViews = subscribeWebViews(params.threadId, requestId => {
+      void webViewNotice(params.threadId, access.viewer.userId, requestId).then(notice => {
+        if (!closed && notice) reply.sse({ event: "web_view.changed", data: JSON.stringify(notice) });
+      }).catch(() => { /* The attachment remains available through the authorized REST read. */ });
+    });
     const heartbeatMs = process.env.NODE_ENV === "production" ? 5000 : 1000;
     const heartbeatInterval = setInterval(() => {
       try {
@@ -203,6 +212,8 @@ export async function registerThreadAgentRoutes(
 
     reply.raw.on("close", () => {
       clearInterval(heartbeatInterval);
+      closed = true;
+      unsubscribeViews();
       attachment.detach();
     });
   });

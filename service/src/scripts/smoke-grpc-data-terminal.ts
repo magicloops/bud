@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
+import { verifyTerminalCli, removeSmokeBase } from "./smoke-terminal-cli.js";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -28,6 +29,14 @@ const marker = `bud-data-smoke-${smokeId}`;
 const tmpDir = await mkdtemp(path.join(os.tmpdir(), "bud-grpc-data-smoke-"));
 const identityFile = path.join(tmpDir, "identity.json");
 const terminalBaseDir = path.join(tmpDir, "terminal");
+if (process.env.SMOKE_SKILL === "1") {
+  process.env.BLOB_STORE = "local";
+  process.env.BLOB_DIR = path.join(tmpDir, "blobs");
+}
+if (process.env.SMOKE_CLI_BROWSER === "1" || process.env.SMOKE_SKILL === "1") {
+  process.env.BETTER_AUTH_URL = `http://127.0.0.1:${await reservePort()}`;
+  process.env.BUD_BROWSER_ARTIFACT_DIR = path.join(tmpDir, "captures");
+}
 
 process.env.GRPC_CONTROL_ENABLED = "true";
 process.env.GRPC_CONTROL_HOST = "127.0.0.1";
@@ -106,6 +115,7 @@ try {
     acceptAnyOutput: true,
   });
   const command = largeOutput ? buildLargeOutputCommand(marker) : buildMarkerCommand(marker);
+  await verifyTerminalCli(terminalSessionManager, ensured.session, tmpDir, userId, deviceName);
   const inputStartedAt = Date.now();
   const inputResult = await terminalSessionManager.sendInput(
     sessionId,
@@ -184,7 +194,7 @@ try {
   if (budId) {
     await db.delete(budTable).where(eq(budTable.budId, budId)).catch(() => undefined);
   }
-  await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+  await removeSmokeBase(tmpDir).catch(() => undefined);
   await pool.end().catch(() => undefined);
   await authPool.end().catch(() => undefined);
 }

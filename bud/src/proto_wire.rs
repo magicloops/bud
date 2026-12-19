@@ -1595,6 +1595,10 @@ fn payload_field_for_frame_type(frame_type: &str) -> Option<u32> {
         "listener_status" => 188,
         "browser_command" => 190,
         "browser_result" => 191,
+        "cli_bound" => 192,
+        "cli_request" => 193,
+        "cli_result" => 194,
+        "cli_cancel" => 195,
         _ => return None,
     })
 }
@@ -1641,6 +1645,10 @@ fn frame_type_for_payload_field(field_number: u32) -> Option<&'static str> {
         188 => "listener_status",
         190 => "browser_command",
         191 => "browser_result",
+        192 => "cli_bound",
+        193 => "cli_request",
+        194 => "cli_result",
+        195 => "cli_cancel",
         _ => return None,
     })
 }

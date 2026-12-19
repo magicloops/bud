@@ -111,7 +111,13 @@ test("durable admission: atomic inputs, concurrency, stale fences and ambiguous 
   assert.equal(retry.id, first.id);
   assert.ok(retry.fence > first.fence);
   await assert.rejects(repo.start(first), /lease_lost/);
+  await pool.query(`insert into bud_commit_hold(thread_id,bud_id,created_by_user_id,"commit",last_used_at)
+    values ($1,$2,$3,repeat('a',40),now()-interval '25 hours'),
+           ($1,$2,$3,repeat('b',40),now()-interval '23 hours')`, [threads[0], buds[0], owners[0]]);
   await repo.start(retry);
+  const pins = await pool.query(`select "commit",last_used_at > now()-interval '1 hour' as refreshed
+    from bud_commit_hold where thread_id=$1`, [threads[0]]);
+  assert.deepEqual(pins.rows, [{ commit: "b".repeat(40), refreshed: true }]);
   // Lost before any model call, message or tool intent: replayed once, keeping its place.
   const expire = (id: string) => database.update(schema.agentInvocationTable)
     .set({ leaseExpiresAt: sql`clock_timestamp() - interval '1 second'` }).where(eq(schema.agentInvocationTable.id, id));

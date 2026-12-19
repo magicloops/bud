@@ -1,6 +1,7 @@
 import { invocationTimingTransaction } from "../agent/invocation-timing.js";
 import { DataRequestError } from "./contracts.js";
 import { automationModelResolver, type AutomationModelResolution } from "./automation-model.js";
+import { triggerAllowed } from "./bud-access.js";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { db, type Database } from "../db/client.js";
 import { InvocationRepository } from "../agent/invocation-repository.js";
@@ -52,7 +53,7 @@ export class BootstrapAdmission {
       if (policy.expired) return finish("expired", "latest_start_elapsed");
       const definition = parseAutomationInput(automationDefinitionSchema, policy.revision.definition);
       const [grant] = await tx.select().from(grants).where(eq(grants.createdByUserId, owner));
-      if (!grant || grant.version !== policy.revision.grantVersion || definition.data_access.history_days > grant.historyDays ||
+      if (!grant || !await triggerAllowed(tx, owner, definition) || grant.version !== policy.revision.grantVersion || definition.data_access.history_days > grant.historyDays ||
         !definition.data_access.scopes.every(scope => grant.scopes.includes(scope))) return finish("failed", "data_permission_changed");
       const [bud] = await tx.select({ id: buds.budId }).from(buds).where(and(eq(buds.budId, definition.bud_id), eq(buds.createdByUserId, owner), isNull(buds.deletedAt))).limit(1);
       if (!bud) return finish("failed", "automation_target_unavailable");

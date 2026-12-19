@@ -1,7 +1,6 @@
 import { isThreadToolName } from "./thread-tools.js";
 import { isBudToolName } from "./bud-tools.js";
 import { hydrateBrowserImages } from "../browser/image-artifacts.js";
-import { isBrowserToolName } from "./browser-tools.js";
 import { isAutomationToolName, parseAutomationToolInput } from "../personal-data/automation-tool-contracts.js";
 import { ulid } from "ulid";
 import type { FastifyBaseLogger } from "fastify";
@@ -39,7 +38,6 @@ import {
   normalizeAskUserQuestionsRequest,
 } from "./user-question-contracts.js";
 import { AGENT_CANONICAL_TOOLS } from "./tool-definitions.js";
-import { appKeyRequestSchema, parseAppKeyInput } from "../personal-data/app-key-contracts.js";
 import {
   createModelContextDriftRecorder,
   type ModelContextDriftRecorderLike,
@@ -669,10 +667,6 @@ export class AgentModelRunner {
 
   private extractToolCallDirective(toolCall: CanonicalToolCall): AgentToolCallDirective | null {
     const args = toolCall.input;
-    // Preserve invalid calls as directives so execution can return a paired
-    // validation error, rather than silently dropping a provider call ID.
-    if (isBrowserToolName(toolCall.name)) return { type: "tool_call", tool: toolCall.name,
-      callId: toolCall.id, args };
     if (isAutomationToolName(toolCall.name)) return { type: "tool_call", tool: toolCall.name, callId: toolCall.id,
       args: parseAutomationToolInput(toolCall.name, args) };
 
@@ -681,31 +675,10 @@ export class AgentModelRunner {
     if (isBudToolName(toolCall.name)) return { type: "tool_call", tool: toolCall.name, callId: toolCall.id, args };
 
     switch (toolCall.name) {
-      // Kept as given: an invalid request is answered with a validation error when it runs.
-      case "data_source_request":
-        return { type: "tool_call", tool: "data_source_request", callId: toolCall.id, args };
-      case "data_request_api_key": {
-        const parsed = parseAppKeyInput(appKeyRequestSchema, args);
-        return { type: "tool_call", tool: "data_request_api_key", callId: toolCall.id,
-          args: { ...parsed, destination: { ...parsed.destination, public_key: parsed.destination.public_key.public_key } } };
-      }
       case "google_search_tools":
       case "google_call":
       case "web_search":
       case "web_read":
-      case "contacts_get":
-      case "contacts_search":
-      case "contacts_history":
-      case "location_context":
-      case "timeline_query":
-      case "health_workouts":
-      case "health_sleep":
-      case "location_recent":
-      case "location_visits":
-      case "places_list":
-      case "places_create":
-      case "places_nearby":
-      case "place_details":
         return { type: "tool_call", tool: toolCall.name, callId: toolCall.id,
           args: Object.fromEntries(Object.entries(args).filter(([key, value]) =>
             value !== null || !["search", "visibility", "limit", "cursor", "activity_type", "timezone", "order", "kind"].includes(key))) };
@@ -767,36 +740,6 @@ export class AgentModelRunner {
         return {
           type: "tool_call",
           tool: "terminal.list",
-          callId: toolCall.id,
-        };
-      case "web_view_open":
-        if (typeof args.target_port !== "number") {
-          return null;
-        }
-        return {
-          type: "tool_call",
-          tool: "web_view.open",
-          targetHost: parseWebViewTargetHost(args.target_host),
-          ...(args.allow_distinct_host === true ? { allowDistinctHost: true } : {}),
-          targetPort: args.target_port,
-          path: typeof args.path === "string" ? args.path : undefined,
-          title: typeof args.title === "string" ? args.title : undefined,
-          callId: toolCall.id,
-        };
-      case "web_view_close":
-        return {
-          type: "tool_call",
-          tool: "web_view.close",
-          proxiedSiteId:
-            typeof args.proxied_site_id === "string" ? args.proxied_site_id : undefined,
-          disable: args.disable === true,
-          callId: toolCall.id,
-        };
-      case "web_view_list":
-        return {
-          type: "tool_call",
-          tool: "web_view.list",
-          ...(args.target_port != null ? { targetPort: args.target_port } : {}),
           callId: toolCall.id,
         };
       case ASK_USER_QUESTIONS_TOOL:
@@ -941,13 +884,6 @@ function truncateText(value: string, maxChars: number): string {
     return value;
   }
   return `${value.slice(0, maxChars)}... [truncated ${value.length - maxChars} chars]`;
-}
-
-function parseWebViewTargetHost(value: unknown): "127.0.0.1" | "localhost" | "::1" | undefined {
-  if (value === "127.0.0.1" || value === "localhost" || value === "::1") {
-    return value;
-  }
-  return undefined;
 }
 
 function buildProviderDebugRequestSnapshot(

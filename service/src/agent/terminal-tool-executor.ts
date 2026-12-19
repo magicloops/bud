@@ -1,3 +1,4 @@
+import type { OnTerminalDispatch } from "../runtime/terminal/request-dispatcher.js";
 import { Buffer } from "node:buffer";
 import type { FastifyBaseLogger } from "fastify";
 import {
@@ -231,9 +232,9 @@ export class TerminalToolExecutor {
   async execute(
     threadId: string,
     directive: TerminalToolCallDirective,
-    options: { machines?: ToolMachines } = {},
+    options: { machines?: ToolMachines; onDispatched?: OnTerminalDispatch } = {},
   ): Promise<ExecutedTerminalTool> {
-    const result = await this.executeDirective(threadId, directive);
+    const result = await this.executeDirective(threadId, directive, options.onDispatched);
     const args = buildToolArgs(directive);
     // With several machines the result says which one the terminal is on.
     let machine: string | undefined;
@@ -370,6 +371,7 @@ export class TerminalToolExecutor {
   private async executeDirective(
     threadId: string,
     directive: TerminalToolCallDirective,
+    onDispatched?: OnTerminalDispatch,
   ): Promise<TerminalCallResult> {
     let session: TerminalSession;
     try {
@@ -398,7 +400,7 @@ export class TerminalToolExecutor {
       result = await this.executeOnLostTerminal(session, directive);
     } else {
       try {
-        result = await this.executeOnSession(sessionId, directive);
+        result = await this.executeOnSession(sessionId, directive, onDispatched);
       } catch (err) {
         if (!isTerminalLostError(err)) {
           throw err;
@@ -473,14 +475,15 @@ export class TerminalToolExecutor {
   private async executeOnSession(
     sessionId: string,
     directive: TerminalToolCallDirective,
+    onDispatched?: OnTerminalDispatch,
   ): Promise<TerminalCallResult> {
     switch (directive.tool) {
       case "terminal.send":
-        return this.executeSend(sessionId, directive);
+        return this.executeSend(sessionId, directive, onDispatched);
       case "terminal.observe":
         return this.executeObserve(sessionId, directive);
       case "terminal.wait":
-        return this.executeWait(sessionId, directive);
+        return this.executeWait(sessionId, directive, onDispatched);
     }
   }
 
@@ -752,6 +755,7 @@ export class TerminalToolExecutor {
   private async executeSend(
     sessionId: string,
     directive: Extract<TerminalToolCallDirective, { tool: "terminal.send" }>,
+    onDispatched?: OnTerminalDispatch,
   ): Promise<TerminalCallResult> {
     const gestureResolution = this.resolveTerminalSendGesture(directive);
     if (!gestureResolution.ok) {
@@ -809,7 +813,7 @@ export class TerminalToolExecutor {
         sendResult = await this.terminalSessionManager.sendInteraction(sessionId, {
           ...interaction,
           await: supportsAuto ? (dbOpenCommand ? "settled" : "auto") : legacyAwait(),
-        });
+        }, { onDispatched });
       } catch (err) {
         if (!supportsAuto && err instanceof Error && err.message.includes("command_in_flight")) {
           // Legacy daemon refused a command-await because a command opened
@@ -817,7 +821,7 @@ export class TerminalToolExecutor {
           sendResult = await this.terminalSessionManager.sendInteraction(sessionId, {
             ...interaction,
             await: "settled",
-          });
+          }, { onDispatched });
         } else {
           throw err;
         }
@@ -1167,6 +1171,7 @@ export class TerminalToolExecutor {
   private async executeWait(
     sessionId: string,
     directive: Extract<TerminalToolCallDirective, { tool: "terminal.wait" }>,
+    onDispatched?: OnTerminalDispatch,
   ): Promise<TerminalCallResult> {
     // Knobless: the daemon races every fact (command_finished, prompt_ready,
     // close, activity-then-quiet stall, already-idle) — the model chooses
@@ -1181,6 +1186,7 @@ export class TerminalToolExecutor {
         lines: -50,
         await: "settled",
         quietMs: TERMINAL_WAIT_STALL_QUIET_MS,
+        ...(onDispatched && { onDispatched }),
       });
     } catch (err) {
       const waitedMs = Date.now() - startedAt;

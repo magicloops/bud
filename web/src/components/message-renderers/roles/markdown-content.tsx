@@ -17,6 +17,7 @@ import { InlineCode } from '@/components/ui/inline-code'
 import { filePathCandidateDisplayPath } from '@/lib/file-paths'
 import type { MessageContentRendererProps } from '../types'
 import {
+  budFileLink,
   type AllowedFilePathKind,
   createFileOpenClickHandler,
   getMarkdownLinkAction,
@@ -88,6 +89,8 @@ export const MarkdownContent = memo(function MarkdownContent({
   const components = useMemo<Components>(() => ({
     inlineCode: ({ children }) => {
       const inlineText = reactNodeText(children)
+      const bud = !inertLocalLinks && budFileLink(inlineText)
+      if (bud) return <a href={bud} className="underline"><InlineCode>{children}</InlineCode></a>
       const fileCandidate = getInlineCodeFileCandidate(inlineText, fileActions, {
         allowedPathKinds: allowedFilePathKinds,
       })
@@ -111,6 +114,8 @@ export const MarkdownContent = memo(function MarkdownContent({
       return <InlineCode>{children}</InlineCode>
     },
     a: ({ href, children }) => {
+      const bud = !inertLocalLinks && budFileLink(href)
+      if (bud) return <a href={bud} className="text-accent underline">{children}</a>
       const linkAction = getMarkdownLinkAction(href, fileActions, {
         inertLocalLinks,
         allowedPathKinds: allowedFilePathKinds,

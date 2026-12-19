@@ -269,3 +269,43 @@ bash 3.2 post-SIGINT): `await_outcome`'s `input_absorbed` resolution above.
 ---
 
 *Referenced by: [../src.spec.md](../src.spec.md)*
+
+## Terminal CLI
+
+`manager.rs` gives each attachment a new binding and accepts its acknowledgement
+on the control connection. A local request must match one attached shell by
+Unix session ID. The manager checks the live holder's child PID and liveness
+through existing stem IPC, releases all locks before waiting for the reply,
+and checks the peer, attachment and holder again before returning data.
+A disconnect drains pending replies. An unrelated shell, detached session
+or new PTY with its own session cannot use a copied socket path. Reattachment
+invalidates the previous binding even when the handle and shell survive.
+
+`../cli.rs` checks the socket peer UID and PID and compares process birth
+time using macOS proc_pidinfo or Linux /proc stat. This assumes one trusted
+OS account. Software in a live terminal can act for that terminal. This
+does not isolate processes against malicious code able to control the
+account, the daemon, or the holder. A surviving background job in that
+session can issue a fresh command under the current turn's policy.
+
+The listener snapshots the attachment, shell PID and birth digest and
+service-issued thread generation at accept. The manager rejects uncertain
+state, matches replies to the original request and drops protected replies
+on generation change. An interruption after dispatch returns the request ID
+for receipt lookup. The stable `v1.sock` path survives upgrades. Both peers
+require version 8 in the message body. Browser calls have 65 seconds.
+External nearby and place detail requests have 20 seconds.
+Other commands have five seconds. Only browser cells may exceed the 4 KiB
+serialized input cap, with 400 KiB of framing for 64 KiB of UTF-8. Replies
+are bounded at 256 KiB. Only the original handoff caller can receive its
+payload-free PENDING after the worker rotates its generation. The manager
+still validates the live peer, entry, binding, shell and original reply.
+
+New sessions receive the discovery variable `BUD_CLI_SOCKET` and a private
+bin directory containing just a link to this daemon's executable. The zsh
+and bash shims reassert this directory after startup files. An earlier
+shell without that environment can stay open. Use a fresh terminal for
+CLI work. [Wire details](../../../docs/proto.md#terminal-cli-v9).
+
+The pending acknowledgement exception also covers source and installation
+proposals. A generation rotation still prevents returning records.

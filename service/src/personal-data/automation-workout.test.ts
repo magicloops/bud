@@ -11,7 +11,8 @@ import { PostgresIngestRepository } from "./repository.js";
 import { parseBatch } from "./parser.js";
 import { AutomationMatcher } from "./automation-matcher.js";
 import { AutomationAdmission } from "./automation-admission.js";
-import { checkAutomationPolicy } from "./automation-policy.js";
+import { readProof } from "../agent/data-cli.js";
+import { checkAutomationPolicy, loadAutomationDataCeiling } from "./automation-policy.js";
 import { automationStartEvidence } from "./automation-contact-context.js";
 
 test("new workouts publish once, match workout rules by filter, age and deletion, and start with workout evidence", {
@@ -29,10 +30,10 @@ test("new workouts publish once, match workout rules by filter, age and deletion
   });
   await admin.query(`create schema "${namespace}"`);
   // Isolated copies keep fixture jobs and deliveries away from the running development workers.
-  for (const table of ["data_owner_state", "data_installation", "data_collection_epoch", "data_event", "data_processing_job",
+  for (const table of ["data_source_setting", "data_owner_state", "data_installation", "data_collection_epoch", "data_event", "data_processing_job",
     "health_workout", "health_sleep_segment", "health_sample_deletion", "data_domain_event", "location_observation",
     "automation", "automation_revision", "automation_delivery", "automation_bootstrap", "automation_bootstrap_member", "automation_bootstrap_group",
-    "agent_invocation", "agent_invocation_action", "agent_data_grant", "agent_data_grant_history", "data_access_log", "machine", "bud", "bud_machine", "thread", "message", "browser_handoff"])
+    "agent_invocation", "agent_invocation_action", "bud_data_machine", "bud_data_grant", "agent_data_grant", "agent_data_grant_history", "data_access_log", "machine", "bud", "bud_machine", "thread", "message", "browser_handoff"])
     await admin.query(`create table "${namespace}"."${table}" (like public."${table}" including all)`);
 
   const owner = "workout-owner", budId = "bud", originThread = randomUUID();
@@ -68,6 +69,9 @@ test("new workouts publish once, match workout rules by filter, age and deletion
   await db.insert(s.budTable).values({ budId, name: "Fixture", createdByUserId: owner, tenantId: "fixture-tenant" });
   await db.insert(s.budMachineTable).values({ budId, machineId: "machine", isDefault: true, createdByUserId: owner, tenantId: "fixture-tenant" });
   await db.insert(s.threadTable).values({ threadId: originThread, budId, createdByUserId: owner, modelId: "gpt-6-astra", reasoningEffort: "medium" });
+  await db.insert(s.budDataGrantTable).values(["location","health"].map(source => ({
+      budId: budId, createdByUserId: owner, version: 1, allowed: true, source,
+    })));
   await db.insert(s.agentDataGrantTable).values({ createdByUserId: owner, updatedByUserId: owner, version: 1,
     scopes: ["health.read", "location.read", "contacts.read"], historyDays: 90 });
   const common = { name: "After workouts", instruction: "Log it.", bud_id: budId, model_mode: "inherit", origin_thread_id: originThread,
@@ -80,11 +84,17 @@ test("new workouts publish once, match workout rules by filter, age and deletion
   const workoutRule = (filter: object, maxAge: number, scopes: string[], historyDays = 30) => ({ ...common, event_type: "workout.completed",
     workout_filter: filter, max_event_age_seconds: maxAge, data_access: { scopes, history_days: historyDays } });
   await rule("runs", workoutRule({ activity_types: ["running"], min_duration_minutes: 20 }, 21600, ["health.read", "location.read"]));
-  await rule("any", workoutRule({ activity_types: [], min_duration_minutes: 0 }, 21600, ["health.read"]));
+  await rule("any", { ...workoutRule({ activity_types: [], min_duration_minutes: 0 }, 21600, ["health.read"]),
+    target: { mode: "existing_thread", thread_id: originThread } });
   await rule("stale", workoutRule({ activity_types: [], min_duration_minutes: 0 }, 300, ["health.read"]));
   await rule("contacts", { ...common, event_type: "contact.added", sources: { source_ids: [] }, data_access: { scopes: ["contacts.read"], history_days: 30 } });
   await rule("daily", { ...common, event_type: "schedule", schedule: { local_time: "09:00", weekdays: [1], timezone: "UTC" }, data_access: { scopes: [], history_days: 30 } });
 
+  await db.insert(s.dataSourceSettingTable).values(["health", "location"].map(source => ({
+    createdByUserId: owner, source, enabled: true, changedBy: "web",
+  })));
+  const toggle = (source: string, enabled: boolean) => db.update(s.dataSourceSettingTable).set({ enabled })
+    .where(eq(s.dataSourceSettingTable.source, source));
   const matcher = new AutomationMatcher(db);
   while (await matcher.matchNext(owner)) { /* drain */ }
   const [w1] = await db.select().from(s.healthWorkoutTable).where(eq(s.healthWorkoutTable.hkUuid, "w1"));
@@ -135,12 +145,48 @@ test("new workouts publish once, match workout rules by filter, age and deletion
   assert.equal(input.metadata?.workout_id, w1.id);
   assert.equal(await checkAutomationPolicy(invocation, true, db), "ready");
 
+  await assert.rejects(checkAutomationPolicy(invocation, true, db, () => true), /data_permission_changed/);
+  const [link] = await db.select().from(s.budMachineTable);
+  await db.insert(s.budDataMachineTable).values({ createdByUserId: owner, budId, source: "health",
+    machineId: link.machineId, grantId: link.grantId });
+  assert.equal(await checkAutomationPolicy(invocation, true, db, () => false), "waiting_for_machine");
+  assert.equal(await checkAutomationPolicy(invocation, true, db, id => id === link.machineId), "ready");
   const evidence = await db.transaction(tx => automationStartEvidence(tx, invocation));
   const json = JSON.parse(evidence!.slice(evidence!.indexOf("{")));
   assert.equal(json.workout.workout_id, w1.id);
   assert.equal(json.location.observations.length, 1, "the rule with location access gets samples from during the workout");
   const anyRun = await delivery("any", w1.id);
   const [anyInvocation] = await db.select().from(s.agentInvocationTable).where(eq(s.agentInvocationTable.id, anyRun.invocationId!));
+  assert.equal(anyInvocation.threadId, originThread);
+  assert.notEqual(invocation.threadId, originThread);
+  for (const turn of [invocation, anyInvocation]) {
+    // Trigger evidence alone cannot run commands. Check the same authorizer
+    // as the CLI for the leased turn, a parked turn and its replacement lease.
+    const ceiling = () => loadAutomationDataCeiling(turn.threadId, owner, turn.turnId, db);
+    const state = (patch: Partial<typeof s.agentInvocationTable.$inferInsert>) =>
+      db.update(s.agentInvocationTable).set(patch).where(eq(s.agentInvocationTable.id, turn.id));
+    await assert.rejects(ceiling(), { code: "automation_not_running" });
+    const running = { status: "running" as const, workerId: "worker", reservesThread: true,
+      leaseExpiresAt: new Date(Date.now() + 60000) };
+    await state({ ...running, fence: 1 });
+    const proof = async (operation: "health.workouts" | "health.sleep" | "location.recent") => {
+      const policy = await ceiling();
+      assert.ok(policy?.workoutsOnly);
+      return db.transaction(tx => readProof(tx, { operation, sessionId: "session", requestId: "request", machineId: link.machineId },
+        { createdByUserId: owner, budId, threadId: turn.threadId, tenantId: turn.tenantId,
+          invocationId: turn.id, turnId: turn.turnId, ceiling: policy }));
+    };
+    const initial = await proof("health.workouts");
+    assert.ok(initial);
+    await assert.rejects(proof("health.sleep"), { code: "automation_data_scope" });
+    await assert.rejects(proof("location.recent"), { code: turn === invocation ? "data_permission_required" : "automation_data_scope" });
+    await state({ status: "waiting_for_user", workerId: null, reservesThread: false, leaseExpiresAt: null });
+    await assert.rejects(ceiling(), { code: "automation_not_running" });
+    await state({ ...running, fence: 2 });
+    assert.notEqual(await proof("health.workouts"), initial);
+    await state({ status: turn.status, workerId: turn.workerId, reservesThread: turn.reservesThread,
+      leaseExpiresAt: turn.leaseExpiresAt, fence: turn.fence });
+  }
   const withoutLocation = await db.transaction(tx => automationStartEvidence(tx, anyInvocation));
   assert.match(withoutLocation!, /does not have location access/);
   // The access log: the workout for both rules; location only for the rule that gets it. Counts, not content.
@@ -151,13 +197,28 @@ test("new workouts publish once, match workout rules by filter, age and deletion
     ["automation", "location", "trigger_evidence", 1, "ok", true]]);
   assert.equal(new Set(logRows.map(row => row.actorRef)).size, 2);
 
+  await toggle("location", false);
+  assert.equal(await checkAutomationPolicy(invocation, true, db), "ready");
+  assert.match((await db.transaction(tx => automationStartEvidence(tx, invocation)))!, /does not have location access/);
+  await toggle("health", false);
+  await assert.rejects(checkAutomationPolicy(invocation, true, db), /data_permission_changed/);
+  await assert.rejects(db.transaction(tx => automationStartEvidence(tx, invocation)));
+  await toggle("health", true);
   // A deletion after admission, before first start, stops the run at start (owner lock held by the caller).
   await upload([deletion("w1")]);
   await assert.rejects(db.transaction(tx => automationStartEvidence(tx, invocation)), { code: "workout_evidence_unavailable" });
 
+  await assert.rejects(checkAutomationPolicy(invocation, true, db), /automation_authority_lost/);
   // Withdrawing the workouts health type stops admitted runs at their policy check.
   await db.update(s.agentDataGrantTable).set({ healthTypes: ["sleep"] }).where(eq(s.agentDataGrantTable.createdByUserId, owner));
   await assert.rejects(checkAutomationPolicy(invocation, true, db), /data_permission_changed/);
+
+  await upload([workout("no-workout-access", "running", 30, 10)]);
+  while (await matcher.matchNext(owner)) { /* drain */ }
+  const [deniedSample] = await db.select().from(s.healthWorkoutTable).where(eq(s.healthWorkoutTable.hkUuid, "no-workout-access"));
+  const blockedId = (await domainEvents()).find(e => e.workoutId === deniedSample.id)!.id;
+  const denied = await db.select().from(s.automationDeliveryTable).where(eq(s.automationDeliveryTable.domainEventId, blockedId));
+  assert.ok(denied.length && denied.every(d => d.status === "suppressed" && d.outcomeCode === "data_permission_changed"));
 
   // Boundaries: approved history limits the workout itself, and maximum age bounds the first start.
   await db.update(s.agentDataGrantTable).set({ healthTypes: ["workouts", "sleep"] }).where(eq(s.agentDataGrantTable.createdByUserId, owner));
@@ -179,4 +240,18 @@ test("new workouts publish once, match workout rules by filter, age and deletion
   const outside = await deliveryFor("short", w4.id);
   assert.deepEqual([outside.status, outside.outcomeCode], ["failed", "history_outside_grant"],
     "a workout older than the approved one-day history never reaches the agent");
+
+  await upload([workout("w6", "running", 30, 15)]);
+  while (await matcher.matchNext(owner)) { /* drain */ }
+  await toggle("health", false);
+  const before = await threadCount();
+  while (await admission.admitNext(owner)) { /* drain */ }
+  assert.equal(await threadCount(), before);
+  await upload([workout("w7", "running", 30, 10)]);
+  while (await matcher.matchNext(owner)) { /* drain */ }
+  const [w7] = await db.select().from(s.healthWorkoutTable).where(eq(s.healthWorkoutTable.hkUuid, "w7"));
+  const event = (await domainEvents()).find(e => e.workoutId === w7.id)!;
+  const blocked = await db.select().from(s.automationDeliveryTable).where(eq(s.automationDeliveryTable.domainEventId, event.id));
+  assert.ok(blocked.length && blocked.every(d => d.status === "suppressed" && d.outcomeCode === "data_permission_changed"));
+  assert.ok((await db.select().from(s.automationDeliveryTable)).some(d => d.outcomeCode === "data_permission_changed"));
 });

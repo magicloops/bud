@@ -9,7 +9,6 @@ import {
   dispatchBrowser,
   type BrowserCarrier,
 } from "./transport.js";
-import type { BrowserHandoffContext } from "../agent/browser-tool-executor.js";
 import { InvocationRepository } from "../agent/invocation-repository.js";
 
 
@@ -159,16 +158,6 @@ export class BrowserControl {
         );
       }
     }
-  }
-
-  async park(context: BrowserHandoffContext) {
-    if (!context.parkDurably)
-      throw new BrowserError("browser_durable_handoff_required");
-    const { session, id } = await this.repository.requestAgent(context);
-    await this.exclusive(session.created_by_user_id, session.id, async () => {
-      await context.parkDurably!(context.directive.callId, id);
-    });
-    return { handoff_id: id, viewer_path: `/browser/${session.id}` };
   }
 
   /** Idempotent active-demand coordinator shared by viewer and agent admission. */
@@ -488,7 +477,7 @@ export class BrowserControl {
     const session = await this.repository.get(owner,sessionId);
     // Idempotent ending for a retired ID; never look up the newer controller by viewer alone.
     if (session.override_id !== overrideId) return session;
-    if (session.override_viewer_id !== viewer) throw new BrowserError("browser_control_expired");
+    if (session.control_session_id !== sessionId || session.override_viewer_id !== viewer) throw new BrowserError("browser_control_expired");
     this.controllers.delete(sessionId);
     this.onFence(session.browser_id);
     await this.repository.endOverride(owner,sessionId,overrideId,reason);
@@ -509,11 +498,13 @@ export class BrowserControl {
 
   async returnFromChat(owner: string, sessionId: string, handoffId: string, revision: number) {
     const session = await this.repository.get(owner,sessionId);
-    const handoff = await this.repository.pending(owner,sessionId);
+    const handoff = await this.repository.pending(owner,sessionId,session.override_id ?? undefined);
     if (!handoff || handoff.id !== handoffId) throw new BrowserError("browser_handoff_unavailable");
     if (session.revision !== revision) throw new BrowserError("browser_revision_conflict");
     if (!session.override_id || !session.override_viewer_id || !session.control_session_id)
       throw new BrowserError("browser_control_expired");
+    if (handoff.kind === "agent" && session.control_session_id !== sessionId)
+      throw new BrowserError("browser_handoff_unavailable");
     return this.release(owner,session.control_session_id,session.override_viewer_id,session.override_id,"explicit_return");
   }
 

@@ -254,6 +254,15 @@ Thread-scoped file viewer state and fetch flow for user-clicked transcript paths
 - `FileViewerKind`
 - `FileViewerStatus`
 
+### `web-view-events.ts` and `web-view-events.test.ts`
+
+Track committed opens and detaches once per thread visit. `use-agent-stream.ts`
+forwards live `web_view.changed` events separately from transcript cursors.
+Check thread, machine, site and attachment revision against the authorized
+refresh before presentation. Historical tool payloads retain their path check.
+Ignore terminal output, list operations, duplicates and historical messages.
+A manual pane change during refresh cancels presentation. Only an open reveals Web.
+
 ### `use-web-view.ts`
 
 Thread-scoped proxied web-view state and hosted-auth bootstrap flow.
@@ -1112,3 +1121,13 @@ null)` (in-app navigation to `/$budId/content`).
 ## Web view listener availability
 
 `use-web-view.ts` polls the owner and thread scoped machine list every five seconds while the Web pane and document are visible. It discards superseded responses, stops on access loss and updates metadata without replaying a bootstrap grant.
+
+`use-web-view.test.tsx` mounts the attachment hook and checks overlapping
+reads, stale opens, manual selection and unmount during a refresh.
+
+## Browser CLI presentation
+
+A fresh service-issued `browser_request_handoff` still reveals Browser.
+Terminal output from `bud browser exec` and retained screenshot references
+leave pane selection alone. On reload the existing pending card recovers
+from the thread's authorized state. See the [browser pane](../browser/browser.spec.md).

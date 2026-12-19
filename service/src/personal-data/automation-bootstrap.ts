@@ -1,5 +1,7 @@
 import { invocationTimingTransaction } from "../agent/invocation-timing.js";
-import { and, asc, desc, eq, gt, lt, ilike, inArray, isNull, sql } from "drizzle-orm";
+import { triggerAllowed } from "./bud-access.js";
+import { contactMatch, searchableFields } from "./contact-queries.js";
+import { and, asc, desc, eq, gt, lt, inArray, isNull, sql } from "drizzle-orm";
 import { ulid } from "ulid";
 import { isDeepStrictEqual } from "node:util";
 import { db, type Database } from "../db/client.js";
@@ -164,7 +166,10 @@ export class AutomationBootstrap {
   private async selectSnapshot(tx: Parameters<Parameters<Database["transaction"]>[0]>[0], owner: string,
     automationId: string, revisionNumber: number, definition: ContactAddedDefinition,
     value: Pick<ReturnType<typeof automationBootstrapPreviewSchema.parse>, "sources" | "search" | "max_contacts" | "exclude_previously_delivered">,
-    reviewedIDs?: string[]) {
+    reviewedIDs?: string[], fields?: string[]) {
+      if (!await triggerAllowed(tx, owner, definition))
+        throw new DataRequestError(403, "data_permission_changed", "Review this Bud's Contacts access");
+      const projection = fields ? searchableFields(fields) : contacts.fields;
       const availableSources = value.sources.source_ids.length ? await tx.select({ id: sources.id }).from(sources)
         .innerJoin(epochs, and(eq(epochs.id, sources.epochId), eq(epochs.createdByUserId, owner), isNull(epochs.revokedAt)))
         .innerJoin(installations, and(eq(installations.id, epochs.installationId), eq(installations.createdByUserId, owner), isNull(installations.revokedAt)))
@@ -184,7 +189,7 @@ export class AutomationBootstrap {
           value.sources.source_ids.length ? (allowedSources.length ? inArray(contacts.sourceId, allowedSources) : sql`false`)
             : definition.sources.source_ids.length ? inArray(contacts.sourceId, definition.sources.source_ids) : undefined,
           sql`${contactRevisions.observedAt} >= clock_timestamp() - ${definition.data_access.history_days} * interval '1 day'`,
-          value.search ? ilike(sql`concat_ws(' ', ${contacts.fields}->>'given_name', ${contacts.fields}->>'family_name', ${contacts.fields}->>'organization', jsonb_path_query_array(${contacts.fields}, '$.phones[*].value')::text, jsonb_path_query_array(${contacts.fields}, '$.emails[*].value')::text)`, search) : undefined,
+          value.search ? contactMatch(projection, search) : undefined,
           value.exclude_previously_delivered ? sql`not exists (
             select 1 from automation_delivery d join data_domain_event e on e.id = d.domain_event_id and e.created_by_user_id = ${owner}
             join contact_revision cr on cr.id = e.revision_id and cr.created_by_user_id = ${owner}
@@ -221,7 +226,7 @@ export class AutomationBootstrap {
     if (!grant || grant.version !== revision.grantVersion || definition.data_access.history_days > grant.historyDays ||
       !definition.data_access.scopes.every(scope => grant.scopes.includes(scope)))
       throw new DataRequestError(403, "data_permission_changed", "Approve current data permissions before reviewing existing contacts");
-    const snapshot = await this.selectSnapshot(tx, owner, rule.id, revision.revision, definition, selection);
+    const snapshot = await this.selectSnapshot(tx, owner, rule.id, revision.revision, definition, selection, undefined, grant.contactFields);
     return frozenBootstrapReviewSchema.parse({ owner, selection, revision: revision.revision,
       grant_version: grant.version, publication_boundary: boundary.publicationSequence, definition,
       contact_revision_ids: snapshot.map(member => member.revisionId) });
@@ -284,7 +289,7 @@ export class AutomationBootstrap {
       reviewed.revision !== revision.revision || reviewed.grant_version !== grant.version ||
       !isDeepStrictEqual(reviewed.definition, definition)))
       throw new DataRequestError(409, "bootstrap_review_stale", "Automation or permissions changed; request a new review");
-    const snapshot = await this.selectSnapshot(tx, owner, automationId, revision.revision, definition, value, reviewed?.contact_revision_ids);
+    const snapshot = await this.selectSnapshot(tx, owner, automationId, revision.revision, definition, value, reviewed?.contact_revision_ids, reviewed ? grant.contactFields : undefined);
     if (reviewed && !isDeepStrictEqual(snapshot.map(member => member.revisionId), reviewed.contact_revision_ids))
       throw new DataRequestError(409, "bootstrap_review_stale", "Contact eligibility changed; request a new review");
     const groupSize = value.mode === "per_contact" ? 1 : AUTOMATION_LIMITS.bootstrap_group_size;

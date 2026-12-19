@@ -8,7 +8,7 @@ import { decodeBudFrame } from '../proto/wire.js';
 import { sessions, type SessionTracker } from '../ws/session-trackers.js';
 import { receiveBrowserResult } from './transport.js';
 
-test('REPL requires capability and retired calls never allocate or dispatch', async t => {
+test('REPL requires capability and the CLI transport that authorized the call', async t => {
   const machineId = randomUUID();
   const commands: Record<string, unknown>[] = [];
   let runtimeReplaced = false;
@@ -33,18 +33,17 @@ test('REPL requires capability and retired calls never allocate or dispatch', as
   const context = {budId:'bud',machineId,threadId:'thread',ownerUserId:'alice',turnId:'turn',callId:'call',signal:new AbortController().signal};
   // A daemon without structured observations is not a browser carrier at all.
   tracker.browserCapability = {...capability, semantic_observations: undefined};
-  assert.equal((await broker.execute(context,'browser_exec',{code:'1'})).error,'browser_unavailable');
+  assert.equal((await broker.executeCell(context,'1')).error,'browser_unavailable');
   assert.equal(commands.length,0);
   tracker.browserCapability = capability;
   assert.equal(await broker.available(context), false);
-  assert.equal((await broker.execute(context, 'browser_exec', {code:'1'})).error, 'browser_repl_unsupported');
+  assert.equal((await broker.executeCell(context,'1')).error, 'browser_repl_unsupported');
   tracker.browserCapability = {...capability, repl:true};
   assert.equal(await broker.available(context), true);
-  assert.equal((await broker.execute(context, 'browser_exec', {code:'1'})).ok, true);
+  assert.equal((await broker.executeCell(context,'1')).ok, true);
   assert.deepEqual(commands[0], {action:'exec', code:'1'});
   const before = commands.length;
-  for (const name of ['browser_open','browser_observe','browser_act','browser_close']) {
-    assert.equal((await broker.execute(context, name as never, {})).error, 'unsupported_tool');
-  }
+  const cli = {requestId:'r', fingerprint:'f', dispatchId:'d', transportId:'stale', codeHash:'h'};
+  assert.equal((await broker.executeCell({...context, cli}, '1')).error, 'browser_unavailable');
   assert.equal(commands.length, before);
 });

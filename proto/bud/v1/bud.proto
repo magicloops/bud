@@ -72,6 +72,10 @@ message BudEnvelope {
     ListenerStatus listener_status = 188;
     BrowserCommand browser_command = 190;
     BrowserResult browser_result = 191;
+    CliBound cli_bound = 192;
+    CliRequest cli_request = 193;
+    CliResult cli_result = 194;
+    CliCancel cli_cancel = 195;
   }
 }
 
@@ -508,3 +512,7 @@ message FileResolveResult {
 // Versioned, bounded browser control payloads; no continuous media.
 message BrowserCommand { bytes frame_json = 99; }
 message BrowserResult { bytes frame_json = 99; }
+message CliBound { bytes frame_json = 99; }
+message CliRequest { bytes frame_json = 99; }
+message CliResult { bytes frame_json = 99; }
+message CliCancel { bytes frame_json = 99; }

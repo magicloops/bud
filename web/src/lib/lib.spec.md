@@ -616,3 +616,22 @@ the service clears an address omitted from a move of more than 50 m. Tested in
 ## Web view listener availability
 
 `ApiProxiedSite.listener_state` carries running, stopped or unknown availability independently of site authorization. Missing reports render as unknown.
+
+## Bud grant state
+
+`api-types.ts` includes optional `ApiBudMachine.mirror` with state and a
+nullable commit. This is the public projection of the grant report.
+
+## Per-Bud permissions
+
+`data-sources.ts` models source readers, Bud decisions, grant selections and
+request attribution. `defaultSelection` honors saved choices even if the last
+selected grant was removed. `budDecision` binds the selected grant IDs to the
+review shown by the client. `data-sources.test.ts` covers the selection rules.
+
+`data-sources.ts` carries `can_save_places` in the owner review and serializes
+it only for Location settings. `data-sources.test.ts` covers the default
+and explicit opt-in.
+
+The access DTOs in `data-sources.ts` include grouped sources, optional
+policy version and the requesting machine for phone source reviews.

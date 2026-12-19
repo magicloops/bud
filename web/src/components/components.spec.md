@@ -339,9 +339,9 @@ result) and `GET /api/data/sources/:source/changes` into a list. The log holds n
 so neither does the table.
 
 `message-renderers/tools/source-request.tsx` renders the agent's request for a data source
-(tool `data_source_request`, plan phase 2b) as one card: the purpose in a fixed sentence, one
-button, "Turn on *Source*", which calls `POST /api/data/source-requests/:id/allow` (the switch
-and the agent's permission together), and "Not now". When no phone has reported that it can
+(tool `data_source_request`) as a card with purpose, Bud, limits, current machines and
+existing permissions. Allow posts the reviewed selection to `POST /api/data/source-requests/:id/allow`.
+“Not now” declines. When no phone has reported that it can
 collect, it says to continue on the iPhone, shows each phone's reported state and polls until
 that changes. After a click, nothing left means `granted`; the service settles the answer. A
 closed request is one line with a link to Data sources. `SourceUnavailableContent` adds a
@@ -378,7 +378,7 @@ transcript toggle, labeled “Automations & data access.” Native dialog suppli
 background; Automations and Data access load only while open, with reads aborted
 on close. Authorizes
 thread context before reading active-target automation filters or the owner's
-agent grant/source receipts. Explicitly labels account-wide agent access, unknown
+Bud permissions and source receipts. Explicitly labels approved machines, account limits, unknown
 states and server receipts. Links preserve filters and the return conversation.
 The section switcher forms the header without a duplicate title; an icon closes
 the dialog, automation rows separate names from status, and the footer holds
@@ -532,3 +532,39 @@ MapKit loading lives in `lib/mapkit.ts`; search helpers in
 unavailable; `place-pin-search.test.tsx` mounts it on a fake MapKit to cover
 the seed search, filling the address from a pick, the `near` bias, and the
 rate-limited and unavailable messages.
+
+## Bud repository views
+
+`bud-machines-tab.tsx` polls the owner's inventory every five seconds
+while visible to show each grant's mirror state and revision. Offline
+states are labeled as last reported. `bud-content-screen.tsx` opens a
+requested path from the service, including read-only historical versions,
+and identifies missing paths in the selected version.
+
+## Personal data consent
+
+`bud-data-access.tsx` supplies shared machine choices, disclosure and batch review
+for `data-screen.tsx` and the chat request card. The owner sees saved choices, pending
+requests, affected automations and share counts. `data-sources.tsx` shows who can
+resume reading and expands log rows with request and execution details.
+`chat-data-context.tsx` loads the current Bud's access.
+
+`bud-data-access.tsx` displays the Contacts review requirement in Bud
+permissions. Owners can explicitly keep unreviewed access off without
+selecting a machine. Remaining unreviewed Location and Health decisions
+are service-only. The existing owner-scoped decision API is unchanged.
+
+`bud-data-access.tsx` offers a separate save-places choice for each Bud's
+selected Location machines. It clears the choice when access is removed.
+
+`bud-data-access.tsx` explains that unreviewed Health, Location and
+Contacts permissions need owner approval before reads resume.
+
+## Application access and activity
+
+`app-data-permissions.tsx` presents installation type, effective limits,
+disabled sources, share impact, status, last use, revocation and scoped
+history. `app-data-permissions.test.tsx` verifies the decision hash, warnings
+and app activity filter. `data-screen.tsx` and `data-sources.tsx` share a
+filtered request list. The owner can inspect counts, outcomes, timing,
+policy, source and attribution independently of permission changes.

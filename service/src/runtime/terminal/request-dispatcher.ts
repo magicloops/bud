@@ -79,7 +79,12 @@ export function resolveTerminalSendTimeout(
   return awaitMode ? TERMINAL_AWAITED_SEND_TIMEOUT_MS : TERMINAL_DEFAULT_REQUEST_TIMEOUT_MS;
 }
 
+// Service-only. Once the frame is sent, a durable wait may detach this
+// response without interrupting the PTY or other callers on the session.
+export type OnTerminalDispatch = (detach: () => void) => void;
+
 export type ObserveOptions = {
+  onDispatched?: OnTerminalDispatch;
   lines?: number;
   view?: TerminalObservationView;
   /** Awaited observe: block on the fact before snapshotting (proto §6.1). */
@@ -304,6 +309,12 @@ export class TerminalRequestDispatcher {
       }, timeoutMs);
 
       this.pendingObserves.set(requestId, { resolve, reject, timeout, state: observeState });
+      options.onDispatched?.(() => {
+        if (this.pendingObserves.delete(requestId)) {
+          clearTimeout(timeout);
+          reject(new Error("terminal_wait_detached"));
+        }
+      });
     });
   }
 
@@ -312,6 +323,7 @@ export class TerminalRequestDispatcher {
     interaction: SendInteraction,
     options: {
       timeoutMs?: number;
+      onDispatched?: OnTerminalDispatch;
       rejectPendingRequestsWith?: string;
       onPendingRequestsRejected?: (count: number) => void;
     } = {}
@@ -430,6 +442,12 @@ export class TerminalRequestDispatcher {
       }, timeoutMs);
 
       this.pendingSends.set(requestId, { sessionId, resolve, reject, timeout, state: sendState });
+      options.onDispatched?.(() => {
+        if (this.pendingSends.delete(requestId)) {
+          clearTimeout(timeout);
+          reject(new Error("terminal_wait_detached"));
+        }
+      });
 
       if (options.rejectPendingRequestsWith) {
         const rejected = this.rejectPendingRequestsForSession(

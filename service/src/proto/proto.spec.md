@@ -76,3 +76,12 @@ form is identical for old and new daemons.
 ## Web view listener availability
 
 `wire.ts` maps `listener_watch` and `listener_status` to typed payload fields 187 and 188. [Transport tests](../proxy/listener-watch.test.ts) cover WebSocket and gRPC round trips.
+
+`wire.ts` maps [CLI control fields 192–195](../../../docs/proto.md#terminal-cli-v9).
+`wire.test.ts` exercises rejection with field 199, outside those assignments.
+
+## Mirror frames
+
+`bud_mirror_set` and `bud_mirror_status` travel through the existing
+`legacy_json` control fallback. See the [v1 mirror contract](../../../docs/proto.md#bud-repository-mirror-v1).
+No new protobuf fields or generated bindings are required.

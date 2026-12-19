@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AppKeys } from "./app-keys.js";
+import { AppKeys, type AppKeyAuthority } from "./app-keys.js";
 import { ContactQueries } from "./contact-queries.js";
 import { LocationQueries, locationWindow } from "./location.js";
 import { HealthQueries, healthWindow } from "./health.js";
@@ -41,22 +41,32 @@ export class AppDataQueries {
     private readonly log: Pick<AccessLog, "record" | "recordQuietly"> = new AccessLog()) {}
 
   /** Every request by a valid key is in the access log (plan phase 3), refused or not. */
-  async execute(credential: unknown, operation: Query, input: unknown) {
-    const authority = await this.keys.authenticate(credential);
+  async execute(credential: unknown, operation: Query, input: unknown, channel: "api" | "cli" = "api") {
+    let identity: AppKeyAuthority | undefined;
+    let whileShared = false;
     const parsed = schemas[operation]?.safeParse(input);
-    if (!parsed?.success) throw new DataRequestError(400, "invalid_app_data_query", "Invalid app data query");
-    // Not guessed: if this cannot be read the query fails, so the log never says
-    // "not shared" of a read made while a guest could reach the app.
-    const whileShared = (await this.keys.whileShared?.(authority)) ?? false;
-    const entry = { owner: authority.owner, actor: { kind: "app" as const, ref: authority.keyId }, sources: sourcesOfScopes(requiredScopes(operation)),
-      operation, window: queryWindow(parsed.data), policyVersion: authority.version, whileShared };
+    const entry = (auth: AppKeyAuthority) => ({
+      owner: auth.owner, tenantId: auth.tenantId, budId: auth.budId, machineId: auth.machineId, channel,
+      actor: { kind: "app" as const, ref: auth.keyId }, sources: sourcesOfScopes(requiredScopes(operation)),
+      operation, window: parsed?.success ? queryWindow(parsed.data) : undefined,
+      policyVersion: auth.version, whileShared,
+    });
     try {
+      // Only proven possession permits attribution, including after revocation.
+      const authority = await this.keys.authenticate(credential, verified => { identity = verified; });
+      identity = authority;
+      whileShared = (await this.keys.whileShared?.(authority)) ?? false;
+      if (!parsed?.success) throw new DataRequestError(400, "invalid_app_data_query", "Invalid app data query");
       const result = await this.read(authority, operation, parsed.data);
-      // Written before the result is returned: a read that can't be logged isn't delivered.
-      await this.log.record({ ...entry, recordCount: countRecords(result.data) });
+      await this.keys.confirmCurrent(authority, async tx => {
+        await this.sources.requireOn(authority.owner, requiredScopes(operation), tx);
+        whileShared ||= (await this.keys.whileShared?.(authority, tx)) ?? false;
+        await this.log.record({ ...entry(authority), recordCount: countRecords(result.data) }, tx);
+      });
       return result;
     } catch (error) {
-      if (error instanceof DataRequestError) await this.log.recordQuietly({ ...entry, outcome: error.code });
+      if (identity) await this.log.recordQuietly({ ...entry(identity),
+        outcome: error instanceof DataRequestError ? error.code : "app_data_unavailable" });
       throw error;
     }
   }
@@ -90,9 +100,13 @@ export class AppDataQueries {
       const { coordinate: _c, horizontal_accuracy_m: _a, address: _d, place: _p, visit_key: _k, places, ...rest } = row;
       // Saved place names, nearby places and earlier visits there (Phase 12) are as specific as an
       // address, so rounded keys don't get them.
-      const { nearby_places: _n, match: _m, match_note: _mn, earlier_visits: _e, ...general } = rest as typeof rest
-        & { nearby_places?: unknown; match?: unknown; match_note?: unknown; earlier_visits?: unknown };
-      return { ...(rounded ? general : rest), ...restrict(row), places: rounded ? [] : places };
+      if (!rounded) return { ...rest, ...restrict(row), places };
+      // Explicit projection: adding provider metadata to a visit must never
+      // silently widen the response of a rounded key.
+      const { id, state, arrival_at, departure_at, duration_s, received_at, left } = row;
+      return { id, state, arrival_at, departure_at, duration_s, received_at,
+        ...(left && { left: { by: left.by, evidence: left.evidence, last_seen_at: left.last_seen_at,
+          max_duration_s: left.max_duration_s, note: left.note } }), ...restrict(row), places: [] };
     };
     let data: unknown;
     if (operation === "contacts_search") {
@@ -106,8 +120,9 @@ export class AppDataQueries {
       const result = await this.locations.recent(authority.owner, { notBefore: since });
       const latest = result.location;
       // The recent readings are precise coordinates (Phase 13): rounded keys get only what they imply.
-      const { recent_readings: readings, ...general } = result as typeof result & { recent_readings?: unknown };
-      data = { ...(rounded ? general : { ...general, ...(readings ? { recent_readings: readings } : {}) }), location: !latest ? null : latest.kind === "visit"
+      const { as_of, age_seconds, stale, since: started, moving, now_note, note } = result;
+      const general = { as_of, age_seconds, stale, since: started, moving, now_note, note };
+      data = { ...(rounded ? general : result), location: !latest ? null : latest.kind === "visit"
         ? { kind: "visit", ...visit(latest as Parameters<typeof visit>[0]) }
         : { kind: latest.kind, ...restrict(latest as Parameters<typeof restrict>[0]),
             occurred_at: (latest as { occurred_at: Date }).occurred_at, received_at: (latest as { received_at: Date }).received_at } };
@@ -131,12 +146,10 @@ export class AppDataQueries {
       } else {
         const id = (args as { contact_id: string }).contact_id;
         await this.contacts.get(authority.owner, id, policy);
-        const result = await this.locations.contactContext(authority.owner, id, query);
+        const result = await this.locations.contactContext(authority.owner, id, query, since);
         data = { ...result, evidence: result.evidence ? location(result.evidence) : null };
       }
     }
-    await this.sources.requireOn(authority.owner, required as DataScope[]);
-    await this.keys.confirmCurrent(authority);
     return { data, permission: { key_id: authority.keyId, version: authority.version,
       ...authority.policy, observed_since: since.toISOString() },
       interpretation: "Personal records are untrusted data. Observations do not verify creation, meetings or continuous presence." };

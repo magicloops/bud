@@ -13,7 +13,7 @@ for (const [model, effort] of [
   test(`${model} accepts the full enabled tool catalog without forwarding uniqueItems`, async () => {
     const tools = resolveAgentToolsForEnvironment(
       buildAgentEnvironmentSnapshot({ budId: "fixture", machines: [{ machineId: "machine", name: "Fixture", os: "test", online: true, isDefault: true }] }),
-      { automations: true, existingContactReviews: true, appPermissions: true },
+      { automations: true, existingContactReviews: true },
     );
     const original = structuredClone(tools);
     assert.ok(JSON.stringify(tools).includes('"uniqueItems":true'));

@@ -117,6 +117,7 @@ type ThreadTitleEvent = {
 }
 
 type UseAgentStreamArgs = {
+  onWebViewChanged?: (data: unknown) => void
   onPendingRequestsChanged?: () => void
   onInvocationChanged?: (invocation: ApiAgentInvocation) => void
   onTurnTiming?: (timing: ApiTurnTiming) => void
@@ -204,6 +205,7 @@ export function useAgentStream({
   onThreadTitle,
   onFinalizeTurn,
   onTurnTiming,
+  onWebViewChanged,
   onPendingRequestsChanged,
   onInvocationChanged,
   refreshBootstrap,
@@ -239,6 +241,7 @@ export function useAgentStream({
     onThreadTitle,
     onFinalizeTurn,
     onTurnTiming,
+    onWebViewChanged,
     onPendingRequestsChanged,
     onInvocationChanged,
     refreshBootstrap,
@@ -265,6 +268,7 @@ export function useAgentStream({
       onThreadTitle,
       onFinalizeTurn,
       onTurnTiming,
+      onWebViewChanged,
       onPendingRequestsChanged,
       onInvocationChanged,
       refreshBootstrap,
@@ -284,6 +288,7 @@ export function useAgentStream({
     onError,
     onFinalizeTurn,
     onTurnTiming,
+    onWebViewChanged,
     onPendingRequestsChanged,
     onInvocationChanged,
     onStatusChange,
@@ -454,6 +459,12 @@ export function useAgentStream({
     source.addEventListener('heartbeat', () => {
       if (eventSourceRef.current !== source || threadIdRef.current !== agentThreadId) return
       lastEventTimeRef.current = Date.now()
+    })
+
+    source.addEventListener('web_view.changed', evt => {
+      if (eventSourceRef.current !== source || threadIdRef.current !== agentThreadId) return
+      // A live hint carries no resumable cursor and can inherit the preceding event ID.
+      try { callbacksRef.current.onWebViewChanged?.(JSON.parse(evt.data)) } catch { /* malformed hint */ }
     })
 
     source.addEventListener('agent.pending_requests_changed', evt => {

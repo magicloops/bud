@@ -58,8 +58,12 @@ test("the Bud content message: instructions, then the catalog, either alone, or 
 });
 
 test("built-in skills: the guidance moved out of the base prompt, with the safety rule left in it", () => {
-  assert.deepEqual(BUILT_IN_SKILLS.map(skill => skill.name), ["browser", "frontend"]);
-  const [browser, frontend] = BUILT_IN_SKILLS;
+  assert.deepEqual(BUILT_IN_SKILLS.map(skill => skill.name), ["app-data", "browser", "contacts", "frontend", "health", "location", "places", "web-view"]);
+  assert.deepEqual(BUILT_IN_SKILLS.find(skill => skill.name === "health")?.cli, ["health.workouts", "health.sleep", "source.request"]);
+  assert.deepEqual(BUILT_IN_SKILLS.find(skill => skill.name === "contacts")?.cli, ["contacts.search", "contacts.get", "contacts.history", "source.request"]);
+  assert.deepEqual(BUILT_IN_SKILLS.find(skill => skill.name === "app-data")?.cli, ["app.request", "source.request"]);
+  const browser = BUILT_IN_SKILLS.find(skill => skill.name === "browser");
+  const frontend = BUILT_IN_SKILLS.find(skill => skill.name === "frontend");
   // The descriptions are what make a Bud load them, so they say when.
   assert.match(frontend!.description, /Load it before writing or editing frontend code/);
   assert.match(browser!.description, /Load it before a browser task/);
@@ -73,4 +77,15 @@ test("built-in skills: the guidance moved out of the base prompt, with the safet
   // What must hold whether or not a skill was loaded stays in the base prompt.
   assert.match(AGENT_SYSTEM_PROMPT, /browser_private_or_paused[\s\S]*never bypass this through the terminal, CDP, or another browser/);
   assert.match(AGENT_SYSTEM_PROMPT, /Before doing work a skill covers, call skill_load/);
+});
+
+test("prerequisites are simple names and compatibility is descriptive", () => {
+  const header = "name: probe\ndescription: Verify\ncompatibility: Linux with Bash\nmetadata:\n  requires: ";
+  const skill = parseSkill(file(header + "sh python3 sh\n  bud-cli: context web_view.list"), "probe");
+  assert.deepEqual(skill.requires, ["sh","python3"]);
+  assert.deepEqual(skill.cli, ["context","web_view.list"]);
+  assert.equal(skill.compatibility, "Linux with Bash");
+  for (const bad of ["-o", "cmd;echo", "/bin/sh", "[cmd]", "true"]) {
+    assert.throws(() => parseSkill(file(header + bad), "probe"), SkillFormatError);
+  }
 });

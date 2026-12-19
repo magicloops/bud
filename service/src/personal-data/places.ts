@@ -111,7 +111,7 @@ export function presentPlace(row: Place) {
 }
 
 export class Places {
-  constructor(private readonly database: Database = db) {}
+  constructor(private readonly database: Omit<Database, "$client"> = db) {}
 
   async list(owner: string) {
     const rows = await this.database.select().from(places).where(and(eq(places.createdByUserId, owner), isNull(places.deletedAt)))

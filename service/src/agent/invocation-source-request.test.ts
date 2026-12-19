@@ -114,12 +114,15 @@ test("a request for a data source parks the turn, is settled by the service and 
   assert.equal(await requests.pushDue(id), false);
 
   // One tap: the switch and the agent's permission together, each in its own history.
-  const allowed = await requests.allow(owner, id, "ios");
+  const decision = { bud_id: bud, source: "location", allowed: true,
+    review: shown.access.review, grant_ids: shown.access.machines.map(m => m.grant_id) };
+  await assert.rejects(requests.allow(owner, id, "ios"), { code: "grant_conflict" });
+  const allowed = await requests.allow(owner, id, "ios", decision);
   assert.equal(allowed.source.enabled, true);
   assert.equal(allowed.source.agent.allowed, true);
   assert.equal(allowed.request.status, "pending", "allowing doesn't answer the request");
   assert.deepEqual((await new DataGrants(database).get(owner)).scopes, ["location.read"]);
-  await requests.allow(owner, id, "ios");
+  await assert.rejects(requests.allow(owner, id, "ios", decision), { code: "grant_conflict" });
   assert.equal((await database.select().from(schema.dataSourceSettingHistoryTable)
     .where(eq(schema.dataSourceSettingHistoryTable.createdByUserId, owner))).length, 1, "a second tap changes nothing");
 
@@ -176,6 +179,7 @@ test("a request for a data source parks the turn, is settled by the service and 
 
   // With access in order and the phone allowed, nothing is asked.
   await new DataGrants(database).update(owner, { scopes: ["location.read", "health.read"], version: 1, history_days: 90 });
+  await database.insert(schema.budDataGrantTable).values({ budId: bud, createdByUserId: owner, source: "health", version: 1, allowed: true });
   await sources.set(owner, "health", { enabled: true }, "ios");
   await sources.report(owner, "phone-a", { reported_at: new Date().toISOString(), sources: { health: { permission: "unknowable" } } });
   const fourth = await call(first.thread, afterLie.resumed, { source: "health", purpose: "check your sleep" });

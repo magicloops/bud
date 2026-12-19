@@ -1,5 +1,5 @@
 import { ContactQueries, LEGACY_CONTACT_FIELDS, type ContactField, type ContactReadPolicy } from "./contact-queries.js";
-import { DataRequestError, isRecord } from "./contracts.js";
+import { boundedRows, DataRequestError, isRecord } from "./contracts.js";
 import { DataGrants, type DataScope } from "./grants.js";
 import { LocationQueries, locationWindow } from "./location.js";
 import { HealthQueries, healthWindow } from "./health.js";
@@ -7,7 +7,7 @@ import { Places } from "./places.js";
 import { Geoapify, GEOAPIFY_ATTRIBUTION } from "./geoapify.js";
 import { openNow } from "./opening-hours.js";
 import { phoneTimeZone } from "./automation-trigger-text.js";
-import { db } from "../db/client.js";
+import { db, type Database } from "../db/client.js";
 import { DataSources } from "./sources.js";
 
 import type { PersonalDataTool } from "./tool-names.js";
@@ -15,7 +15,7 @@ import type { PersonalDataTool } from "./tool-names.js";
 export const NEARBY_MIN_RADIUS_M = 30, NEARBY_MAX_RADIUS_M = 1000, NEARBY_COORDINATE_RADIUS_M = 50;
 export type AgentDataCeiling = { scopes: DataScope[]; historyDays: number; grantVersion: number; binding: string;
   /** The automation the run belongs to, for the access log. */
-  automationId?: string };
+  automationId?: string; automationIds?: string[]; workoutsOnly?: boolean };
 
 /** The scopes a tool reads, and so the sources it touches. */
 export function scopesOfTool(tool: PersonalDataTool): DataScope[] {
@@ -34,12 +34,19 @@ export class AgentDataQueries {
     private readonly now: () => Date = () => new Date(),
     private readonly health: Pick<HealthQueries, "workouts" | "sleep"> = new HealthQueries(),
     private readonly places: Pick<Places, "list" | "create"> = new Places(),
-    private readonly geoapify: Pick<Geoapify, "available" | "searchNearby" | "placeDetails"> = new Geoapify(),
-    private readonly timeZone: (owner: string, at: Date) => Promise<string | null> = (owner, at) => phoneTimeZone(db, owner, at),
+    // Only a caller that supplies the guarded provider may send a lookup.
+    private readonly geoapify: Pick<Geoapify, "available" | "searchNearby" | "placeDetails"> = new Geoapify(null),
+    private readonly timeZone: (owner: string, at: Date, since: Date) => Promise<string | null> = (owner, at, since) => phoneTimeZone(db, owner, at, since),
     private readonly sources: Pick<DataSources, "requireOn" | "collectionNotes"> = new DataSources(),
   ) {}
 
-  async execute(owner: string, tool: PersonalDataTool, input: unknown, ceiling?: AgentDataCeiling) {
+  static forCli(tx: Omit<Database, "$client">, provider?: Geoapify) {
+    return new AgentDataQueries(new ContactQueries(tx), new LocationQueries(tx), new DataGrants(tx),
+      undefined, new HealthQueries(tx), new Places(tx), provider, (owner, at, since) => phoneTimeZone(tx, owner, at, since), new DataSources(tx));
+  }
+
+  async execute(owner: string, tool: PersonalDataTool, input: unknown, ceiling?: AgentDataCeiling,
+    delivery?: Pick<ContactReadPolicy, "cursorBinding" | "pageBytes"> & { savePlaces?: boolean }) {
     if (!owner) throw new DataRequestError(403, "data_permission_required", "An authenticated owner is required");
     if (!isRecord(input)) throw new DataRequestError(400, "invalid_query", "Expected query arguments");
     const keys: Record<PersonalDataTool, string[]> = {
@@ -50,12 +57,12 @@ export class AgentDataQueries {
       timeline_query: ["from", "to", "kind", "limit", "cursor"],
       location_recent: [],
       location_visits: ["from", "to", "order", "limit", "cursor"],
-      places_list: [],
+      places_list: ["limit", "cursor"],
       places_create: ["name", "latitude", "longitude", "radius_m", "note", "visit_id", "address"],
       places_nearby: ["visit_id", "latitude", "longitude", "categories", "text", "radius_m"],
       place_details: ["place_id"],
       health_workouts: ["from", "to", "activity_type", "order", "limit", "cursor"],
-      health_sleep: ["from", "to", "timezone"],
+      health_sleep: ["from", "to", "timezone", ...(delivery ? ["limit", "cursor"] : [])],
     };
     if (!keys[tool] || Object.keys(input).some(key => !keys[tool].includes(key)))
       throw new DataRequestError(400, "invalid_query", "Unsupported query argument");
@@ -64,6 +71,8 @@ export class AgentDataQueries {
     await this.sources.requireOn(owner, scopes);
     const grant = await this.grants.require(owner, scopes);
     const healthType = tool === "health_workouts" ? "workouts" : tool === "health_sleep" ? "sleep" : null;
+    if (healthType === "sleep" && ceiling?.workoutsOnly)
+      throw new DataRequestError(403, "automation_data_scope", "Workout triggers cannot read sleep");
     if (healthType && !grant.health_types.includes(healthType))
       throw new DataRequestError(403, "data_permission_required", `Approve ${healthType} access in Personal data settings`);
     if (ceiling && (!scopes.every(scope => ceiling.scopes.includes(scope)) || ceiling.grantVersion !== grant.version))
@@ -73,7 +82,8 @@ export class AgentDataQueries {
     const contactFields = grant.fields.filter((field): field is ContactField =>
       [...LEGACY_CONTACT_FIELDS, "postal_addresses", "urls"].includes(field));
     const policy: ContactReadPolicy = { observedSince, contactFields,
-      cursorBinding: `agents:${grant.version}:${historyDays}${ceiling ? ':' + ceiling.binding : ''}` };
+      ...(delivery && { pageBytes: delivery.pageBytes }),
+      cursorBinding: `${delivery?.cursorBinding ?? "agents"}:${grant.version}:${historyDays}${ceiling ? ':' + ceiling.binding : ''}` };
     const string = (key: string, required = false): string | undefined => {
       const value = input[key];
       if (value === undefined && !required) return undefined;
@@ -94,9 +104,16 @@ export class AgentDataQueries {
     } else if (tool === "contacts_history") {
       data = await this.contacts.history(owner, string("contact_id", true)!, page, policy);
     } else if (tool === "places_list") {
-      data = await this.places.list(owner);
+      const list = await this.places.list(owner);
+      if (!delivery) data = list;
+      else {
+        const offset = Number(page.cursor ?? 0);
+        const items = boundedRows(list.items.slice(offset, offset + (page.limit ?? 50)), delivery.pageBytes);
+        data = { items, next_cursor: offset + items.length < list.items.length ? String(offset + items.length) : null };
+      }
     } else if (tool === "places_create") {
-      // Places are labels, not permissions: agents may save them; the user sees and edits them.
+      // Only the CLI settlement transaction supplies this capability.
+      if (!delivery?.savePlaces || ceiling) throw new DataRequestError(403, "place_save_required", "Saving places is off");
       // Strict tool schemas send unused optional arguments as null: absent, so `radius_m` defaults
       // and a coordinate call doesn't look up a visit.
       const { visit_id: visitId, ...rest } = Object.fromEntries(Object.entries(input).filter(([, value]) => value !== null));
@@ -114,17 +131,18 @@ export class AgentDataQueries {
       if (id.length > 512) throw new DataRequestError(400, "invalid_query", "Invalid place_id");
       const details = await this.geoapify.placeDetails(id);
       if (!details) throw this.lookupError();
-      const timeZone = details.time_zone ?? await this.timeZone(owner, this.now());
+      const timeZone = details.time_zone ?? await this.timeZone(owner, this.now(), observedSince);
       data = { ...details, ...openNow(details.opening_hours, timeZone, this.now()), hours_time_zone: timeZone, attribution: GEOAPIFY_ATTRIBUTION,
         note: "From OpenStreetMap: hours and details can be missing or out of date. open_now is null when the hours are unknown or can't be read." };
     } else if (tool === "location_recent") {
       data = await this.locations.recent(owner, { notBefore: observedSince });
     } else if (healthType) {
       const query = { from: string("from", true)!, to: string("to", true)! };
-      if (healthWindow(query, 366).from < observedSince) throw new DataRequestError(403, "history_outside_grant", "Requested time window exceeds approved history");
+      if (healthWindow(query, healthType === "workouts" ? 366 : 92).from < observedSince) throw new DataRequestError(403, "history_outside_grant", "Requested time window exceeds approved history");
       data = healthType === "workouts"
         ? await this.health.workouts(owner, { ...query, ...page, activity_type: string("activity_type"), order: string("order") })
-        : await this.health.sleep(owner, { ...query, timezone: string("timezone") }, { notBefore: observedSince });
+        : await this.health.sleep(owner, { ...query, timezone: string("timezone") }, { notBefore: observedSince,
+          ...(delivery && { page: { ...page, pageBytes: delivery.pageBytes } }) });
     } else {
       const query = { from: string("from", true)!, to: string("to", true)! };
       const window = locationWindow(query);
@@ -132,9 +150,9 @@ export class AgentDataQueries {
       if (tool === "location_context") {
         const id = string("contact_id", true)!;
         await this.contacts.get(owner, id, policy);
-        data = await this.locations.contactContext(owner, id, query);
-      } else if (tool === "location_visits") data = await this.locations.visits(owner, { ...query, ...page, order: string("order") });
-      else data = await this.locations.list(owner, { ...query, ...page, kind: string("kind") });
+        data = await this.locations.contactContext(owner, id, query, observedSince);
+      } else if (tool === "location_visits") data = await this.locations.visits(owner, { ...query, ...page, order: string("order") }, policy);
+      else data = await this.locations.list(owner, { ...query, ...page, kind: string("kind") }, policy);
     }
     await this.sources.requireOn(owner, scopes);
     const current = await this.grants.require(owner, scopes);
@@ -191,7 +209,7 @@ export class AgentDataQueries {
     const found = await this.geoapify.searchNearby({ lat: from.coordinate.lat, lon: from.coordinate.lon, radiusM,
       categories: categories as string[] | undefined, text: text as string | undefined });
     if (!found) throw this.lookupError();
-    const timeZone = await this.timeZone(owner, this.now());
+    const timeZone = await this.timeZone(owner, this.now(), observedSince);
     return { from, ...(recent ? { recent } : {}), radius_m: radiusM, hours_time_zone: timeZone,
       places: found.map(place => ({ ...place, ...openNow(place.opening_hours, timeZone, this.now()) })),
       attribution: GEOAPIFY_ATTRIBUTION,

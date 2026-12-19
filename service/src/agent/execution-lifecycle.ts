@@ -17,12 +17,9 @@ export interface AgentExecutionHooks {
   budContentEdit?: boolean;
   checkpoint(): Promise<void>;
   beforeTool(directive: AgentToolCallDirective): Promise<void>;
-  parkBrowserHandoff?(callId: string, handoffId: string): Promise<void>;
-  browserWaitParked?(): void;
+  parkTerminalCliWait?(boundary: { callId: string; tool: string; clientId: string }): ReturnType<InvocationRepository["parkTerminalCliWait"]>;
   parkUserBrowserHandoff?(nextCall?:AgentToolCallDirective): ReturnType<InvocationRepository["parkUserBrowserHandoff"]>;
   parkQuestion?(directive: AgentToolCallDirective, questionRequestId: string): Promise<void>;
-  parkAppDataRequest?(callId: string, clientId: string, input: unknown): ReturnType<InvocationRepository["parkAppDataRequest"]>;
-  parkSourceRequest?(callId: string, clientId: string, input: unknown): ReturnType<InvocationRepository["parkSourceRequest"]>;
   /** A delegated wait on other threads. Never parks; the turn ends after the step that registered one. */
   registerThreadWait?(callId: string, clientId: string, input: Parameters<InvocationRepository["registerThreadWait"]>[3]): ReturnType<InvocationRepository["registerThreadWait"]>;
   parkAutomationProposal?(callId: string, clientId: string, input: unknown): ReturnType<InvocationRepository["parkAutomationProposal"]>;

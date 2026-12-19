@@ -280,15 +280,15 @@ The LLM agent has these tools (defined in `service/src/agent/`):
 | `thread_wait` | Have the results of work on other threads (up to 8; `until: "all"` by default, or `"first"`) delivered to this thread as one message. Returns the results at once if they are ready; otherwise it ends the turn after the current step, and the delivery starts a new turn. The user's messages in between are ordinary turns. Failed, stopped and deleted work counts as finished |
 | `thread_stop` | Stop another thread of the same owner, as the Stop button does (and the threads it started with `stop_with_me`), and interrupt (ctrl+c) any command still running in their terminals; a wait on it reports it as canceled |
 | `bud_list` | The owner's Buds with their machines and recent listed threads |
-| `bud_read` | Read the Bud's own files (`BUD.md`, and files under `skills/<name>/`): a listing, or one file at the current commit or an earlier one. Needs no machine |
-| `skill_load` | Load a skill's instructions by name: the Bud's own skill, or else the built-in one. The prompt lists only names and descriptions. Reads the Bud's current content, so a skill written a moment ago loads |
-| `bud_apply_patch` | Change the Bud's own files with an `apply_patch`-style patch, saved as a commit attributed to the thread, invocation and call. A patch that does not apply returns the current text. Not offered to automation runs. New threads see the change at once; running threads at their next compaction |
+| `bud_read` | List or read the Bud's own files at the current or a specified commit. Returns `machine_path` and `on_machine` and works without a machine |
+| `skill_load` | Load the Bud's latest skill or a built-in by name. For a Bud skill, `terminal?` selects the thread terminal. Check `ready` and use the pinned `root` there. Instructions and `machine_path` remain available offline |
+| `bud_apply_patch` | Change the Bud's own files with an `apply_patch`-style patch, saved as a commit attributed to the thread, invocation and call. Returns changed paths with `machine_path` and mirror state. Reload a changed skill before running it. A patch that does not apply returns the current text. Not offered to automation runs. New threads see the change at once; running threads at their next compaction |
 
 `terminal_send`, `terminal_observe` and `terminal_wait` take an optional `terminal` handle; omitted means the thread's default terminal. Every result carries `terminal_handle` and `terminal_session_id`, and an unknown or closed handle is a normal tool error that lists the open terminals.
 
 A lost terminal (§4.2) is listed by `terminal_list` with `state: "lost"` and `lost_reason`. `terminal_send` to one starts a new shell in its place and **does not send the input**: the result is a failure (`ok: false`, `code: "TERMINAL_RESTARTED"`) that says nothing was typed and that running programs and shell state are gone. `terminal_observe` and `terminal_wait` on one start nothing and fail with `code: "TERMINAL_LOST"`.
 
-The terminal tools are defined in `service/src/agent/tool-definitions.ts`, alongside the non-terminal tools (web view, browser, personal data, automations).
+The terminal tools are defined in `service/src/agent/tool-definitions.ts`, alongside the consent and automation tools. Load `web-view` for local previews or `browser` for interactive browsing. Use `bud web-view` or `bud browser` in the granted default machine's terminal during an active turn. Request user assistance with `bud browser handoff`. Load `contacts`, `location`, `places` or `health` for the corresponding `bud` commands on an approved machine during a running turn. Saving places also requires separate permission and is unavailable to automations. Retired tool names remain in transcripts.
 
 **Retired**: `shell.run`, `terminal.exec`, `terminal.run`, the dotted `terminal.send` / `terminal.observe` names, and `wait_for` mode selection.
 

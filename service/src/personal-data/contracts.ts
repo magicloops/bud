@@ -101,3 +101,16 @@ export function validateEvent(value: unknown, line: number, context: IngestConte
     payloadHash: createHash("sha256").update(canonical).digest("hex"), byteLength: Buffer.byteLength(canonical),
   };
 }
+
+export function boundedRows<T>(rows: T[], budget?: number): T[] {
+  if (!budget) return rows;
+  let remaining = budget;
+  for (let i = 0; i < rows.length; i++) {
+    remaining -= Buffer.byteLength(JSON.stringify(rows[i])) + 1;
+    if (remaining < 0) {
+      if (!i) throw new DataRequestError(413, "projection_too_large", "Record exceeds reply limit");
+      return rows.slice(0, i);
+    }
+  }
+  return rows;
+}

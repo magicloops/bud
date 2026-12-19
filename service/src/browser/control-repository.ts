@@ -152,7 +152,7 @@ export class BrowserControlRepository {
       )
     ).rows;
   }
-  async pending(owner: string, session: string) {
+  async pending(owner: string, session: string, override?: string) {
     await this.get(owner, session);
     return (
       (
@@ -160,8 +160,9 @@ export class BrowserControlRepository {
           `select h.id,h.reason,h.kind,h.client_id,h.call_id,h.invocation_id,i.turn_id
       from browser_handoff h left join agent_invocation i on i.id=h.invocation_id and i.created_by_user_id=h.created_by_user_id
       where h.session_id=$1 and h.created_by_user_id=$2 and h.status='pending'
+      and ($3::text is null or h.kind<>'agent' or h.override_id=$3)
       and (h.invocation_id is null or (i.status in ('leased','running','waiting_for_user') and i.cancel_requested_at is null))`,
-          [session, owner],
+          [session, owner, override ?? null],
         )
       ).rows[0] ?? null
     );

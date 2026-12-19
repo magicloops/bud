@@ -540,7 +540,7 @@ Applied locally as exact SQL.
 
 Drizzle Kit metadata tracking migration state. Contains:
 - `_journal.json` - Migration history
-- Snapshot files, one per generated migration; the latest is `0090_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
+- Snapshot files, one per generated migration; the latest is `0094_snapshot.json`. Hand-written custom migrations may have no snapshot of their own, so the count is lower than the number of SQL files.
 
 `meta/` is operationally important, not disposable. `drizzle-kit generate` uses the latest snapshot chain as its diff baseline; if `_journal.json` entries exist without matching `*_snapshot.json` files, future migration generation can drift into bogus rename prompts instead of clean SQL diffs.
 
@@ -938,3 +938,82 @@ ALTER TABLE public.web_view_listener
   RENAME CONSTRAINT web_view_listener_machine_id_created_by_user_id_target_host_tar
   TO web_view_listener_pk;
 ```
+
+## 0091_terminal_cli.sql
+
+Adds terminal_cli_epoch, terminal_cli_binding and terminal_cli_action.
+The binding follows the terminal, transport, grant and thread by cascading
+foreign keys. Scoped receipts survive disconnects. Partial indexes support
+the worker queue and expiry scan. Invocation and delegated wait triggers
+rotate the generation in the state transition transaction. Terminal and
+transport retirement triggers discard stale bindings. The local push
+script installs the same trigger definitions from this file.
+
+Apply the migration before starting the updated service. The worker verifies
+the tables and triggers at startup. Upgrade the daemon and bundled CLI
+together after the service and leave these additive tables on rollback.
+
+## 0092_terminal_web_views.sql
+
+Adds nullable `terminal_cli_action.web_view_input` and replaces the operation
+check. The input exists exactly while a web view command is queued.
+Existing context and receipt rows are valid with null input. No views,
+links or keys change. Apply after 0091 and before starting the v3 service.
+Keep both migrations on rollback.
+
+## 0093_terminal_browser_exec.sql
+
+Adds nullable `terminal_cli_action.browser_images` and revises the operation
+and state constraints for browser cells. Only a turn-bound browser command
+can reach `ready`. Both queued and ready rows have no settlement timestamp.
+Completed or uncertain cells may retain one or two image references.
+Existing actions and browser sessions are preserved. Apply after 0092 and
+before deploying CLI v4. Keep the migration on rollback.
+
+## 0094_terminal_browser_handoff.sql
+
+Extends the operation constraint for `browser.handoff`. The nullable
+`handoff_input` snapshot exists only on queued, invocation-bound handoffs.
+Existing receipts remain valid. Apply after 0093 and before service startup
+for CLI v5. Retain on rollback.
+
+## 0095_bud_repository_mirror.sql
+
+Adds nullable grant mirror state and owner-bound thread revision holds
+with a cascading foreign key and retention index. Apply after 0094 before
+deploying the service. Existing grants synchronize on connection. No backfill.
+
+## 0096_bud_data_access.sql
+
+Adds grant UUIDs, Bud/source decisions, machine selections, decision history and
+access log attribution. Backfills version zero from existing account scopes for
+live Buds. No machine selections are backfilled. No app keys or shares change.
+Run before starting Phase 6a workers. Local push reuses the initial seed SQL.
+
+## 0097_cli_contacts.sql
+
+Extends CLI action constraints for search, get and history, with row and
+byte counts required only on successful Contacts reads. Prior actions keep
+null counters. Apply after 0096 before starting the v6 service and workers.
+Keep the migration and access history on rollback. Grants, app keys and
+web views are unchanged by this SQL.
+
+## 0098_cli_location_places.sql
+
+Extends the CLI operation, ready state and budget constraints. Adds default-off
+`can_save_places` to current grants and owner decisions. Apply after 0097
+before starting [Phase 6c](../../../plan/skills-and-cli/phase-6c-location.md).
+
+## 0099_cli_health.sql
+
+Extends the CLI operation, ready state and read-budget constraints for
+`health.workouts` and `health.sleep`. No new columns or grant updates.
+Apply after 0098 before [Phase 6d](../../../plan/skills-and-cli/phase-6d-health.md).
+Startup checks for both operations in all three constraints.
+
+## 0100_app_installations.sql
+
+Adds script destinations, source review attribution and CLI v9 proposal
+storage. Applies after 0099 without changing existing key, site, link or
+review rows. Apply before upgrading workers and the API. Coordinate the
+web and mobile review builds before updating daemon machines.

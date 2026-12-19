@@ -29,6 +29,7 @@ type BudContentScreenProps = {
   navigation?: ReactNode
   /** A change to open in the history, from a link to it. */
   initialCommit?: string | null
+  initialPath?: string
   onOpenThread?: (budId: string, threadId: string) => void
 }
 
@@ -48,10 +49,11 @@ const STALE_TEXT = 'This Bud’s content changed just now, so nothing was change
  * files itself, so everything is read again after a write and when the window
  * regains focus.
  */
-export function BudContentScreen({ budId, budName, navigation, initialCommit = null, onOpenThread }: BudContentScreenProps) {
+export function BudContentScreen({ budId, budName, navigation, initialPath, initialCommit = null, onOpenThread }: BudContentScreenProps) {
   const [content, setContent] = useState<ApiBudContent | null>(null)
   const [loadError, setLoadError] = useState(false)
-  const [tab, setTab] = useState<BudContentTab>(initialCommit ? 'history' : 'instructions')
+  const [tab, setTab] = useState<BudContentTab>(initialPath ? (initialPath === BUD_MD_PATH ? 'instructions' : 'skills') : initialCommit ? 'history' : 'instructions')
+  const [linkedPath, setLinkedPath] = useState(initialPath)
   const [historyKey, setHistoryKey] = useState(0)
   const [message, setMessage] = useState<Message>(null)
   const requestRef = useRef(0)
@@ -79,7 +81,7 @@ export function BudContentScreen({ budId, budName, navigation, initialCommit = n
   }, [reload])
 
   useEffect(() => { void reload().catch(() => {}) }, [reload])
-  useEffect(() => { if (initialCommit) setTab('history') }, [initialCommit])
+  useEffect(() => { if (initialCommit && !initialPath) setTab('history') }, [initialCommit, initialPath])
   // The Bud can change its own files at any time and nothing announces it.
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -108,7 +110,7 @@ export function BudContentScreen({ budId, budName, navigation, initialCommit = n
         <div role="tablist" aria-label="Bud content" className="flex flex-wrap gap-2">
           {TABS.map((entry) => (
             <button key={entry.id} type="button" role="tab" aria-selected={tab === entry.id} aria-current={tab === entry.id ? 'page' : undefined}
-              onClick={() => { setTab(entry.id); setMessage(null) }}>
+              onClick={() => { setTab(entry.id); setLinkedPath(undefined); setMessage(null) }}>
               {entry.label}
             </button>
           ))}
@@ -122,7 +124,12 @@ export function BudContentScreen({ budId, budName, navigation, initialCommit = n
         )}
         {content === null && !loadError && <p role="status" className="text-sm">Loading…</p>}
 
-        {content && tab === 'instructions' && (
+        {content && linkedPath && initialCommit && (
+          <PinnedFile budId={budId} path={linkedPath} commit={initialCommit} />
+        )}
+        {content && linkedPath && !initialCommit && !content.files.some(file => file.path === linkedPath) &&
+          <p role="status">This file is not in this version.</p>}
+        {content && !(linkedPath && initialCommit) && tab === 'instructions' && (
           <section aria-label="Instructions" className="space-y-3">
             {content.commit === null && (
               <div className="rounded-xl border-2 border-border bg-[var(--background)] p-4 text-sm">
@@ -146,8 +153,8 @@ export function BudContentScreen({ budId, budName, navigation, initialCommit = n
           </section>
         )}
 
-        {content && tab === 'skills' && (
-          <SkillsSection budId={budId} content={content} onWritten={written} onStale={() => { setMessage({ error: true, text: STALE_TEXT }); refresh() }}
+        {content && !(linkedPath && initialCommit) && tab === 'skills' && (
+          <SkillsSection initialPath={linkedPath} budId={budId} content={content} onWritten={written} onStale={() => { setMessage({ error: true, text: STALE_TEXT }); refresh() }}
             onError={(text) => setMessage({ error: true, text })} reload={reload} />
         )}
 
@@ -169,6 +176,7 @@ export function BudContentScreen({ budId, budName, navigation, initialCommit = n
 }
 
 type SkillsSectionProps = {
+  initialPath?: string
   budId: string
   content: ApiBudContent
   onWritten: (text: string) => (write: ApiBudContentWrite) => void
@@ -177,9 +185,9 @@ type SkillsSectionProps = {
   reload: () => Promise<ApiBudContent>
 }
 
-function SkillsSection({ budId, content, onWritten, onStale, onError, reload }: SkillsSectionProps) {
-  const [selected, setSelected] = useState<string | null>(null)
-  const [file, setFile] = useState<string | null>(null)
+function SkillsSection({ initialPath, budId, content, onWritten, onStale, onError, reload }: SkillsSectionProps) {
+  const [selected, setSelected] = useState<string | null>(initialPath?.split("/")[1] ?? null)
+  const [file, setFile] = useState<string | null>(initialPath?.split("/").slice(2).join("/") ?? null)
   const [newSkill, setNewSkill] = useState('')
   const [newSkillProblem, setNewSkillProblem] = useState<string | null>(null)
   const [newFile, setNewFile] = useState('')
@@ -416,4 +424,21 @@ function SkillFile({ budId, path, commit, onSaved, onStale, onDelete }: SkillFil
       {onDelete && <button type="button" className="review-quiet" onClick={onDelete}>Delete this file</button>}
     </div>
   )
+}
+
+function PinnedFile({ budId, commit, path }: {budId: string; commit: string; path: string}) {
+  const [text, setText] = useState<string | null>(null)
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    const controller = new AbortController()
+    getBudContentFile(budId, path, commit, {signal: controller.signal})
+      .then(file => { if (!controller.signal.aborted) setText(file.content) })
+      .catch(() => { if (!controller.signal.aborted) setFailed(true) })
+    return () => controller.abort()
+  }, [budId, commit, path])
+  return <section aria-label="Saved version" className="space-y-3">
+    <p className="break-all font-mono text-sm">{path} · {commit.slice(0, 10)}</p>
+    {failed ? <p role="alert">This file is unavailable in this version.</p> : text === null ?
+      <p role="status">Loading…</p> : <pre className="overflow-auto rounded border p-4 text-sm">{text}</pre>}
+  </section>
 }

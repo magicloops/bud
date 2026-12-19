@@ -905,3 +905,14 @@ finish it after commit. `device-auth.ts` no longer creates a Bud on claim: `appr
 ## Web view listener availability
 
 The machine site list accepts `thread_id` for workbench refreshes. It checks the viewer, machine ownership, thread ownership and current grant. Guest HTTP and WebSocket opens on a known stopped endpoint return generic unavailability before reserving streams or contacting the daemon.
+
+## Bud machine mirrors
+
+`buds.ts` projects mirror state and commit for the viewer's granted machines.
+`bud-content.test.ts` exercises pinned loads, prerequisite failures and the
+daemon download authorization lifecycle. Browser content reads retain the
+existing viewer and Bud checks, including for paths opened from chat.
+
+`bud-content.test.ts` checks that the Contacts skill appears in the merged
+skill catalog, system prompt and owner-visible built-in list. No additional
+browser routes are needed for the terminal commands.

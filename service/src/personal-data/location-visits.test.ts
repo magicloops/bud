@@ -27,7 +27,7 @@ test("visit reports merge into one visit, and recent picks the latest visit or p
   });
   await admin.query(`create schema "${namespace}"`);
   // Isolated copies keep fixture jobs away from the running development processor.
-  for (const table of ["data_owner_state", "data_installation", "data_collection_epoch", "data_event", "data_processing_job",
+  for (const table of ["data_source_setting", "data_access_log", "data_owner_state", "data_installation", "data_collection_epoch", "data_event", "data_processing_job",
     "location_observation", "location_visit", "location_visit_name", "place", "place_presence", "place_presence_event", "data_domain_event"])
     await admin.query(`create table "${namespace}"."${table}" (like public."${table}" including all)`);
   const repository = new PostgresIngestRepository(db), processor = new ContactProcessor(db), queries = new LocationQueries(db);
@@ -122,11 +122,17 @@ test("visit reports merge into one visit, and recent picks the latest visit or p
     [["fix", 1, undefined], ["visit", undefined, byKey.get("c")!.id]]);
   assert.deepEqual([near.since?.getTime(), near.moving], [ago(30).getTime(), false]);
   assert.match(near.now_note!, /^Probably still here: a visit open for 30 minutes and the latest reading 5 minutes ago\.$/);
+  const restricted = await queries.recent("owner", { notBefore: ago(10) });
+  assert.equal(restricted.location?.kind, "fix");
+  assert.equal(Object.hasOwn(restricted.location!, "within_visit"), false);
+  assert.deepEqual(restricted.recent_readings?.map(reading => reading.kind), ["fix"]);
+  assert.ok(!restricted.since || restricted.since >= ago(10));
   // A later fix away from it means iOS hasn't reported the departure yet: the fix wins, with its name.
   // A fix taken when Bud opens is named by the service (Phase 11's naming worker, Geoapify).
   await upload("owner", [fix("fix:away", ago(2), 37.75)]);
   const geoapify = new Geoapify("key", new DailyCredits(100), async url => ({ ok: true, status: 200, json: async () =>
     new URL(url).pathname === "/v1/geocode/reverse" ? { results: [{ address_line1: "Market St", city: "San Francisco" }] } : { features: [] } }));
+  await db.insert(s.dataSourceSettingTable).values({ source: "location", enabled: true, createdByUserId: "owner", changedBy: "web" });
   const naming = new VisitNaming(db, geoapify);
   while (await naming.nameNext(5, "owner")) { /* drain */ }
   assert.equal((await db.select().from(s.locationVisitNameTable)).find(row => row.visitKey === "fix:near")?.source, "geoapify",

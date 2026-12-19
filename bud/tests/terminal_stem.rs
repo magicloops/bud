@@ -1554,14 +1554,13 @@ async fn awaited_observe_resolves_on_the_open_commands_finish() {
         is_result_for(f, "terminal_observe_result", "req-wait-quiet")
     })
     .await;
-    // Timing-dependent but both correct: `settled` when the first wait's
-    // snapshot already covered the returned prompt, `stalled` when the
-    // prompt painted after that snapshot (quiet + unseen content). The
-    // contract is: resolve promptly, never hang.
+    // The prompt may already be seen (settled), painted but unseen
+    // (stalled), or arrive while subscribed to this wait (prompt_ready).
+    // All three must resolve promptly.
     let outcome = result.pointer("/outcome/event").and_then(Value::as_str);
     assert!(
-        outcome == Some("settled") || outcome == Some("stalled"),
-        "idle re-wait resolves settled or stalled, got {outcome:?}"
+        matches!(outcome, Some("settled" | "stalled" | "prompt_ready")),
+        "unexpected idle re-wait outcome {outcome:?}"
     );
     assert!(started.elapsed() < Duration::from_secs(5));
 
@@ -3509,4 +3508,593 @@ async fn a_started_holder_never_reuses_offsets_the_service_has_stored() {
         })
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn cli_context_uses_only_the_live_holder_session() {
+    let tmp = TestDir::new();
+    let (manager, mut rx) = manager_with_sender(&tmp).await;
+    let _listener = bud::cli::Listener::start(manager.clone()).await.unwrap();
+    let socket = tmp.path().join("term/.cli/v1.sock");
+    let outside = tokio::process::Command::new(env!("CARGO_BIN_EXE_bud"))
+        .env("BUD_CLI_SOCKET", &socket)
+        .args(["context", "--json"])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(outside.status.code(), Some(3), "{outside:?}");
+    assert!(outside.stdout.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&outside.stderr).unwrap()["code"],
+        "DENIED"
+    );
+    let mut bindings = vec![];
+    for id in ["sess-cli-one", "sess-cli-two"] {
+        manager.handle_ensure(ensure_frame(id, None)).await.unwrap();
+        let ready = wait_frame(&mut rx, Duration::from_secs(10), "ready", |v| {
+            is_status(v, "ready") && v["session_id"] == id
+        })
+        .await;
+        let binding = ready["info"]["cli_binding_id"].as_str().unwrap().to_owned();
+        manager
+            .handle_cli_frame(
+                json!({"type":"cli_bound","cli_version":9,"binding_id":binding,"session_id":id,"shell_generation":ready["info"]["cli_shell_generation"],"execution_generation":"00000000-0000-4000-a000-000000000000"}),
+            )
+            .await;
+        bindings.push(binding);
+    }
+    assert_ne!(bindings[0], bindings[1]);
+    for (n, command) in [
+        "bud context --json </dev/null | cat >result",
+        "printf '%s' \"$(bud context --json)\" >result",
+        "python3 -c 'import subprocess; subprocess.run([\"bud\",\"context\",\"--json\"],check=True)' >result",
+        "sh -c 'bud context --json' >result & wait",
+        "identity() { bud context --json; }; identity >result",
+    ].iter().enumerate() {
+        let i = n % 2;
+        let id = ["sess-cli-one","sess-cli-two"][i];
+        let send = manager.handle_send(send_frame(id,"req",command,Some(TerminalSendAwait::Command)));
+        let respond = async {
+            let req = wait_frame(&mut rx, Duration::from_secs(8), "CLI request", |v| {
+                is_type(v,"cli_request")
+            }).await;
+            assert_eq!(req["operation"],"context");
+            assert_eq!(req["session_id"],id);
+            assert_eq!(req["binding_id"],bindings[i]);
+            for j in [1-i,i] {
+                manager.handle_cli_frame(json!({"type":"cli_result","cli_version":9,
+                    "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],"request_id":req["request_id"],"binding_id":bindings[j],"code":"OK",
+                    "result":{"machine":format!("machine-{j}"),"terminal":"t1","available":true}})).await;
+            }
+        };
+        let (sent,_) = tokio::join!(send,respond);
+        sent.unwrap();
+        let path = tmp.path().join("result");
+        let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(value["machine"], format!("machine-{i}"));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    // A single server makes two independent requests from the same Unix
+    // session. It returns only the count or a denial, never the raw record.
+    std::fs::write(
+        tmp.path().join("local.py"),
+        r#"
+import http.client, http.server, json, subprocess, threading
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        result = subprocess.run(["bud","contacts","search","--file","-","--json"],
+            input=b'{"search":"Ada"}', capture_output=True, timeout=8)
+        if result.returncode:
+            assert result.returncode == 3 and not result.stdout
+            body = json.loads(result.stderr)["code"]
+        else:
+            body = str(len(json.loads(result.stdout)["data"]["items"]))
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(body.encode())
+with http.server.HTTPServer(("127.0.0.1",0),Handler) as server:
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    for _ in range(2):
+        c = http.client.HTTPConnection(*server.server_address,timeout=10)
+        c.request("GET","/")
+        print("aggregate=" + c.getresponse().read().decode())
+        c.close()
+    server.shutdown()
+"#,
+    )
+    .unwrap();
+    for (id, command, requests) in [
+        ("server", "python3 local.py", 2),
+        ("printed", "bud contacts search --search Ada --json", 1),
+    ] {
+        let send = manager.handle_send(send_frame(
+            "sess-cli-one",
+            id,
+            command,
+            Some(TerminalSendAwait::Command),
+        ));
+        let respond = async {
+            for i in 0..requests {
+                let req = wait_frame(&mut rx, Duration::from_secs(8), "Contacts request", |v| {
+                    is_type(v, "cli_request")
+                })
+                .await;
+                assert_eq!(req["operation"], "contacts.search");
+                assert_eq!(req["args"]["search"], "Ada");
+                let mut reply = json!({"type":"cli_result","cli_version":9,"binding_id":bindings[0],
+                    "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],
+                    "request_id":req["request_id"],"code":"data_permission_required"});
+                if i + 1 == requests {
+                    reply["code"] = json!("OK");
+                    reply["result"] = json!({"operation":"contacts.search","permission":{},"interpretation":"Observation",
+                        "data":{"items":[{"fields":{"given_name":"RetainedFixture"}}],"next_cursor":null}});
+                }
+                manager.handle_cli_frame(reply).await;
+            }
+        };
+        let (sent, _) = tokio::join!(send, respond);
+        sent.unwrap();
+        wait_frame(&mut rx, Duration::from_secs(5), "Contacts output", |v| {
+            is_result_for(v, "terminal_send_result", id)
+        })
+        .await;
+        let mut output = String::new();
+        for view in ["history", "screen"] {
+            manager
+                .handle_observe(observe_frame("sess-cli-one", id, view))
+                .await
+                .unwrap();
+            let observed = wait_frame(
+                &mut rx,
+                Duration::from_secs(5),
+                "Contacts observation",
+                |v| is_result_for(v, "terminal_observe_result", id),
+            )
+            .await;
+            output.push_str(&decoded_output(&observed));
+        }
+        assert_eq!(
+            output.contains("RetainedFixture"),
+            id == "printed",
+            "{output}"
+        );
+        if id == "server" {
+            assert!(
+                output.contains("aggregate=data_permission_required")
+                    && output.contains("aggregate=1"),
+                "{output}"
+            );
+        }
+    }
+
+    for (op, command, args) in [
+        (
+            "location.recent",
+            "bud location recent --json >geo",
+            json!({}),
+        ),
+        (
+            "places.nearby",
+            "bud places nearby --latitude 37 --longitude -122 --category catering.cafe --json >geo",
+            json!({"latitude":37.0,"longitude":-122.0,"categories":["catering.cafe"]}),
+        ),
+        (
+            "places.save",
+            r#"printf '%s' '{"latitude":1,"longitude":-1,"name":"Office"}' | bud places save --file - --json >geo"#,
+            json!({"latitude":1,"longitude":-1,"name":"Office"}),
+        ),
+    ] {
+        let send = manager.handle_send(send_frame(
+            "sess-cli-one",
+            op,
+            command,
+            Some(TerminalSendAwait::Command),
+        ));
+        let respond = async {
+            let req = wait_frame(&mut rx, Duration::from_secs(8), "Location request", |v| {
+                is_type(v, "cli_request")
+            })
+            .await;
+            assert_eq!(req["operation"], op);
+            assert_eq!(req["args"], args);
+            manager.handle_cli_frame(json!({"type":"cli_result","cli_version":9,"binding_id":bindings[0],
+                "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],
+                "request_id":req["request_id"],"code":"OK","result":{"operation":op,"permission":{},
+                    "interpretation":"Observation","data":{"id":"saved"}}})).await;
+        };
+        let (sent, _) = tokio::join!(send, respond);
+        sent.unwrap();
+        wait_frame(&mut rx, Duration::from_secs(5), "Location output", |v| {
+            is_result_for(v, "terminal_send_result", op)
+        })
+        .await;
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(tmp.path().join("geo")).unwrap()).unwrap();
+        assert_eq!(value["operation"], op);
+        assert_eq!(value["data"]["id"], "saved");
+    }
+
+    // Run the exact built-in comparison through the real CLI and holder.
+    // The program receives private rows, but PTY history retains only its output.
+    let skill = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../service/src/agent/skills/health/SKILL.md"
+    ))
+    .unwrap();
+    let script = skill
+        .split_once("```python\n")
+        .unwrap()
+        .1
+        .split_once("\n```")
+        .unwrap()
+        .0;
+    std::fs::write(tmp.path().join("compare.py"), script).unwrap();
+    for (id, command, pages) in [
+        ("weeks", "python3 compare.py", 2),
+        ("missing", "python3 compare.py", 2),
+        ("revoked", "python3 compare.py >partial; test ! -s partial && echo withheld", 2),
+        ("raw", "bud health workouts --from 2026-11-16T00:00:00Z --to 2026-11-30T00:00:00Z --activity-type running --order desc --json", 1),
+    ] {
+        let send = manager.handle_send(send_frame("sess-cli-one", id, command, Some(TerminalSendAwait::Command)));
+        let respond = async {
+            for i in 0..pages {
+                let req = wait_frame(&mut rx, Duration::from_secs(8), "Health request", |v| is_type(v,"cli_request")).await;
+                let op = if id == "raw" { "health.workouts" } else { "health.sleep" };
+                assert_eq!(req["operation"], op);
+                let mut reply = json!({"type":"cli_result","cli_version":9,"binding_id":bindings[0],
+                    "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],
+                    "request_id":req["request_id"],"code":"OK"});
+                if id == "revoked" && i == 1 {
+                    reply["code"] = json!("data_permission_required");
+                } else {
+                    let data = if id == "raw" {
+                        assert_eq!(req["args"]["activity_type"], "running");
+                        assert_eq!(req["args"]["order"], "desc");
+                        json!({"items":[{"source":{"name":"PrintedWorkout"}}],"next_cursor":null})
+                    } else {
+                        assert_eq!(req["args"]["timezone"], "America/New_York");
+                        assert_eq!(req["args"]["limit"], 7);
+                        assert_eq!(req["args"]["cursor"].as_str(), (i == 1).then_some("page2"));
+                        let mut items = vec![];
+                        let mut missing = vec![];
+                        for day in 16 + 7*i..23 + 7*i {
+                            let date = format!("2026-11-{day}");
+                            if id == "missing" && day == 16 { missing.push(date); continue; }
+                            items.push(json!({"night_of":date, "complete":true, "asleep_minutes":420+30*i,
+                                "sleep_start":"PrivateSleepTime","source":{"name":"PrivateSleepSensor"}}));
+                        }
+                        json!({"items":items, "nights_without_records":missing,"next_cursor":(i==0).then_some("page2")})
+                    };
+                    reply["result"] = json!({"operation":op,"permission":{},"data":data,"interpretation":"Observation"});
+                }
+                manager.handle_cli_frame(reply).await;
+            }
+        };
+        let (sent, _) = tokio::join!(send, respond);
+        sent.unwrap();
+        wait_frame(&mut rx, Duration::from_secs(5), "Health output", |v| is_result_for(v,"terminal_send_result",id)).await;
+        let mut output = String::new();
+        for view in ["history", "screen"] {
+            manager.handle_observe(observe_frame("sess-cli-one", id, view)).await.unwrap();
+            let observed = wait_frame(&mut rx, Duration::from_secs(5),"Health observation", |v| is_result_for(v,"terminal_observe_result",id)).await;
+            output.push_str(&decoded_output(&observed));
+        }
+        let output = output.replace(['\r','\n',' '], "");
+        assert!(!output.contains("PrivateSleep"), "{output}");
+        assert!(output.contains(match id {
+            "weeks" => r#""mean_minutes_change":30"#,
+            "missing" => r#""complete_nights":[6,7]"#,
+            "revoked" => "Healthreadfailed.Nocomparison.",
+            _ => "PrintedWorkout",
+        }), "{output}");
+        if id == "revoked" { assert!(std::fs::read(tmp.path().join("partial")).unwrap().is_empty()); }
+    }
+
+    // A new session that inherits the discovery hint cannot use the old one.
+    manager.handle_send(send_frame("sess-cli-one", "detached",
+        "python3 -c 'import subprocess; print(subprocess.run([\"bud\",\"context\",\"--json\"],start_new_session=True).returncode)' >detached",
+        Some(TerminalSendAwait::Command))).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("detached"))
+            .unwrap()
+            .trim(),
+        "3"
+    );
+
+    // A nested PTY creates a new Unix session. Its environment is not proof.
+    manager.handle_send(send_frame("sess-cli-one", "new-pty",
+        r#"python3 -c 'import os,pty; pid,fd=pty.fork(); os.execvp("bud",["bud","context"]) if not pid else print(os.waitstatus_to_exitcode(os.waitpid(pid,0)[1]))' >new-pty"#,
+        Some(TerminalSendAwait::Command))).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("new-pty"))
+            .unwrap()
+            .trim(),
+        "3"
+    );
+
+    // The park rotates the generation before the final acknowledgement.
+    // Even a malformed service reply cannot carry data across this boundary.
+    let send = manager.handle_send(send_frame(
+        "sess-cli-one",
+        "handoff",
+        r#"bud browser handoff --reason "Sign in" --json 2>pending; echo $? >handoff-status"#,
+        Some(TerminalSendAwait::Command),
+    ));
+    let ack = async {
+        let req = wait_frame(&mut rx, Duration::from_secs(8), "handoff", |v| {
+            is_type(v, "cli_request")
+        })
+        .await;
+        assert_eq!(req["operation"], "browser.handoff");
+        assert_eq!(req["args"], json!({"reason":"Sign in"}));
+        manager.handle_cli_frame(json!({"type":"cli_bound", "cli_version":9,
+            "binding_id":bindings[0], "session_id":"sess-cli-one", "shell_generation":req["shell_generation"],
+            "execution_generation":"00000000-0000-4000-a000-000000000001"})).await;
+        manager
+            .handle_cli_frame(json!({"type":"cli_result","cli_version":9,
+            "binding_id":bindings[0],"shell_generation":req["shell_generation"],
+            "execution_generation":req["execution_generation"],"request_id":req["request_id"],
+            "code":"PENDING","result":{"secret":"discard"}}))
+            .await;
+        req
+    };
+    let (sent, req) = tokio::join!(send, ack);
+    sent.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("handoff-status"))
+            .unwrap()
+            .trim(),
+        "5"
+    );
+    let receipt: Value =
+        serde_json::from_slice(&std::fs::read(tmp.path().join("pending")).unwrap()).unwrap();
+    assert_eq!(receipt["code"], "PENDING");
+    assert_eq!(receipt["request_id"], req["request_id"]);
+    assert!(!receipt.to_string().contains("discard"));
+
+    for (operation, command, generation) in [
+        (
+            "source.request",
+            r#"bud source request contacts --purpose "Find names" --json"#,
+            "00000000-0000-4000-a000-000000000003",
+        ),
+        (
+            "app.request",
+            r#"echo '{"app_label":"Report","purpose":"Names","data_access":{"scopes":["contacts.read"],"contact_fields":["names"],"location_precision":"none","history_days":7}}' | HOME="$PWD" bud app request --installation report --script --api-origin https://example.org --file - --json"#,
+            "00000000-0000-4000-a000-000000000004",
+        ),
+    ] {
+        let command = format!("{command} >out 2>receipt; echo $? >decision-status");
+        let send = manager.handle_send(send_frame(
+            "sess-cli-one",
+            operation,
+            &command,
+            Some(TerminalSendAwait::Command),
+        ));
+        let ack = async {
+            let req = wait_frame(&mut rx, Duration::from_secs(12), "permission", |v| {
+                is_type(v, "cli_request")
+            })
+            .await;
+            assert_eq!(req["operation"], operation);
+            assert!(!req.to_string().contains("PRIVATE KEY"));
+            if operation == "app.request" {
+                assert_eq!(req["args"]["destination"]["installation"], "report");
+                assert!(req["args"]["destination"]["public_key"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("-----BEGIN PUBLIC KEY-----"));
+                assert!(req["args"]["destination"].get("proxied_site_id").is_none());
+            }
+            manager.handle_cli_frame(json!({"type":"cli_bound","cli_version":9,"binding_id":bindings[0],
+                "session_id":"sess-cli-one","shell_generation":req["shell_generation"],"execution_generation":generation})).await;
+            manager.handle_cli_frame(json!({"type":"cli_result","cli_version":9,"binding_id":bindings[0],
+                "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],
+                "request_id":req["request_id"],"code":"PENDING"})).await;
+            req
+        };
+        let (sent, req) = tokio::join!(send, ack);
+        sent.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("decision-status"))
+                .unwrap()
+                .trim(),
+            "5"
+        );
+        assert!(std::fs::read(tmp.path().join("out")).unwrap().is_empty());
+        let receipt: Value =
+            serde_json::from_slice(&std::fs::read(tmp.path().join("receipt")).unwrap()).unwrap();
+        assert_eq!(receipt["request_id"], req["request_id"]);
+        assert!(!receipt.to_string().contains("KEY"));
+    }
+
+    // One long-lived script can issue a new request after a turn changes.
+    // A late result from its first child must not reach either child.
+    let send = manager.handle_send(send_frame("sess-cli-two", "watcher",
+        r#"python3 -c 'import subprocess as s; cmd=["bud","context","--json"]; print(s.run(cmd,stdout=open("old","w")).returncode); s.run(cmd,stdout=open("new","w"),check=True)' >watcher"#,
+        Some(TerminalSendAwait::Command)));
+    let rotate = async {
+        let first = wait_frame(&mut rx, Duration::from_secs(8), "old generation", |v| {
+            is_type(v, "cli_request")
+        })
+        .await;
+        let next = "00000000-0000-4000-a000-000000000002";
+        manager.handle_cli_frame(json!({"type":"cli_bound", "cli_version":9,
+          "binding_id":bindings[1], "session_id":"sess-cli-two", "shell_generation":first["shell_generation"],
+          "execution_generation":next})).await;
+        let second = wait_frame(&mut rx, Duration::from_secs(8), "new generation", |v| {
+            is_type(v, "cli_request")
+        })
+        .await;
+        assert_ne!(first["request_id"], second["request_id"]);
+        assert_eq!(second["execution_generation"], next);
+        for (frame, name) in [(first, "stale"), (second, "fresh")] {
+            manager.handle_cli_frame(json!({"type":"cli_result", "cli_version":9,
+              "binding_id":bindings[1], "shell_generation":frame["shell_generation"],
+              "execution_generation":frame["execution_generation"],"request_id":frame["request_id"],"code":"OK",
+              "result":{"machine":name,"terminal":"t1","available":true}})).await;
+        }
+    };
+    let (sent, _) = tokio::join!(send, rotate);
+    sent.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("watcher"))
+            .unwrap()
+            .trim(),
+        "6"
+    );
+    assert!(std::fs::read(tmp.path().join("old")).unwrap().is_empty());
+    let fresh: Value =
+        serde_json::from_slice(&std::fs::read(tmp.path().join("new")).unwrap()).unwrap();
+    assert_eq!(fresh["machine"], "fresh");
+
+    let send = manager.handle_send(send_frame(
+        "sess-cli-one",
+        "lost",
+        "bud context --json >stale 2>err; echo $? >status",
+        None,
+    ));
+    let reattach = async {
+        let req = wait_frame(
+            &mut rx,
+            Duration::from_secs(8),
+            "CLI before reattach",
+            |v| is_type(v, "cli_request"),
+        )
+        .await;
+        manager
+            .handle_ensure(attach_frame("sess-cli-one", None))
+            .await
+            .unwrap();
+        let ready = wait_frame(&mut rx, Duration::from_secs(8), "reattach", |v| {
+            is_status(v, "ready")
+        })
+        .await;
+        assert_ne!(ready["info"]["cli_binding_id"], bindings[0]);
+        manager
+            .handle_cli_frame(json!({"type":"cli_result","cli_version":9,
+            "shell_generation":req["shell_generation"],"execution_generation":req["execution_generation"],"request_id":req["request_id"],"binding_id":bindings[0],"code":"OK",
+            "result":{"machine":"stale","terminal":"t1","available":true}}))
+            .await;
+    };
+    let (sent, _) = tokio::join!(send, reattach);
+    sent.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while std::fs::read_to_string(tmp.path().join("status"))
+            .unwrap_or_default()
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("status"))
+            .unwrap()
+            .trim(),
+        "6"
+    );
+    assert!(std::fs::read(tmp.path().join("stale")).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn cli_rejects_unsafe_socket_paths_and_invalid_frames() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let tmp = TestDir::new();
+    let (manager, _rx) = manager_with_sender(&tmp).await;
+    let dir = tmp.path().join("term/.cli");
+    let path = dir.join("v1.sock");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(bud::cli::Listener::start(manager.clone()).await.is_err());
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(&path, "preserve").unwrap();
+    assert!(bud::cli::Listener::start(manager.clone()).await.is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "preserve");
+    std::fs::remove_file(&path).unwrap();
+    // Use an exited process for the stale listener. Other concurrent tests
+    // spawn holders and can briefly inherit an in-process file descriptor.
+    let exited = tokio::process::Command::new("python3")
+        .args([
+            "-c",
+            "import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen()",
+        ])
+        .arg(&path)
+        .status()
+        .await
+        .unwrap();
+    assert!(exited.success());
+    let listener = bud::cli::Listener::start(manager.clone()).await.unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+    assert!(bud::cli::Listener::start(manager.clone()).await.is_err());
+    for request in [
+        Some(json!({"version":3, "operation":"context"})),
+        Some(
+            json!({"version":9, "operation":"browser.exec","args":{"code":"1","summary":"test","thread_id":"other"}}),
+        ),
+        Some(
+            json!({"version":9, "operation":"browser.handoff","args":{"reason":"test","session_id":"other"}}),
+        ),
+        Some(json!({"version":9, "operation":"context","session_id":"other"})),
+        Some(json!({"version":9, "operation":"web_view.open"})),
+        None,
+    ] {
+        let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+        if let Some(req) = request {
+            let bytes = req.to_string();
+            stream.write_u32(bytes.len() as u32).await.unwrap();
+            stream.write_all(bytes.as_bytes()).await.unwrap();
+        } else {
+            stream.write_u32(u32::MAX).await.unwrap();
+        }
+        let mut buf = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(buf.is_empty());
+    }
+    drop(listener);
+    assert!(!path.exists());
+    for (args, code) in [
+        (vec!["context", "--json"], 4),
+        (vec!["context", "--json", "--thread", "other"], 2),
+        (vec!["context", "--help"], 0),
+        (vec!["receipt", "--help"], 0),
+        (vec!["web-view", "open", "--help"], 0),
+        (vec!["browser", "exec", "--help"], 0),
+        (vec!["browser", "exec", "--file", "/dev/null", "--json"], 2),
+        (
+            vec![
+                "browser",
+                "exec",
+                "--file",
+                "/missing/bud-browser-script",
+                "--json",
+            ],
+            2,
+        ),
+        (vec!["web-view", "list", "--port", "0", "--json"], 2),
+        (
+            vec!["web-view", "open", "http://external.invalid:80", "--json"],
+            2,
+        ),
+        (vec!["receipt", "bogus", "--json"], 2),
+    ] {
+        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_bud"))
+            .env_remove("BUD_CLI_SOCKET")
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code));
+        if code != 0 {
+            assert!(output.stdout.is_empty());
+            assert!(serde_json::from_slice::<Value>(&output.stderr).unwrap()["code"].is_string());
+        }
+    }
 }

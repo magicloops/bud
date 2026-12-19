@@ -78,6 +78,9 @@ if [[ -n "${BUD_ORIG_ZDOTDIR}" ]]; then
 else
   [[ -f "${HOME}/.zshrc" ]] && source "${HOME}/.zshrc"
 fi
+if [[ -n "${BUD_CLI_SOCKET:-}" ]]; then
+  export PATH="${BUD_CLI_SOCKET%/*}/bin:$PATH"
+fi
 
 __bud_cmd_ran=""
 __bud_osc7() { printf '\033]7;file://%s%s\033\\' "${HOST:-localhost}" "${PWD}"; }
@@ -108,6 +111,9 @@ fi
 pub fn bash_shim_rc() -> String {
     r#"# bud shell-integration shim (bash) — generated; do not edit.
 [ -f "${HOME}/.bashrc" ] && source "${HOME}/.bashrc"
+if [ -n "${BUD_CLI_SOCKET:-}" ]; then
+  export PATH="${BUD_CLI_SOCKET%/*}/bin:$PATH"
+fi
 
 __bud_last_status=0
 __bud_cmd_ran=""

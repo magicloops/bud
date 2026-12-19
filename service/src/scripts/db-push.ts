@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { readFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { Pool } from "pg";
 import { getMigrations } from "better-auth/db/migration";
@@ -50,7 +51,34 @@ async function runDrizzlePush() {
 
 async function main() {
   await ensureAuthFoundation();
-  await runDrizzlePush();
+  // Only the initial 6a upgrade can carry forward pre-existing service grants.
+  const setup = new Pool({ connectionString: databaseUrl, max: 1 });
+  try {
+    const [prior] = (await setup.query("select to_regclass('bud_data_grant') as policies")).rows;
+    await runDrizzlePush();
+    if (!prior.policies && (await setup.query("select to_regclass('bud_data_grant') as policies")).rows[0].policies) {
+      const access = await readFile(new URL("../../drizzle/migrations/0096_bud_data_access.sql", import.meta.url), "utf8");
+      const seed = access.indexOf("INSERT INTO bud_data_grant");
+      if (seed < 0) throw new Error("Missing service grant backfill in 0096");
+      await setup.query(access.slice(seed));
+    }
+  } finally {
+    await setup.end();
+  }
+  // Drizzle push creates tables but cannot express the PostgreSQL triggers
+  // that invalidate CLI authority. Keep a single source with deploys.
+  const migration = await readFile(new URL("../../drizzle/migrations/0091_terminal_cli.sql", import.meta.url), "utf8");
+  const marker = "-- Terminal CLI triggers.";
+  const start = migration.indexOf(marker);
+  if (start < 0) throw new Error("Missing CLI generation triggers in 0091");
+  const pool = new Pool({ connectionString: databaseUrl, max: 1 });
+  try {
+    if ((await pool.query("select to_regclass('terminal_cli_epoch') as installed")).rows[0].installed) {
+      await pool.query(migration.slice(start));
+    }
+  } finally {
+    await pool.end();
+  }
 }
 
 main().catch((err) => {

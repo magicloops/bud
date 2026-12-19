@@ -471,3 +471,47 @@ Shared by the WebSocket and gRPC proxy smoke scripts. Exercise a guest link
 without expiry on the running HTTP fixture and refuse its cookie after
 revocation. Both scripts request a listener refresh and verify the daemon
 reports the stopped port after shutdown.
+
+### `smoke-terminal-cli.ts`
+
+Set `SMOKE_CLI=1` for `smoke-ws-terminal.ts` or `smoke-grpc-data-terminal.ts`
+to run idle and parallel turn-bound context reads and a receipt in a real PTY.
+Use an isolated local database. The helper creates a synthetic leased invocation,
+forks a worker and verifies the recorded attribution and redirected JSON.
+WebSocket offline-close mode repeats this after a daemon restart.
+
+`db-push.ts` installs the trigger definitions from migration 0091 after
+local schema synchronization. Drizzle models the tables and indexes only.
+
+`smoke-terminal-cli.ts` runs a Python subprocess against a local HTTP
+fixture. It checks port safety, redirected opens, committed presentation,
+reuse, detachment, disable receipts and port history after disable.
+In control-only gRPC mode it expects the lookup
+to fail with no attachment. These checks require Python 3.
+
+Set `SMOKE_CLI_BROWSER=1` with `SMOKE_CLI=1` and the browser development
+runtime variables in the [checklist](../../../plan/skills-and-cli/validation-checklist.md#phase-4a-evidence).
+The WS and gRPC scripts reserve a loopback capture server and temporary
+artifact directory. `smoke-terminal-cli.ts` checks persistent cells, bounded
+source and output, file and stdin, screenshot hydration, partial failures
+and receipt lookup. The model provider is used only for local capability lookup.
+
+The browser smoke finishes with a real CLI handoff. A separate worker
+holds a synthetic terminal intent, parks it through the production wait
+handler and checks the pending receipt and recovered help prompt.
+
+## Skill mirror smoke
+
+`smoke-terminal-cli.ts` supplies the skill fixture and shell checks for
+`smoke-ws-terminal.ts` and `smoke-grpc-data-terminal.ts`. Set
+`SMOKE_CLI=1 SMOKE_SKILL=1` in a dedicated run. WebSocket coverage includes
+a second daemon, offline grant, reconnect and revocation. See
+[Phase 5 evidence](../../../plan/skills-and-cli/validation-checklist.md#phase-5-evidence).
+
+## Personal data migration
+
+`db-push.ts` runs the service grant backfill from 0096 only when the push first
+creates `bud_data_grant`. Subsequent pushes must never opt new Buds into old grants.
+
+`geoapify-visit-names.ts` uses the same Location switch, per-request
+processor logging and guarded result storage as the visit naming worker.

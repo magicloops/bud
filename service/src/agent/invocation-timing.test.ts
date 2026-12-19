@@ -91,10 +91,14 @@ test("durable execution timing excludes waits, survives recovery and publishes a
       await pool.query(`create table "${isolated}"."${tablename}" (like public."${tablename}" including all)`);
     }
     // Exercise the deploy migration against pre-change storage, including defaults.
-    await pool.query(`drop table "${isolated}".browser_handoff, "${isolated}".browser_session, "${isolated}".browser_resource;
-      alter table agent_invocation drop column work_duration_ms, drop column work_started_at`);
-    await pool.query(readFileSync(new URL('../../drizzle/migrations/0039_bud_browser.sql', import.meta.url), 'utf8')
-      .replaceAll('"public".', `"${isolated}".`));
+    // Claim also joins browser_session.machine_id (0075). Keep the current
+    // browser tables and exercise just the timing changes from 0039.
+    await pool.query("alter table agent_invocation drop column work_duration_ms, drop column work_started_at");
+    const migration = readFileSync(new URL('../../drizzle/migrations/0039_bud_browser.sql', import.meta.url), 'utf8');
+    const timing = migration.split("--> statement-breakpoint").filter(statement =>
+      /^ALTER TABLE "agent_invocation" ADD COLUMN "work_(duration_ms|started_at)"/.test(statement.trim()));
+    assert.equal(timing.length, 2);
+    for (const statement of timing) await pool.query(statement);
     const columns = await pool.query(`select column_default, is_nullable from information_schema.columns where table_schema=$1 and table_name='agent_invocation' and column_name in ('work_duration_ms','work_started_at')`, [isolated]);
     assert.equal(columns.rows.length, 2);
     assert.ok(columns.rows.every(row => row.column_default === null && row.is_nullable === 'YES'));

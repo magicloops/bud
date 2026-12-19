@@ -1,7 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
+import { verifyTerminalCli, removeSmokeBase } from "./smoke-terminal-cli.js";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -23,8 +24,14 @@ const userId = `smoke-user-${smokeId}`;
 const deviceName = `bud-ws-terminal-smoke-${smokeId}`;
 const marker = `bud-ws-terminal-smoke-${smokeId}`;
 const tmpDir = await mkdtemp(path.join(os.tmpdir(), "bud-ws-terminal-smoke-"));
-const identityFile = path.join(tmpDir, "identity.json");
-const terminalBaseDir = path.join(tmpDir, "terminal");
+if (process.env.SMOKE_SKILL === "1") {
+  process.env.BLOB_STORE = "local";
+  process.env.BLOB_DIR = path.join(tmpDir, "blobs");
+}
+if (process.env.SMOKE_CLI_BROWSER === "1" || process.env.SMOKE_SKILL === "1") {
+  process.env.BETTER_AUTH_URL = `http://127.0.0.1:${await reservePort()}`;
+  process.env.BUD_BROWSER_ARTIFACT_DIR = path.join(tmpDir, "captures");
+}
 
 process.env.GRPC_CONTROL_ENABLED = "false";
 process.env.GRPC_DATA_ENABLED = "false";
@@ -117,6 +124,7 @@ try {
     timeoutMs: 15_000,
     acceptAnyOutput: true,
   });
+  await verifyTerminalCli(terminalSessionManager, ensured.session, tmpDir, userId, deviceName, verifySecondMachine);
   const inputResult = await terminalSessionManager.sendInput(
     sessionId,
     Buffer.from(buildMarkerCommand(marker), "utf8"),
@@ -184,7 +192,7 @@ try {
   if (budId) {
     await db.delete(budTable).where(eq(budTable.budId, budId)).catch(() => undefined);
   }
-  await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+  await removeSmokeBase(tmpDir).catch(() => undefined);
   await pool.end().catch(() => undefined);
   await authPool.end().catch(() => undefined);
 }
@@ -260,6 +268,7 @@ async function runOfflineCloseCheck(machine: string, thread: string, closing: st
   const before = await storedOutputBytes(kept.session.sessionId);
   const reattach = await terminalSessionManager.ensureSession(kept.session.sessionId);
   if (!reattach.ok) throw new Error(`surviving terminal did not reattach: ${reattach.error ?? "unknown"}`);
+  await verifyTerminalCli(terminalSessionManager, kept.session, tmpDir, userId, deviceName);
   const keptMarker = `${marker}-kept`;
   await terminalSessionManager.sendInput(kept.session.sessionId, Buffer.from(buildMarkerCommand(keptMarker), "utf8"), { source: "system", userId });
   await waitForSessionOutput(kept.session.sessionId, { timeoutMs: 20_000, marker: keptMarker });
@@ -285,19 +294,68 @@ async function storedOutputBytes(session: string) {
   return { end, duplicates };
 }
 
-function spawnBudDaemon(): ChildProcessWithoutNullStreams {
+async function verifySecondMachine(context: {threadId:string;ownerUserId:string;invocationId:string}, bud: string, commit:string) {
+  const { BudToolExecutor } = await import("../agent/bud-tool-executor.js");
+  const dir = await mkdtemp(path.join(os.tmpdir(),"b5-"));
+  const name = "second-" + smokeId;
+  let daemon = spawnBudDaemon(dir, name);
+  let machine: string | undefined;
+  let terminal: string | undefined;
+  try {
+    machine = await waitForMachineId(name);
+    await waitForTransport(machine, "websocket");
+    daemon.kill("SIGTERM");
+    await onceExit(daemon,5000);
+    await db.insert(budMachineTable).values({budId: bud, machineId:machine, createdByUserId:userId});
+    // A grant made while disconnected must sync on hello.
+    daemon = spawnBudDaemon(dir, name);
+    await waitForBinarySessionTracker(machine);
+    await waitForTransport(machine,"websocket");
+    const {session} = await terminalSessionManager.openTerminal({threadId:context.threadId,mode:"explicit",machineId:machine,createdByUserId:userId});
+    terminal = session.sessionId;
+    if (!(await terminalSessionManager.ensureSession(terminal)).ok) throw Error("Second shell unavailable");
+    await waitForSessionOutput(terminal,{timeoutMs:10000,acceptAnyOutput:true});
+    const loaded = await new BudToolExecutor().execute(context,{type:"tool_call",tool:"skill_load",
+      args:{name:"preview",terminal:session.handle},callId:randomUUID()});
+    if (loaded.payload.machine!==name || loaded.payload.commit!==commit || !loaded.payload.on_machine ||
+        loaded.payload.ready || !(loaded.payload.missing_cli_operations as string[]).includes("web_view.open")) {
+      throw Error("Wrong readiness for the second machine");
+    }
+    const probe = await new BudToolExecutor().execute(context,{type:"tool_call",tool:"skill_load",
+      args:{name:"probe",terminal:session.handle},callId:randomUUID()});
+    if (!probe.payload.ready || probe.payload.commit!==commit) throw Error("Second machine missing script");
+    const output = path.join(dir,"version");
+    // The local file needs only sh. Web views must still be unavailable on this machine.
+    const line = "sh " + probe.payload.root_in_terminal + "/version.sh > '" + output + "'\n";
+    await terminalSessionManager.sendInput(terminal,Buffer.from(line),{source:"system",userId});
+    await waitFor(async () => existsSync(output) && readFileSync(output,"utf8").includes('"B"') ? true : null,
+      {timeoutMs:5000,label:"pinned second-machine script"});
+    await terminalSessionManager.closeSession(terminal, "mirror_smoke");
+    terminal = undefined;
+    await db.delete(budMachineTable).where(and(eq(budMachineTable.machineId,machine),eq(budMachineTable.budId,bud)));
+    await waitFor(async () => existsSync(path.join(dir,"buds",bud)) ? null : true,{timeoutMs:9000,label:"mirror revocation"});
+  } finally {
+    if (terminal) await terminalSessionManager.closeSession(terminal, "mirror_smoke").catch(()=>{});
+    daemon.kill("SIGTERM");
+    await onceExit(daemon,5000).catch(()=>daemon.kill("SIGKILL"));
+    await removeSmokeBase(dir).catch(()=>{});
+    if (machine) await db.delete(machineTable).where(eq(machineTable.machineId,machine));
+  }
+}
+
+function spawnBudDaemon(base=tmpDir, name=deviceName): ChildProcessWithoutNullStreams {
   const child = spawn(budBinary, [], {
     cwd: repoRoot,
     env: {
       ...process.env,
       BUD_SERVER_URL: `ws://127.0.0.1:${serverPort}/ws`,
       BUD_ENROLLMENT_TOKEN: token,
-      BUD_DEVICE_NAME: deviceName,
+      BUD_DEVICE_NAME: name,
       // A base of its own: the installed daemon holds the lock on the default one.
-      BUD_BASE_DIR: tmpDir,
-      BUD_IDENTITY_FILE: identityFile,
+      BUD_BASE_DIR: base,
+      BUD_IDENTITY_FILE: path.join(base, "identity.json"),
       BUD_TERMINAL_ENABLED: "true",
-      BUD_TERMINAL_BASE_DIR: terminalBaseDir,
+      BUD_TERMINAL_BASE_DIR: path.join(base, "terminal"),
       BUD_RECONNECT_BASE_SEC: "60",
       BUD_DEBUG: "true",
     },
