@@ -6,7 +6,6 @@ import { isGoogleToolDirective } from "./contracts.js";
 import { captureContextBaseline } from "./context-accounting.js";
 import { loadLatestContextUsageAnchor } from "../llm/provider-ledger.js";
 import type { AgentToolCallDirective } from "./contracts.js";
-import { WebRetrievalToolExecutor } from "./web-retrieval-tool-executor.js";
 import { isWebRetrievalToolDirective } from "./contracts.js";
 import { DataRequestError } from "../personal-data/contracts.js";
 import type { AgentExecutionHooks, AgentTurnOutcome } from "./execution-lifecycle.js";
@@ -122,8 +121,6 @@ export class AgentService {
   private readonly modelRunner: AgentModelRunner;
   private readonly toolExecutor: TerminalToolExecutor;
   private readonly googleToolExecutor = new GoogleAgentExecutor();
-  private readonly webRetrievalToolExecutor = new WebRetrievalToolExecutor(undefined,
-    metrics => this.logger.info({ component: "web_retrieval", ...metrics }, "Web retrieval completed"));
   // `thread_stop` interrupts work running in memory on the stopped thread, as the Stop button does.
   private readonly threadToolExecutor = Object.assign(new ThreadToolExecutor(), { stopThread: (id: string) => this.cancelThread(id, { interruptCommands: true }) });
   private readonly budToolExecutor = new BudToolExecutor();
@@ -982,7 +979,7 @@ export class AgentService {
             } else if (isGoogleToolDirective(effectiveToolCall)) {
               execution = await this.googleToolExecutor.execute(threadId, effectiveToolCall, ownerUserId, controller.signal, args.executionHooks);
             } else if (isWebRetrievalToolDirective(effectiveToolCall)) {
-              execution = await this.webRetrievalToolExecutor.execute(threadId, effectiveToolCall, ownerUserId, controller.signal, turnId);
+              throw new Error("web_retrieval_tool_retired");
             } else if (isPersonalDataToolDirective(effectiveToolCall)) {
               throw new Error("personal_data_tool_retired");
             } else if (isAutomationToolDirective(effectiveToolCall)) {
@@ -1050,7 +1047,7 @@ export class AgentService {
 	            }
             await args.executionHooks?.checkpoint();
             controller.signal.throwIfAborted();
-            const { payload, message } = await this.transcriptWriter.recordToolResult({
+            const { payload, message, published } = await this.transcriptWriter.recordToolResult({
               threadId,
               turnId,
               execution,
@@ -1076,7 +1073,7 @@ export class AgentService {
               ownerUserId,
             });
 
-            await args.executionHooks?.afterTool(effectiveToolCall, execution, message.message_id);
+            await args.executionHooks?.afterTool(effectiveToolCall, published, message.message_id);
 
             if (
               isTerminalToolDirective(execution.directive) &&

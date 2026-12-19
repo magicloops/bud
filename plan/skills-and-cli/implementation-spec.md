@@ -36,11 +36,12 @@ its sole machine in the owner's decision. With several machines, preselect
 the default and persist the owner's choices. Keep standing app access separate. Explain retained copies
 and shared servers before approval.
 
-**Integrations** · [Phase 7](phase-7-integrations.md) starts with an
-[authorization review](phase-7a-google-authorization.md) before moving
+**Integrations** · The [Phase 7a review](phase-7a-review.md) selects
+Google-hosted MCP servers with the client in the Bud service.
 [Google reads](phase-7b-google-reads.md) and [writes](phase-7c-google-writes.md)
-to the CLI. [Public web research](phase-7d-web-research.md) has independent
-eligibility, budgets and tool retirement.
+need their own release and deletion checks before terminal delivery. [Public web research](phase-7d-web-research.md) has independent
+eligibility and budgets. CLI v10 retires both public web tools. Google
+remains synthetic only. See [current status](phase-7-integrations.md).
 
 ## Shared command contract
 
@@ -94,7 +95,8 @@ copying protected payloads. Add multi-user cases to the
 4. Compare real tasks against today's behavior and record results in the
    [checklist](validation-checklist.md). Remove that family's model tools,
    duplicated prompt text and unused dispatch code in the coordinated
-   cutover. Retain historical transcript rendering and resume semantics.
+   cutover. Retain historical transcript rendering and resume semantics, with
+   placeholders for data that must be removed.
    Update prompt accounting, model context inspection, replay and compaction.
 5. On a machine without the required capability, explain the upgrade or
    availability problem. Do not silently reroute work or expose a second

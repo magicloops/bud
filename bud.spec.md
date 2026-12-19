@@ -977,7 +977,7 @@ matching the thread's attachment can present a view. The built-in
 [web-view skill](service/src/agent/skills/web-view/SKILL.md) teaches safe
 local previews with `bud web-view`.
 
-[CLI v9](docs/proto.md#terminal-cli-v9) also supports `bud context` and
+[CLI v10](docs/proto.md#terminal-cli-v10) also supports `bud context` and
 `bud receipt`. The daemon verifies the caller and the service binds its
 shell to a granted machine and thread. Idle commands run at the gateway.
 During a turn the worker applies the invocation's policy. Site disable
@@ -1008,7 +1008,7 @@ adds `bud location` and `bud places`. Saving a place requires separate owner
 consent and a human-origin turn. [Phase 6d](plan/skills-and-cli/phase-6d-health.md)
 adds `bud health workouts` and `bud health sleep`. All three sources
 require owner review for legacy grants. Apply migrations through 0100,
-upgrade the service and workers together and restart the daemon with CLI v9.
+upgrade the service and workers together and restart the daemon with CLI v10.
 App keys remain independent.
 See [service policy](service/src/personal-data/personal-data.spec.md#bud-and-machine-consent).
 
@@ -1018,3 +1018,11 @@ See [service policy](service/src/personal-data/personal-data.spec.md#bud-and-mac
 permissions from approved web installations and jobs. The owner can review
 permissions, revoke keys and inspect grouped requests in Data. Existing
 sites, credentials and pending reviews survive migration 0100.
+
+## Connected services and research
+
+[CLI v10](docs/proto.md#terminal-cli-v10) moves new public research to
+`bud web`. Google MCP is restricted to synthetic integration hosts.
+Existing owner OAuth and human-chat Google tools remain active. Apply
+0101 before upgrading gateways and workers, then restart the daemon
+and refresh web clients. See [Phase 7](plan/skills-and-cli/phase-7-integrations.md).

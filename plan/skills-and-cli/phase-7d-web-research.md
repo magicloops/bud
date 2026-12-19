@@ -2,11 +2,12 @@
 
 [Phase 7](phase-7-integrations.md) · Requires [Phase 6](phase-6-personal-data.md) · [Validation](validation-checklist.md#integrations--phase-7)
 
-Move public search and reading to a research skill. This can ship independently
-of Google. Preserve [retrieval behavior](../../docs/web-retrieval.md) and
+**Implemented in CLI v10.** [Research skill](../../service/src/agent/skills/research/SKILL.md)
+and [validation](../../debug/phase-7-cli.md). Both model tools are retired.
+This ships independently of Google. Preserve [retrieval behavior](../../docs/web-retrieval.md) and
 the [service backend](../../service/src/web-retrieval/web-retrieval.spec.md).
 
-## Proposed commands
+## Commands
 
 ```sh
 bud web search "public transit timetable" --limit 3 --json

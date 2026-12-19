@@ -2,10 +2,25 @@
 
 [Parent plan](implementation-spec.md) · [Phase 6](phase-6-personal-data.md) · [Validation](validation-checklist.md#integrations--phase-7)
 
-**Planned.** Move the existing Google and public research operations into
-skills and ordinary CLI commands. The service keeps provider credentials,
-account policy, durable decisions and retrieval artifacts. The names below
-are proposals. This plan adds no provider operations.
+**7a reviewed.** [Decisions](phase-7a-review.md) · [Inventory](phase-7a-operations.md) · [Evidence](../../debug/phase-7a-google.md).
+**CLI v10.** Public research uses the built-in research skill. Google
+commands, separate agent OAuth, owner review and MCP are staged in an
+isolated test host. The [pilot skill](google/SKILL.md) stays outside the
+live catalog. Ten reads and two Gmail changes have synthetic coverage.
+Drive folder creation remains disabled. The available metadata cannot
+prove effective privacy. Existing Google tools remain available in normal
+human chats. [Validation evidence](../../debug/phase-7-cli.md). The service keeps provider credentials,
+account policy, durable decisions and retrieval artifacts. There is no new provider access for production accounts.
+
+## Rollout
+
+Apply [0101](../../service/drizzle/migrations/0101_cli_integrations.sql)
+before starting the new service, gateways and workers. Install CLI v10
+and restart the daemon. Refresh the web app. Older CLI versions cannot
+bind. Use a new terminal if the holder predates the CLI socket. No mobile
+upgrade is required for the public research change. Keep both Google
+tools for now. The Google pilot requires an injected host and separate
+client, and has no production switch. See [evidence and rollback](../../debug/phase-7-cli.md#final-evidence).
 
 ## Delivery order
 
@@ -16,15 +31,11 @@ are proposals. This plan adds no provider operations.
 | [7c · Google writes](phase-7c-google-writes.md) | Support approved mutations, resolve interrupted actions and retire both Google tools after validation. | 7a and 7b |
 | [7d · Public web research](phase-7d-web-research.md) | Replace search and read while preserving citations, references and budgets. | Phase 6, independent of Google |
 
-Start with 7a. The 13 reads and 21 writes describe today's inventory.
-Decide which operations Bud should expose separately from how the service
-connects to Google. Compare direct API access with a backend MCP connection
-before committing to either approach.
-
-A Google access card today connects an account or changes
-scopes. Approving one specific send or edit would be a new interaction.
-Settle that distinction before building the account controls. Research
-can proceed separately if a Google decision takes longer.
+Use the Bud service as the MCP client for Google's hosted servers.
+The inventory of 13 reads and 21 writes is a baseline. Start with ten
+read workflows and three reviewed writes, subject to retention, policy
+and provider validation. Public web research can proceed independently.
+[Future user views](../../design/google-user-views.md) are outside this work.
 
 ## Shared delivery rules
 
@@ -42,7 +53,7 @@ can proceed separately if a Google decision takes longer.
   for each family. Verify WebSocket and gRPC, reconnect and old holders.
   Record migrations, minimum versions, client changes and rollback steps.
   Explain how to reconnect or upgrade when a machine is unavailable.
-  Preserve old transcripts, citations, pending decisions and unresolved writes.
+  Preserve historical rendering and recovery while honoring scoped deletion.
 - Record [evidence](validation-checklist.md#integrations--phase-7) before
   removing live provider tools. Check prompt size, skill discovery, historical
   replay and compaction across model providers.

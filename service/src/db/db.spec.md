@@ -951,3 +951,14 @@ jobs and checks the stored destination. The existing site foreign key and
 required machine remain. Source reviews carry machine, expiry and answering
 viewer. Older reviews can have nulls. The CLI operation constraint requires
 permission_input only on queued app.request or source.request actions.
+
+## CLI v10 and staged Google accounts
+
+0101 adds the web and Google operation checks on terminal_cli_action.
+google_agent_account stores separately encrypted agent credentials and
+short-lived PKCE state, with owner/subject uniqueness. google_agent_grant
+ties a Bud and account to the same owner, account epoch, service, ceiling
+and selected grant UUIDs. google_agent_task holds a five-minute encrypted
+proposal, session and invocation binding and one-use owner decision.
+Disconnect cascades to the staged permissions and tasks. No existing
+credential or transcript rows migrate. See [agent accounts](../google/google.spec.md#staged-agent-accounts).

@@ -19,7 +19,7 @@ opens a viewer. Completed results use the existing summary/payload behavior.
 
 ### `web-retrieval.tsx`
 
-Concise `web_search`/`web_read` result summaries and source links inside the
+Historical `web_search`/`web_read` result summaries and source links inside the
 existing agent work group. Does not fetch pages or render retrieved HTML;
 HTTP(S) links open only on user action. Full tool evidence remains in the normal
 expandable payload. Results inherit the authenticated thread transcript boundary.

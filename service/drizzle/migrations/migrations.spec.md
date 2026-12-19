@@ -1017,3 +1017,10 @@ Adds script destinations, source review attribution and CLI v9 proposal
 storage. Applies after 0099 without changing existing key, site, link or
 review rows. Apply before upgrading workers and the API. Coordinate the
 web and mobile review builds before updating daemon machines.
+
+## 0101_cli_integrations.sql
+
+Adds three empty Google agent tables with ownership and decision checks.
+Expands CLI operation and ready-state checks for public web research and
+staged Google commands. No grant backfill. Apply before CLI v10 service
+and worker startup. Retain these additive tables on rollback.

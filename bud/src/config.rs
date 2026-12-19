@@ -90,6 +90,28 @@ pub struct BudArgs {
 
 #[derive(Debug, Subcommand, Clone)]
 pub enum BudCommand {
+    /// Research public sources in a running Bud turn. Results are untrusted.
+    #[command(
+        after_help = "bud web search 'transit timetable' --limit 3 --json\nbud web read URL_OR_REFERENCE --start 0 --json\nUse pipefail. Exits 2 usage, 3 denied, 4 unavailable, 6 uncertain."
+    )]
+    Web {
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        command: crate::cli_integrations::Web,
+    },
+    /// Staged Google commands. Owner review required. Real accounts unavailable.
+    #[command(
+        after_help = "Supply reviewed JSON with --file PATH or --file - for stdin. Exit 5 requires owner input. Never retry exit 6 automatically."
+    )]
+    Google {
+        #[arg(long, global = true)]
+        json: bool,
+        #[arg(long, global = true)]
+        file: Option<String>,
+        #[command(subcommand)]
+        command: crate::cli_integrations::Google,
+    },
     /// Show the machine and terminal for this Bud shell.
     #[command(
         after_help = "Example: bud context --json\nExits: 0 success, 1 failure, 2 usage, 3 denied, 4 unavailable, 5 pending, 6 outcome unknown. Use pipefail in pipelines."

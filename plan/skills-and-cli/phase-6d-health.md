@@ -11,7 +11,7 @@ Implemented in [CLI v8](../../docs/proto.md#health-commands).
 See the [Health skill](../../service/src/agent/skills/health/SKILL.md)
 and [local validation](../../debug/phase-6d-validation.md).
 
-Extend the [CLI](../../docs/proto.md#terminal-cli-v9) and existing action
+Extend the [CLI](../../docs/proto.md#terminal-cli-v10) and existing action
 constraints. Use workout keyset cursors and local calendar dates for sleep
 pages. Authenticate both against grants and query options. Require owner
 review of unreviewed Health grants before triggers or reads. A workout

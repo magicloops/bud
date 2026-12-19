@@ -677,8 +677,6 @@ export class AgentModelRunner {
     switch (toolCall.name) {
       case "google_search_tools":
       case "google_call":
-      case "web_search":
-      case "web_read":
         return { type: "tool_call", tool: toolCall.name, callId: toolCall.id,
           args: Object.fromEntries(Object.entries(args).filter(([key, value]) =>
             value !== null || !["search", "visibility", "limit", "cursor", "activity_type", "timezone", "order", "kind"].includes(key))) };

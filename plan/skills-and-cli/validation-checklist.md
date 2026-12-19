@@ -101,7 +101,7 @@ separately for each [phase](phase-6-personal-data.md).
   enrichment, missing days and daylight saving changes. Compare a piped
   aggregate with printed records in terminal history and model context.
   See [local evidence](../../debug/phase-6d-validation.md).
-- [ ] **6d rollout** With a paired v9 daemon, review Health access on
+- [ ] **6d rollout** With a paired v10 daemon, review Health access on
   the web and compare a recent workout and a week of sleep with the phone.
   Repeat the comparison with a missing night and a revoked selection.
 - [x] **6e.1** Exercise API and CLI reads for a named job and a web
@@ -113,7 +113,7 @@ separately for each [phase](phase-6-personal-data.md).
 - [x] **6e.3** Verify owner isolation, grouped activity, denials, decision
   times, share indicators and web and iOS controls in automated tests.
   See [local evidence](../../debug/phase-6e-validation.md).
-- [ ] **6e rollout** Pair a v9 daemon and phone. Check a live broader Bud grant
+- [ ] **6e rollout** Pair a v10 daemon and phone. Check a live broader Bud grant
   against a narrower app grant and compare requests and reads on both clients.
   Interrupt setup, restart, retry and revoke. Check a second signed-in owner,
   live event delivery, receipts, diagnostics and mirrored skills for disclosure.
@@ -125,23 +125,26 @@ Use isolated owners, synthetic Google responses and controlled public
 pages. For each CLI family repeat the [terminal checks](#unix-and-authority--phase-2)
 on both carriers. Record local evidence and rollout checks separately.
 
-- [ ] **[7a](phase-7a-google-authorization.md)** Verify the 34-operation
-  inventory and baseline human, delegated, automated and offline behavior.
-  Compare account addition, targeted consent, partial scopes, refresh and
-  removal. Check Google requirements for Bud's use case, compare direct
-  APIs with backend MCP and record the proposed CLI subset and any gaps.
-  Record decisions on identity visibility, machine selection,
-  existing grants, per-action review and the interim tool catalog.
-- [ ] **[7b](phase-7b-google-reads.md)** Check selected reads on two accounts
-  and verify the service refuses excluded operations.
-  Verify read-only scope, ambiguous accounts, Add and reconnect, consent
-  on mobile, pagination, redirection and incomplete results. Reject another
-  owner, an unapproved machine, a revoked scope and a stale turn at release.
-- [ ] **[7c](phase-7c-google-writes.md)** Use synthetic responses for supported
-  writes and verify excluded writes cannot dispatch. Change account, recipients, draft, upload bytes and
-  version after preparation. Check duplicate or stale approvals, cancellation,
-  a lost reply, repeated receipt lookup and restart without duplicate effects.
-  Verify both Google tools leave the live catalog together.
+- [x] **[7a](phase-7a-google-authorization.md)** [Trace eligibility, consent and races](../../debug/phase-7a-google.md).
+  Compare [34 operations](phase-7a-operations.md) with published MCP schemas.
+  Record [Google requirements and decisions](phase-7a-review.md) for account
+  visibility, machine selection, writes and interim catalog access.
+- [ ] **7a follow-up** Confirm the agent client, retention and provider
+  questions with Google. Verify Cloud project configuration and actual MCP
+  behavior with authorized test accounts before release.
+- [x] **[7b.1 release checks](../../debug/phase-7a-google.md#fix-and-verification)** Block late
+  results after revoke, disconnect, regrant or reduced scopes. Preserve
+  confirmation of completed writes without releasing their details.
+- [x] **Synthetic pilot** Test ten projections, draft and star changes, refusal of folders, separate reviews, concurrent redemption, pagination, disconnect and cancellation. [Evidence](../../debug/phase-7-cli.md).
+- [ ] **[7b](phase-7b-google-reads.md)** Compare ten proposed read workflows and excluded operations.
+  Verify account selection, selected machines, scopes, stale generations,
+  Google review, pagination, device delivery and removal of retained copies.
+- [ ] **[7c](phase-7c-google-writes.md)** Test draft creation, starring and
+  folder creation with synthetic responses. Reject the other 18 operations
+  and unsupported arguments. Verify exact local review, separate Google
+  confirmation, policy blocks and no duplicate on restart or lost reply.
+  Retire the two live Google tools together.
+- [x] **7d automated** Both carriers, terminal errors, quota race, saved snapshots, redirect, cancellation, retired catalog and replay. [Evidence](../../debug/phase-7-cli.md).
 - [ ] **[7d](phase-7d-web-research.md)** Compare search, saved page offsets,
   citations and expiry. Reject local URLs and foreign references. Test disabled
   configuration, concurrent budgets, restart and canceled delivery. Verify

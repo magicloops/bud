@@ -45,7 +45,7 @@ enablement remain pending. See the agent bootstrap review plan for validation.
 
 ## Purpose
 
-App requests use the [CLI v9 permission commands](../../../docs/proto.md#permission-commands).
+App requests use the [CLI v10 permission commands](../../../docs/proto.md#permission-commands).
 `app-key-contracts.ts` validates named installations and legacy site requests.
 `app-keys.ts` checks ownership, the original Bud and machine grant, and the
 original private site when present. The authenticated inventory includes
@@ -940,7 +940,7 @@ History is evaluated again on every page.
 `sources.ts` and `bud-access.ts` require review for version-zero Contacts, Location and Health
 permissions even for trigger evidence and combined location context.
 `automation-policy.ts` checks the approved rules and evidence. Preflight
-waits for a selected machine with CLI v9. Missing consent or a removed
+waits for a selected machine with CLI v10. Missing consent or a removed
 selection requires owner review. New CLI reads commit their access event
 before release. [Rollout and limits](../../../plan/skills-and-cli/phase-6b-contacts.md).
 

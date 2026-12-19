@@ -147,7 +147,7 @@ export class AgentTranscriptWriter {
     pathContextBefore?: TerminalPathContext | null;
     pathContextAfter?: TerminalPathContext | null;
     terminalVisibility?: TerminalVisibilityMetadata | null;
-  }): Promise<{ payload: Record<string, unknown>; message: SerializedAgentMessage; cursor: string }> {
+  }): Promise<{ payload: Record<string, unknown>; message: SerializedAgentMessage; cursor: string; published: ExecutedAgentTool }> {
     const {
       threadId,
       turnId,
@@ -195,16 +195,22 @@ export class AgentTranscriptWriter {
         });
     };
     const { terminalInvocation } = args;
-    const { payload, toolMessage } = terminalInvocation && ownerUserId
+    const publication = "publication" in execution ? execution.publication : undefined;
+    const { payload, toolMessage, published } = publication || (terminalInvocation && ownerUserId)
       ? await db.transaction(async tx => {
-        const images = await takeBrowserCliImages(tx, terminalInvocation, threadId, ownerUserId);
-        const payload = images.length ? { ...execution.payload, browser_cli_images: images } : execution.payload;
+        // Publication is the transcript commit. The event, provider ledger
+        // and next model input all consume this same authorized result.
+        const published = publication && (publication.owner !== ownerUserId || !await publication.check(tx))
+          ? publication.withheld : execution;
+        const images = terminalInvocation && ownerUserId
+          ? await takeBrowserCliImages(tx, terminalInvocation, threadId, ownerUserId) : [];
+        const payload = images.length ? { ...published.payload, browser_cli_images: images } : published.payload;
         const [toolMessage] = await persist(tx, payload);
-        return { payload, toolMessage };
+        return { payload, toolMessage, published };
       })
-      : { payload: execution.payload, toolMessage: (await persist(db, execution.payload))[0] };
+      : { payload: execution.payload, toolMessage: (await persist(db, execution.payload))[0], published: execution };
 
-    await recordThreadMessageMetadata(threadId, execution.summary);
+    await recordThreadMessageMetadata(threadId, published.summary);
 
     const serializedMessage = this.serializePersistedMessage(toolMessage);
     const cursor = this.runtime.emit(threadId, {
@@ -215,7 +221,7 @@ export class AgentTranscriptWriter {
         call_id: execution.directive.callId,
         message_id: serializedMessage.message_id,
         name: execution.directive.tool,
-        summary: execution.summary,
+        summary: published.summary,
         output_truncation_reason: execution.outputTruncationReason,
         ...serializedTiming,
         message: serializedMessage,
@@ -227,6 +233,7 @@ export class AgentTranscriptWriter {
     return {
       payload,
       message: serializedMessage,
+      published,
       cursor,
     };
   }

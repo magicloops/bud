@@ -347,7 +347,7 @@ test("offline environment tool catalog removes Bud-specific tools only", async (
     "gpt-5.6-sol",
     runner.resolveModelReasoning("gpt-5.6-sol"),
     undefined,
-    resolveAgentToolsForEnvironment(environment, { webRetrieval: false }),
+    resolveAgentToolsForEnvironment(environment),
   );
 
   assert.deepEqual(capturedTools.map((tool) => tool.name), [
@@ -360,7 +360,7 @@ test("environment snapshot follows the Bud's default machine across zero, one an
   const machine = (machineId: string, online: boolean, isDefault: boolean) =>
     ({ machineId, name: machineId, os: "test", online, isDefault, lastSeenAt: seen });
   const toolNames = (environment: ReturnType<typeof buildAgentEnvironmentSnapshot>) =>
-    resolveAgentToolsForEnvironment(environment, { webRetrieval: false }).map((tool) => tool.name);
+    resolveAgentToolsForEnvironment(environment).map((tool) => tool.name);
   const unavailable = { terminal: "unavailable", web_view: "unavailable", ask_user_questions: "available" };
 
   // A Bud with no grant: nothing to run on, which is not the same as offline.

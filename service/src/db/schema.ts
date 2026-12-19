@@ -408,6 +408,75 @@ export const userProfileTable = pgTable(
 );
 
 // Direct Google grants belong to the Bud user, independently of login sessions.
+// Agent OAuth lives separately from sign-in and the existing Workspace client.
+// A pending chooser has no subject. Reconnect always targets the original subject.
+export const googleAgentAccountTable = pgTable("google_agent_account", {
+  id: text("id").primaryKey(),
+  createdByUserId: text("created_by_user_id").notNull().references(() => authUserTable.id, { onDelete: "cascade" }),
+  tenantId: text("tenant_id"),
+  subject: text("subject"),
+  email: text("email"),
+  clientId: text("client_id").notNull(),
+  epoch: uuid("epoch").notNull().defaultRandom(),
+  scopes: text("scopes").array().notNull().default(sql`'{}'::text[]`),
+  credentials: text("credentials"),
+  refreshLease: timestamp("refresh_lease", { withTimezone: true }),
+  flow: text("flow"),
+  stateHash: text("state_hash").unique(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
+}, t => ({
+  identity: unique("google_agent_identity").on(t.createdByUserId, t.subject),
+  owned: unique("google_agent_owned").on(t.id, t.createdByUserId),
+}));
+
+export const googleAgentGrantTable = pgTable("google_agent_grant", {
+  accountId: text("account_id").notNull(),
+  budId: text("bud_id").$type<BudId>().notNull(),
+  createdByUserId: text("created_by_user_id").notNull(),
+  tenantId: text("tenant_id"),
+  service: text("service", { enum: ["calendar","gmail","drive"] }).notNull(),
+  write: boolean("can_write").notNull(),
+  grants: uuid("machine_grants").array().notNull(),
+  epoch: uuid("epoch").notNull(),
+  version: uuid("version").defaultRandom().notNull(),
+  decidedAt: timestamp("decided_at", { withTimezone: true }).defaultNow().notNull(),
+}, t => ({
+  pk: primaryKey({ columns: [t.accountId, t.budId, t.service] }),
+  account: foreignKey({ name: "google_grant_account_fk", columns: [t.accountId, t.createdByUserId], foreignColumns: [googleAgentAccountTable.id, googleAgentAccountTable.createdByUserId] }).onDelete("cascade"),
+  bud: foreignKey({ name: "google_grant_bud_fk", columns: [t.budId, t.createdByUserId], foreignColumns: [budTable.budId, budTable.createdByUserId] }).onDelete("cascade"),
+  valid: check("google_agent_grant_valid", sql`cardinality(${t.grants}) > 0 and ${t.service} in ('calendar','gmail','drive') and (not ${t.write} or ${t.service} = 'gmail')`),
+}));
+
+// Content is encrypted only while awaiting an owner or a bounded continuation.
+// The CLI receipt survives deletion and carries no account data.
+export const googleAgentTaskTable = pgTable("google_agent_task", {
+  id: text("id").primaryKey(),
+  createdByUserId: text("created_by_user_id").notNull(),
+  tenantId: text("tenant_id"),
+  accountId: text("account_id").notNull(),
+  budId: text("bud_id").$type<BudId>().notNull(),
+  grantId: uuid("grant_id").notNull(),
+  version: uuid("version").notNull(),
+  invocationId: text("invocation_id").notNull(),
+  sessionId: text("session_id").notNull(),
+  generation: uuid("generation").notNull(),
+  bindingId: text("binding_id").notNull(),
+  requestId: text("request_id").notNull(),
+  operation: text("operation").notNull(),
+  status: text("status", { enum: ["review","approved","dispatching","denied","completed","unknown"] }).notNull(),
+  proposal: text("proposal"),
+  revision: uuid("revision").defaultRandom().notNull(),
+  decidedBy: text("decided_by"),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+}, t => ({
+  account: foreignKey({ name: "google_task_account_fk", columns: [t.accountId, t.createdByUserId], foreignColumns: [googleAgentAccountTable.id, googleAgentAccountTable.createdByUserId] }).onDelete("cascade"),
+  owner: index("google_agent_review_idx").on(t.createdByUserId, t.status, t.expiresAt),
+  valid: check("google_agent_task_valid", sql`${t.status} in ('review','approved','dispatching','denied','completed','unknown')
+    and (${t.status} in ('review','approved')) = (${t.proposal} is not null)
+    and (${t.status} <> 'approved' or ${t.decidedBy} is not null)`),
+  actor: check("google_agent_actor", sql`${t.decidedBy} is null or ${t.decidedBy} = ${t.createdByUserId}`),
+}));
+
 export const googleConnectionTable = pgTable("google_connection", {
   id: text("id").primaryKey(),
   oauthClientId: text("oauth_client_id").notNull(),
@@ -2875,7 +2944,7 @@ export const terminalCliActionTable = pgTable("terminal_cli_action", {
   invocationId: text("invocation_id"),
   workerId: text("worker_id"),
   fence: integer("fence"),
-  operation: text("operation", { enum: ["context", "receipt", "web_view.list", "web_view.open", "web_view.close", "web_view.disable", "browser.exec", "browser.handoff", "app.request", "source.request", "contacts.search", "contacts.get", "contacts.history", "location.timeline", "location.recent", "location.visits", "location.context", "places.list", "places.nearby", "places.details", "places.save", "health.workouts", "health.sleep"] }).notNull(),
+  operation: text("operation", { enum: ["context", "receipt", "web_view.list", "web_view.open", "web_view.close", "web_view.disable", "browser.exec", "browser.handoff", "app.request", "source.request", "contacts.search", "contacts.get", "contacts.history", "location.timeline", "location.recent", "location.visits", "location.context", "places.list", "places.nearby", "places.details", "places.save", "health.workouts", "health.sleep", "web.search", "web.read", "google.accounts", "google.calendars", "google.events", "google.event", "google.threads", "google.thread", "google.message", "google.drafts", "google.draft", "google.labels", "google.file", "google.create-draft", "google.star", "google.resume"] }).notNull(),
   readRows: integer("read_rows"),
   readBytes: integer("read_bytes"),
   // Exact arguments and target snapshot live only while a web view request is queued.
@@ -2905,7 +2974,7 @@ export const terminalCliActionTable = pgTable("terminal_cli_action", {
   lease: check("cli_action_lease", sql`num_nonnulls(${t.invocationId},${t.fence},${t.workerId}) in (0,3)`),
   stateCheck: check("cli_action_state", sql`${t.state} in ('queued','ready','completed','denied','canceled','expired','pending','unknown')
     and (${t.state} in ('queued','ready')) = (${t.settledAt} is null)
-    and (${t.state} <> 'ready' or ${t.operation} in ('browser.exec','contacts.search','contacts.get','contacts.history','location.timeline','location.recent','location.visits','location.context','places.list','places.nearby','places.details','places.save','health.workouts','health.sleep'))
+    and (${t.state} <> 'ready' or ${t.operation} in ('browser.exec','web.search','web.read','google.accounts','google.calendars','google.events','google.event','google.threads','google.thread','google.message','google.drafts','google.draft','google.labels','google.file','google.create-draft','google.star','google.resume','contacts.search','contacts.get','contacts.history','location.timeline','location.recent','location.visits','location.context','places.list','places.nearby','places.details','places.save','health.workouts','health.sleep'))
     and (${t.browserImages} is null or (${t.operation} = 'browser.exec' and ${t.state} in ('completed','unknown')
       and jsonb_array_length(${t.browserImages}) between 1 and 2))`),
   readBudget: check("cli_action_read_budget", sql`case when ${t.operation} in ('contacts.search','contacts.get','contacts.history','location.timeline','location.recent','location.visits','location.context','places.list','places.nearby','places.details','places.save','health.workouts','health.sleep')
@@ -2918,7 +2987,7 @@ export const terminalCliActionTable = pgTable("terminal_cli_action", {
       and ${t.targetRequestId} is null and ${t.webViewInput} is null and (${t.state} = 'queued') = (${t.handoffInput} is not null))
     or (${t.handoffInput} is null and ((${t.operation} = 'context' and ${t.targetRequestId} is null and ${t.webViewInput} is null)
     or (${t.operation} = 'receipt' and ${t.targetRequestId} is not null and ${t.webViewInput} is null)
-    or (${t.operation} in ('browser.exec','contacts.search','contacts.get','contacts.history','location.timeline','location.recent','location.visits','location.context','places.list','places.nearby','places.details','places.save','health.workouts','health.sleep') and ${t.invocationId} is not null and ${t.targetRequestId} is null and ${t.webViewInput} is null)
+    or (${t.operation} in ('browser.exec','web.search','web.read','google.accounts','google.calendars','google.events','google.event','google.threads','google.thread','google.message','google.drafts','google.draft','google.labels','google.file','google.create-draft','google.star','google.resume','contacts.search','contacts.get','contacts.history','location.timeline','location.recent','location.visits','location.context','places.list','places.nearby','places.details','places.save','health.workouts','health.sleep') and ${t.invocationId} is not null and ${t.targetRequestId} is null and ${t.webViewInput} is null)
     or (${t.operation} in ('web_view.list','web_view.open','web_view.close','web_view.disable')
       and ${t.targetRequestId} is null and (${t.state} = 'queued') = (${t.webViewInput} is not null))))) end`),
 }));

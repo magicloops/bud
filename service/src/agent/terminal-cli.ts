@@ -1,3 +1,4 @@
+import { integrationCommand, isIntegration } from "./integration-cli.js";
 import { appKeyRequestSchema } from "../personal-data/app-key-contracts.js";
 import { parseSourceRequestInput } from "../personal-data/source-requests.js";
 import { dataCommand, dataOperation } from "./data-cli.js";
@@ -169,7 +170,7 @@ export class TerminalCli {
     }
     const reply = { cli_version: CLI_VERSION, binding_id, shell_generation, execution_generation, request_id };
     const now = Date.now();
-    if (data.deadline_ms <= now || data.deadline_ms > now + (data.operation.startsWith("browser.") ? 70_000 : ["places.nearby", "places.details"].includes(data.operation) ? 25_000 : 10_000) || this.pending.has(request_id)) return;
+    if (data.deadline_ms <= now || data.deadline_ms > now + ((data.operation.startsWith("browser.") || isIntegration(data.operation)) ? 70_000 : ["places.nearby", "places.details"].includes(data.operation) ? 25_000 : 10_000) || this.pending.has(request_id)) return;
     if (entry.generation !== execution_generation) {
       this.refresh(channel);
       await channel.send("cli_result", { ...reply, code: "DENIED" });
@@ -224,13 +225,19 @@ export class TerminalCli {
         return;
       }
     }
-    const webView = "args" in data && !browser && !handoff && !permission && !personalData ? webViewCommand.safeParse({ ...data.args, operation: data.operation }) : null;
-    if ("args" in data && !browser && !handoff && !permission && !personalData && ("operation" in data.args || !webView?.success)) {
+    const integration = "args" in data && isIntegration(data.operation)
+      ? integrationCommand.safeParse({ operation: data.operation, args: data.args }) : null;
+    if (integration && (!integration.success || Buffer.byteLength(JSON.stringify(data)) > 64 * 1024)) {
+      await channel.send("cli_result", { ...reply, code: "invalid_input" });
+      return;
+    }
+    const webView = "args" in data && !browser && !handoff && !permission && !personalData && !integration ? webViewCommand.safeParse({ ...data.args, operation: data.operation }) : null;
+    if ("args" in data && !browser && !handoff && !permission && !personalData && !integration && ("operation" in data.args || !webView?.success)) {
       await channel.send("cli_result", { ...reply, code: "invalid_web_view" });
       return;
     }
     const input: CliInput = { ...entry.source, generation: execution_generation, requestId: request_id,
-      operation: data.operation, personalData: personalData?.data, handoff, permission, browser: browser ?? undefined, webView: webView?.data, deadline: new Date(data.deadline_ms),
+      operation: data.operation, integration: integration?.data, personalData: personalData?.data, handoff, permission, browser: browser ?? undefined, webView: webView?.data, deadline: new Date(data.deadline_ms),
       targetRequestId: data.operation === "receipt" ? data.target_request_id : null };
     const abort = new AbortController();
     this.pending.set(request_id, { input, abort });
@@ -265,14 +272,15 @@ export class TerminalCli {
         }
         if (!current()) { await this.store.cancel(input); return; }
       }
-      const result = personalData ? await this.store.deliverRead(action, current)
+      const result = integration ? await this.store.deliverIntegration(action, abort.signal, current)
+        : personalData ? await this.store.deliverRead(action, current)
         : browser ? await runBrowserCli(this.store, action, browser, abort.signal, current)
         : await this.store.deliver(action, input.webView);
       if (current()) await channel.send("cli_result", { ...reply, ...(result ?? { code: "DENIED" }) });
     } catch (error) {
-      if (personalData) await this.store.cancel(input).catch(() => {});
+      if (personalData || integration) await this.store.cancel(input).catch(() => {});
       if (current()) await channel.send("cli_result", { ...reply, code: error instanceof ProxiedSiteValidationError
-        ? error.code : browser || handoff || permission || input.operation === "places.save" || input.operation.startsWith("web_view.") ? "UNKNOWN" : "UNAVAILABLE" });
+        ? error.code : integration || browser || handoff || permission || input.operation === "places.save" || input.operation.startsWith("web_view.") ? "UNKNOWN" : "UNAVAILABLE" });
     } finally {
       this.pending.delete(request_id);
     }

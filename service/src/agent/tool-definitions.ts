@@ -1,6 +1,4 @@
 import { GOOGLE_AGENT_TOOLS } from "../google/agent-tools.js";
-import { WEB_CANONICAL_TOOLS } from "./web-retrieval-tools.js";
-import { retrievalAvailable } from "../web-retrieval/config.js";
 import { AUTOMATION_CANONICAL_TOOLS, EXISTING_CONTACTS_REVIEW_TOOL } from "./automation-tools.js";
 import type { CanonicalTool } from "../llm/index.js";
 import type { AgentEnvironmentSnapshot } from "./environment.js";
@@ -259,11 +257,10 @@ const TERMINAL_TOOL_NAMES: ReadonlySet<string> = new Set([
 
 export function resolveAgentToolsForEnvironment(
   environment: AgentEnvironmentSnapshot,
-  options: { google?: boolean; webRetrieval?: boolean; automations?: boolean; existingContactReviews?: boolean; threads?: boolean; budContent?: boolean; budContentEdit?: boolean } = {},
+  options: { google?: boolean; automations?: boolean; existingContactReviews?: boolean; threads?: boolean; budContent?: boolean; budContentEdit?: boolean } = {},
 ): CanonicalTool[] {
   const tools = [...AGENT_CANONICAL_TOOLS,
     ...(options.google ? GOOGLE_AGENT_TOOLS : []),
-    ...((options.webRetrieval ?? retrievalAvailable()) ? WEB_CANONICAL_TOOLS : []),
     ...(options.automations ? AUTOMATION_CANONICAL_TOOLS : []),
     ...(options.automations && options.existingContactReviews ? [EXISTING_CONTACTS_REVIEW_TOOL] : []),
     // Last, so adding them leaves the position of every other tool unchanged.

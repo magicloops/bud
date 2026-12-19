@@ -16,7 +16,7 @@ use tokio::time::timeout;
 
 use crate::terminal::TerminalManager;
 
-pub(crate) const VERSION: u8 = 9;
+pub(crate) const VERSION: u8 = 10;
 pub const SOCKET_ENV: &str = "BUD_CLI_SOCKET";
 // JSON escaping can expand each source byte to six ASCII characters.
 const MAX_REQUEST: usize = 400 * 1024;
@@ -64,6 +64,7 @@ enum Output {
     Receipt(Receipt),
     Browser(crate::cli_browser::BrowserOutput),
     WebView(WebOutput),
+    Integration(crate::cli_integrations::Output),
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -123,7 +124,8 @@ impl Response {
         ) {
             reply.code = frame["code"].as_str().map(String::from);
         } else if let Some(code) = frame["code"].as_str().filter(|code| {
-            crate::cli_data::error(code).is_some()
+            crate::cli_integrations::error(code).is_some()
+                || crate::cli_data::error(code).is_some()
                 || crate::cli_web_view::error(code).is_some()
                 || crate::cli_contacts::error(code).is_some()
         }) {
@@ -170,6 +172,18 @@ async fn query(request: &Request) -> Result<Response> {
 pub async fn run(command: crate::config::BudCommand) -> i32 {
     use crate::config::BudCommand;
     let (as_json, operation, target, args) = match command {
+        BudCommand::Web { json, command } => match command.arguments() {
+            Some((op, args)) => (json, op, None, Some(Args::Data(args))),
+            None => return report(json, Response::error("invalid_input")),
+        },
+        BudCommand::Google {
+            json,
+            file,
+            command,
+        } => match command.arguments(file) {
+            Some((op, args)) => (json, op, None, Some(Args::Data(args))),
+            None => return report(json, Response::error("invalid_input")),
+        },
         BudCommand::Source { json, command } => {
             let args = command.arguments();
             if !crate::cli_app::valid("source.request", &args) {
@@ -252,13 +266,18 @@ pub async fn run(command: crate::config::BudCommand) -> i32 {
         args,
     };
     let response = match timeout(
-        Duration::from_secs(if operation.starts_with("browser.") {
-            72
-        } else if matches!(operation, "places.nearby" | "places.details") {
-            27
-        } else {
-            10
-        }),
+        Duration::from_secs(
+            if operation.starts_with("browser.")
+                || operation.starts_with("google.")
+                || operation.starts_with("web.")
+            {
+                72
+            } else if matches!(operation, "places.nearby" | "places.details") {
+                27
+            } else {
+                10
+            },
+        ),
         query(&request),
     )
     .await
@@ -299,6 +318,16 @@ pub async fn run(command: crate::config::BudCommand) -> i32 {
                 }
                 return report(as_json, Response::error("UNAVAILABLE"));
             }
+            Output::Integration(output) => {
+                let Some(line) = response
+                    .request_id
+                    .as_deref()
+                    .and_then(|id| output.render(operation, as_json, id))
+                else {
+                    return report(as_json, Response::error("UNAVAILABLE"));
+                };
+                line
+            }
             Output::Data(output) => {
                 let Some(line) = response
                     .request_id
@@ -338,13 +367,19 @@ pub async fn run(command: crate::config::BudCommand) -> i32 {
         );
         return 0;
     }
-    report(as_json, response)
+    report_for(as_json, response, operation)
 }
 
 fn report(as_json: bool, response: Response) -> i32 {
+    report_for(as_json, response, "")
+}
+
+fn report_for(as_json: bool, response: Response, operation: &str) -> i32 {
     let (exit, code, next) = match response.code.as_deref() {
         Some("browser_invalid_arguments") => (2, "browser_invalid_arguments","Use --file PATH or --file - with a nonempty UTF-8 cell up to 64 KiB and a short summary."),
         Some("invalid_reason") => (2, "invalid_reason", "Supply a nonempty --reason of at most 500 characters."),
+        Some("PENDING") if operation.starts_with("google.") => (5, "PENDING", "Stop. After owner review in Settings use bud google resume with the original request ID in this turn."),
+        Some("UNKNOWN") if operation.starts_with("google.") => (6, "UNKNOWN", "Check the original receipt and reconcile with the owner. Never repeat a change automatically."),
         Some("PENDING") => (5, "PENDING", "Stop the script. Bud resumes separately after the owner responds."),
         Some("UNKNOWN") => (6, "UNKNOWN", "Check bud receipt before retrying."),
         Some("DENIED") => (
@@ -352,6 +387,10 @@ fn report(as_json: bool, response: Response) -> i32 {
             "DENIED",
             "Use a live Bud terminal with a current machine grant.",
         ),
+        Some(code) if crate::cli_integrations::error(code).is_some() => {
+            let (exit,next)=crate::cli_integrations::error(code).unwrap();
+            (exit,code,next)
+        }
         Some(code) if crate::cli_data::error(code).is_some() => {
             let (exit,next) = crate::cli_data::error(code).unwrap();
             (exit,code,next)
@@ -543,6 +582,9 @@ impl Listener {
                         ensure!(request.version == VERSION);
                         ensure!(
                             request.operation == "browser.exec"
+                                || ((request.operation.starts_with("web.")
+                                    || request.operation.starts_with("google."))
+                                    && serde_json::to_vec(&request)?.len() <= 62464)
                                 || (request.operation == "app.request"
                                     && serde_json::to_vec(&request)?.len() <= 16384)
                                 || serde_json::to_vec(&request)?.len() <= 4096
@@ -554,6 +596,8 @@ impl Listener {
                         ) {
                             (op @ ("app.request" | "source.request"), None, Some(args))
                                 if crate::cli_app::valid(op, &json!(args)) => {}
+                            (op, None, Some(args))
+                                if crate::cli_integrations::valid(op, &json!(args)) => {}
                             ("context", None, None) => {}
                             ("receipt", Some(id), None) if request_id(id).is_ok() => {}
                             // Empty objects and cursor fields overlap other untagged argument types.

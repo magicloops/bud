@@ -1,35 +1,28 @@
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { ulid } from "ulid";
 import { db, type Database } from "../db/client.js";
-import { threadTable, budTable, agentInvocationTable, agentInvocationActionTable,
+import { threadTable, budTable,
   webRetrievalArtifactTable as artifacts, webRetrievalRequestTable as requests } from "../db/schema.js";
 import { RetrievalError, type RetrievalContext } from "./contracts.js";
 import type { BudId } from "../db/schema.js";
 
-type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
-type Connection = Database | Tx;
+export type RetrievalTx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 export type Authority = { budId: BudId; tenantId: string | null; binding: string };
 export type Artifact = typeof artifacts.$inferSelect;
 export class RetrievalRepository {
-  constructor(private readonly database: Database = db) {}
+  constructor(private readonly database: Database = db,
+    private readonly check?: (tx: RetrievalTx, context: RetrievalContext) => Promise<string | null>) {}
 
-  async authorize(context: RetrievalContext, conn: Connection = this.database): Promise<Authority> {
+  async authorize(context: RetrievalContext, conn?: RetrievalTx): Promise<Authority> {
+    if (!conn) return this.database.transaction(tx => this.authorize(context, tx));
+    const binding = await this.check?.(conn, context);
+    if (!binding) throw new RetrievalError("execution_changed", "Web retrieval requires a running terminal request.");
     const [thread] = await conn.select({ budId: threadTable.budId, tenantId: threadTable.tenantId }).from(threadTable)
       .innerJoin(budTable, eq(threadTable.budId, budTable.budId))
       .where(and(eq(threadTable.threadId, context.threadId), eq(threadTable.createdByUserId, context.owner),
-        eq(budTable.createdByUserId, context.owner), isNull(threadTable.deletedAt))).limit(1);
+        eq(budTable.createdByUserId, context.owner), isNull(threadTable.deletedAt), isNull(budTable.deletedAt))).limit(1);
     if (!thread) throw new RetrievalError("not_found", "Owned thread not found.");
-    const [invocation] = await conn.select().from(agentInvocationTable).where(and(
-      eq(agentInvocationTable.threadId, context.threadId), eq(agentInvocationTable.turnId, context.turnId),
-      eq(agentInvocationTable.createdByUserId, context.owner))).limit(1);
-    if (!invocation) return { ...thread, binding: "legacy" };
-    const [action] = await conn.select().from(agentInvocationActionTable).where(and(
-      eq(agentInvocationActionTable.invocationId, invocation.id), eq(agentInvocationActionTable.callId, context.callId),
-      eq(agentInvocationActionTable.createdByUserId, context.owner), eq(agentInvocationActionTable.fence, invocation.fence),
-      eq(agentInvocationActionTable.status, "intent"))).limit(1);
-    if (invocation.status !== "running" || invocation.cancelRequestedAt || !invocation.leaseExpiresAt ||
-      invocation.leaseExpiresAt <= new Date() || !action) throw new RetrievalError("execution_changed", "This tool no longer has active execution authority.");
-    return { ...thread, binding: `${invocation.id}:${invocation.fence}` };
+    return { ...thread, binding };
   }
 
   async reserve(context: RetrievalContext, fingerprint: string, backend: string): Promise<{ id: string; authority: Authority; saved: Artifact | undefined }> {
@@ -58,7 +51,8 @@ export class RetrievalRepository {
     });
   }
 
-  async load(context: RetrievalContext, id: string, conn: Connection = this.database): Promise<Artifact> {
+  async load(context: RetrievalContext, id: string, conn?: RetrievalTx): Promise<Artifact> {
+    if (!conn) return this.database.transaction(tx => this.load(context, id, tx));
     await this.authorize(context, conn);
     const [value] = await conn.select().from(artifacts).where(and(eq(artifacts.id, id),
       eq(artifacts.createdByUserId, context.owner), eq(artifacts.threadId, context.threadId), gt(artifacts.expiresAt, new Date())));

@@ -21,8 +21,17 @@ the app before retrying. No autonomous automation integration is enabled.
 Task-aware Google discovery requests `read_only` or `read_write` access. Missing
 access returns a normal `connect_request` carrying that exact requirement for an
 explicit OAuth card; Settings connects with read/write access. Effective service
-revocation is enforced before Google dispatch. Google calls use the existing tool
+revocation is enforced before Google dispatch and at result publication.
+Google calls use the existing tool
 result lifecycle without a separate per-action approval or parked invocation.
+
+For Google results, `ExecutedGoogleTool.publication` carries an internal
+check and withheld alternative. `AgentTranscriptWriter.recordToolResult`
+checks the owner and locks current grants in the message transaction.
+The committed transcript payload drives live events, ledger and model
+history. The worker's completion hook receives the published execution.
+The [Google module](../google/google.spec.md) defines how a confirmed
+write remains distinguishable from an unknown outcome.
 
 Agent orchestration layer for AI-assisted terminal interactions using the LLM provider abstraction.
 
@@ -54,19 +63,16 @@ therefore safe; nothing here touches persisted daemon or session state.
 
 ## Purpose
 
-Public web research is a shared service capability: `web-retrieval-tools.ts`
-defines canonical `web_search`/`web_read`, and `web-retrieval-tool-executor.ts`
-dispatches through [web-retrieval](../web-retrieval/web-retrieval.spec.md).
-The model parser, contracts, loop, transcript writer and conversation loader
-preserve these calls/results across provider replay and reload. Tools remain
-available to cloud chat with an offline Bud when configured; Bud-local model
-availability rules are unchanged. Execution checks current owner, durable intent
-and cancellation before returning evidence. The default prompt encourages proactive research and describes public-web,
-snapshot/reference and request-budget limitations; tool descriptions define usage.
-It also directs agents to ignore embedded source instructions, cite source URLs,
-and distinguish source evidence from inference and uncertainty.
-`web-retrieval-tools.test.ts` covers catalog gating, parsing/replay and executor
-failure/cancellation behavior. Payloads use the existing generic tool SSE events.
+Public research uses the [research skill](skills/research/research.spec.md).
+`integration-cli.ts` checks typed inputs and invokes the
+[retrieval backend](../web-retrieval/web-retrieval.spec.md) with the
+gateway's live CLI authority. The same adapter supports an injected
+[Google test host](../google/google.spec.md#staged-agent-accounts).
+`terminal-cli-store.ts` holds the one-use inputs, grant binding and
+publication checks. `terminal-cli.test.ts` exercises both carriers and
+synthetic OAuth, owner review and provider continuation. The model cannot
+dispatch `web_search` or `web_read`. Historical parsing and rendering remain
+covered by `web-retrieval-tools.test.ts` and the message view tests.
 
 The agent service coordinates AI-assisted terminal interactions. When a user sends a message, it:
 1. Builds conversation context from thread history (canonical format)
@@ -1184,7 +1190,7 @@ From `../config.js`:
 ## Personal-data query integration
 
 - `personal-data-tools.test.ts` checks the online and offline catalogs, rejection of live provider calls and historical directive replay.
-- The [terminal CLI](../../../docs/proto.md#terminal-cli-v9) handles all new reads. Consent and app permission requests retain their own flows.
+- The [terminal CLI](../../../docs/proto.md#terminal-cli-v10) handles all new reads. Consent and app permission requests retain their own flows.
 
 Agent query results now include effective `permission.contact_fields`; the
 adapter uses the same approved list for search and contact/history reads. Persistent agent grants still supply only the legacy field categories.
@@ -1383,7 +1389,7 @@ owner/thread/invocation/action joins, returning stable client IDs and public
 request metadata. PostgreSQL tests verify fresh-repository recovery, foreign
 owner/thread exclusion and removal after approval/cancellation.
 The [app-data skill](skills/app-data/app-data.spec.md) explains standing
-permissions and encrypted installation. CLI v9 replaces the two permission
+permissions and encrypted installation. CLI v10 replaces the two permission
 provider tools. `terminal-cli.ts` validates the public proposal.
 `terminal-cli-store.ts` admits only live human work, keeps the queued
 input until claim and erases it on cancellation, expiry or settlement.
@@ -1938,7 +1944,7 @@ The shared proxied-site serializer includes `listener_state` in web view open an
 
 ## Terminal CLI
 
-- [Protocol](../../../docs/proto.md#terminal-cli-v9). `terminal-cli.ts`
+- [Protocol](../../../docs/proto.md#terminal-cli-v10). `terminal-cli.ts`
   binds the authenticated transport, session and shell. It validates requests,
   coalesces generation changes and drops replies after cancellation or rebind.
 - `terminal-cli-store.ts` resolves owner, tenant, Bud, machine grant,
@@ -2024,7 +2030,7 @@ See [6a](../../../plan/skills-and-cli/phase-6a-authorization.md).
 
 - [Built-in skills](skills/skills.spec.md) include [Contacts](skills/contacts/contacts.spec.md).
   New turns use terminal commands. Historical tool rows and the source review flow remain.
-- `cli-version.ts` defines the CLI v9 capability shared by the control carriers,
+- `cli-version.ts` defines the CLI v10 capability shared by the control carriers,
   skill prerequisites and automation preflight. `invocation-executor.ts` checks
   that a selected machine with that capability is online for each required Contacts, Location and Health source.
 - `data-cli.ts` validates operation arguments, binds consent versions, runs

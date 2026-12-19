@@ -14,3 +14,5 @@ on demand. A Bud's own skill with the same name takes precedence.
 - [Web view](web-view/web-view.spec.md) covers direct local previews.
 
 - [App data](app-data/app-data.spec.md) covers standing installation access, explicit CLI identity and permission reviews.
+
+- [Research](research/research.spec.md) covers public sources, saved pages and citations.

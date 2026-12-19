@@ -1,3 +1,5 @@
+import type { GoogleTasks } from "./mcp-tasks.js";
+import { registerAgentAccounts } from "./mcp-routes.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { getAuthorizedBud, getAuthorizedThread, requireViewer, type Viewer } from "../auth/session.js";
@@ -15,7 +17,7 @@ async function returnThread(actor: Viewer, threadId: string) {
   return { threadId: thread.threadId, budId: thread.budId };
 }
 export async function registerGoogleRoutes(server: FastifyInstance, manager: GoogleConnections = googleConnections,
-  resolveViewer = requireViewer, configured = googleConfigured, resolveReturnThread = returnThread): Promise<void> {
+  resolveViewer = requireViewer, configured = googleConfigured, resolveReturnThread = returnThread, staged?: GoogleTasks): Promise<void> {
   async function viewer(request: FastifyRequest, reply: FastifyReply, mutation = false) {
     reply.header("Cache-Control", "no-store"); reply.header("Referrer-Policy", "no-referrer");
     const actor = await resolveViewer(request, reply);
@@ -25,9 +27,10 @@ export async function registerGoogleRoutes(server: FastifyInstance, manager: Goo
     }
     return actor;
   }
+  if (staged) registerAgentAccounts(server, staged, viewer);
   server.get("/api/google/connection", async (request, reply) => {
     const actor = await viewer(request, reply); if (!actor) return;
-    try { return { configured: configured(), connections: await manager.list(actor.userId) }; }
+    try { return { ...(staged && { agent_reviews: true }), configured: configured(), connections: await manager.list(actor.userId) }; }
     catch (error) { return failure(reply, error); }
   });
   server.post("/api/google/connect", { bodyLimit: 1024 }, async (request, reply) => {

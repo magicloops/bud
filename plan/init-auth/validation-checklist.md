@@ -1112,3 +1112,9 @@ machine only through its Bud's grant.
 - [ ] Try approving after a link changes or the machine grant disappears.
   Check alias suspension, source selection, restored bindings and permanent
   revocation. Confirm that neither app nor guest credentials authorize review.
+
+## CLI v10 integrations
+
+- [x] Search and continue saved pages over the two carriers. Reject a missing invocation, deleted thread, foreign owner and same-owner sibling thread. Recheck the grant after a held request.
+- [x] Exercise staged Google account and task reads and decisions with synthetic owners. Reject wrong session, subject, untrusted Origin, foreign decisions and duplicate choices. Only the selected account appears on the granted machine. Verify no raw input in receipts or opaque state in owner review.
+- [ ] Before enabling the agent client test signed-out 401, foreign 404, browser Back, regrant, revoked grants, stale reviews, a lost Google response and account removal across all supported clients. Verify independent cleanup and absence of provider details in diagnostics.

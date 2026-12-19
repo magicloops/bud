@@ -1,3 +1,5 @@
+import { integrationCommand, isIntegration, runIntegration, type Integration } from "./integration-cli.js";
+import type { GoogleTasks } from "../google/mcp-tasks.js";
 import type { BrowserAgentContext, BrowserBackendResult } from "./browser-tool-executor.js";
 import { handoffTarget } from "./cli-wait.js";
 import type { BrowserCliInput } from "./browser-cli.js";
@@ -6,7 +8,7 @@ import { and, asc, desc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import { ulid } from "ulid";
 import { db, type Database } from "../db/client.js";
 import {
-  agentDataGrantTable, agentInvocationTable as invocation, auditEventTable, budTable, machineTable, proxiedSiteTable, terminalCliActionTable as actions,
+  budMachineTable, agentDataGrantTable, agentInvocationTable as invocation, auditEventTable, budTable, machineTable, proxiedSiteTable, terminalCliActionTable as actions,
   terminalCliBindingTable as bindings, terminalCliEpochTable as epochs, terminalSessionTable as terminals,
   threadTable, threadWaitTable, transportSessionTable as transports,
 } from "../db/schema.js";
@@ -24,7 +26,7 @@ type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 export type CliAction = typeof actions.$inferSelect;
 type Binding = typeof bindings.$inferSelect;
 export type CliSource = Pick<Binding, "machineId" | "sessionId" | "bindingId" | "transportId" | "shellGeneration">;
-export type CliInput = CliSource & Pick<CliAction, "generation" | "operation" | "requestId" | "targetRequestId" | "deadline"> & { permission?: Record<string, unknown>; personalData?: DataCommand; webView?: WebViewCommand; browser?: BrowserCliInput; handoff?: { reason: string; boot: string } };
+export type CliInput = CliSource & Pick<CliAction, "generation" | "operation" | "requestId" | "targetRequestId" | "deadline"> & { integration?: Integration; permission?: Record<string, unknown>; personalData?: DataCommand; webView?: WebViewCommand; browser?: BrowserCliInput; handoff?: { reason: string; boot: string } };
 const waitOperations: CliAction["operation"][] = ["browser.handoff", "app.request", "source.request"];
 const key = (input: Pick<CliInput, "machineId" | "requestId">) =>
   and(eq(actions.machineId, input.machineId), eq(actions.requestId, input.requestId));
@@ -87,7 +89,7 @@ async function authorize(tx: Tx, input: CliInput) {
   }
   const { turn, live } = active;
   if (!turn.reservesThread || turn.status !== "running" || !turn.workerId || !live || turn.cancelRequestedAt) return null;
-  if (waitOperations.includes(input.operation) && turn.origin !== "human") return null;
+  if ((waitOperations.includes(input.operation) || input.operation.startsWith("google.")) && turn.origin !== "human") return null;
   // Reuse the complete automation evidence and grant checks. No missing
   // ceiling or suspended run may downgrade to the idle path.
   if (turn.origin === "automation") {
@@ -116,10 +118,23 @@ function sameAuthority(action: CliAction, scope: Authority | null): scope is Aut
     scope.workerId === action.workerId && scope.fence === action.fence;
 }
 
+async function machineGrant(tx: Tx, scope: Authority, machine: CliAction["machineId"]) {
+  const [row] = await tx.select({ id: budMachineTable.grantId }).from(budMachineTable).where(and(
+    eq(budMachineTable.budId, scope.budId), eq(budMachineTable.machineId, machine),
+    eq(budMachineTable.createdByUserId, scope.createdByUserId))).for("share");
+  return row?.id ?? "";
+}
+
 async function receipt(tx: Tx, input: CliInput, scope: Authority) {
   if (!input.targetRequestId) return null;
   const [row] = await tx.select({ request_id: actions.requestId, operation: actions.operation,
     state: sql<string>`case
+      when ${actions.operation} like 'google.%' and ${actions.state}='pending' then
+        coalesce((select case when g.status='dispatching' then 'unknown'
+          when g.status in ('review','approved') and g.expires_at < clock_timestamp() then 'expired'
+          when g.status='review' then 'pending' else g.status end from google_agent_task g
+          where g.id=${actions.outcomeRef} and g.created_by_user_id=${actions.createdByUserId}
+          and g.invocation_id=${actions.invocationId}), 'canceled')
       when ${actions.operation}='app.request' and ${actions.state}='pending' then
         coalesce((select r.status from data_access_request r where r.id=${actions.outcomeRef}
           and r.created_by_user_id=${actions.createdByUserId} and r.invocation_id=${actions.invocationId}), 'canceled')
@@ -166,6 +181,7 @@ type LocalEffect = (tx: Tx, action: CliAction, scope: Authority) => Promise<Outc
 
 // Effects run inside the claim transaction. No user or carrier wait here.
 const dispatch: LocalEffect = async (tx, action, scope) => {
+  if (isIntegration(action.operation)) return { state: "ready" };
   if (dataOperation(action.operation)) {
     const code = await checkRead(tx, action, scope);
     if (!code) return { state: "ready" };
@@ -275,10 +291,11 @@ export async function settlePermission(tx: Tx, row: CliAction, state: "pending" 
 
 export class TerminalCliStore {
   constructor(private readonly database: Database = db, private readonly effect: LocalEffect = dispatch,
-    private readonly geoapify = new Geoapify()) {}
+    private readonly geoapify = new Geoapify(), private readonly google?: GoogleTasks) {}
 
   // One-shot capability keyed by the original in-memory admission. A row
   // loaded by another connection, a receipt or a retry cannot redeem it.
+  private readonly integrations = new WeakMap<CliAction, { command: Integration; grant: string; turnId: string }>();
   private readonly reads = new WeakMap<CliAction, DataCommand>();
 
   async verifySchema(): Promise<void> {
@@ -306,6 +323,10 @@ export class TerminalCliStore {
       where conrelid='terminal_cli_action'::regclass and conname='cli_action_operation'
       and pg_get_constraintdef(oid) like '%app.request%' and pg_get_constraintdef(oid) like '%source.request%'`);
     if (!permission.rowCount) throw new Error("terminal_cli_requires_migration_0100");
+    const integrations = await this.database.execute(sql`select count(*)::int as installed from pg_constraint
+      where conrelid='terminal_cli_action'::regclass and conname in ('cli_action_state','cli_action_operation')
+      and pg_get_constraintdef(oid) like '%web.read%' and pg_get_constraintdef(oid) like '%google.resume%'`);
+    if (integrations.rows[0].installed !== 2) throw new Error("terminal_cli_requires_migration_0101");
     await this.database.execute(sql`select can_save_places from bud_data_grant limit 0`);
     await this.database.execute(sql`select a.generation, a.read_rows, a.read_bytes, a.web_view_input, a.handoff_input, a.browser_images, b.shell_generation, e.generation
       from terminal_cli_action a, terminal_cli_binding b, terminal_cli_epoch e limit 0`);
@@ -354,7 +375,11 @@ export class TerminalCliStore {
       if (!scope || !current()) return "denied" as const;
       if (!await capacity(tx, input, scope)) return "busy" as const;
       if (!current()) return "denied" as const;
-      const { webView, browser, handoff, permission, personalData, ...source } = input;
+      const { integration, webView, browser, handoff, permission, personalData, ...source } = input;
+      if (!!integration !== isIntegration(input.operation) || integration && integration.operation !== input.operation) return "denied" as const;
+      const external = integration && scope.invocationId ? { command: integrationCommand.parse(integration),
+        grant: await machineGrant(tx, scope, input.machineId), turnId: scope.turnId } : null;
+      if (integration && !external?.grant) return "denied" as const;
       if (!!permission !== (input.operation === "app.request" || input.operation === "source.request")) return "denied" as const;
       if (personalData ? personalData.operation !== input.operation : dataOperation(input.operation)) return "denied" as const;
       const command = personalData ? dataCommand.parse(personalData) : null;
@@ -383,12 +408,44 @@ export class TerminalCliStore {
       // The CLI never retransmits a command. Even an identical duplicate
       // must recover through a separately authorized receipt lookup.
       if (!action) return "denied" as const;
+      if (external) this.integrations.set(action, external);
       if (command) this.reads.set(action, command);
       if (action.workerId) {
         await tx.execute(sql`select pg_notify('bud_terminal_cli', ${handoff || permission ? "wait:" + action.invocationId : "work:" + action.workerId})`);
         return action;
       }
       return execute(tx, action, this.effect);
+    });
+  }
+
+  async deliverIntegration(action: CliAction, abort: AbortSignal, current: () => boolean): Promise<{ code: string; result?: Record<string, unknown> }> {
+    const input = this.integrations.get(action);
+    this.integrations.delete(action);
+    if (!input || !current()) return { code: "DENIED" };
+    const signal = AbortSignal.any([abort, AbortSignal.timeout(Math.max(1, action.deadline.getTime() - Date.now()))]);
+    const check = async (tx: Tx) => {
+      const [row] = await tx.select().from(actions).where(and(key(action), eq(actions.state, "ready"),
+        eq(actions.bindingId, action.bindingId), eq(actions.generation, action.generation),
+        eq(actions.transportId, action.transportId), eq(actions.operation, input.command.operation))).for("share");
+      const scope = row && await authorize(tx, row);
+      return sameAuthority(action, scope) && !!scope.invocationId && scope.turnId === input.turnId &&
+        await machineGrant(tx, scope, action.machineId) === input.grant &&
+        await liveLease(tx, action.invocationId!, action.deadline) && current() && !signal.aborted;
+    };
+    const reply = await runIntegration(this.database, action, input.turnId, input.command, check, signal, this.google);
+    return this.transaction(async tx => {
+      const [row] = await tx.select().from(actions).where(and(key(action), eq(actions.state, "ready"))).for("update");
+      if (!row) return { code: "DENIED" };
+      const allowed = await check(tx) && (!reply.release || await reply.release(tx)) && current() && !signal.aborted;
+      // Never encourage replay of a possible or confirmed external effect.
+      const confirmed = reply.result?.effect_confirmed === true;
+      const code = allowed || reply.code === "UNKNOWN" || confirmed ? reply.code : "DENIED";
+      const state = code === "OK" ? "completed" : code === "PENDING" ? "pending" : code === "UNKNOWN" ? "unknown" : "denied";
+      await tx.update(actions).set({ state, settledAt: now, outcomeRef: reply.task }).where(key(row));
+      await audit(tx, row, state);
+      if (!allowed && confirmed) return { code, result: { kind: "google", operation: "resume", ok: true,
+        effect_confirmed: true, details_withheld: true } };
+      return { code, result: code === "OK" ? reply.result : undefined };
     });
   }
 
@@ -503,6 +560,7 @@ export class TerminalCliStore {
   }
 
   async expire(): Promise<void> {
+    await this.google?.cleanup();
     await this.database.update(actions).set({ state: "expired", webViewInput: null, handoffInput: null, permissionInput: null, settledAt: now })
       .where(and(inArray(actions.state, ["queued","ready"]), lt(actions.deadline, now)));
   }
@@ -565,7 +623,7 @@ export class TerminalCliStore {
 
   deliver(action: CliAction, webView?: WebViewCommand): Promise<{ code: string; result?: Record<string, unknown> } | null> {
     return this.transaction(async tx => {
-      if (dataOperation(action.operation)) return null;
+      if (dataOperation(action.operation) || isIntegration(action.operation)) return null;
       const [record] = await tx.select().from(actions).where(key(action));
       if (!record || record.fingerprint !== fingerprint({ ...action, webView }) || record.bindingId !== action.bindingId ||
         record.generation !== action.generation || record.transportId !== action.transportId) return null;

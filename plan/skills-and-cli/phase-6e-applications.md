@@ -2,7 +2,7 @@
 
 [Phase 6](phase-6-personal-data.md) · Build on [6a](phase-6a-authorization.md) · [Validation](validation-checklist.md#personal-data--phase-6)
 
-**Implemented** · [CLI v9](../../docs/proto.md#permission-commands) ·
+**Implemented** · [CLI v10](../../docs/proto.md#permission-commands) ·
 [App setup](../../service/src/agent/skills/app-data/SKILL.md) ·
 [Validation notes](../../debug/phase-6e-validation.md)
 

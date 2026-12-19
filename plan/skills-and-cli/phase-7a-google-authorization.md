@@ -2,8 +2,9 @@
 
 [Phase 7](phase-7-integrations.md) · [Next · Reads](phase-7b-google-reads.md) · [Validation](validation-checklist.md#integrations--phase-7)
 
-**Review and design only.** Produce a decision record and a reproducible
-baseline for 7b and 7c. Leave the current tools and consent behavior intact.
+**Review completed on 18 December 2026.** [Decisions and open questions](phase-7a-review.md)
+· [Operation inventory](phase-7a-operations.md) · [Test evidence](../../debug/phase-7a-google.md).
+No runtime change. The sections below describe the original brief.
 
 ## Trace the current path
 
@@ -31,8 +32,8 @@ check these boundaries against the code.
 
 Check Google's published requirements for Bud's specific use of Calendar,
 Gmail and Drive before implementing 7b. Record the sources and review date.
-Treat a possible MCP requirement and its timing as open questions. Distinguish
-published restrictions from proposals and identify any cases needing
+Recheck the published effective date and applicability at implementation.
+Distinguish published restrictions from proposals and record any specific
 clarification from Google.
 
 Compare keeping the existing API calls with running an MCP client in the

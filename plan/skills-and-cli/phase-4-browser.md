@@ -69,7 +69,7 @@ and shared UI, invocation, attachment and protocol docs.
 
 ## Phase 4a implementation
 
-[CLI v9](../../docs/proto.md#terminal-cli-v9) now supports
+[CLI v10](../../docs/proto.md#terminal-cli-v10) now supports
 `bud browser exec --file PATH` and stdin, with an optional summary and
 JSON output. Scripts share the existing REPL, browser controls and capture
 limits. Run screenshot cells in the foreground. The next terminal result

@@ -418,7 +418,10 @@ impl TerminalManager {
         if let Some(target) = command.target_request_id {
             request["target_request_id"] = json!(target);
         }
-        let budget = if command.operation.starts_with("browser.") {
+        let budget = if command.operation.starts_with("browser.")
+            || command.operation.starts_with("web.")
+            || command.operation.starts_with("google.")
+        {
             65_000
         } else if matches!(
             command.operation.as_str(),

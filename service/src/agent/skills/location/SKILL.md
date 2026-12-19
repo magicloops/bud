@@ -9,7 +9,7 @@ metadata:
 
 Use a terminal on a machine the owner approved for Location during this turn.
 Check `terminal_list` and use `terminal_open` with the machine name if needed.
-If offline, help reconnect the machine. The daemon and CLI need version 9.
+If offline, help reconnect the machine. The daemon and CLI need version 10.
 
 - `bud location recent --json` returns the latest known location. Check
   `as_of`, `age_seconds`, `moving`, `since`, `now_note`, `stale` and

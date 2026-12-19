@@ -305,7 +305,7 @@ New sessions receive the discovery variable `BUD_CLI_SOCKET` and a private
 bin directory containing just a link to this daemon's executable. The zsh
 and bash shims reassert this directory after startup files. An earlier
 shell without that environment can stay open. Use a fresh terminal for
-CLI work. [Wire details](../../../docs/proto.md#terminal-cli-v9).
+CLI work. [Wire details](../../../docs/proto.md#terminal-cli-v10).
 
 The pending acknowledgement exception also covers source and installation
 proposals. A generation rotation still prevents returning records.

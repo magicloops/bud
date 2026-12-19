@@ -1,3 +1,12 @@
+import Fastify from "fastify";
+import { googleRetentionInventory } from "../google/retention.js";
+import { AgentAccounts } from "../google/mcp-accounts.js";
+import { GoogleTasks } from "../google/mcp-tasks.js";
+import { GoogleOAuth } from "../google/oauth.js";
+import { googleFixture } from "../google/test-fixture.js";
+import { GoogleMcp } from "../google/mcp.js";
+import { registerGoogleRoutes } from "../google/routes.js";
+import type { Integration } from "./integration-cli.js";
 import { InvocationRepository } from "./invocation-repository.js";
 import { AppKeys } from "../personal-data/app-keys.js";
 import { SourceRequests } from "../personal-data/source-requests.js";
@@ -33,20 +42,20 @@ import { TerminalCliRuntime } from "./terminal-cli-runtime.js";
 import { TerminalCliStore, type CliInput } from "./terminal-cli-store.js";
 
 const frame = (type: string) => ({
-  type, id: ulid(), ts: Date.now(), proto: PROTO_VERSION, ext: {}, cli_version: 9,
+  type, id: ulid(), ts: Date.now(), proto: PROTO_VERSION, ext: {}, cli_version: 10,
   shell_generation: 'a'.repeat(64), execution_generation: randomUUID(),
   session_id: "sess_" + ulid(), binding_id: ulid(), request_id: ulid(),
 });
 
-test("both carriers require the entire CLI v9 command set", () => {
+test("both carriers require the entire CLI v10 command set", () => {
   const operations = ["context", "receipt", "web_view.open", "web_view.list", "web_view.close", "web_view.disable",
     "browser.exec", "browser.handoff", "source.request", "app.request", "contacts.search", "contacts.get", "contacts.history",
     "location.timeline", "location.recent", "location.visits", "location.context", "places.list", "places.nearby", "places.details", "places.save",
-    "health.workouts", "health.sleep"];
-  assert.ok(supportsTerminalCli({ version: 9, operations }));
-  assert.ok(!supportsTerminalCli({ version: 8, operations }));
-  assert.ok(!supportsTerminalCli({ version: 9, operations: operations.slice(0, -1) }));
-  assert.ok(!supportsTerminalCli({ version: 9 }));
+    "health.workouts", "health.sleep", "web.search", "web.read", "google.accounts", "google.calendars", "google.events", "google.event", "google.threads", "google.thread", "google.message", "google.drafts", "google.draft", "google.labels", "google.file", "google.create-draft", "google.star", "google.resume"];
+  assert.ok(supportsTerminalCli({ version: 10, operations }));
+  assert.ok(!supportsTerminalCli({ version: 9, operations }));
+  assert.ok(!supportsTerminalCli({ version: 10, operations: operations.slice(0, -1) }));
+  assert.ok(!supportsTerminalCli({ version: 10 }));
 });
 
 test("both CLI control codecs preserve typed frames", () => {
@@ -71,7 +80,7 @@ test("terminal CLI authorization and recovery", {
   const workers = new Pool({ connectionString: config.databaseUrl, options: "-c search_path=" + schema });
   const worker = new TerminalCliStore(drizzle(workers, { schema: tables }));
   const store = new TerminalCliStore();
-  const cli = new TerminalCli(store);
+  let cli = new TerminalCli(store);
   const workerId = randomUUID();
   const errors: string[] = [];
   const runtime = new TerminalCliRuntime(workerId, () => errors.push("runtime failed"), worker);
@@ -83,7 +92,7 @@ test("terminal CLI authorization and recovery", {
     finally { await pool.end(); }
   });
   // Install the actual deployment SQL, including its lifecycle triggers.
-  for (const name of ["machine", "bud", "bud_machine", "thread", "terminal_session", "audit_event",
+  for (const name of ["agent_context_checkpoint", "google_connection", "web_retrieval_request", "web_retrieval_artifact", "google_agent_account", "google_agent_grant", "google_agent_task", "machine", "bud", "bud_machine", "thread", "terminal_session", "audit_event",
     "transport_session", "browser_session", "browser_resource", "browser_handoff", "agent_invocation_action", "llm_call", "llm_call_item", "agent_invocation", "thread_wait", "message", "automation", "automation_revision",
     "automation_delivery", "data_access_request", "data_app_key", "data_source_request",
     "proxied_site", "bud_commit_hold", "push_notification_outbox", "data_installation", "agent_question_request", "automation_proposal", "automation_bootstrap_proposal", "data_owner_state", "data_access_log", "data_installation_source_state", "contact", "contact_revision", "location_visit", "location_observation", "location_visit_name", "place", "place_presence_event", "data_event",
@@ -110,6 +119,9 @@ test("terminal CLI authorization and recovery", {
   await assert.rejects(store.verifySchema(), /terminal_cli_requires_migration_0100/);
   const permissions = await readFile(new URL("../../drizzle/migrations/0100_app_installations.sql", import.meta.url), "utf8");
   for (const stmt of permissions.split("--> statement-breakpoint")) if (stmt.trim().startsWith('ALTER TABLE "terminal_cli_action"')) await pool.query(stmt);
+  await assert.rejects(store.verifySchema(), /terminal_cli_requires_migration_0101/);
+  const integrations = await readFile(new URL("../../drizzle/migrations/0101_cli_integrations.sql", import.meta.url), "utf8");
+  for (const stmt of integrations.split("--> statement-breakpoint")) if (stmt.trim().startsWith('ALTER TABLE "terminal_cli_action"')) await pool.query(stmt);
   assert.deepEqual((await pool.query("select state, read_rows, read_bytes from terminal_cli_action where request_id='old'")).rows,
     [{ state: "completed", read_rows: null, read_bytes: null }]);
   await pool.query("alter table thread_wait disable trigger cli_wait_epoch");
@@ -153,7 +165,7 @@ test("terminal CLI authorization and recovery", {
     await cli.receive(channel, req);
     return [...replies].reverse().find(row => row.request_id === req.request_id);
   }
-  async function exchangeData(shell: Awaited<ReturnType<typeof open>>, exchange: typeof grpcRead | typeof websocketRead, command: DataCommand) {
+  async function exchangeData(shell: Awaited<ReturnType<typeof open>>, exchange: typeof grpcRead | typeof websocketRead, command: DataCommand | Integration) {
     await cli.status(channel, shell.ready);
     const current = (await shell.input()).generation;
     for (let i = 0; i < 100 && shell.generation() !== current; i++) await sleep(10);
@@ -180,6 +192,189 @@ test("terminal CLI authorization and recovery", {
     assert.equal(action.state, "queued");
     return action;
   }
+
+  await t.test("web research is invocation bound across carriers and suppresses canceled responses", async t => {
+    const shell = await open("research");
+    const search = { operation: "web.search", args: { query: "synthetic search", limit: 1 } } as const;
+    assert.equal(await store.admit({ ...await shell.input(), operation: search.operation, integration: search }, () => true), "denied");
+    const update = await start(shell);
+    const before = { ...process.env };
+    t.after(() => { process.env = before; });
+    process.env.FIRECRAWL_API_KEY = "fixture";
+    process.env.WEB_RETRIEVAL_ENABLED = "1";
+    let calls = 0;
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      assert.ok(url.startsWith("https://api.firecrawl.dev/v2/"));
+      calls++;
+      if (calls === 3) await update({ cancelRequestedAt: new Date() });
+      return Response.json({ success: true, data: url.endsWith("search")
+        ? { web: [{ title: "Transit", url: "https://example.org/schedule", description: "snippet" }] }
+        : { markdown: "A🙂B", metadata: { url: "https://example.org/new" } } });
+    });
+    const hits = await exchangeData(shell, websocketRead, search);
+    assert.equal(hits.code, "OK");
+    const ref = (hits.result as { results: { reference_id: string }[] }).results[0].reference_id;
+    const page = (await exchangeData(shell, grpcRead, { operation: "web.read",
+      args: { url_or_reference: ref, start: 0, length: 2 } })).result as Record<string, string>;
+    assert.equal(page.text, "A🙂");
+    assert.equal(page.url, "https://example.org/new");
+    const tail = await exchangeData(shell, websocketRead, { operation: "web.read",
+      args: { url_or_reference: page.reference_id, start: 2, length: 10 } });
+    assert.equal((tail.result as { text: string }).text, "B");
+    process.env.WEB_RETRIEVAL_ENABLED = "0";
+    assert.equal((await exchangeData(shell, grpcRead, search)).code, "web_unavailable");
+    assert.equal(calls, 2);
+    process.env.WEB_RETRIEVAL_ENABLED = "1";
+    const job = await queued({ ...await shell.input(), operation: search.operation, integration: search });
+    await worker.work(workerId);
+    const result = await store.deliverIntegration(job, new AbortController().signal, () => true);
+    assert.equal(result.code, "DENIED");
+    assert.equal(result.result, undefined);
+    assert.equal((await pool.query("select count(*)::int n from web_retrieval_artifact")).rows[0].n, 2);
+    assert.doesNotMatch(JSON.stringify((await pool.query("select * from terminal_cli_action where bud_id='research'")).rows), /synthetic search|snippet/);
+  });
+
+  await t.test("MCP requires live consent and one-use approvals, including after elicitation", async t => {
+    const f = googleFixture();
+    const accounts = new AgentAccounts(db, new GoogleOAuth(f.config, f.fetcher), () => Buffer.alloc(32, 1));
+    const owner = createdByUserId;
+    const session = "cookie";
+    const shell = await open("workspace");
+    const update = await start(shell);
+    async function link(subject: string, id?: string) {
+      const url = await accounts.begin(owner, session, "gmail", true, id);
+      f.authorize(url, subject);
+      const state = new URL(url).searchParams.get("state")!;
+      await assert.rejects(accounts.finish(owner, "foreign", state, subject));
+      const accountId = await accounts.finish(owner, session, state, subject);
+      await assert.rejects(accounts.finish(owner, session, state, subject));
+      return accountId;
+    }
+    const id = await link("alice");
+    const second = await link("second");
+    await assert.rejects(link("wrong", id));
+    let calls = 0;
+    let onCall: (params: Record<string, unknown>) => Promise<unknown> = async () => { throw new Error("fixture"); };
+    const google = new GoogleTasks(accounts, new GoogleMcp(async (url, init) => {
+      calls++;
+      assert.equal(url, "https://gmailmcp.googleapis.com/mcp/v1");
+      assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer alice");
+      const body = JSON.parse(String(init?.body));
+      return Response.json({ jsonrpc: "2.0", id: body.id, result: await onCall(body.params) });
+    }));
+    const server = Fastify();
+    t.after(() => server.close());
+    await registerGoogleRoutes(server, undefined, async request => ({
+      userId: String(request.headers["x-viewer"] ?? owner), authType: "cookie", email: null, sessionId: session,
+    }), undefined, undefined, google);
+    const route = "/api/google/agent";
+    const post = (payload: Record<string, unknown>, actor = owner, origin = config.betterAuthTrustedOrigins[0]) =>
+      server.inject({ url: route, method: "POST", headers: { origin, "x-viewer": actor }, payload });
+    const inventory = async () => (await server.inject({ url: route })).json();
+    const info = await inventory();
+    const grant = { action: "grant", service: "gmail", write: true, id, bud_id: shell.budId,
+      epoch: info.connections.find((c: { id: string }) => c.id === id).epoch,
+      grants: [info.choices.find((c: { bud_id: string }) => c.bud_id === shell.budId).id] };
+    assert.equal((await post(grant, owner, "https://wrong.invalid")).statusCode, 403);
+    assert.equal((await post(grant, "foreign")).statusCode, 404);
+    assert.equal((await post(grant)).statusCode, 200);
+    const previous = cli;
+    const staged = new TerminalCliStore(db, undefined, undefined, google);
+    cli = new TerminalCli(staged);
+    t.after(() => { cli.close(); cli = previous; });
+    const list = { operation: "google.accounts", args: { service: "gmail" } } as const;
+    const visible = await exchangeData(shell, grpcRead, list);
+    assert.deepEqual((visible.result as { accounts: unknown[] }).accounts, [{ id, email: "alice@example.com", write: true }]);
+    assert.doesNotMatch(JSON.stringify(visible), /second/);
+    const propose = { operation: "google.create-draft", args: { account: id, subject: "private title",
+      to: ["friend@example.com"], body: "private draft" } } as const;
+    const first = await exchangeData(shell, websocketRead, { ...propose, args: { ...propose.args, to: [...propose.args.to] } });
+    assert.equal(first.code, "PENDING");
+    assert.doesNotMatch(JSON.stringify(first), /private|example.com/);
+    assert.equal(calls, 0);
+    const execute = async (command: Integration) => {
+      const admit = async () => staged.admit({ ...await shell.input(), operation: command.operation, integration: command }, () => true);
+      let job = await admit();
+      if (job === "busy") { await sleep(1050); job = await admit(); }
+      assert.ok(typeof job !== "string");
+      await worker.work(workerId);
+      return staged.deliverIntegration(job, new AbortController().signal, () => true);
+    };
+    const resume = (request_id: string) => execute({ operation: "google.resume", args: { request_id } });
+    const review = async (choice = "allow") => {
+      const [r] = (await inventory()).reviews;
+      assert.ok(r);
+      const body = { action: "decide", id: r.id, revision: r.revision, choice };
+      assert.equal((await post(body, "foreign")).statusCode, 404);
+      assert.equal((await post(body)).statusCode, 200);
+      assert.equal((await post(body)).statusCode, 404);
+      return r.id;
+    };
+    assert.equal((await resume(String(first.request_id))).code, "google_denied");
+    assert.equal((await googleRetentionInventory(db, owner)).retained_proposals, 1);
+    assert.equal((await googleRetentionInventory(db, "foreign")).retained_proposals, 0);
+    assert.doesNotMatch(JSON.stringify((await pool.query("select * from google_agent_task")).rows), /private draft/);
+    const task = await review();
+    const draft = { to: ["friend@example.com"], body: "private draft", subject: "private title", includeSignature: false };
+    onCall = async params => {
+      assert.equal(params.name, "create_draft");
+      assert.deepEqual(params.arguments, draft);
+      return { resultType: "input_required", requestState: "opaque", inputRequests: { approval_choice: {
+        method: "elicitation/create", params: { mode: "form", message: "Review draft",
+          requestedSchema: { type: "object", required: ["approval_choice"], properties: { approval_choice: {
+            type: "string", title: "Allow?", enum: ["ALLOW_ONCE","DENY_ONCE"], enumNames: ["Allow once","Decline"] } } } } } } };
+    };
+    const concurrent = await Promise.all([resume(task), resume(task)]);
+    assert.deepEqual(concurrent.map(r => r.code).sort(), ["PENDING","google_denied"]);
+    assert.equal(calls, 1);
+    assert.doesNotMatch(JSON.stringify(await inventory()), /opaque|refresh-alice/);
+    await review("ALLOW_ONCE");
+    onCall = async params => {
+      assert.equal(params.requestState, "opaque");
+      assert.deepEqual(params.arguments, draft);
+      assert.deepEqual(params.inputResponses, { approval_choice: { action: "accept", content: { approval_choice: "ALLOW_ONCE" } } });
+      return { resultType: "complete", structuredContent: { id: "draft", raw: "private" } };
+    };
+    const complete = await resume(task);
+    assert.deepEqual(complete.result?.data, { id: "draft" });
+    assert.equal((await resume(task)).code, "google_denied");
+    assert.equal(calls, 2);
+    await execute({ operation: "google.star", args: { message_id: "msg", starred: true } });
+    onCall = async params => ({ resultType: "complete", structuredContent: params.name === "get_message"
+      ? { id: "msg", labelIds: calls === 3 ? [] : ["STARRED"] } : { messageId: "msg" } });
+    assert.equal((await resume(await review())).code, "OK");
+    assert.equal(calls, 5);
+    await execute({ operation: "google.star", args: { message_id: "msg", starred: true } });
+    assert.equal((await resume(await review())).code, "OK");
+    assert.equal(calls, 6);
+    await execute({ ...propose, args: { ...propose.args, to: draft.to } });
+    onCall = async () => { throw new Error("lost reply"); };
+    const lost = await review();
+    assert.equal((await resume(lost)).code, "UNKNOWN");
+    assert.equal((await resume(lost)).code, "google_denied");
+    assert.equal((await pool.query("select state from terminal_cli_action where request_id=$1", [lost])).rows[0].state, "unknown");
+    const search = { operation: "google.threads", args: { query: "in:inbox", limit: 1 } } as const;
+    await execute(search);
+    const page = await review();
+    onCall = async () => ({ resultType: "complete", structuredContent: { threads: [{ id: "t" }], nextPageToken: "secret-page" } });
+    assert.equal((await resume(page)).result?.next_request_id, page);
+    onCall = async params => {
+      assert.deepEqual(params.arguments, { query: "in:inbox", view: "THREAD_VIEW_SUMMARY", pageSize: 1, pageToken: "secret-page" });
+      await post({ ...grant, grants: [] });
+      return { resultType: "complete", structuredContent: { threads: [{ id: "private" }] } };
+    };
+    assert.equal((await resume(page)).result, undefined);
+    assert.equal((await execute(search)).code, "google_denied");
+    assert.equal((await post(grant)).statusCode, 200);
+    await execute(search);
+    await update({ cancelRequestedAt: new Date() });
+    await google.cleanup();
+    assert.equal((await pool.query("select count(*)::int n from google_agent_task where proposal is not null")).rows[0].n, 0);
+    await accounts.disconnect(owner, id);
+    const receipts = await pool.query("select request_id,state from terminal_cli_action where request_id in ($1,$2)", [task,lost]);
+    assert.deepEqual(Object.fromEntries(receipts.rows.map(r => [r.request_id, r.state])), { [task]: "completed", [lost]: "unknown" });
+    assert.deepEqual((await inventory()).connections.map((c: { id: string }) => c.id), [second]);
+  });
 
   await t.test("personal data requires the active turn and a reviewed grant for this terminal", async () => {
     const shell = await open("data");

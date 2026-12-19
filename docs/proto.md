@@ -2683,7 +2683,7 @@ query credentials, verification hashes or encrypted credential envelopes.
 The backend helper receives protected delivery through signed setup endpoints.
 See the [app data API](../plan/personal-data-ingestion-and-agent-triggers/implemented-app-data-api.md)
 and [handoff contract](../plan/personal-data-ingestion-and-agent-triggers/app-key-handoff.md)
-for exact request, decision, setup and revocation contracts. Issuing new proposals requires CLI v9. Existing app API credentials remain valid.
+for exact request, decision, setup and revocation contracts. Issuing new proposals requires CLI v10. Existing app API credentials remain valid.
 
 #### Automation activation reviews and recovery
 
@@ -3109,7 +3109,7 @@ If the Bud reconnects before a later provider step, the service refreshes enviro
   - human terminal interrupt is thread-scoped at `POST /api/threads/:thread_id/terminals/:session_id/interrupt` and sends `key:"ctrl+c"` through `terminal_send` while rejecting older pending waits as `interrupted`
   - model-facing `terminal.send` now uses `command`, `raw_text`, or `key` instead of `text` plus optional `submit`; browser-facing tool args follow the same shape while the service still adapts to the existing Bud `terminal_send{text|key, submit?}` wire frame
   - completed `terminal.send` tool results now include `input_dispatched`, `command_sent`, `raw_text_sent`, `key_sent`, and `enter_requested` so clients do not infer Enter behavior from `submitted`
-  - web views use the [terminal CLI](#terminal-cli-v9). Existing tool rows remain readable.
+  - web views use the [terminal CLI](#terminal-cli-v10). Existing tool rows remain readable.
   - legacy standalone run transport and browser `/api/runs/*` streaming are removed from the supported protocol
 
 
@@ -3228,7 +3228,7 @@ the event and retain their previous visual behavior. See
 ### Browser agent tool results (Phase 1)
 
 Historical provider calls and results remain readable in stored conversations.
-For live turns see [terminal CLI v9](#terminal-cli-v9) and
+For live turns see [terminal CLI v10](#terminal-cli-v10) and
 [browser handoff](#browser-handoff). Browser script output travels through
 terminal results. The `browser_request_handoff` event name remains part of
 the UI protocol. Only the service can publish a handoff after a durable park.
@@ -4340,7 +4340,7 @@ polling until reload; no permanent legacy polling mode is introduced.
 
 This section supersedes earlier old-tool catalogs, development-only selection,
 compact-observation negotiation, pagination and historical browser-result hydration.
-The subsequent [CLI migration](#terminal-cli-v9) retires both REPL provider
+The subsequent [CLI migration](#terminal-cli-v10) retires both REPL provider
 tools, `browser_exec` and `browser_request_handoff`. The browser skill teaches
 `bud browser exec` and `bud browser handoff`.
 `BUD_BROWSER_TOOL_MODE` has no effect. Old open/observe/act/close tool names reject
@@ -4745,6 +4745,13 @@ OAuth scopes. Browser mutations require a trusted Origin for cookie authenticati
 foreign connections and return threads resolve as 404 before mutation. Credentials
 remain service-only; ownership derives from the signed-in viewer and human invocation.
 
+If the grant cannot be verified when publishing a result, the existing
+Google tool payload carries `details_withheld:true` and `retryable:false`.
+A read or discovery reports `ok:false` with `google_connection_changed`.
+A confirmed write reports `ok:true` and `effect_confirmed:true`. Do not
+repeat it. These payloads omit account, arguments and returned data.
+This does not retract previously published messages.
+
 Google calls use normal tool results and existing transcript recovery. There is no
 per-action approval endpoint, approval card, pending-review collection or global
 write-policy switch. Deploy matching service/web for the task-access card contract;
@@ -4812,10 +4819,10 @@ offline or the listener is confirmed stopped receives state
 does not prevent admission. No listener observation authorizes data access.
 See [share requests and rollout](../plan/web-view-sharing/implementation-spec.md).
 
-## Terminal CLI v9
+## Terminal CLI v10
 
 A daemon with a working listener advertises
-`capabilities.cli = {"version":9,"operations":["context","receipt","web_view.list","web_view.open","web_view.close","web_view.disable","browser.exec","browser.handoff","source.request","app.request","contacts.search","contacts.get","contacts.history","location.timeline","location.recent","location.visits","location.context","places.list","places.nearby","places.details","places.save","health.workouts","health.sleep"]}`.
+`capabilities.cli = {"version":10,"operations":["context","receipt","web_view.list","web_view.open","web_view.close","web_view.disable","browser.exec","browser.handoff","source.request","app.request","contacts.search","contacts.get","contacts.history","location.timeline","location.recent","location.visits","location.context","places.list","places.nearby","places.details","places.save","health.workouts","health.sleep","web.search","web.read","google.accounts","google.calendars","google.events","google.event","google.threads","google.thread","google.message","google.drafts","google.draft","google.labels","google.file","google.create-draft","google.star","google.resume"]}`.
 These four typed protobuf cases carry the base control envelope with
 `frame_json` at field 99 over authenticated WebSocket and gRPC control.
 They use the original control connection even with a separate data stream.
@@ -4826,13 +4833,13 @@ On each new attachment, `terminal_status` ready includes a fresh ULID
 digest of the holder child PID and OS birth time. Resize keeps the binding.
 The service binds it to the authenticated transport and live terminal in SQL.
 The service supplies a fresh per-thread UUID on execution state changes.
-All four frames carry `cli_version: 9`, `binding_id`, `shell_generation`
+All four frames carry `cli_version: 10`, `binding_id`, `shell_generation`
 and `execution_generation` in addition to the envelope.
 
 | Payload | Direction | Additional fields |
 | --- | --- | --- |
 | `cli_bound` (192) | Service to daemon | `session_id`. Enables the attachment or updates its execution generation. |
-| `cli_request` (193) | Daemon to service | `session_id`, fresh ULID `request_id`, absolute Unix `deadline_ms`, `operation`. Only `receipt` requires and accepts `target_request_id`, a ULID. Only `web_view.*`, `browser.*`, `contacts.*`, `location.*`, `places.*` and `health.*` commands require and accept an `args` object. |
+| `cli_request` (193) | Daemon to service | `session_id`, fresh ULID `request_id`, absolute Unix `deadline_ms`, `operation`. Only `receipt` requires and accepts `target_request_id`, a ULID. Only `web_view.*`, `browser.*`, `contacts.*`, `location.*`, `places.*`, `health.*`, `app.request`, `source.request`, `web.*` and `google.*` commands require and accept an `args` object. |
 | `cli_result` (194) | Service to daemon | `request_id` and `code` of `OK`, `DENIED`, `UNAVAILABLE`, `PENDING`, `UNKNOWN` or an operation validation error. Only OK includes `result`. |
 | `cli_cancel` (195) | Daemon to service | `session_id` and `request_id`. Abandons the reply and cancels queued work. A committed action keeps its outcome. |
 
@@ -4844,22 +4851,49 @@ and thread. It never returns previous output or grants authority.
 The [daemon socket](../bud/src/terminal/terminal.spec.md#terminal-cli)
 accepts one big-endian u32 length and UTF-8 JSON body per direction, up to
 400 KiB per request and 256 KiB per reply to accommodate JSON escaping.
-Requests other than browser cells retain a 4 KiB limit after parsing. Read commands use `{"version":8,"operation":"context"}` or
-`{"version":8,"operation":"receipt","target_request_id":"…"}`.
+The parsed limit is 4 KiB except for browser cells, installation requests (16 KiB), and web research and Google commands (62,464 bytes). Read commands use `{"version":10,"operation":"context"}` or
+`{"version":10,"operation":"receipt","target_request_id":"…"}`.
 The daemon snapshots the current binding and generation at accept, checks
 the peer against the live holder and supplies all acting identifiers.
 Before dispatch and delivery the same attachment and generation must
 still be valid. Reattachment, disconnect and generation changes invalidate
 old requests, except for the payload-free pending acknowledgement below. A surviving process can start a new call with current permissions.
 
-The daemon allows 65 seconds for a browser reply, 20 seconds for
+The daemon allows 65 seconds for browser, web research and Google replies, 20 seconds for
 `places.nearby` and `places.details`, and five seconds for
 other operations. The gateway rejects unknown fields, unsupported operations,
-past deadlines and deadlines more than 70 seconds ahead for browser operations,
+past deadlines and deadlines more than 70 seconds ahead for browser, web research and Google operations,
 25 seconds for those two external lookups or ten seconds otherwise. Per second the service admits at most 64 per machine, 16 per terminal
 and 32 per invocation, with outstanding limits of 32, 8 and 16 respectively.
 Duplicate machine/request IDs cannot run again. On ambiguous completion use
 `bud receipt REQUEST_ID --json`. A fresh execution gets a different ID.
+
+### Research and agent accounts
+
+CLI v10 requires migration 0101, matching workers and a restarted daemon.
+Terminal commands use the same binding, cancellation and response envelope on
+both carriers. Each child has its own receipt. The originating gateway holds
+the arguments in memory. The worker authorizes a queued request under the
+current lease. The gateway checks the live grant ID, session and invocation
+again before provider dispatch and publication.
+
+- [Public web](web-retrieval.md) uses `web.search` and `web.read`.
+  The result carries `kind: "web_retrieval"` and operation `search` or `read`.
+- The [staged Google host](../service/src/google/google.spec.md#staged-agent-accounts)
+  accepts only the listed Google operations during human turns. The normal
+  service returns `google_unavailable` without touching a provider. In tests,
+  `google.accounts` takes a service and `google.resume` takes the initial
+  request ID. See [argument schemas](../service/src/google/mcp-commands.ts).
+  A proposal or provider prompt returns PENDING, exit 5, without content.
+  Keep the original receipt ID for every continuation. An uncertain effect
+  returns UNKNOWN, exit 6. A confirmed write can return only confirmation.
+  Results have kind `google`, operation `accounts` or `resume` and `ok`.
+  No approval, provider credentials or arbitrary dispatch through CLI frames.
+
+The staged signed-in cookie UI uses GET and POST `/api/google/agent` for
+inventory, connection, grant, disconnect and decision. The callback is
+GET `/api/google/agent/callback`. See [contracts](../service/src/google/mcp-routes.ts).
+Production registers none of these routes. No new SSE or mobile contract.
 
 ### Contacts commands
 
@@ -4868,7 +4902,7 @@ and the specific machine selected by the owner. They use the existing control
 frames. For example, the CLI sends this local socket request.
 
 ```json
-{"version":8,"operation":"contacts.search","args":{"search":"Ada","limit":10}}
+{"version":10,"operation":"contacts.search","args":{"search":"Ada","limit":10}}
 ```
 
 | Operation | Arguments |
@@ -4956,7 +4990,7 @@ See the [example](../service/src/agent/skills/health/SKILL.md).
 
 The local socket uses the same operation names and argument objects as the
 control protocol, for example
-`{"version":8,"operation":"web_view.list","args":{"target_port":5173}}`.
+`{"version":10,"operation":"web_view.list","args":{"target_port":5173}}`.
 The CLI derives loopback host, port and path from a literal HTTP URL.
 
 | Operation | Strict arguments | Result with `action` |
@@ -5023,7 +5057,7 @@ are added to shell output or SSE. No pane change or wait is implied.
 
 ### Permission commands
 
-The v9 terminal CLI accepts two more operations with strictly validated args.
+The v10 terminal CLI accepts two more operations with strictly validated args.
 
 - `source.request` takes `source` (contacts, location or health), `purpose`
   (1–120 characters) and optional `level` (always for location).
@@ -5100,13 +5134,13 @@ Apply `0091_terminal_cli.sql`, `0092_terminal_web_views.sql`,
 `0093_terminal_browser_exec.sql`, `0094_terminal_browser_handoff.sql` and subsequent migrations through
 `0100_app_installations.sql` before service startup. Drain prior workers, deploy
 the service, workers, web client and rebuilt iOS review UI, then restart the daemon with its
-matching v9 CLI. Earlier CLI capabilities leave the commands unavailable.
+matching v10 CLI. Earlier CLI capabilities leave the commands unavailable.
 Existing holders can reattach. Open a new terminal if a shell predates
 socket discovery. Keep the migrations on rollback.
 
 [Phase 4c](../plan/skills-and-cli/phase-4-browser.md) removes the provider
 tools. For a coordinated cutover, drain active calls and ensure the target
-machines have the matching v9 CLI, daemon and prepared browser before switching
+machines have the matching v10 CLI, daemon and prepared browser before switching
 the service. Existing parked waits can resume. There is no additional migration,
 protocol version change or UI deployment for 4c.
 

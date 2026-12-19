@@ -1,3 +1,4 @@
+import type { GoogleReleaseCheck } from "../google/connections.js";
 import type { GoogleToolName } from "../google/agent-tools.js";
 import { isWebTool, type WebTool } from "../web-retrieval/contracts.js";
 import { isAutomationToolName, type AutomationToolName } from "../personal-data/automation-tool-contracts.js";
@@ -339,6 +340,8 @@ export function isWebRetrievalToolDirective(directive: AgentToolCallDirective): 
 }
 export type GoogleToolCallDirective = Extract<AgentToolCallDirective, { tool: GoogleToolName }>;
 export type ExecutedGoogleTool = {
+  /** Internal only. Never persist the guard or its owner in the tool payload. */
+  publication?: { owner: string; check: GoogleReleaseCheck; withheld: ExecutedGoogleTool };
   directive: GoogleToolCallDirective; args: Record<string, unknown>; summary: string; outputTruncationReason: null;
   result: { kind: "google"; ok: boolean; error?: string; retryable?: boolean }; payload: Record<string, unknown>;
 };

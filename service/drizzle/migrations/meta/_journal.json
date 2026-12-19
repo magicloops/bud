@@ -708,6 +708,13 @@
       "when": 1797644080163,
       "tag": "0100_app_installations",
       "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1797659395044,
+      "tag": "0101_cli_integrations",
+      "breakpoints": true
     }
   ]
 }

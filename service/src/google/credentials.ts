@@ -14,6 +14,9 @@ export function readGoogleEncryptionKey(raw = process.env.GOOGLE_TOKEN_ENCRYPTIO
   return key;
 }
 export function encryptGoogleCredentials(value: GoogleCredentials, aad: string, key: Buffer): string {
+  return sealGoogleData(value, aad, key);
+}
+export function sealGoogleData(value: unknown, aad: string, key: Buffer): string {
   const plaintext = Buffer.from(JSON.stringify(value));
   if (plaintext.length > 64 * 1024) throw new GoogleError("google_credentials_too_large");
   const iv = randomBytes(12), cipher = createCipheriv("aes-256-gcm", key, iv);
@@ -22,6 +25,9 @@ export function encryptGoogleCredentials(value: GoogleCredentials, aad: string, 
   return ["v1", iv.toString("base64url"), cipher.getAuthTag().toString("base64url"), encrypted.toString("base64url")].join(".");
 }
 export function decryptGoogleCredentials(value: string, aad: string, key: Buffer): GoogleCredentials {
+  return openGoogleData(value, aad, key) as GoogleCredentials;
+}
+export function openGoogleData(value: string, aad: string, key: Buffer): unknown {
   try {
     const [version, iv, tag, body, extra] = value.split(".");
     if (version !== "v1" || !iv || !tag || !body || extra) throw new Error();
