@@ -1,4 +1,4 @@
-import type { CliHandoff } from "./cli-wait.js";
+import type { CliHandoff, CliPermission } from "./cli-wait.js";
 import type { OnTerminalDispatch } from "../runtime/terminal/request-dispatcher.js";
 import { EventEmitter } from "node:events";
 import { Client } from "pg";
@@ -44,8 +44,8 @@ export function waitForCli(requestId: string, signal: AbortSignal): Promise<void
 // replies during a claim, join that transaction before recording any result.
 // A winning park detaches only this caller, never the running program.
 export async function duringTerminal<T>(id: string, execute: (sent: OnTerminalDispatch) => Promise<T>,
-  claim: () => Promise<CliHandoff | null>): Promise<{ wait: CliHandoff } | { value: T }> {
-  let checking: Promise<CliHandoff | null> | undefined;
+  claim: () => Promise<CliHandoff | CliPermission | null>): Promise<{ wait: CliHandoff | CliPermission } | { value: T }> {
+  let checking: Promise<CliHandoff | CliPermission | null> | undefined;
   let unsubscribe: (() => void) | undefined;
   const sent: OnTerminalDispatch = detach => {
     unsubscribe?.();

@@ -27,8 +27,6 @@ export type AgentToolCallDirective =
   | { type: "tool_call"; tool: GoogleToolName; args: Record<string, unknown>; callId: string }
   | { type: "tool_call"; tool: WebTool; args: Record<string, unknown>; callId: string }
   | { type: "tool_call"; tool: AutomationToolName; args: Record<string, unknown>; callId: string }
-  | { type: "tool_call"; tool: "data_request_api_key"; args: Record<string, unknown>; callId: string }
-  | { type: "tool_call"; tool: "data_source_request"; args: Record<string, unknown>; callId: string }
   | { type: "tool_call"; tool: ThreadToolName; args: Record<string, unknown>; callId: string }
   | { type: "tool_call"; tool: BudToolName; args: Record<string, unknown>; callId: string }
   | { type: "tool_call"; tool: PersonalDataTool; args: Record<string, unknown>; callId: string }
@@ -339,19 +337,6 @@ export type ExecutedWebRetrievalTool = {
 export function isWebRetrievalToolDirective(directive: AgentToolCallDirective): directive is WebRetrievalToolCallDirective {
   return isWebTool(directive.tool);
 }
-export type SourceRequestToolCallDirective = Extract<AgentToolCallDirective, { tool: "data_source_request" }>;
-/** A request for a data source that was answered at once, with no card. */
-export type ExecutedSourceRequestTool = {
-  directive: SourceRequestToolCallDirective;
-  args: Record<string, unknown>;
-  summary: string;
-  outputTruncationReason: null;
-  result: { kind: "source_access"; ok: boolean; error?: string };
-  payload: Record<string, unknown>;
-};
-export function isSourceRequestToolDirective(directive: AgentToolCallDirective): directive is SourceRequestToolCallDirective {
-  return directive.tool === "data_source_request";
-}
 export type GoogleToolCallDirective = Extract<AgentToolCallDirective, { tool: GoogleToolName }>;
 export type ExecutedGoogleTool = {
   directive: GoogleToolCallDirective; args: Record<string, unknown>; summary: string; outputTruncationReason: null;
@@ -362,7 +347,6 @@ export function isGoogleToolDirective(directive: AgentToolCallDirective): direct
 }
 export type ExecutedAgentTool =
   | ExecutedGoogleTool
-  | ExecutedSourceRequestTool
   | ExecutedWebRetrievalTool
   | ExecutedAutomationTool
   | ExecutedTerminalTool
@@ -423,8 +407,6 @@ export function toolNameForConversation(
   | BrowserToolName
   | PersonalDataTool
   | WebTool
-  | "data_request_api_key"
-  | "data_source_request"
   | ThreadToolName
   | BudToolName
   | AutomationToolName
@@ -438,8 +420,6 @@ export function toolNameForConversation(
     case "automations_request_activation":
     case "automations_request_existing_contacts":
     case "automations_pause":
-    case "data_request_api_key":
-    case "data_source_request":
     case "thread_start":
     case "thread_send":
     case "thread_wait":
@@ -546,8 +526,6 @@ export function buildToolArgs(
     case "automations_request_activation":
     case "automations_request_existing_contacts":
     case "automations_pause":
-    case "data_request_api_key":
-    case "data_source_request":
     case "thread_start":
     case "thread_send":
     case "thread_wait":

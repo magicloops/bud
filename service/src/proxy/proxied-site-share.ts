@@ -585,6 +585,15 @@ export async function suspendSiteShares(tx: Transaction, args: {
   return rows.map((row) => row.shareId);
 }
 
+/** Same predicate as suspension. No URL or token leaves the share store. */
+export function sharesForApproval(reader: Reader, owner: string, siteId: string) {
+  const share = proxiedSiteShareTable;
+  return reader.select({ share_id: share.shareId, label: share.label, site_id: share.proxiedSiteId })
+    .from(share).where(and(inSameApp(share.proxiedSiteId, owner, siteId), eq(share.createdByUserId, owner),
+      isNull(share.revokedAt), isNull(share.suspendedAt), notExpired(share.expiresAt, sql`now()`)))
+    .orderBy(share.shareId);
+}
+
 /** Whether the site's app has a share a guest could use now, through any of its web views. For tagging app reads "while shared". */
 export async function siteHasLiveShare(reader: Reader, owner: string, siteId: string): Promise<boolean> {
   const [row] = await reader

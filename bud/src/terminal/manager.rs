@@ -162,7 +162,7 @@ struct State {
         String,
         (
             CliSnapshot,
-            bool, // Only a handoff can acknowledge its own generation change.
+            bool, // Only a parked CLI wait can acknowledge its own generation change.
             tokio::sync::oneshot::Sender<crate::cli::Response>,
         ),
     >,
@@ -393,7 +393,14 @@ impl TerminalManager {
             inner.cli_requests.retain(|_, (_, _, tx)| !tx.is_closed());
             inner.cli_requests.insert(
                 request_id.clone(),
-                (snapshot.clone(), command.operation == "browser.handoff", tx),
+                (
+                    snapshot.clone(),
+                    matches!(
+                        command.operation.as_str(),
+                        "browser.handoff" | "app.request" | "source.request"
+                    ),
+                    tx,
+                ),
             );
             sender
         };
@@ -447,7 +454,10 @@ impl TerminalManager {
                 .await
                 .is_some_and(|e| Arc::ptr_eq(&e, &entry))
             || (entry.cli_generation.lock().unwrap().as_ref() != Some(&snapshot.generation)
-                && !(command.operation == "browser.handoff" && response.pending_ack()))
+                && !(matches!(
+                    command.operation.as_str(),
+                    "browser.handoff" | "app.request" | "source.request"
+                ) && response.pending_ack()))
             || !peer.live()
         {
             return Response::interrupted(request_id);

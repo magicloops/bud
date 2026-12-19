@@ -1,3 +1,5 @@
+import { appKeyRequestSchema } from "../personal-data/app-key-contracts.js";
+import { parseSourceRequestInput } from "../personal-data/source-requests.js";
 import { dataCommand, dataOperation } from "./data-cli.js";
 import { z } from "zod";
 import { type MachineId } from "../db/schema.js";
@@ -208,13 +210,27 @@ export class TerminalCli {
       await channel.send("cli_result", { ...reply, code: data.operation.startsWith("contacts.") ? "contacts_invalid_arguments" : "data_invalid_arguments" });
       return;
     }
-    const webView = "args" in data && !browser && !handoff && !personalData ? webViewCommand.safeParse({ ...data.args, operation: data.operation }) : null;
-    if ("args" in data && !browser && !handoff && !personalData && ("operation" in data.args || !webView?.success)) {
+    let permission: CliInput["permission"];
+    if ("args" in data && (data.operation === "app.request" || data.operation === "source.request")) {
+      try {
+        if (data.operation === "source.request") permission = parseSourceRequestInput(data.args);
+        else {
+          const value = appKeyRequestSchema.parse(data.args);
+          if (!value.destination.installation) throw new Error();
+          permission = { ...value, destination: { ...value.destination, public_key: value.destination.public_key.public_key } };
+        }
+      } catch {
+        await channel.send("cli_result", { ...reply, code: "DENIED" });
+        return;
+      }
+    }
+    const webView = "args" in data && !browser && !handoff && !permission && !personalData ? webViewCommand.safeParse({ ...data.args, operation: data.operation }) : null;
+    if ("args" in data && !browser && !handoff && !permission && !personalData && ("operation" in data.args || !webView?.success)) {
       await channel.send("cli_result", { ...reply, code: "invalid_web_view" });
       return;
     }
     const input: CliInput = { ...entry.source, generation: execution_generation, requestId: request_id,
-      operation: data.operation, personalData: personalData?.data, handoff, browser: browser ?? undefined, webView: webView?.data, deadline: new Date(data.deadline_ms),
+      operation: data.operation, personalData: personalData?.data, handoff, permission, browser: browser ?? undefined, webView: webView?.data, deadline: new Date(data.deadline_ms),
       targetRequestId: data.operation === "receipt" ? data.target_request_id : null };
     const abort = new AbortController();
     this.pending.set(request_id, { input, abort });
@@ -228,13 +244,13 @@ export class TerminalCli {
         if (current()) await channel.send("cli_result", { ...reply, code: action === "busy" ? "UNAVAILABLE" : action === "denied" ? "DENIED" : action });
         return;
       }
-      if (handoff) {
+      if (handoff || permission) {
         // A successful park rotates the epoch itself. This one reply is
         // bound to the admitted request and carries no protected payload.
         while (attached()) {
           const state = await this.store.outcome(action);
           if (state !== "queued") {
-            if (attached()) await channel.send("cli_result", { ...reply, code: state === "pending" ? "PENDING" : "DENIED" });
+            if (attached()) await channel.send("cli_result", { ...reply, code: state === "pending" ? "PENDING" : state === "completed" ? "ALREADY_ALLOWED" : "DENIED" });
             return;
           }
           if (!current()) await this.store.cancel(input);
@@ -256,7 +272,7 @@ export class TerminalCli {
     } catch (error) {
       if (personalData) await this.store.cancel(input).catch(() => {});
       if (current()) await channel.send("cli_result", { ...reply, code: error instanceof ProxiedSiteValidationError
-        ? error.code : browser || handoff || input.operation === "places.save" || input.operation.startsWith("web_view.") ? "UNKNOWN" : "UNAVAILABLE" });
+        ? error.code : browser || handoff || permission || input.operation === "places.save" || input.operation.startsWith("web_view.") ? "UNKNOWN" : "UNAVAILABLE" });
     } finally {
       this.pending.delete(request_id);
     }

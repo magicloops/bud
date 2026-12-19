@@ -16,7 +16,7 @@ test("live and idle catalogs exclude both browser tools even on a capable defaul
   t.after(() => sessions.delete(machineId));
   const makeService = (durable: boolean) => new AgentService(
     {} as never, {} as never, { info() {}, warn() {}, error() {} } as never,
-    false, false, durable ? {} as never : undefined, false, false, false,
+    false, false, durable ? {} as never : undefined, false, false,
   );
   const environment = buildAgentEnvironmentSnapshot({ budId, machines: [{ machineId, name: "Fixture", os: "test", online: true, isDefault: true }] });
   const hooks: AgentExecutionHooks = {
@@ -25,8 +25,6 @@ test("live and idle catalogs exclude both browser tools even on a capable defaul
     // A turn the user started can change its Bud's own files, as the idle catalog assumes.
     budContentEdit: true,
     async checkpoint() {}, async beforeTool() {}, async afterTool() {},
-    // A turn the user started can ask for a data source, as the idle catalog assumes.
-    async parkSourceRequest() { throw new Error("catalog lookup must not park"); },
     // And any durable turn can wait on another thread.
     async registerThreadWait() { throw new Error("catalog lookup must not register a wait"); },
   };

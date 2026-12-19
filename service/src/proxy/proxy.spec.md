@@ -473,3 +473,10 @@ of a site. Attachment changes take a thread lock and advance the revision
 at millisecond precision. CLI mutations run with the action receipt in the
 same transaction. Disable invalidates viewer access, revokes guest shares
 and records the reason. Gateways close local streams after commit.
+
+## Application review
+
+`sharesForApproval` in `proxied-site-share.ts` returns the owner's active
+link IDs, labels and site IDs across machine and port aliases. Approval
+compares this snapshot and the actual suspended set inside the owner lock.
+Scripts have no port association.

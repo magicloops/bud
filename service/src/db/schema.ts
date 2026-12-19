@@ -2446,9 +2446,9 @@ export const automationBootstrapGroupTable = pgTable("automation_bootstrap_group
 export const dataAccessRequestTable = pgTable("data_access_request", {
   id: text("id").primaryKey(), invocationId: text("invocation_id").notNull(),
   threadId: uuid("thread_id").notNull(), budId: text("bud_id").$type<BudId>().notNull(), callId: text("call_id").notNull(),
-  // The machine the site runs on. `bud_id` is the asking thread's Bud.
+  // Approved installation destination. Only scripts omit the site. `bud_id` is the asking thread's Bud.
   machineId: text("machine_id").$type<MachineId>().notNull(),
-  proxiedSiteId: text("proxied_site_id").notNull(),
+  proxiedSiteId: text("proxied_site_id"),
   definition: jsonb("definition").$type<Record<string, unknown>>().notNull(),
   definitionHash: text("definition_hash").notNull(),
   status: text("status", { enum: ["pending", "approved", "declined", "canceled", "expired"] }).notNull().default("pending"),
@@ -2470,6 +2470,9 @@ export const dataAccessRequestTable = pgTable("data_access_request", {
   invocationFk: foreignKey({ name: "data_access_request_invocation_fk", columns: [t.invocationId, t.threadId, t.budId, t.createdByUserId], foreignColumns: [agentInvocationTable.id, agentInvocationTable.threadId, agentInvocationTable.budId, agentInvocationTable.createdByUserId] }),
   actionFk: foreignKey({ name: "data_access_request_action_fk", columns: [t.invocationId, t.callId], foreignColumns: [agentInvocationActionTable.invocationId, agentInvocationActionTable.callId] }),
   siteFk: foreignKey({ name: "data_access_request_site_fk", columns: [t.proxiedSiteId, t.machineId, t.createdByUserId], foreignColumns: [proxiedSiteTable.proxiedSiteId, proxiedSiteTable.machineId, proxiedSiteTable.createdByUserId] }),
+  destination: check("data_access_destination", sql`case when ${t.proxiedSiteId} is null then
+    coalesce(${t.definition}->'destination'->>'installation','') <> '' and not (${t.definition}->'destination' ? 'proxied_site_id')
+    else coalesce(${t.definition}->'destination'->>'proxied_site_id','') = ${t.proxiedSiteId} end`),
   stateCheck: check("data_access_request_state_check", sql`${t.status} in ('pending','approved','declined','canceled','expired') and ${t.version} >= 0`),
   decisionCheck: check("data_access_request_decision_check", sql`(${t.status} in ('approved','declined')) = (${t.decisionRequest} is not null and ${t.decisionIdempotencyKey} is not null and ${t.decidedByUserId} is not null and ${t.decidedAt} is not null)`),
   actorCheck: check("data_access_request_actor_check", sql`${t.decidedByUserId} is null or ${t.decidedByUserId} = ${t.createdByUserId}`),
@@ -2490,6 +2493,9 @@ export const dataSourceRequestTable = pgTable("data_source_request", {
   // What the service found when it settled the answer: the tool result's content.
   settled: jsonb("settled").$type<Record<string, unknown>>(),
   readingEventId: text("reading_event_id"),
+  machineId: text("machine_id").$type<MachineId>(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
+  answeredByUserId: text("answered_by_user_id").references(() => authUserTable.id),
   // Which client answered: `ios` or `web`.
   answeredFrom: text("answered_from"),
   answeredAt: timestamp("answered_at", { withTimezone: true }),
@@ -2869,11 +2875,12 @@ export const terminalCliActionTable = pgTable("terminal_cli_action", {
   invocationId: text("invocation_id"),
   workerId: text("worker_id"),
   fence: integer("fence"),
-  operation: text("operation", { enum: ["context", "receipt", "web_view.list", "web_view.open", "web_view.close", "web_view.disable", "browser.exec", "browser.handoff", "contacts.search", "contacts.get", "contacts.history", "location.timeline", "location.recent", "location.visits", "location.context", "places.list", "places.nearby", "places.details", "places.save", "health.workouts", "health.sleep"] }).notNull(),
+  operation: text("operation", { enum: ["context", "receipt", "web_view.list", "web_view.open", "web_view.close", "web_view.disable", "browser.exec", "browser.handoff", "app.request", "source.request", "contacts.search", "contacts.get", "contacts.history", "location.timeline", "location.recent", "location.visits", "location.context", "places.list", "places.nearby", "places.details", "places.save", "health.workouts", "health.sleep"] }).notNull(),
   readRows: integer("read_rows"),
   readBytes: integer("read_bytes"),
   // Exact arguments and target snapshot live only while a web view request is queued.
   webViewInput: jsonb("web_view_input").$type<Record<string, unknown>>(),
+  permissionInput: jsonb("permission_input").$type<Record<string, unknown>>(),
   // Bound by the gateway, erased on settlement. Never supplied by the shell.
   handoffInput: jsonb("handoff_input").$type<{ reason: string; boot: string; session: string; generation: string;
     control: number; browser: string; epoch: number }>(),
@@ -2904,11 +2911,14 @@ export const terminalCliActionTable = pgTable("terminal_cli_action", {
   readBudget: check("cli_action_read_budget", sql`case when ${t.operation} in ('contacts.search','contacts.get','contacts.history','location.timeline','location.recent','location.visits','location.context','places.list','places.nearby','places.details','places.save','health.workouts','health.sleep')
     and ${t.state} = 'completed' then ${t.readRows} is not null and ${t.readRows} >= 0 and ${t.readBytes} is not null and ${t.readBytes} > 0
     else ${t.readRows} is null and ${t.readBytes} is null end`),
-  operationCheck: check("cli_action_operation", sql`(${t.operation} = 'browser.handoff' and ${t.invocationId} is not null
+  operationCheck: check("cli_action_operation", sql`case when ${t.operation} in ('source.request','app.request') then
+    ${t.invocationId} is not null and ${t.targetRequestId} is null and ${t.webViewInput} is null and ${t.handoffInput} is null
+    and (${t.state} = 'queued') = (${t.permissionInput} is not null)
+    else ${t.permissionInput} is null and ((${t.operation} = 'browser.handoff' and ${t.invocationId} is not null
       and ${t.targetRequestId} is null and ${t.webViewInput} is null and (${t.state} = 'queued') = (${t.handoffInput} is not null))
     or (${t.handoffInput} is null and ((${t.operation} = 'context' and ${t.targetRequestId} is null and ${t.webViewInput} is null)
     or (${t.operation} = 'receipt' and ${t.targetRequestId} is not null and ${t.webViewInput} is null)
     or (${t.operation} in ('browser.exec','contacts.search','contacts.get','contacts.history','location.timeline','location.recent','location.visits','location.context','places.list','places.nearby','places.details','places.save','health.workouts','health.sleep') and ${t.invocationId} is not null and ${t.targetRequestId} is null and ${t.webViewInput} is null)
     or (${t.operation} in ('web_view.list','web_view.open','web_view.close','web_view.disable')
-      and ${t.targetRequestId} is null and (${t.state} = 'queued') = (${t.webViewInput} is not null))))`),
+      and ${t.targetRequestId} is null and (${t.state} = 'queued') = (${t.webViewInput} is not null))))) end`),
 }));

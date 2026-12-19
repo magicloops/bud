@@ -2,17 +2,17 @@
 name: health
 description: Load for recorded workouts, activity, sleep, sleep stages, and local comparisons of Health data across dates.
 metadata:
-  bud-cli: health.workouts health.sleep
+  bud-cli: health.workouts health.sleep source.request
 ---
 
 # Health
 
 Use a terminal on a machine approved for Health during this turn.
 Use `terminal_list` and `terminal_open` with its machine name if needed.
-Help reconnect if offline. The CLI and daemon need version 8. Workouts
+Help reconnect if offline. The CLI and daemon need version 9. Workouts
 and sleep require separate allowed types. A workout trigger allows no
 sleep reads. Use the location skill only with separate permission.
-If necessary ask once via `data_source_request` when available. Respect
+If necessary ask once via `bud source request health --purpose "…" --json` when available. Respect
 refusals. Never use an app key as a fallback.
 
 - `bud health workouts --from "$start" --to "$end" --activity-type running --order desc --limit 50 --json`

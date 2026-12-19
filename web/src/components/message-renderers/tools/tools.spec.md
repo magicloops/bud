@@ -213,3 +213,7 @@ selection disables approval.
 
 `source-request.tsx` explains that a Location approval grants read access
 and resets any separate place-saving permission.
+
+The source card selects the requesting machine and preserves existing
+approved selections. Both permission cards retain their historical event
+names for terminal CLI waits.

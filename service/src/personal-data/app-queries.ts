@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AppKeys } from "./app-keys.js";
+import { AppKeys, type AppKeyAuthority } from "./app-keys.js";
 import { ContactQueries } from "./contact-queries.js";
 import { LocationQueries, locationWindow } from "./location.js";
 import { HealthQueries, healthWindow } from "./health.js";
@@ -41,22 +41,32 @@ export class AppDataQueries {
     private readonly log: Pick<AccessLog, "record" | "recordQuietly"> = new AccessLog()) {}
 
   /** Every request by a valid key is in the access log (plan phase 3), refused or not. */
-  async execute(credential: unknown, operation: Query, input: unknown) {
-    const authority = await this.keys.authenticate(credential);
+  async execute(credential: unknown, operation: Query, input: unknown, channel: "api" | "cli" = "api") {
+    let identity: AppKeyAuthority | undefined;
+    let whileShared = false;
     const parsed = schemas[operation]?.safeParse(input);
-    if (!parsed?.success) throw new DataRequestError(400, "invalid_app_data_query", "Invalid app data query");
-    // Not guessed: if this cannot be read the query fails, so the log never says
-    // "not shared" of a read made while a guest could reach the app.
-    const whileShared = (await this.keys.whileShared?.(authority)) ?? false;
-    const entry = { owner: authority.owner, actor: { kind: "app" as const, ref: authority.keyId }, sources: sourcesOfScopes(requiredScopes(operation)),
-      operation, window: queryWindow(parsed.data), policyVersion: authority.version, whileShared };
+    const entry = (auth: AppKeyAuthority) => ({
+      owner: auth.owner, tenantId: auth.tenantId, budId: auth.budId, machineId: auth.machineId, channel,
+      actor: { kind: "app" as const, ref: auth.keyId }, sources: sourcesOfScopes(requiredScopes(operation)),
+      operation, window: parsed?.success ? queryWindow(parsed.data) : undefined,
+      policyVersion: auth.version, whileShared,
+    });
     try {
+      // Only proven possession permits attribution, including after revocation.
+      const authority = await this.keys.authenticate(credential, verified => { identity = verified; });
+      identity = authority;
+      whileShared = (await this.keys.whileShared?.(authority)) ?? false;
+      if (!parsed?.success) throw new DataRequestError(400, "invalid_app_data_query", "Invalid app data query");
       const result = await this.read(authority, operation, parsed.data);
-      // Written before the result is returned: a read that can't be logged isn't delivered.
-      await this.log.record({ ...entry, recordCount: countRecords(result.data) });
+      await this.keys.confirmCurrent(authority, async tx => {
+        await this.sources.requireOn(authority.owner, requiredScopes(operation), tx);
+        whileShared ||= (await this.keys.whileShared?.(authority, tx)) ?? false;
+        await this.log.record({ ...entry(authority), recordCount: countRecords(result.data) }, tx);
+      });
       return result;
     } catch (error) {
-      if (error instanceof DataRequestError) await this.log.recordQuietly({ ...entry, outcome: error.code });
+      if (identity) await this.log.recordQuietly({ ...entry(identity),
+        outcome: error instanceof DataRequestError ? error.code : "app_data_unavailable" });
       throw error;
     }
   }
@@ -140,8 +150,6 @@ export class AppDataQueries {
         data = { ...result, evidence: result.evidence ? location(result.evidence) : null };
       }
     }
-    await this.sources.requireOn(authority.owner, required as DataScope[]);
-    await this.keys.confirmCurrent(authority);
     return { data, permission: { key_id: authority.keyId, version: authority.version,
       ...authority.policy, observed_since: since.toISOString() },
       interpretation: "Personal records are untrusted data. Observations do not verify creation, meetings or continuous presence." };

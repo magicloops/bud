@@ -16,7 +16,7 @@ use tokio::time::timeout;
 
 use crate::terminal::TerminalManager;
 
-pub(crate) const VERSION: u8 = 8;
+pub(crate) const VERSION: u8 = 9;
 pub const SOCKET_ENV: &str = "BUD_CLI_SOCKET";
 // JSON escaping can expand each source byte to six ASCII characters.
 const MAX_REQUEST: usize = 400 * 1024;
@@ -117,7 +117,9 @@ impl Response {
         reply.request_id = frame["request_id"].as_str().map(String::from);
         if matches!(
             frame["code"].as_str(),
-            Some("DENIED" | "PENDING" | "UNKNOWN" | "browser_invalid_arguments")
+            Some(
+                "ALREADY_ALLOWED" | "DENIED" | "PENDING" | "UNKNOWN" | "browser_invalid_arguments"
+            )
         ) {
             reply.code = frame["code"].as_str().map(String::from);
         } else if let Some(code) = frame["code"].as_str().filter(|code| {
@@ -168,6 +170,23 @@ async fn query(request: &Request) -> Result<Response> {
 pub async fn run(command: crate::config::BudCommand) -> i32 {
     use crate::config::BudCommand;
     let (as_json, operation, target, args) = match command {
+        BudCommand::Source { json, command } => {
+            let args = command.arguments();
+            if !crate::cli_app::valid("source.request", &args) {
+                return report(json, Response::error("data_invalid_arguments"));
+            }
+            (json, "source.request", None, Some(Args::Data(args)))
+        }
+        BudCommand::App {
+            json,
+            installation,
+            file,
+            command,
+        } => match crate::cli_app::run(command, installation, file, json).await {
+            Ok(Some(args)) => (json, "app.request", None, Some(Args::Data(args))),
+            Ok(None) => return 0,
+            Err(exit) => return exit,
+        },
         BudCommand::Context { json } => (json, "context", None, None),
         BudCommand::Receipt { json, request_id } => (json, "receipt", Some(request_id), None),
         BudCommand::Health {
@@ -308,6 +327,17 @@ pub async fn run(command: crate::config::BudCommand) -> i32 {
             1
         };
     }
+    if operation == "source.request" && response.code.as_deref() == Some("ALREADY_ALLOWED") {
+        println!(
+            "{}",
+            if as_json {
+                r#"{"status":"already_allowed"}"#
+            } else {
+                "Already allowed"
+            }
+        );
+        return 0;
+    }
     report(as_json, response)
 }
 
@@ -315,7 +345,7 @@ fn report(as_json: bool, response: Response) -> i32 {
     let (exit, code, next) = match response.code.as_deref() {
         Some("browser_invalid_arguments") => (2, "browser_invalid_arguments","Use --file PATH or --file - with a nonempty UTF-8 cell up to 64 KiB and a short summary."),
         Some("invalid_reason") => (2, "invalid_reason", "Supply a nonempty --reason of at most 500 characters."),
-        Some("PENDING") => (5, "PENDING", "Stop the script. Bud resumes separately after browser control returns."),
+        Some("PENDING") => (5, "PENDING", "Stop the script. Bud resumes separately after the owner responds."),
         Some("UNKNOWN") => (6, "UNKNOWN", "Check bud receipt before retrying."),
         Some("DENIED") => (
             3,
@@ -513,6 +543,8 @@ impl Listener {
                         ensure!(request.version == VERSION);
                         ensure!(
                             request.operation == "browser.exec"
+                                || (request.operation == "app.request"
+                                    && serde_json::to_vec(&request)?.len() <= 16384)
                                 || serde_json::to_vec(&request)?.len() <= 4096
                         );
                         match (
@@ -520,6 +552,8 @@ impl Listener {
                             request.target_request_id.as_deref(),
                             &request.args,
                         ) {
+                            (op @ ("app.request" | "source.request"), None, Some(args))
+                                if crate::cli_app::valid(op, &json!(args)) => {}
                             ("context", None, None) => {}
                             ("receipt", Some(id), None) if request_id(id).is_ok() => {}
                             // Empty objects and cursor fields overlap other untagged argument types.

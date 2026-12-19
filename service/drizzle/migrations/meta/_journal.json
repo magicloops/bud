@@ -701,6 +701,13 @@
       "when": 1797246226302,
       "tag": "0099_cli_health",
       "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1797644080163,
+      "tag": "0100_app_installations",
+      "breakpoints": true
     }
   ]
 }

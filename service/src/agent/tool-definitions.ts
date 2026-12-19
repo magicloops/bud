@@ -6,8 +6,6 @@ import type { CanonicalTool } from "../llm/index.js";
 import type { AgentEnvironmentSnapshot } from "./environment.js";
 import { estimateCanonicalToolsTokens } from "./context-budget.js";
 import { ASK_USER_QUESTIONS_TOOL } from "./user-question-contracts.js";
-import { APP_PERMISSION_TOOL } from "./app-permission-tool.js";
-import { SOURCE_REQUEST_CANONICAL_TOOL } from "./source-request-tool.js";
 import { THREAD_CANONICAL_TOOLS } from "./thread-tools.js";
 import { BUD_APPLY_PATCH_CANONICAL_TOOL, BUD_READ_CANONICAL_TOOL, SKILL_LOAD_CANONICAL_TOOL } from "./bud-tools.js";
 
@@ -261,13 +259,11 @@ const TERMINAL_TOOL_NAMES: ReadonlySet<string> = new Set([
 
 export function resolveAgentToolsForEnvironment(
   environment: AgentEnvironmentSnapshot,
-  options: { google?: boolean; webRetrieval?: boolean; appPermissions?: boolean; sourceRequests?: boolean; automations?: boolean; existingContactReviews?: boolean; threads?: boolean; budContent?: boolean; budContentEdit?: boolean } = {},
+  options: { google?: boolean; webRetrieval?: boolean; automations?: boolean; existingContactReviews?: boolean; threads?: boolean; budContent?: boolean; budContentEdit?: boolean } = {},
 ): CanonicalTool[] {
   const tools = [...AGENT_CANONICAL_TOOLS,
     ...(options.google ? GOOGLE_AGENT_TOOLS : []),
     ...((options.webRetrieval ?? retrievalAvailable()) ? WEB_CANONICAL_TOOLS : []),
-    ...(options.appPermissions ? [APP_PERMISSION_TOOL] : []),
-    ...(options.sourceRequests ? [SOURCE_REQUEST_CANONICAL_TOOL] : []),
     ...(options.automations ? AUTOMATION_CANONICAL_TOOLS : []),
     ...(options.automations && options.existingContactReviews ? [EXISTING_CONTACTS_REVIEW_TOOL] : []),
     // Last, so adding them leaves the position of every other tool unchanged.

@@ -632,3 +632,6 @@ review shown by the client. `data-sources.test.ts` covers the selection rules.
 `data-sources.ts` carries `can_save_places` in the owner review and serializes
 it only for Location settings. `data-sources.test.ts` covers the default
 and explicit opt-in.
+
+The access DTOs in `data-sources.ts` include grouped sources, optional
+policy version and the requesting machine for phone source reviews.

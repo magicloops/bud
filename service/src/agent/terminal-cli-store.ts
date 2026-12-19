@@ -15,7 +15,7 @@ import { webViewCommand, deliverWebView, executeWebView, isDefaultSource, prepar
 import { getThreadMachine } from "../machines/grants.js";
 import { Geoapify } from "../personal-data/geoapify.js";
 import { AccessLog, GEOAPIFY } from "../personal-data/access-log.js";
-import { DataRequestError } from "../personal-data/contracts.js";
+import { canonicalJson, DataRequestError } from "../personal-data/contracts.js";
 import { lockDataOwner } from "../personal-data/grants.js";
 import { checkBudget, dataCommand, dataOperation, logRead, queryData, readError, readProof, type DataCommand } from "./data-cli.js";
 import { loadAutomationDataCeiling } from "../personal-data/automation-policy.js";
@@ -24,7 +24,8 @@ type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 export type CliAction = typeof actions.$inferSelect;
 type Binding = typeof bindings.$inferSelect;
 export type CliSource = Pick<Binding, "machineId" | "sessionId" | "bindingId" | "transportId" | "shellGeneration">;
-export type CliInput = CliSource & Pick<CliAction, "generation" | "operation" | "requestId" | "targetRequestId" | "deadline"> & { personalData?: DataCommand; webView?: WebViewCommand; browser?: BrowserCliInput; handoff?: { reason: string; boot: string } };
+export type CliInput = CliSource & Pick<CliAction, "generation" | "operation" | "requestId" | "targetRequestId" | "deadline"> & { permission?: Record<string, unknown>; personalData?: DataCommand; webView?: WebViewCommand; browser?: BrowserCliInput; handoff?: { reason: string; boot: string } };
+const waitOperations: CliAction["operation"][] = ["browser.handoff", "app.request", "source.request"];
 const key = (input: Pick<CliInput, "machineId" | "requestId">) =>
   and(eq(actions.machineId, input.machineId), eq(actions.requestId, input.requestId));
 const attachment = (input: CliSource) => and(eq(bindings.sessionId, input.sessionId),
@@ -86,7 +87,7 @@ async function authorize(tx: Tx, input: CliInput) {
   }
   const { turn, live } = active;
   if (!turn.reservesThread || turn.status !== "running" || !turn.workerId || !live || turn.cancelRequestedAt) return null;
-  if (input.operation === "browser.handoff" && turn.origin !== "human") return null;
+  if (waitOperations.includes(input.operation) && turn.origin !== "human") return null;
   // Reuse the complete automation evidence and grant checks. No missing
   // ceiling or suspended run may downgrade to the idle path.
   if (turn.origin === "automation") {
@@ -118,7 +119,14 @@ function sameAuthority(action: CliAction, scope: Authority | null): scope is Aut
 async function receipt(tx: Tx, input: CliInput, scope: Authority) {
   if (!input.targetRequestId) return null;
   const [row] = await tx.select({ request_id: actions.requestId, operation: actions.operation,
-    state: sql<string>`case when ${actions.operation}='browser.handoff' and ${actions.state}='pending' then
+    state: sql<string>`case
+      when ${actions.operation}='app.request' and ${actions.state}='pending' then
+        coalesce((select r.status from data_access_request r where r.id=${actions.outcomeRef}
+          and r.created_by_user_id=${actions.createdByUserId} and r.invocation_id=${actions.invocationId}), 'canceled')
+      when ${actions.operation}='source.request' and ${actions.state}='pending' then
+        coalesce((select r.status from data_source_request r where r.id=${actions.outcomeRef}
+          and r.created_by_user_id=${actions.createdByUserId} and r.invocation_id=${actions.invocationId}), 'canceled')
+      when ${actions.operation}='browser.handoff' and ${actions.state}='pending' then
       coalesce((select case h.status when 'returned' then 'completed' else h.status end from browser_handoff h
         where h.id=${actions.outcomeRef} and h.created_by_user_id=${actions.createdByUserId}
         and h.invocation_id=${actions.invocationId}), 'canceled') else ${actions.state} end` })
@@ -129,7 +137,7 @@ async function receipt(tx: Tx, input: CliInput, scope: Authority) {
 }
 
 function fingerprint(input: CliInput) {
-  const args = input.handoff ? input.handoff.reason : input.browser ? [input.browser.summary, input.browser.code]
+  const args = input.permission ? canonicalJson(input.permission) : input.handoff ? input.handoff.reason : input.browser ? [input.browser.summary, input.browser.code]
     : input.webView ? webViewCommand.parse(input.webView) : null;
   return createHash("sha256").update(JSON.stringify([input.operation, input.targetRequestId, args])).digest("hex");
 }
@@ -238,6 +246,33 @@ export async function claimCliWait(tx: Tx, turn: typeof invocation.$inferSelect)
   return null;
 }
 
+// Permission prompts attach to a dispatched terminal call only. The worker
+// holds the owner and invocation locks in that order before claiming.
+export async function claimPermission(tx: Tx, turn: typeof invocation.$inferSelect) {
+  if (turn.origin !== "human" || !turn.workerId) return;
+  const [row] = await tx.select().from(actions).where(and(eq(actions.invocationId, turn.id),
+    eq(actions.workerId, turn.workerId), eq(actions.fence, turn.fence),
+    eq(actions.createdByUserId, turn.createdByUserId), eq(actions.threadId, turn.threadId),
+    inArray(actions.operation, ["app.request", "source.request"]), eq(actions.state, "queued"),
+    sql`${actions.deadline} > clock_timestamp()`)).orderBy(asc(actions.createdAt), asc(actions.requestId))
+    .limit(1).for("update", { skipLocked: true });
+  if (!row) return;
+  const permission = row.permissionInput;
+  if (!permission || row.fingerprint !== fingerprint({ ...row, permission }) || !sameAuthority(row, await authorize(tx, row))) {
+    await settlePermission(tx, row, "denied");
+    return;
+  }
+  return { row, permission };
+}
+
+export async function settlePermission(tx: Tx, row: CliAction, state: "pending" | "denied" | "completed", outcomeRef?: string) {
+  const [saved] = await tx.update(actions).set({ state, permissionInput: null, outcomeRef, settledAt: now })
+    .where(and(key(row), eq(actions.state, "queued"))).returning();
+  if (!saved) throw new Error("cli_claim_lost");
+  await audit(tx, row, state);
+  await tx.execute(sql`select pg_notify('bud_terminal_cli', ${"done:" + row.requestId})`);
+}
+
 export class TerminalCliStore {
   constructor(private readonly database: Database = db, private readonly effect: LocalEffect = dispatch,
     private readonly geoapify = new Geoapify()) {}
@@ -267,6 +302,10 @@ export class TerminalCliStore {
         and pg_get_constraintdef(oid) like '%health.workouts%'
         and pg_get_constraintdef(oid) like '%health.sleep%'`);
     if (health.rows[0].installed !== 3) throw new Error("terminal_cli_requires_migration_0099");
+    const permission = await this.database.execute(sql`select 1 from pg_constraint
+      where conrelid='terminal_cli_action'::regclass and conname='cli_action_operation'
+      and pg_get_constraintdef(oid) like '%app.request%' and pg_get_constraintdef(oid) like '%source.request%'`);
+    if (!permission.rowCount) throw new Error("terminal_cli_requires_migration_0100");
     await this.database.execute(sql`select can_save_places from bud_data_grant limit 0`);
     await this.database.execute(sql`select a.generation, a.read_rows, a.read_bytes, a.web_view_input, a.handoff_input, a.browser_images, b.shell_generation, e.generation
       from terminal_cli_action a, terminal_cli_binding b, terminal_cli_epoch e limit 0`);
@@ -315,7 +354,8 @@ export class TerminalCliStore {
       if (!scope || !current()) return "denied" as const;
       if (!await capacity(tx, input, scope)) return "busy" as const;
       if (!current()) return "denied" as const;
-      const { webView, browser, handoff, personalData, ...source } = input;
+      const { webView, browser, handoff, permission, personalData, ...source } = input;
+      if (!!permission !== (input.operation === "app.request" || input.operation === "source.request")) return "denied" as const;
       if (personalData ? personalData.operation !== input.operation : dataOperation(input.operation)) return "denied" as const;
       const command = personalData ? dataCommand.parse(personalData) : null;
       let proof: string | null = null;
@@ -336,7 +376,7 @@ export class TerminalCliStore {
       const webViewInput = webView ? await prepareWebView(tx, { ...scope, machineId: input.machineId }, webView) : null;
       if (!current()) return "denied" as const;
       const [action] = await tx.insert(actions).values({
-        ...source, webViewInput, handoffInput, createdByUserId: scope.createdByUserId, tenantId: scope.tenantId,
+        ...source, webViewInput, handoffInput, permissionInput: permission, createdByUserId: scope.createdByUserId, tenantId: scope.tenantId,
         threadId: scope.threadId, budId: scope.budId, invocationId: scope.invocationId,
         workerId: scope.workerId, fence: scope.fence, fingerprint: proof ?? fingerprint(input), state: "queued",
       }).onConflictDoNothing().returning();
@@ -345,7 +385,7 @@ export class TerminalCliStore {
       if (!action) return "denied" as const;
       if (command) this.reads.set(action, command);
       if (action.workerId) {
-        await tx.execute(sql`select pg_notify('bud_terminal_cli', ${handoff ? "wait:" + action.invocationId : "work:" + action.workerId})`);
+        await tx.execute(sql`select pg_notify('bud_terminal_cli', ${handoff || permission ? "wait:" + action.invocationId : "work:" + action.workerId})`);
         return action;
       }
       return execute(tx, action, this.effect);
@@ -438,14 +478,14 @@ export class TerminalCliStore {
   }
 
   async cancel(input: CliInput): Promise<void> {
-    await this.database.update(actions).set({ state: "canceled", webViewInput: null, handoffInput: null, settledAt: now }).where(and(
+    await this.database.update(actions).set({ state: "canceled", webViewInput: null, handoffInput: null, permissionInput: null, settledAt: now }).where(and(
       key(input), eq(actions.bindingId, input.bindingId), eq(actions.transportId, input.transportId),
       eq(actions.generation, input.generation), inArray(actions.state, ["queued","ready"])));
   }
 
   async waitingInvocations(workerId: string): Promise<(string | null)[]> {
     const rows = await this.database.selectDistinct({ id: actions.invocationId }).from(actions)
-      .where(and(eq(actions.workerId, workerId), eq(actions.operation, "browser.handoff"),
+      .where(and(eq(actions.workerId, workerId), inArray(actions.operation, waitOperations),
         eq(actions.state, "queued"), sql`${actions.deadline} > clock_timestamp()`));
     return rows.map(row => row.id);
   }
@@ -453,7 +493,7 @@ export class TerminalCliStore {
   async work(workerId: string): Promise<boolean> {
     return this.transaction(async tx => {
       const [next] = await tx.select().from(actions).where(and(eq(actions.workerId, workerId),
-        sql`${actions.operation} <> 'browser.handoff'`,
+        sql`${actions.operation} not in ('browser.handoff','app.request','source.request')`,
         eq(actions.state, "queued"), sql`${actions.deadline} > clock_timestamp()`))
         .orderBy(asc(actions.createdAt)).limit(1).for("update", { skipLocked: true });
       if (!next) return false;
@@ -463,7 +503,7 @@ export class TerminalCliStore {
   }
 
   async expire(): Promise<void> {
-    await this.database.update(actions).set({ state: "expired", webViewInput: null, handoffInput: null, settledAt: now })
+    await this.database.update(actions).set({ state: "expired", webViewInput: null, handoffInput: null, permissionInput: null, settledAt: now })
       .where(and(inArray(actions.state, ["queued","ready"]), lt(actions.deadline, now)));
   }
 

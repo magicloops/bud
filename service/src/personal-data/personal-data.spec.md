@@ -45,12 +45,20 @@ enablement remain pending. See the agent bootstrap review plan for validation.
 
 ## Purpose
 
-App issuance is now wired through the startup-only `APP_DATA_KEYS_ENABLED=1`
-setting, which requires durable invocation mode. It controls the request tool,
-human approval endpoint and shared `features.app_keys` capability together.
-Default remains off; inventory, decline/revoke and installed-key queries remain
-available independently. Runtime schema readiness is checked before execution.
-Live end-to-end validation remains required.
+App requests use the [CLI v9 permission commands](../../../docs/proto.md#permission-commands).
+`app-key-contracts.ts` validates named installations and legacy site requests.
+`app-keys.ts` checks ownership, the original Bud and machine grant, and the
+original private site when present. The authenticated inventory includes
+binding status, disabled sources and a snapshot of links that would pause.
+`app-queries.ts` gates API and CLI reads identically and commits the source
+recheck, activity and last use under the owner lock. Only a verified key
+can be attributed, including blocked or revoked use. The standalone
+`app-key-backend.mjs` pins the service origin, supports signed setup retry
+and requires an explicit key ID if an installation has multiple keys.
+`source-requests.ts` records the requesting machine and verifies its
+selection at approval. `AppKeys.expireNext` also settles overdue source
+reviews. `access-log.ts` groups by request before pagination, preserves
+unattributed historical rows and filters outcomes in owner-scoped SQL.
 
 Main-service personal-data ingestion, Contacts/location projections and first-party queries. Raw events belong to the authenticated user independently of Buds/threads. Agent query integration, automation and app credentials remain in progress under the [implementation plan](../../../plan/personal-data-ingestion-and-agent-triggers/implementation-spec.md).
 
@@ -881,9 +889,12 @@ accepts.
 An automation definition's `bud_id` is the agent Bud. The split migration rewrote it in
 `automation.draft`, `automation_revision.definition` and `automation_proposal.definition`
 and marked pending bootstrap proposals stale. A machine-local model in a definition is
-valid when its machine is granted to the definition's Bud. An app data request stores the
-site's `machine_id` and stays valid only while that machine is granted to the request's
-Bud (`AppKeys.siteMachine`), so removing a grant also stops the keys issued through it.
+valid when its machine is granted to the definition's Bud. App data requests record the approved
+`machine_id`. `AppKeys.bindings` checks that the Bud still has a grant on that
+machine. Web backends also require the original owner's enabled, unexpired
+private site on that machine. Standalone jobs have their own reviewed
+installation and key. Restoring a binding can unblock an installed key.
+Revocation is permanent.
 
 ## Bud and machine consent
 
@@ -929,7 +940,7 @@ History is evaluated again on every page.
 `sources.ts` and `bud-access.ts` require review for version-zero Contacts, Location and Health
 permissions even for trigger evidence and combined location context.
 `automation-policy.ts` checks the approved rules and evidence. Preflight
-waits for a selected machine with CLI v8. Missing consent or a removed
+waits for a selected machine with CLI v9. Missing consent or a removed
 selection requires owner review. New CLI reads commit their access event
 before release. [Rollout and limits](../../../plan/skills-and-cli/phase-6b-contacts.md).
 

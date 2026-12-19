@@ -222,7 +222,7 @@ precedence still applies. Global safety guidance stays in the base prompt.
 - See [Phase 5](../../../plan/skills-and-cli/phase-5-scripts.md) for the
   selection, retention and offline contracts.
 
-`machine-paths.ts` uses the [CLI v8 capability](../agent/cli-version.ts)
+`machine-paths.ts` uses the [CLI v9 capability](../agent/cli-version.ts)
 when checking a skill's declared commands. Contacts, Location, Places and Health can run on any approved
 terminal machine. Readiness describes installed commands. Permission is
 checked separately on every request.

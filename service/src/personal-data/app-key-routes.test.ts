@@ -57,7 +57,7 @@ test("human approval and app query/setup routes use separate authentication boun
   const queried = await app.inject({ url: "/api/app-data/contacts/contact/history?limit=2", headers: { authorization: `Bearer ${credential}` } });
   assert.equal(queried.statusCode, 200);
   assert.equal(queried.headers["cache-control"], "no-store");
-  assert.deepEqual(calls.at(-1), ["query", credential, "contacts_history", { limit: 2, contact_id: "contact" }]);
+  assert.deepEqual(calls.at(-1), ["query", credential, "contacts_history", { limit: 2, contact_id: "contact" }, "api"]);
   const signature = "p".repeat(512);
   const failed = await app.inject({ method: "POST", url: "/api/app-data/setup/key/retrieve", payload: { signature } });
   assert.equal(failed.statusCode, 503);

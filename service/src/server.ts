@@ -193,7 +193,6 @@ export async function buildServer(): Promise<FastifyInstance> {
     config.agentDebug,
     config.agentOpenaiDebug,
     invocations,
-    invocationSettings.appKeysEnabled,
     invocationSettings.automationProposalsEnabled,
     invocationSettings.bootstrapProposalsEnabled,
   );

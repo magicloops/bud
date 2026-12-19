@@ -59,7 +59,7 @@ async function loopFixture(t: any, responses: Array<Array<{ name: string; input:
   mock.method(db, "update", () => ({ set: () => ({ where: async () => undefined }) }) as never);
   const runtime = new AgentRuntimeStateManager();
   const environment = buildAgentEnvironmentSnapshot({ budId: "bud", machines: [{ machineId: "machine", name: "Fixture", os: "test", online: true, isDefault: true }] });
-  const service = new AgentService({} as never, runtime, logger as never, false, false, undefined, false, false, false);
+  const service = new AgentService({} as never, runtime, logger as never, false, false, undefined, false, false);
   Reflect.set(service, "refreshEnvironmentForProviderStep", async () => ({ snapshot: environment, sessionId: null }));
   Reflect.set(service, "compactConversationIfNeeded", async () => null);
   Reflect.set(service, "conversationLoader", { loadWithDiagnostics: async () => ({ messages: [], reconstruction: { mode: "canonical_only" } }) });

@@ -1010,3 +1010,10 @@ Extends the CLI operation, ready state and read-budget constraints for
 `health.workouts` and `health.sleep`. No new columns or grant updates.
 Apply after 0098 before [Phase 6d](../../../plan/skills-and-cli/phase-6d-health.md).
 Startup checks for both operations in all three constraints.
+
+## 0100_app_installations.sql
+
+Adds script destinations, source review attribution and CLI v9 proposal
+storage. Applies after 0099 without changing existing key, site, link or
+review rows. Apply before upgrading workers and the API. Coordinate the
+web and mobile review builds before updating daemon machines.

@@ -138,10 +138,11 @@ export class BudAccess {
     return this.list(owner);
   }
 
-  async approveRequest(tx: Tx, owner: string, budId: string, source: string, body: unknown): Promise<void> {
+  async approveRequest(tx: Tx, owner: string, budId: string, source: string, body: unknown, machineId?: string | null): Promise<void> {
     const parsed = change.safeParse(body);
     if (!parsed.success || parsed.data.can_save_places || !parsed.data.allowed || parsed.data.bud_id !== budId || parsed.data.source !== source) throw stale();
     await this.apply(tx, owner, [parsed.data]);
+    if (machineId && !(await selectedMachines(tx, owner, budId, parsed.data.source, machineId)).length) throw stale();
   }
 
   private async apply(tx: Tx, owner: string, changes: Decision[]) {

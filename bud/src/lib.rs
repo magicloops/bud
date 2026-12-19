@@ -3,6 +3,7 @@ pub mod browser;
 pub mod browser_cli;
 pub mod claim;
 pub mod cli;
+pub mod cli_app;
 pub mod cli_browser;
 pub mod cli_contacts;
 pub mod cli_data;
@@ -62,6 +63,8 @@ pub async fn run(args: BudArgs) -> anyhow::Result<()> {
             | BudCommand::Receipt { .. }
             | BudCommand::WebView { .. }
             | BudCommand::Health { .. }
+            | BudCommand::Source { .. }
+            | BudCommand::App { .. }
             | BudCommand::Contacts { .. }
             | BudCommand::Location { .. }
             | BudCommand::Places { .. }

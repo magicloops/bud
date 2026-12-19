@@ -2,6 +2,18 @@
 
 [Phase 6](phase-6-personal-data.md) · Build on [6a](phase-6a-authorization.md) · [Validation](validation-checklist.md#personal-data--phase-6)
 
+**Implemented** · [CLI v9](../../docs/proto.md#permission-commands) ·
+[App setup](../../service/src/agent/skills/app-data/SKILL.md) ·
+[Validation notes](../../debug/phase-6e-validation.md)
+
+Deploy migration `0100_app_installations.sql` first. Drain active tool calls
+and coordinate service and workers. Pending reviews retain their existing
+continuation rows. Deploy web and rebuilt iOS controls before upgrading
+daemon machines and the CLI together. App commands require Node 20+.
+No new site, key or mobile data migration is needed. Keep the database
+migration and owner controls on rollback. Older services cannot serve
+standalone installations.
+
 Let an owner approve a particular installation to read data between turns,
 inspect its requests and stop access. Keep ordinary externally managed
 servers working. Complete the API and CLI checks for each migrated domain

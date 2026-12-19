@@ -1103,3 +1103,12 @@ machine only through its Bud's grant.
   activity and terminal output. Confirm transcript persistence of summary only.
 - [ ] Repeat on paired devices with two owners and verify that app keys
   retain only their original types.
+
+## CLI v9 permission requests and activity
+
+- [ ] With two signed-in owners, try each other's installation detail,
+  decision, revocation, filtered history and pending reviews after reconnect.
+  Expect 404 on foreign IDs, empty foreign filters and 401 when signed out.
+- [ ] Try approving after a link changes or the machine grant disappears.
+  Check alias suspension, source selection, restored bindings and permanent
+  revocation. Confirm that neither app nor guest credentials authorize review.

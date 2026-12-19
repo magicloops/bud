@@ -5,10 +5,10 @@ import type { AgentExecutionHooks, AgentTurnOutcome } from "./execution-lifecycl
 import { AutomationManagement } from "../personal-data/automation-management.js";
 import { DataRequestError } from "../personal-data/contracts.js";
 
-type Repository = Partial<Pick<InvocationRepository, "parkTerminalCliWait" | "parkUserBrowserHandoff" | "parkSourceRequest" | "registerThreadWait">>
+type Repository = Partial<Pick<InvocationRepository, "parkTerminalCliWait" | "parkUserBrowserHandoff" | "registerThreadWait">>
   & Pick<InvocationRepository,
     | "claim" | "recoverExpired" | "expireQueued" | "heartbeat" | "start" | "defer" | "recordAction" | "completeAction"
-    | "parkQuestion" | "parkAppDataRequest" | "parkAutomationProposal" | "parkBootstrapProposal"
+    | "parkQuestion" | "parkAutomationProposal" | "parkBootstrapProposal"
     | "prepareQuestionContinuation" | "finish">;
 export type InvocationPreflight = "ready" | "waiting_for_machine" | "waiting_for_model" | "retry_wait";
 export interface InvocationExecutor {
@@ -193,37 +193,6 @@ export class InvocationWorker {
           await this.repository.parkQuestion(invocation, directive.callId, questionRequestId);
           parked = true;
         },
-        parkAppDataRequest: async (callId, clientId, input) => {
-          await renew();
-          ended = true;
-          if (heartbeat) clearTimeout(heartbeat);
-          const request = await this.repository.parkAppDataRequest(invocation, callId, clientId, input);
-          parked = true;
-          return request;
-        },
-        // Only a turn the user started can ask them for a data source: nobody answers an automation's.
-        ...(invocation.origin === "human" && this.repository.parkSourceRequest ? { parkSourceRequest: async (callId: string, clientId: string, input: unknown) => {
-          await renew();
-          ended = true;
-          if (heartbeat) clearTimeout(heartbeat);
-          try {
-            const result = await this.repository.parkSourceRequest!(invocation, callId, clientId, input);
-            if (result.kind === "request") {
-              parked = true;
-            } else {
-              // Answered at once: nothing was parked. Continue through the ordinary result path.
-              ended = false;
-              scheduleHeartbeat();
-            }
-            return result;
-          } catch (error) {
-            if (error instanceof DataRequestError && !controller.signal.aborted) {
-              ended = false;
-              scheduleHeartbeat();
-            }
-            throw error;
-          }
-        } } : {}),
         // Not for an automation run. It is held to its rule's data ceiling and
         // fed untrusted event input; a thread it started would run with the
         // owner's full agent permissions and outside the automation cap.

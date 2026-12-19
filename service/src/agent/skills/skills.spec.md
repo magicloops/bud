@@ -12,3 +12,5 @@ on demand. A Bud's own skill with the same name takes precedence.
 - [Location](location/location.spec.md) covers phone observations, visits and contact context.
 - [Places](places/places.spec.md) covers saved places, external lookups and authorized saves.
 - [Web view](web-view/web-view.spec.md) covers direct local previews.
+
+- [App data](app-data/app-data.spec.md) covers standing installation access, explicit CLI identity and permission reviews.

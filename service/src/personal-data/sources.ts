@@ -79,8 +79,8 @@ export class DataSources {
   }
 
   /** Refuses a read of a source that is off: the agent's and apps' shared gate. */
-  async requireOn(owner: string, scopes: readonly DataScope[]): Promise<void> {
-    const on = await this.enabled(owner);
+  async requireOn(owner: string, scopes: readonly DataScope[], database: Reader = this.database): Promise<void> {
+    const on = await this.enabled(owner, database);
     const off = sourcesOfScopes(scopes).find(source => !on.has(source));
     if (off) throw sourceOff(off);
   }
@@ -112,7 +112,7 @@ export class DataSources {
     return (await this.collection(owner, sourcesOfScopes(scopes))).filter(entry => entry.state !== "ok").map(entry => ({
       source: entry.source, state: entry.state, note: COLLECTION_NOTES[entry.state as Exclude<CollectionState, "ok">],
       ...(entry.state === "permission_restricted" ? {}
-        : { next_step: "If the task needs this, ask the user with data_source_request for this source." }),
+        : { next_step: "If needed during a user turn, load the source skill and use bud source request." }),
     }));
   }
 

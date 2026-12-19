@@ -10,7 +10,8 @@ Thin CLI entrypoint:
 
 - prints build metadata for `--version` before entering normal CLI parsing
 - handles internal `service-run <base>` before Tokio: loads installer-format `bud.env` as data, then execs the same binary with an explicit base directory
-- loads selected `bud.env` defaults and parses `BudArgs` with `clap` before Tokio; direct CLI > shell > file precedence
+- parses terminal commands, including `source` and `app`, without loading daemon defaults. App read help reflects the app API's limits and flags.
+- for daemon commands, loads selected `bud.env` defaults and parses `BudArgs` with `clap` before Tokio; direct CLI > shell > file precedence
 - initializes tracing
 - runs the daemon inside a Tokio `LocalSet`
 - delegates all real runtime behavior to `bud::run(...)`
@@ -627,7 +628,7 @@ regression covers worst-case escaping and rejection of oversized other commands.
 - `cli_web_view.rs` defines list, open, close and disable, validates literal HTTP loopback targets and renders results and errors.
 - `cli.rs` implements context, receipt and web view clients, bounded Unix listener and process identity checks. It manages `term/.cli/v1.sock` and the per-installation executable link.
 - `config.rs`, `main.rs` and `lib.rs` parse and run the commands without starting daemon services. `app.rs` owns listener lifetime and advertises availability.
-- [Terminal manager](terminal/terminal.spec.md#terminal-cli) owns attachment checks and pending requests. `proto_wire.rs` maps [control fields 192–195](../../docs/proto.md#terminal-cli-v8).
+- [Terminal manager](terminal/terminal.spec.md#terminal-cli) owns attachment checks and pending requests. `proto_wire.rs` maps [control fields 192–195](../../docs/proto.md#terminal-cli-v9).
 
 ## Repository mirror
 
@@ -643,4 +644,11 @@ directories. Tests cover confinement, integrity, cleanup and prerequisites.
 `cli_data.rs` defines all three clap command groups and validates their flags,
 JSON stdin and socket arguments. `cli.rs` shares the personal-data output
 format and error handling with `cli_contacts.rs`. `app.rs` advertises the
-complete [v8 operation set](../../docs/proto.md#terminal-cli-v8).
+complete [v9 operation set](../../docs/proto.md#terminal-cli-v9).
+
+## CLI permissions
+
+`cli_app.rs` validates the two proposal commands and routes explicit
+installation setup and reads through the embedded Node helper. Only public
+proposal fields enter the socket. `config.rs` and `lib.rs` expose the
+commands. The app client never retries under the live Bud identity.

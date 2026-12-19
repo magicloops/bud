@@ -2,7 +2,7 @@
 // module never returns or logs installation private keys or query credentials.
 import { constants, createHash, createPrivateKey, createPublicKey, generateKeyPair, privateDecrypt, randomUUID, sign } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
-import { link, lstat, mkdir, open, unlink } from 'node:fs/promises';
+import { link, lstat, mkdir, open, readdir, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -48,8 +48,18 @@ export class BudAppData {
     this.#fetch = transport;
   }
 
-  async #directoryReady() {
-    await mkdir(this.#directory, { recursive: true, mode: 0o700 });
+  // Open existing state without accepting a new origin or creating an identity.
+  static async installed(appId, stateRoot) {
+    const app = new BudAppData({ appId, stateRoot, apiOrigin: 'https://invalid.invalid' });
+    await app.#directoryReady(false);
+    const stored = await app.#read('installation.json');
+    if (stored?.app_id !== appId || stored.version !== 1) throw fail('app_data_identity_mismatch');
+    app.#origin = origin(stored.api_origin);
+    return app;
+  }
+
+  async #directoryReady(create = true) {
+    if (create) await mkdir(this.#directory, { recursive: true, mode: 0o700 });
     const info = await lstat(this.#directory);
     if (!info.isDirectory() || info.isSymbolicLink() || (info.mode & 0o077) !== 0 ||
       (process.getuid && info.uid !== process.getuid())) throw fail('unsafe_app_data_directory');
@@ -167,7 +177,16 @@ export class BudAppData {
     return { status: result.status, key_id: context.key_id };
   }
 
-  async query(keyId, resource, parameters = {}) {
+  async queryInstalled(resource, parameters = {}, keyId) {
+    if (keyId === undefined) {
+      const files = (await readdir(this.#directory)).filter(name => name.endsWith('.json') && keyPattern.test(name.slice(0, -5)));
+      if (files.length !== 1) throw fail('app_data_key_id_required');
+      keyId = files[0].slice(0, -5);
+    }
+    return this.query(keyId, resource, parameters, 'cli');
+  }
+
+  async query(keyId, resource, parameters = {}, client = 'api') {
     if (!keyPattern.test(keyId) || typeof resource !== 'string' ||
       !/^(contacts(?:\/[0-9A-HJKMNP-TV-Z]{26}(?:\/(?:history|location-context))?)?|location(?:\/(?:visits|recent))?|health\/(?:workouts|sleep))$/.test(resource)) throw fail('invalid_app_data_query');
     await this.#identity(); // Pins the credential to the original API origin.
@@ -179,7 +198,7 @@ export class BudAppData {
       search.set(key, String(value));
     }
     return this.#request(`/api/app-data/${resource}${search.size ? `?${search}` : ''}`, {
-      headers: { authorization: `Bearer ${stored.credential}` },
+      headers: { authorization: `Bearer ${stored.credential}`, ...(client === 'cli' ? { 'x-bud-app-client': 'cli' } : {}) },
     });
   }
 }

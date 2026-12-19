@@ -943,3 +943,11 @@ and constrained to reviewed, allowed Location decisions.
 Migration [0099](../../drizzle/migrations/0099_cli_health.sql) applies the
 same live invocation, queue and completion counter constraints to Health.
 Neither the date filters nor the resulting records go into CLI action rows.
+
+## Installation review and CLI v9
+
+Migration 0100 makes the app request site nullable for explicitly named
+jobs and checks the stored destination. The existing site foreign key and
+required machine remain. Source reviews carry machine, expiry and answering
+viewer. Older reviews can have nulls. The CLI operation constraint requires
+permission_input only on queued app.request or source.request actions.

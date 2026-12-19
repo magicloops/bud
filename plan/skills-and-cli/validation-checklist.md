@@ -101,19 +101,23 @@ separately for each [phase](phase-6-personal-data.md).
   enrichment, missing days and daylight saving changes. Compare a piped
   aggregate with printed records in terminal history and model context.
   See [local evidence](../../debug/phase-6d-validation.md).
-- [ ] **6d rollout** With a paired v8 daemon, review Health access on
+- [ ] **6d rollout** With a paired v9 daemon, review Health access on
   the web and compare a recent workout and a week of sleep with the phone.
   Repeat the comparison with a missing night and a revoked selection.
-- [ ] **6e.1** Use the app API and explicit CLI mode outside a turn and
-  during a broader one. Verify both installation types, API limits, no
-  identity fallback, restored bindings and independent permanent revocation.
-- [ ] **6e.2** Race approval with a changed link set, restart, interruption
-  and a duplicate response. Verify one continuation, safe key delivery
-  and no self-approval. Confirm that old pending reviews survive cutover.
-- [ ] **6e.3** Reconcile permission requests, actual reads, denials,
-  multi-source counts and share indicators with the dashboard. Inspect
-  receipts, diagnostics, logs and mirrored skills for records and secrets.
-  Test a second owner's list, detail, filters, revocation and event access.
+- [x] **6e.1** Exercise API and CLI reads for a named job and a web
+  backend, with a running, completed and canceled turn. Check all three
+  domains, limits, blocked and restored grants and permanent revocation.
+- [x] **6e.2** Check owner review, changed links, durable continuation,
+  safe installation retries, duplicate responses and the 0099 upgrade
+  with existing credentials, an active link and a pending review.
+- [x] **6e.3** Verify owner isolation, grouped activity, denials, decision
+  times, share indicators and web and iOS controls in automated tests.
+  See [local evidence](../../debug/phase-6e-validation.md).
+- [ ] **6e rollout** Pair a v9 daemon and phone. Check a live broader Bud grant
+  against a narrower app grant and compare requests and reads on both clients.
+  Interrupt setup, restart, retry and revoke. Check a second signed-in owner,
+  live event delivery, receipts, diagnostics and mirrored skills for disclosure.
+  Repeat the CLI flows on Linux.
 
 ## Protected operations · Phases 7–8
 

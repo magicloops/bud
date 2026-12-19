@@ -1,3 +1,7 @@
+import { InvocationRepository } from "./invocation-repository.js";
+import { AppKeys } from "../personal-data/app-keys.js";
+import { SourceRequests } from "../personal-data/source-requests.js";
+import { generateKeyPairSync } from "node:crypto";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -29,20 +33,20 @@ import { TerminalCliRuntime } from "./terminal-cli-runtime.js";
 import { TerminalCliStore, type CliInput } from "./terminal-cli-store.js";
 
 const frame = (type: string) => ({
-  type, id: ulid(), ts: Date.now(), proto: PROTO_VERSION, ext: {}, cli_version: 8,
+  type, id: ulid(), ts: Date.now(), proto: PROTO_VERSION, ext: {}, cli_version: 9,
   shell_generation: 'a'.repeat(64), execution_generation: randomUUID(),
   session_id: "sess_" + ulid(), binding_id: ulid(), request_id: ulid(),
 });
 
-test("both carriers require the entire CLI v8 command set", () => {
+test("both carriers require the entire CLI v9 command set", () => {
   const operations = ["context", "receipt", "web_view.open", "web_view.list", "web_view.close", "web_view.disable",
-    "browser.exec", "browser.handoff", "contacts.search", "contacts.get", "contacts.history",
+    "browser.exec", "browser.handoff", "source.request", "app.request", "contacts.search", "contacts.get", "contacts.history",
     "location.timeline", "location.recent", "location.visits", "location.context", "places.list", "places.nearby", "places.details", "places.save",
     "health.workouts", "health.sleep"];
-  assert.ok(supportsTerminalCli({ version: 8, operations }));
-  assert.ok(!supportsTerminalCli({ version: 7, operations }));
-  assert.ok(!supportsTerminalCli({ version: 8, operations: operations.slice(0, -1) }));
-  assert.ok(!supportsTerminalCli({ version: 8 }));
+  assert.ok(supportsTerminalCli({ version: 9, operations }));
+  assert.ok(!supportsTerminalCli({ version: 8, operations }));
+  assert.ok(!supportsTerminalCli({ version: 9, operations: operations.slice(0, -1) }));
+  assert.ok(!supportsTerminalCli({ version: 9 }));
 });
 
 test("both CLI control codecs preserve typed frames", () => {
@@ -81,7 +85,8 @@ test("terminal CLI authorization and recovery", {
   // Install the actual deployment SQL, including its lifecycle triggers.
   for (const name of ["machine", "bud", "bud_machine", "thread", "terminal_session", "audit_event",
     "transport_session", "browser_session", "browser_resource", "browser_handoff", "agent_invocation_action", "llm_call", "llm_call_item", "agent_invocation", "thread_wait", "message", "automation", "automation_revision",
-    "automation_delivery", "data_owner_state", "data_access_log", "data_installation_source_state", "contact", "contact_revision", "location_visit", "location_observation", "location_visit_name", "place", "place_presence_event", "data_event",
+    "automation_delivery", "data_access_request", "data_app_key", "data_source_request",
+    "proxied_site", "bud_commit_hold", "push_notification_outbox", "data_installation", "agent_question_request", "automation_proposal", "automation_bootstrap_proposal", "data_owner_state", "data_access_log", "data_installation_source_state", "contact", "contact_revision", "location_visit", "location_observation", "location_visit_name", "place", "place_presence_event", "data_event",
     "health_workout", "health_sleep_segment", "health_sample_deletion",
     "contact_scan", "data_source_setting", "bud_data_grant", "bud_data_machine", "agent_data_grant", "data_domain_event", "automation_bootstrap_group", "automation_bootstrap"]) {
     await pool.query(`create table "${name}" (like public."${name}" including all)`);
@@ -102,6 +107,9 @@ test("terminal CLI authorization and recovery", {
   for (const stmt of upgrade.split("--> statement-breakpoint")) if (stmt.trim().startsWith('ALTER TABLE "terminal_cli_action"')) await pool.query(stmt);
   await assert.rejects(store.verifySchema(), /terminal_cli_requires_migration_0099/);
   await pool.query(await readFile(new URL("../../drizzle/migrations/0099_cli_health.sql", import.meta.url), "utf8"));
+  await assert.rejects(store.verifySchema(), /terminal_cli_requires_migration_0100/);
+  const permissions = await readFile(new URL("../../drizzle/migrations/0100_app_installations.sql", import.meta.url), "utf8");
+  for (const stmt of permissions.split("--> statement-breakpoint")) if (stmt.trim().startsWith('ALTER TABLE "terminal_cli_action"')) await pool.query(stmt);
   assert.deepEqual((await pool.query("select state, read_rows, read_bytes from terminal_cli_action where request_id='old'")).rows,
     [{ state: "completed", read_rows: null, read_bytes: null }]);
   await pool.query("alter table thread_wait disable trigger cli_wait_epoch");
@@ -704,6 +712,70 @@ test("terminal CLI authorization and recovery", {
     assert.notEqual(human.invocationId, turn.id);
     assert.equal(await worker.work(workerId), true);
     assert.equal((await worker.deliver(human))?.code, "OK");
+  });
+
+  await t.test("CLI consent is a human-only wait and a decision resumes the original terminal call once", async () => {
+    const public_key = generateKeyPairSync("rsa", { modulusLength: 3072 }).publicKey.export({ type: "spki", format: "pem" }).toString();
+    const repo = new InvocationRepository(db);
+    for (const operation of ["app.request", "source.request"] as const) {
+      const shell = await open(operation);
+      const permission = operation === "app.request"
+        ? { app_label: "Report", purpose: "Weekly summary", destination: { installation: "report", public_key },
+          data_access: { scopes: ["contacts.read"], contact_fields: ["names"], location_precision: "none", history_days: 7 } }
+        : { source: "location", purpose: "Find my current location" };
+      const input = async () => ({ ...await shell.input(), operation, permission });
+      assert.equal(await store.admit(await input(), () => true), "denied");
+      const change = await start(shell);
+      for (const origin of ["agent", "automation"] as const) {
+        await change({ origin });
+        assert.equal(await store.admit(await input(), () => true), "denied");
+      }
+      const [turn] = await change({ origin: "human" });
+      const callId = ulid(), clientId = randomUUID(), llmCallId = randomUUID();
+      await repo.recordAction(turn, callId, "terminal.send");
+      await db.insert(tables.llmCallTable).values({ llmCallId, threadId: shell.threadId, turnId: turn.turnId,
+        stepIndex: 0, provider: "openai", model: "fixture", requestMode: "openai_responses", createdByUserId });
+      await db.insert(tables.llmCallItemTable).values({ llmCallId, llmCallItemId: ulid(), threadId: shell.threadId,
+        direction: "output", kind: "tool_use", sequence: 0, toolCallId: callId, createdByUserId,
+        canonicalPayload: { type: "tool_use", id: callId, name: "terminal_send", input: { text: "bud" } } });
+      await cli.status(channel, shell.ready);
+      const generation = (await shell.input()).generation;
+      for (let i = 0; i < 100 && shell.generation() !== generation; i++) await sleep(10);
+      assert.equal(shell.generation(), generation);
+      const bad = { ...shell.next(), operation, args: { ...permission, approve: true } };
+      assert.equal((await send(bad))?.code, "DENIED");
+      const frame = { ...shell.next(), operation, args: permission };
+      const pending = send(frame);
+      for (let i = 0; i < 100 && !(await worker.waitingInvocations(workerId)).includes(turn.id); i++) await sleep(10);
+      const wait = await repo.parkTerminalCliWait(turn, { tool: "terminal.send", callId, clientId });
+      const reply = await pending;
+      assert.equal(reply?.code, "PENDING");
+      assert.ok(wait && "permission" in wait && wait.permission === operation);
+      assert.equal(wait.request.machine_id, machineId);
+      assert.doesNotMatch(JSON.stringify([reply, wait]), /public_key|PRIVATE KEY|encrypted_envelope/);
+      const [row] = await db.select().from(tables.terminalCliActionTable).where(eq(tables.terminalCliActionTable.requestId, frame.request_id));
+      assert.equal(row.permissionInput, null);
+      const id = String(wait.request.request_id);
+      if (operation === "app.request") {
+        const keys = new AppKeys(db);
+        const decision = { decision: "decline", expected_version: 0, idempotency_key: ulid() };
+        await keys.decide(createdByUserId, id, decision);
+        await keys.decide(createdByUserId, id, decision);
+      } else {
+        const requests = new SourceRequests(db);
+        await requests.respond(createdByUserId, id, { outcome: "declined" }, "web");
+        await requests.respond(createdByUserId, id, { outcome: "declined" }, "web");
+      }
+      const restarted = new InvocationRepository(db);
+      const lease = await restarted.claim("resumed", createdByUserId);
+      assert.equal(lease?.id, turn.id);
+      await restarted.start(lease!);
+      const messages = await restarted.prepareQuestionContinuation(lease!);
+      assert.equal(messages.length, 1);
+      assert.equal(JSON.parse(messages[0].content!).cli_request_id, frame.request_id);
+      assert.deepEqual(await restarted.prepareQuestionContinuation(lease!), []);
+      await change({ status: "succeeded", workerId: null, reservesThread: false, leaseExpiresAt: null });
+    }
   });
 
   await t.test("browser handoff rejects untrusted fields, missing sessions and non-human turns", async () => {

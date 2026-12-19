@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
+import { and, desc, getTableColumns, ne, eq, gte, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { ulid } from "ulid";
 import { db, type Database } from "../db/client.js";
 import { budDataDecisionTable as decisions, budTable as buds, agentDataGrantHistoryTable as grantHistory, automationTable as automations, dataAccessLogTable as log,
@@ -104,16 +104,27 @@ export class AccessLog {
       if (!id || !Number.isFinite(parsed.getTime())) throw new DataRequestError(400, "invalid_cursor", "Invalid cursor");
       before = { at: parsed, id };
     }
-    const rows = await this.database.select().from(log).where(and(eq(log.createdByUserId, owner),
-      source ? eq(log.source, source) : undefined, kind ? eq(log.actorKind, kind) : undefined, ref ? eq(log.actorRef, ref) : undefined,
-      from ? gte(log.at, from) : undefined, to ? lte(log.at, to) : undefined,
-      before ? or(lt(log.at, before.at), and(eq(log.at, before.at), lt(log.id, before.id))) : undefined))
-      .orderBy(desc(log.at), desc(log.id)).limit(limit + 1);
+    const outcome = text("outcome");
+    if (outcome && !/^[a-zA-Z0-9_]{1,80}$/.test(outcome)) throw new DataRequestError(400, "invalid_query", "Invalid outcome");
+    // Group before pagination. Legacy entries with no request ID stay separate.
+    const partition = sql`partition by ${log.requestId}, ${log.actorKind}, ${log.actorRef}, ${log.at},
+      case when ${log.requestId} is null then ${log.id} end`;
+    const grouped = this.database.select({ ...getTableColumns(log),
+      sources: sql<string[]>`array_agg(${log.source}) over (${partition})`.as("sources"),
+      rank: sql<number>`row_number() over (${partition} order by ${log.id} desc)`.as("rank"),
+    }).from(log).where(and(eq(log.createdByUserId, owner),
+      kind ? eq(log.actorKind, kind) : undefined, ref ? eq(log.actorRef, ref) : undefined,
+      outcome === "failed" ? ne(log.outcome, "ok") : outcome ? eq(log.outcome, outcome) : undefined,
+      from ? gte(log.at, from) : undefined, to ? lte(log.at, to) : undefined)).as("requests");
+    const rows = await this.database.select().from(grouped).where(and(eq(grouped.rank, 1),
+      source ? sql`${source} = any(${grouped.sources})` : undefined,
+      before ? or(lt(grouped.at, before.at), and(eq(grouped.at, before.at), lt(grouped.id, before.id))) : undefined))
+      .orderBy(desc(grouped.at), desc(grouped.id)).limit(limit + 1);
     const page = rows.slice(0, limit);
     const names = await this.names(owner, page);
     const last = page.at(-1);
     return {
-      items: page.map(row => ({ id: row.id, at: row.at, source: row.source, operation: row.operation, outcome: row.outcome,
+      items: page.map(row => ({ id: row.id, at: row.at, source: source ?? row.source, sources: row.sources, operation: row.operation, outcome: row.outcome,
         request_id: row.requestId, channel: row.channel, bud_id: row.budId, machine_id: row.machineId,
         invocation_id: row.invocationId, terminal_session_id: row.terminalSessionId, automation_ids: row.automationIds,
         actor: { kind: row.actorKind, ref: row.actorRef, ...names.actor(row) },
@@ -165,7 +176,8 @@ export class AccessLog {
       this.database.select().from(switchHistory).where(and(eq(switchHistory.createdByUserId, owner), eq(switchHistory.source, entry.id)))
         .orderBy(desc(switchHistory.changedAt)).limit(100),
       this.database.select().from(grantHistory).where(eq(grantHistory.createdByUserId, owner)).orderBy(desc(grantHistory.version)).limit(200),
-      this.database.select({ id: appKeys.id, definition: accessRequests.definition, installedAt: appKeys.installedAt, revokedAt: appKeys.revokedAt })
+      this.database.select({ id: appKeys.id, definition: accessRequests.definition, approvedAt: accessRequests.decidedAt,
+        status: appKeys.status, revokedAt: appKeys.revokedAt })
         .from(appKeys).innerJoin(accessRequests, and(eq(accessRequests.id, appKeys.requestId), eq(accessRequests.createdByUserId, owner)))
         .where(eq(appKeys.createdByUserId, owner)).orderBy(desc(appKeys.createdAt)).limit(200),
     ]);
@@ -194,8 +206,8 @@ export class AccessLog {
     for (const key of keys) {
       if (!sourcesOfScopes(appScopes(key.definition)).includes(entry.id)) continue;
       const label = appLabel(key.definition);
-      if (key.installedAt) changes.push({ at: key.installedAt, kind: "app", key_id: key.id, label, action: "approved" });
-      if (key.revokedAt) changes.push({ at: key.revokedAt, kind: "app", key_id: key.id, label, action: "revoked" });
+      if (key.approvedAt) changes.push({ at: key.approvedAt, kind: "app", key_id: key.id, label, action: "approved" });
+      if (key.status === "revoked" && key.revokedAt) changes.push({ at: key.revokedAt, kind: "app", key_id: key.id, label, action: "revoked" });
     }
     for (const row of asked) if (row.at) changes.push({ at: row.at, kind: "request", outcome: row.status, thread_id: row.threadId });
     return { source: entry.id, changes: changes.sort((a, b) => b.at.getTime() - a.at.getTime()).slice(0, 100) };

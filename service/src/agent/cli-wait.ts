@@ -4,6 +4,10 @@ import type { CliAction } from "./terminal-cli-store.js";
 
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 export type WaitBoundary = { callId: string; tool: string; clientId?: string };
+export type CliPermission = {
+  permission: "source.request" | "app.request"; client_id: string; call_id: string;
+  request: Record<string, unknown>;
+};
 export type CliHandoff = {
   handoff_id: string; viewer_path: string; client_id: string; call_id: string;
   reason: string; session_id: string; invocation_id: string; wait_kind: "agent";

@@ -2639,11 +2639,10 @@ cutover are required before enabling this mode. No daemon wire change.
 
 #### App data permission requests and recovery
 
-`APP_DATA_KEYS_ENABLED=1` requires durable invocation mode and enables both
-the `data_request_api_key` tool and human approval issuance. The default is off;
-`GET /api/data/status` reports the effective `features.app_keys` capability.
-Client integration exists on web and mobile; a running environment must still
-be checked before attempting an approval.
+Use the [permission commands](#permission-commands) from a live human
+turn. The durable service reports issuance through `features.app_keys`
+in `GET /api/data/status`. Both permission names remain presentation
+and continuation identifiers after their removal from the provider catalog.
 
 After the request and parked invocation commit together, `agent.tool_call`
 uses `name: "data_request_api_key"` and `args` containing the public serialized
@@ -2668,7 +2667,7 @@ not rely on SSE replay or a process-local `pending_tool` alone.
 
 Review and decisions use the normal authenticated first-party API:
 `POST /api/data/access-requests/:id/decision` accepts
-`{decision:"approve"|"decline", expected_version, idempotency_key}`. The
+`{decision:"approve"|"decline", expected_version, idempotency_key, review_hash?}`. The
 server checks the viewer against the stored request before mutation. Opening a
 review or sending an ordinary chat message does not approve access.
 
@@ -2684,8 +2683,7 @@ query credentials, verification hashes or encrypted credential envelopes.
 The backend helper receives protected delivery through signed setup endpoints.
 See the [app data API](../plan/personal-data-ingestion-and-agent-triggers/implemented-app-data-api.md)
 and [handoff contract](../plan/personal-data-ingestion-and-agent-triggers/app-key-handoff.md)
-for exact request, decision, setup and revocation contracts. This adds no daemon
-frame or required daemon upgrade.
+for exact request, decision, setup and revocation contracts. Issuing new proposals requires CLI v9. Existing app API credentials remain valid.
 
 #### Automation activation reviews and recovery
 
@@ -3111,7 +3109,7 @@ If the Bud reconnects before a later provider step, the service refreshes enviro
   - human terminal interrupt is thread-scoped at `POST /api/threads/:thread_id/terminals/:session_id/interrupt` and sends `key:"ctrl+c"` through `terminal_send` while rejecting older pending waits as `interrupted`
   - model-facing `terminal.send` now uses `command`, `raw_text`, or `key` instead of `text` plus optional `submit`; browser-facing tool args follow the same shape while the service still adapts to the existing Bud `terminal_send{text|key, submit?}` wire frame
   - completed `terminal.send` tool results now include `input_dispatched`, `command_sent`, `raw_text_sent`, `key_sent`, and `enter_requested` so clients do not infer Enter behavior from `submitted`
-  - web views use the [terminal CLI](#terminal-cli-v8). Existing tool rows remain readable.
+  - web views use the [terminal CLI](#terminal-cli-v9). Existing tool rows remain readable.
   - legacy standalone run transport and browser `/api/runs/*` streaming are removed from the supported protocol
 
 
@@ -3230,7 +3228,7 @@ the event and retain their previous visual behavior. See
 ### Browser agent tool results (Phase 1)
 
 Historical provider calls and results remain readable in stored conversations.
-For live turns see [terminal CLI v8](#terminal-cli-v8) and
+For live turns see [terminal CLI v9](#terminal-cli-v9) and
 [browser handoff](#browser-handoff). Browser script output travels through
 terminal results. The `browser_request_handoff` event name remains part of
 the UI protocol. Only the service can publish a handoff after a durable park.
@@ -4342,7 +4340,7 @@ polling until reload; no permanent legacy polling mode is introduced.
 
 This section supersedes earlier old-tool catalogs, development-only selection,
 compact-observation negotiation, pagination and historical browser-result hydration.
-The subsequent [CLI migration](#terminal-cli-v8) retires both REPL provider
+The subsequent [CLI migration](#terminal-cli-v9) retires both REPL provider
 tools, `browser_exec` and `browser_request_handoff`. The browser skill teaches
 `bud browser exec` and `bud browser handoff`.
 `BUD_BROWSER_TOOL_MODE` has no effect. Old open/observe/act/close tool names reject
@@ -4814,10 +4812,10 @@ offline or the listener is confirmed stopped receives state
 does not prevent admission. No listener observation authorizes data access.
 See [share requests and rollout](../plan/web-view-sharing/implementation-spec.md).
 
-## Terminal CLI v8
+## Terminal CLI v9
 
 A daemon with a working listener advertises
-`capabilities.cli = {"version":8,"operations":["context","receipt","web_view.list","web_view.open","web_view.close","web_view.disable","browser.exec","browser.handoff","contacts.search","contacts.get","contacts.history","location.timeline","location.recent","location.visits","location.context","places.list","places.nearby","places.details","places.save","health.workouts","health.sleep"]}`.
+`capabilities.cli = {"version":9,"operations":["context","receipt","web_view.list","web_view.open","web_view.close","web_view.disable","browser.exec","browser.handoff","source.request","app.request","contacts.search","contacts.get","contacts.history","location.timeline","location.recent","location.visits","location.context","places.list","places.nearby","places.details","places.save","health.workouts","health.sleep"]}`.
 These four typed protobuf cases carry the base control envelope with
 `frame_json` at field 99 over authenticated WebSocket and gRPC control.
 They use the original control connection even with a separate data stream.
@@ -4828,7 +4826,7 @@ On each new attachment, `terminal_status` ready includes a fresh ULID
 digest of the holder child PID and OS birth time. Resize keeps the binding.
 The service binds it to the authenticated transport and live terminal in SQL.
 The service supplies a fresh per-thread UUID on execution state changes.
-All four frames carry `cli_version: 8`, `binding_id`, `shell_generation`
+All four frames carry `cli_version: 9`, `binding_id`, `shell_generation`
 and `execution_generation` in addition to the envelope.
 
 | Payload | Direction | Additional fields |
@@ -4852,7 +4850,7 @@ The daemon snapshots the current binding and generation at accept, checks
 the peer against the live holder and supplies all acting identifiers.
 Before dispatch and delivery the same attachment and generation must
 still be valid. Reattachment, disconnect and generation changes invalidate
-old requests, except for the payload-free handoff acknowledgement below. A surviving process can start a new call with current permissions.
+old requests, except for the payload-free pending acknowledgement below. A surviving process can start a new call with current permissions.
 
 The daemon allows 65 seconds for a browser reply, 20 seconds for
 `places.nearby` and `places.details`, and five seconds for
@@ -5023,6 +5021,45 @@ the message. The provider hydrates them under the shared eight-image budget
 after checking owner, thread, machine grant and CLI call. No image bytes
 are added to shell output or SSE. No pane change or wait is implied.
 
+### Permission commands
+
+The v9 terminal CLI accepts two more operations with strictly validated args.
+
+- `source.request` takes `source` (contacts, location or health), `purpose`
+  (1–120 characters) and optional `level` (always for location).
+  A current permission can return payload-free `ALREADY_ALLOWED` with
+  exit 0. Location can still ask for a fresh reading.
+- `app.request` takes `app_label`, `purpose`, `data_access` and
+  `destination` with `installation`, RSA `public_key` and optional
+  `proxied_site_id`. Only a named job may omit the site. The CLI requires
+  an explicit choice of `--site` or `--script`. The terminal supplies the
+  machine. The service resolves the owner, Bud, thread, invocation and lease.
+
+Only pending work during a dispatched terminal operation in a human turn
+can park. The worker rechecks the binding, execution generation and lease,
+stores the request and action, erases the queued input and parks atomically.
+The same thread remains reserved. A payload-free `PENDING` can acknowledge
+its own generation rotation. Exit 5 writes the receipt to stderr. On a lost
+reply use exit 6 and `bud receipt REQUEST_ID`. Receipts contain status,
+request ID and operation only. Never resend an uncertain proposal blindly.
+
+The UI uses `agent.tool_call` names `data_source_request` and
+`data_request_api_key` at the terminal call's client ID. Reconnect uses
+`pending_source_requests` or `pending_data_requests`. A decision resumes
+the original invocation once, pairs the result to the actual provider call
+and reports `terminal_outcome: "unknown"`. Unanswered CLI reviews expire
+after 24 hours. Owner approval requires the current review hash for named
+installations and any affected links. The service returns 409 on a changed
+snapshot. All still-active shares on the same owner, machine and port are
+suspended in that transaction. The share URLs and guest credentials never
+enter the review.
+
+`bud app install` and `bud app contacts|location|health` use the scoped
+[app API](../plan/personal-data-ingestion-and-agent-triggers/implemented-app-data-api.md)
+directly. They produce no CLI frames. The optional `X-Bud-App-Client: cli`
+header labels activity only. A registered destination does not prove where
+the caller ran.
+
 ### Browser handoff
 
 `bud browser handoff --reason "Please sign in" --json` sends
@@ -5061,15 +5098,15 @@ no outstanding provider call. Recheck the browser before acting.
 
 Apply `0091_terminal_cli.sql`, `0092_terminal_web_views.sql`,
 `0093_terminal_browser_exec.sql`, `0094_terminal_browser_handoff.sql` and subsequent migrations through
-`0099_cli_health.sql` before service startup. Drain prior workers, deploy
-the service, workers and web client, then restart the daemon with its
-matching v8 CLI. Earlier CLI capabilities leave the commands unavailable.
+`0100_app_installations.sql` before service startup. Drain prior workers, deploy
+the service, workers, web client and rebuilt iOS review UI, then restart the daemon with its
+matching v9 CLI. Earlier CLI capabilities leave the commands unavailable.
 Existing holders can reattach. Open a new terminal if a shell predates
 socket discovery. Keep the migrations on rollback.
 
 [Phase 4c](../plan/skills-and-cli/phase-4-browser.md) removes the provider
 tools. For a coordinated cutover, drain active calls and ensure the target
-machines have the matching v8 CLI, daemon and prepared browser before switching
+machines have the matching v9 CLI, daemon and prepared browser before switching
 the service. Existing parked waits can resume. There is no additional migration,
 protocol version change or UI deployment for 4c.
 

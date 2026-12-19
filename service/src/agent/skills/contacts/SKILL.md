@@ -2,7 +2,7 @@
 name: contacts
 description: Search approved phone contacts, retrieve a contact or inspect observed revisions from a Bud terminal. Load for names, organizations, phone numbers, emails and contact automation follow-up.
 metadata:
-  bud-cli: contacts.search contacts.get contacts.history
+  bud-cli: contacts.search contacts.get contacts.history source.request
 ---
 
 # Contacts
@@ -11,7 +11,7 @@ Use an existing terminal on an approved machine during this turn. The Bud's
 default machine can differ from the one the owner selected. Use
 `terminal_list` to find the machine and `terminal_open` with its name if
 you need another shell. If no machine is online, help the user reconnect. If the command is missing, check
-the installed Bud CLI and daemon with the owner. Both need CLI version 8.
+the installed Bud CLI and daemon with the owner. Both need CLI version 9.
 
 ## Choose the smallest read
 
@@ -69,7 +69,7 @@ If a file is needed, use an owner-only temporary file and clean it up.
 ```
 
 On failure stdout is empty. Check stderr and stop the pipeline. For
-`data_permission_required` or `source_off` use `data_source_request` for
+`data_permission_required` or `source_off` use `bud source request contacts --purpose "…" --json` for
 Contacts when needed and available. Only the owner can approve access.
 Respect declines and budget limits. On a stale cursor restart the query
 only if still needed. A lost reply needs a new authorized read. A receipt

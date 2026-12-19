@@ -559,3 +559,12 @@ selected Location machines. It clears the choice when access is removed.
 
 `bud-data-access.tsx` explains that unreviewed Health, Location and
 Contacts permissions need owner approval before reads resume.
+
+## Application access and activity
+
+`app-data-permissions.tsx` presents installation type, effective limits,
+disabled sources, share impact, status, last use, revocation and scoped
+history. `app-data-permissions.test.tsx` verifies the decision hash, warnings
+and app activity filter. `data-screen.tsx` and `data-sources.tsx` share a
+filtered request list. The owner can inspect counts, outcomes, timing,
+policy, source and attribution independently of permission changes.

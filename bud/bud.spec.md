@@ -338,7 +338,7 @@ and handle. JSON includes a request ID. Use `bud receipt REQUEST_ID [--json]`
 to recover the state on that machine in that thread. Local help works offline.
 Exit codes are 0 success, 1 output failure, 2 usage, 3 denial, 4 unavailable,
 5 pending and 6 unknown outcome. Errors go to stderr. Check the status
-and enable pipefail in pipelines. See [CLI v8](../docs/proto.md#terminal-cli-v8).
+and enable pipefail in pipelines. See [CLI v9](../docs/proto.md#terminal-cli-v9).
 
 Use `bud contacts search`, `get` or `history` on an approved machine during
 an active turn. Supply a JSON filter via `--file -` to keep it out of argv.
@@ -378,3 +378,11 @@ saves with `bud receipt`. See [commands](../docs/proto.md#location-and-places-co
 Use `bud health workouts` or `bud health sleep` for approved Health types.
 Both accept JSON arguments from stdin and return bounded pages. See the
 [v8 Health contract](../docs/proto.md#health-commands) and [comparison example](../service/src/agent/skills/health/SKILL.md).
+
+## Application commands
+
+Build from the repository checkout. `cli_app.rs` embeds the public backend
+helper from the service tree and requires Node 20+ at runtime for app work.
+Install the v9 binary and restart the daemon with the matching service.
+`bud app` queries can run between turns. `bud source request` and
+`bud app request` use the active human turn.

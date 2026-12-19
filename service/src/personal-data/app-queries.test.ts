@@ -23,8 +23,9 @@ function fixture() {
     visit_key: "key", address: { full: "1 Mint Plaza, San Francisco", short: "1 Mint Plaza", city: "San Francisco", city_with_context: "San Francisco, CA",
       region: "United States", region_code: "US" }, place: { name: "Blue Bottle Coffee", distance_m: 10 } };
   type Dependencies = ConstructorParameters<typeof AppDataQueries>;
-  const keys = { authenticate: async () => authority, confirmCurrent: async () => {
+  const keys = { authenticate: async () => authority, confirmCurrent: async (_auth: unknown, release?: (tx: never) => Promise<void>) => {
     if (revokeAfterRead && read) throw new DataRequestError(403, "app_data_key_invalid", "Revoked");
+    await release?.(undefined as never);
   } };
   const contacts = {
     list: async (...args: unknown[]) => { observe("list", args); return { items: [], next_cursor: null }; },
@@ -77,13 +78,14 @@ test("app queries enforce scope, field/history SQL policy and key-bound paginati
     (error: unknown) => error instanceof DataRequestError && error.code === "app_data_scope_required");
   assert.equal(f.calls.length, 2);
   // The access log: one entry per request by a valid key (per source), refused or not; an invalid
-  // query isn't a read. Counts, windows and the key's version only.
+  // query has no count or query values.
   assert.deepEqual(f.logged.map(entry => [entry.actor.kind, entry.actor.ref, entry.operation, entry.sources.join("+"), entry.outcome ?? "ok",
     entry.recordCount ?? null, entry.policyVersion]), [
+    ...Array(2).fill(["app", "key-a", "contacts_search", "contacts", "invalid_app_data_query", null, 1]),
     ["app", "key-a", "contacts_search", "contacts", "ok", 0, 1], ["app", "key-a", "contacts_history", "contacts", "ok", 0, 1],
     ["app", "key-a", "timeline_query", "location", "history_outside_grant", null, 1],
     ["app", "key-a", "location_context", "location+contacts", "app_data_scope_required", null, 1]]);
-  assert.deepEqual(f.logged[2].window, { from: new Date("2026-08-01T00:00:00Z"), to: new Date("2026-08-02T00:00:00Z") });
+  assert.deepEqual(f.logged[4].window, { from: new Date("2026-08-01T00:00:00Z"), to: new Date("2026-08-02T00:00:00Z") });
 });
 
 test("coarse app evidence rounds every coordinate without misrepresenting source accuracy", async () => {

@@ -62,7 +62,7 @@ function repository(events: string[]) {
     defer: async (_row: unknown, status: string) => { events.push(status); },
     recordAction: async () => { events.push("intent"); return {} as never; },
     parkQuestion: async () => { events.push("park"); },
-    parkAppDataRequest: async () => { events.push("park_permission"); return { request_id: "request" } as never; },
+    parkTerminalCliWait: async () => { events.push("park_permission"); return { permission: "app.request", request: { request_id: "request" } } as never; },
     parkAutomationProposal: async () => { events.push("park_automation"); return { proposal_id: "proposal" } as never; },
     parkBootstrapProposal: async () => { events.push("park_bootstrap"); return { kind: "proposal", proposal: { proposal_id: "bp-proposal" } } as never; },
     prepareQuestionContinuation: async () => { events.push("restore"); return []; },
@@ -167,11 +167,13 @@ test("pause winning after preflight defers without execution or failure", async 
 test("a parked app permission releases execution without renewing or completing", async () => {
   const events: string[] = [];
   const repo = repository(events);
+  repo.claim = async () => ({ ...invocation, origin: "human" as const });
   repo.heartbeat = async () => { assert.ok(!events.includes("park_permission")); events.push("fence"); };
   const worker = new InvocationWorker({ preflight: async () => "ready", execute: async (_row, _signal, hooks) => {
-    assert.ok(hooks.parkAppDataRequest);
-    const request = await hooks.parkAppDataRequest("call", "client", {});
-    assert.equal(request.request_id, "request");
+    assert.ok(hooks.parkTerminalCliWait);
+    const request = await hooks.parkTerminalCliWait({ callId: "call", clientId: "client", tool: "terminal.send" });
+    assert.ok(request && "permission" in request);
+    assert.equal(request.request.request_id, "request");
     return { status: "waiting_for_user" };
   } }, repo);
   await worker.runOnce();
@@ -304,7 +306,8 @@ test("a CLI browser park stops heartbeats before committing the new fence", asyn
   const events: string[] = [];
   const worker = new InvocationWorker({ preflight: async () => "ready", execute: async (_row, signal, hooks) => {
     const wait = await hooks.parkTerminalCliWait!({ tool: "terminal.send", callId: "call", clientId: "client" });
-    assert.equal(wait?.handoff_id, "help");
+    assert.ok(wait && "handoff_id" in wait);
+    assert.equal(wait.handoff_id, "help");
     assert.equal(signal.aborted, false);
     return { status: "waiting_for_user" };
   } }, {

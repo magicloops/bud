@@ -38,7 +38,6 @@ import {
   normalizeAskUserQuestionsRequest,
 } from "./user-question-contracts.js";
 import { AGENT_CANONICAL_TOOLS } from "./tool-definitions.js";
-import { appKeyRequestSchema, parseAppKeyInput } from "../personal-data/app-key-contracts.js";
 import {
   createModelContextDriftRecorder,
   type ModelContextDriftRecorderLike,
@@ -676,14 +675,6 @@ export class AgentModelRunner {
     if (isBudToolName(toolCall.name)) return { type: "tool_call", tool: toolCall.name, callId: toolCall.id, args };
 
     switch (toolCall.name) {
-      // Kept as given: an invalid request is answered with a validation error when it runs.
-      case "data_source_request":
-        return { type: "tool_call", tool: "data_source_request", callId: toolCall.id, args };
-      case "data_request_api_key": {
-        const parsed = parseAppKeyInput(appKeyRequestSchema, args);
-        return { type: "tool_call", tool: "data_request_api_key", callId: toolCall.id,
-          args: { ...parsed, destination: { ...parsed.destination, public_key: parsed.destination.public_key.public_key } } };
-      }
       case "google_search_tools":
       case "google_call":
       case "web_search":

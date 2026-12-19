@@ -110,6 +110,27 @@ pub enum BudCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Request an owner decision about a phone source in a live human turn.
+    Source {
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        command: crate::cli_app::Source,
+    },
+    /// Configure or query one installed app through the app API (Node 20+).
+    #[command(mut_subcommands = crate::cli_app::app_help)]
+    App {
+        #[arg(long, global = true)]
+        json: bool,
+        /// Required installation name. Never uses a live turn for data reads.
+        #[arg(long, global = true)]
+        installation: Option<String>,
+        /// Read arguments from stdin instead of flags. Required for request and install.
+        #[arg(long, global = true)]
+        file: Option<String>,
+        #[command(subcommand)]
+        command: crate::cli_app::App,
+    },
     /// Read approved workout or sleep records during a running Bud turn.
     Health {
         #[arg(long, global = true)]

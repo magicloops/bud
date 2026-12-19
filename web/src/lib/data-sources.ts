@@ -18,7 +18,7 @@ export type AccessThread = { id: string; turn_id?: string | null; title: string 
 export type AccessGroup = { actor: AccessActor; thread: AccessThread | null; reads: number; refused: number; last_at: string }
 /** One read, from `GET /api/data/access`. Never content: an operation, a window, a count and an outcome. */
 export type AccessEntry = { id: string; at: string; source: string; operation: string; outcome: string; actor: AccessActor
-  channel?: string | null; request_id?: string | null; bud_id?: string | null; machine_id?: string | null
+  sources?: string[]; policy_version?: number | null; channel?: string | null; request_id?: string | null; bud_id?: string | null; machine_id?: string | null
   invocation_id?: string | null; terminal_session_id?: string | null; automation_ids?: string[] | null; while_shared?: boolean
   thread: AccessThread | null; window: { from: string | null; to: string | null } | null; record_count: number | null }
 export type AccessPage = { items: AccessEntry[]; next_cursor: string | null }
@@ -158,7 +158,7 @@ export function sourceChangeLine(change: SourceChange): string {
 }
 
 /** The agent's request for a data source (plan phase 2b), from `GET /api/data/source-requests/:id`. */
-export type SourceRequest = { request_id: string; source: string; purpose: string; level: string | null
+export type SourceRequest = { bud_id?: string; machine_id?: string | null; expires_at?: string | null; request_id: string; source: string; purpose: string; level: string | null
   status: 'pending' | 'granted' | 'declined' | 'unavailable' | 'superseded' | 'canceled' | (string & {})
   result?: { usable?: boolean; reading?: string } | null }
 

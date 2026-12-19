@@ -89,8 +89,12 @@ test("agent preview uses the granted machine, saved port history and observed li
     await pool.query(`create table "${name}" (like public."${name}" including all)`);
   }
 
-  for (const migration of ["0091_terminal_cli", "0092_terminal_web_views", "0093_terminal_browser_exec", "0094_terminal_browser_handoff", "0097_cli_contacts"]) {
+  for (const migration of ["0091_terminal_cli", "0092_terminal_web_views", "0093_terminal_browser_exec", "0094_terminal_browser_handoff", "0097_cli_contacts", "0098_cli_location_places", "0099_cli_health", "0100_app_installations"]) {
     const source = await readFile(new URL(`../../drizzle/migrations/${migration}.sql`, import.meta.url), "utf8");
+    if (migration >= "0098") {
+      for (const stmt of source.split("--> statement-breakpoint")) if (stmt.trim().startsWith('ALTER TABLE "terminal_cli_action"')) await pool.query(stmt);
+      continue;
+    }
     await pool.query(source.replaceAll('"public".', ""));
   }
 

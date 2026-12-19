@@ -1184,7 +1184,7 @@ From `../config.js`:
 ## Personal-data query integration
 
 - `personal-data-tools.test.ts` checks the online and offline catalogs, rejection of live provider calls and historical directive replay.
-- The [terminal CLI](../../../docs/proto.md#terminal-cli-v8) handles all new reads. Consent and app permission requests retain their own flows.
+- The [terminal CLI](../../../docs/proto.md#terminal-cli-v9) handles all new reads. Consent and app permission requests retain their own flows.
 
 Agent query results now include effective `permission.contact_fields`; the
 adapter uses the same approved list for search and contact/history reads. Persistent agent grants still supply only the legacy field categories.
@@ -1354,8 +1354,9 @@ Agent tool and client integration are not yet connected.
 
 ### Durable app permission continuation
 
-`InvocationRepository.parkAppDataRequest` creates the owned permission request and
-parks its action/invocation in one transaction through `AppKeys.requestInTransaction`.
+`InvocationRepository.parkTerminalCliWait` handles `bud app request` by creating
+the owned request via `AppKeys.requestInTransaction` and parking the terminal
+action and invocation in the same transaction.
 The optional execution hook stops worker renewal before releasing the lease and
 retains the thread reservation. Resolved requests become claimable under the same
 turn; cancellation also closes pending requests. Continuation reconstruction
@@ -1381,21 +1382,17 @@ Worker tests verify permission parking performs no later renewal or completion.
 owner/thread/invocation/action joins, returning stable client IDs and public
 request metadata. PostgreSQL tests verify fresh-repository recovery, foreign
 owner/thread exclusion and removal after approval/cancellation.
-Mobile/web approval controls and startup composition are connected. Issuance is
-enabled explicitly with `APP_DATA_KEYS_ENABLED=1` in durable invocation mode.
-
-`app-permission-tool.ts` defines the opt-in `data_request_api_key` schema and
-backend setup guidance. Field choices include explicit `postal_addresses` and
-`urls` approvals; legacy requests retain their exact stored field list. Tool
-guidance distinguishes contact postal addresses from observed location evidence
-and notes that older sources may not collect expanded fields.
-`app-permission-tool.test.ts` checks catalog gating,
-strict proposal parsing, private-key rejection and the agent's intent/park/prompt
-ordering. AgentService requires its explicit permission setting and durable hook;
-ordinary turns omit the tool. Valid requests park before emitting public request
-metadata through the existing `agent.tool_call` event and waiting-user snapshot.
-The loop returns without renewing, completing the action, or dispatching trailing
-tools. Compaction accounting includes the actual selected tool catalog.
+The [app-data skill](skills/app-data/app-data.spec.md) explains standing
+permissions and encrypted installation. CLI v9 replaces the two permission
+provider tools. `terminal-cli.ts` validates the public proposal.
+`terminal-cli-store.ts` admits only live human work, keeps the queued
+input until claim and erases it on cancellation, expiry or settlement.
+`parkTerminalCliWait` locks owner then invocation, revalidates the
+terminal and stores the permission card using the terminal call's client
+and provider IDs. The original invocation retains its reservation.
+`agent-service.ts` emits the committed card. `terminal-cli.test.ts`
+exercises both waits and restart recovery. `source-request-tool.test.ts`
+guards catalog retirement and source argument validation.
 
 Automation activation request validation now returns through the normal tool
 result/transcript/ledger/action-completion path. Only `DataRequestError` from
@@ -1521,7 +1518,7 @@ rule even when a Bud overrides the browser skill.
   parser or agent execution branch. The latter remains the handoff UI event name.
 
 See the [browser broker](../browser/browser.spec.md) for dispatch and recovery.
-A successful CLI park releases the worker lease and thread reservation,
+A successful browser handoff releases the worker lease and thread reservation,
 allowing follow-up chat. `parkUserBrowserHandoff` handles takeover before a provider
 request or the next tool dispatch; in-flight work is accounted for before parking.
 Claim serializes chat invocations independently of browser control. Browser
@@ -1830,11 +1827,11 @@ The [Health skill](skills/health/health.spec.md) covers workout pages,
 local sleep nights and an aggregate-only example. New Health queries use
 the same CLI admission, execution and release checks as other sources.
 `data-cli.ts` validates filters and binds the cursor to the approved policy.
-`terminal-cli-store.ts` checks that migration 0099 installed all three CLI constraints at startup.
+`terminal-cli-store.ts` checks that migrations 0099 and 0100 installed the CLI constraints at startup.
 `terminal-cli.test.ts` exercises both carriers and verifies that receipts,
 activity and transcript metadata contain no hidden records.
 
-`data_request_api_key` requires `health_types` (empty unless `health.read`).
+`app.request` accepts `health_types` (empty unless `health.read`).
 
 ## Workout automation tools
 
@@ -1857,17 +1854,14 @@ are dropped.
 
 ## Source requests (bud-mobile `plan/data-sources-ux`, Phase 2b)
 
-`data_source_request({ source, purpose, level? })` is how the agent asks for a data source it
+`bud source request SOURCE --purpose TEXT` is how the agent asks for a data source it
 can't use (`location` | `health` | `contacts`; `level: "always"` for location only; `purpose`
 is at most 120 characters and is the only text of the agent's on the card). It replaced the
 `source_access` kind of `ask_user_questions`, which no longer exists: a permission is not a
-form field. It parks the turn the way `data_request_api_key` and
-`automations_request_activation` do.
+form field. It parks the turn like `bud app request` and
+`automations_request_activation`.
 
-- `source-request-tool.ts`: the tool definition. Offered when the turn can park and a person
-  started it: the worker supplies `parkSourceRequest` only for `origin: "human"`
-  (`invocation-worker.ts`), and `getContextTools` offers the tool when that hook exists. An
-  automation run never sees it.
+- Only a human turn can request a review. The CLI returns exit 5 on pending.
 - `../personal-data/source-requests.ts` (`SourceRequests`): the request row
   (`data_source_request`, ids `dsr_…`), the routes' logic and the tool result.
   - `requestInTransaction` opens a request inside the transaction that parks its action, or
@@ -1884,14 +1878,13 @@ form field. It parks the turn the way `data_request_api_key` and
   - `supersedeInTransaction` runs at admission of a human message: an open request becomes
     `superseded`, the waiting turn resumes with that result and finishes, then the new message
     runs. Canceling or abandoning a turn marks its request `canceled`.
-- `invocation-repository.ts`: `parkSourceRequest` (atomic with the request row),
+- `invocation-repository.ts`: `parkTerminalCliWait` (atomic with the request row),
   `pendingSourceRequestsForThread` (in `/agent/state` as `pending_source_requests`), the claim
   condition for a decided request, and `prepareQuestionContinuation`, which writes the tool
   result `{ tool, kind: "source_access", ok, request, outcome, asked, enabled, agent_allowed,
   usable, permission, level, reading?, next }`.
-- `agent-service.ts`: the tool branch; a request answered at once is recorded as an ordinary
-  tool result (`ExecutedSourceRequestTool`). `conversation-loader.ts` replays a stored result
-  with the agent's arguments.
+- Immediate answers leave the terminal active. Existing parked provider
+  calls can resume from the same stored request and action.
 - `message-view.ts`: presentation `source_access` (id: the request) for the tool's rows, and
   `source_unavailable` (id: the source) for a personal-data read refused with `source_off` or
   `data_permission_required`, which the executor marks with `unavailable_source`. Clients offer
@@ -1945,7 +1938,7 @@ The shared proxied-site serializer includes `listener_state` in web view open an
 
 ## Terminal CLI
 
-- [Protocol](../../../docs/proto.md#terminal-cli-v8). `terminal-cli.ts`
+- [Protocol](../../../docs/proto.md#terminal-cli-v9). `terminal-cli.ts`
   binds the authenticated transport, session and shell. It validates requests,
   coalesces generation changes and drops replies after cancellation or rebind.
 - `terminal-cli-store.ts` resolves owner, tenant, Bud, machine grant,
@@ -2024,14 +2017,14 @@ the selected terminal. Existing CLI invocation and default-machine checks apply.
 `terminal-cli-store.ts` resolves the active leased turn, thread owner,
 Bud and automation ceiling. It checks read versions before querying and commits
 the success log only after rechecking permissions, lease, fence and cancellation.
-`source-request-tool.ts` and the prompt describe human review of the Bud and machines.
+The domain skills and the prompt describe human review of the Bud and machines.
 See [6a](../../../plan/skills-and-cli/phase-6a-authorization.md).
 
 ## Phase 6b · Contacts
 
 - [Built-in skills](skills/skills.spec.md) include [Contacts](skills/contacts/contacts.spec.md).
   New turns use terminal commands. Historical tool rows and the source review flow remain.
-- `cli-version.ts` defines the CLI v8 capability shared by the control carriers,
+- `cli-version.ts` defines the CLI v9 capability shared by the control carriers,
   skill prerequisites and automation preflight. `invocation-executor.ts` checks
   that a selected machine with that capability is online for each required Contacts, Location and Health source.
 - `data-cli.ts` validates operation arguments, binds consent versions, runs

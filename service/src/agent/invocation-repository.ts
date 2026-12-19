@@ -1,6 +1,8 @@
+import { lockDataOwner } from "../personal-data/grants.js";
+import { DataRequestError } from "../personal-data/contracts.js";
 import { getDefaultMachineForThread } from "../machines/grants.js";
-import { claimCliWait } from "./terminal-cli-store.js";
-import type { CliHandoff, WaitBoundary } from "./cli-wait.js";
+import { claimCliWait, claimPermission, settlePermission } from "./terminal-cli-store.js";
+import type { CliHandoff, CliPermission, WaitBoundary } from "./cli-wait.js";
 import { attachInvocationReview } from "./invocation-view.js";
 import { beginWorkTiming, settleWorkTiming, invalidateWorkTiming, settledTurnTiming, recordSettledTiming, recordInvocationChange, invocationTimingTransaction } from "./invocation-timing.js";
 import { browserHandoffTable as browserHandoff, browserSessionTable as browserSession, browserResourceTable as browserResource } from "../db/schema.js";
@@ -646,9 +648,57 @@ export class InvocationRepository {
       reason: target.reason, session_id: target.session, invocation_id: row.id, wait_kind: "agent" };
   }
 
-  async parkTerminalCliWait(lease: InvocationLease, boundary: WaitBoundary & { clientId: string }): Promise<CliHandoff | null> {
-    return invocationTimingTransaction(this.database, async tx =>
-      this.parkCliWait(tx, await this.lockedLease(tx, lease, ["running"]), boundary));
+  async parkTerminalCliWait(lease: InvocationLease, boundary: WaitBoundary & { clientId: string }): Promise<CliHandoff | CliPermission | null> {
+    return invocationTimingTransaction(this.database, async tx => {
+      await lockDataOwner(tx, lease.createdByUserId);
+      const row = await this.lockedLease(tx, lease, ["running"]);
+      const queued = await claimPermission(tx, row);
+      if (!queued) return this.parkCliWait(tx, row, boundary);
+      const { row: cli, permission } = queued;
+      const app = cli.operation === "app.request";
+      const kind = app ? APP_KEY_REQUEST_TOOL : SOURCE_REQUEST_TOOL;
+      const context = { owner: row.createdByUserId, invocationId: row.id, callId: boundary.callId,
+        machineId: cli.machineId, workerId: row.workerId!, fence: row.fence };
+      try {
+        // A savepoint keeps the terminal intent intact for an immediate
+        // response or refusal. Committed waits use the existing card ledger.
+        const request = await tx.transaction(async nested => {
+          const [intent] = await nested.update(action).set({ kind })
+            .where(and(eq(action.invocationId, row.id), eq(action.callId, boundary.callId),
+              eq(action.createdByUserId, row.createdByUserId), eq(action.kind, boundary.tool),
+              inArray(action.kind, ["terminal.send", "terminal.wait", "terminal.observe"]),
+              eq(action.status, "intent"), eq(action.fence, row.fence))).returning();
+          if (!intent) throw new InvocationError("permission_action_not_pending");
+          const result = app
+            ? { kind: "request" as const, request: await new AppKeys(this.database).requestInTransaction(nested, context, permission) }
+            : await new SourceRequests(this.database).requestInTransaction(nested, context, permission);
+          if (result.kind === "settled") {
+            await nested.update(action).set({ kind: boundary.tool }).where(eq(action.id, intent.id));
+            await settlePermission(nested, cli, result.result.usable && result.result.outcome === "granted" ? "completed" : "denied");
+            return null;
+          }
+          const requestId = result.request.request_id;
+          await nested.update(action).set({ status: "waiting_for_user", fence: row.fence + 1, evidence: {
+            [app ? "data_access_request_id" : "data_source_request_id"]: requestId, tool_client_id: boundary.clientId,
+            cli_request_id: cli.requestId, terminal_tool: boundary.tool,
+          } }).where(eq(action.id, intent.id));
+          await settlePermission(nested, cli, "pending", requestId);
+          const [parked] = await nested.update(inv).set({ ...settleWorkTiming(), status: "waiting_for_user",
+            reservesThread: true, workerId: null, leaseExpiresAt: null, fence: row.fence + 1, updatedAt: sql`clock_timestamp()` })
+            .where(and(eq(inv.id, row.id), sql`least(${inv.leaseExpiresAt}, ${cli.deadline.toISOString()}::timestamptz) > clock_timestamp()`)).returning();
+          if (!parked) throw new DataRequestError(409, "cli_wait_expired", "Permission request expired");
+          return result.request;
+        });
+        if (!request) return null;
+        recordInvocationChange(tx, row.id);
+        return { permission: app ? "app.request" : "source.request", request,
+          client_id: boundary.clientId, call_id: boundary.callId } as CliPermission;
+      } catch (error) {
+        if (!(error instanceof DataRequestError)) throw error;
+        await settlePermission(tx, cli, "denied");
+        return null;
+      }
+    });
   }
 
   async parkUserBrowserHandoff(lease:InvocationLease,nextCall?:{callId:string;tool:string}) {
@@ -1002,6 +1052,12 @@ export class InvocationRepository {
         const execution = buildExecutedUserQuestionTool({ directive: { type: "tool_call", tool: "ask_user_questions", callId: pending.callId, request }, toolResult: result });
         answer = { payload: execution.payload, clientId: stored.clientId, createdAt: stored.createdAt,
           answeredAt: stored.answeredAt ?? new Date(), evidence: { question_request_id: requestId, continuation_restored: true } };
+        }
+        if (pending.evidence?.terminal_tool && pending.evidence.cli_request_id) {
+          answer.payload.cli_request_id = pending.evidence.cli_request_id;
+          answer.payload.terminal_outcome = "unknown";
+          answer.payload.summary = String(answer.payload.summary) + " The terminal call was interrupted. Inspect it before continuing.";
+          answer.evidence = { ...pending.evidence, ...answer.evidence };
         }
         const calls = await tx.select({ callId: llmCallTable.llmCallId, sequence: llmCallItemTable.sequence })
           .from(llmCallTable).innerJoin(llmCallItemTable, eq(llmCallItemTable.llmCallId, llmCallTable.llmCallId))

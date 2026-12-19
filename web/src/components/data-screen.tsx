@@ -1,7 +1,7 @@
 import { SettingsNavigation } from './settings-layout'
 import { AppDataPermissions } from './app-data-permissions'
 import { BudPermissions } from './bud-data-access'
-import { DataSources } from './data-sources'
+import { DataActivity, DataSources } from './data-sources'
 import { Link } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 import { useAuthSession } from '@/contexts/auth-session-context'
@@ -66,6 +66,10 @@ function ContactsView({ browse, focusedRequest }: { browse: boolean; focusedRequ
         <AppDataPermissions requestId={focusedRequest} />
       </details>
       <BudPermissions key={refresh} onSave={() => setRefresh(v => v + 1)} />
+      <section className="rounded border p-4 space-y-2">
+        <h2 className="font-semibold">Data requests</h2>
+        <DataActivity />
+      </section>
       <DataSources refresh={refresh} onChange={() => setRefresh(v => v + 1)} />
       <section aria-label="Contacts import" className="rounded border p-4 text-sm space-y-3">
         <h2 className="text-xl font-semibold">Contacts import</h2>

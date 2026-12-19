@@ -1,9 +1,10 @@
+import { getThreadMachine } from "../machines/grants.js";
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { ulid } from "ulid";
 import { z } from "zod";
 import { db, type Database } from "../db/client.js";
 import { invocationTimingTransaction, recordInvocationChange } from "../agent/invocation-timing.js";
-import { agentInvocationTable as invocations, budTable as buds, dataSourceRequestTable as requests,
+import { type MachineId, agentInvocationTable as invocations, budTable as buds, dataSourceRequestTable as requests,
   pushNotificationOutboxTable as outbox, threadTable as threads } from "../db/schema.js";
 import { buildGenericNotificationBody, buildNotificationTitle } from "../notifications/payload.js";
 import { DataRequestError } from "./contracts.js";
@@ -22,7 +23,7 @@ export const SOURCE_REQUEST_TOOL = "data_source_request";
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type Row = typeof requests.$inferSelect;
 export type SourceRequestOutcome = "granted" | "declined" | "unavailable" | "superseded";
-export type SourceRequestContext = { owner: string; invocationId: string; callId: string };
+export type SourceRequestContext = { owner: string; invocationId: string; callId: string; machineId?: MachineId };
 
 /** How long a request waits before its push, so someone looking at the card never gets one. */
 const PUSH_DELAY_MS = 10_000;
@@ -72,12 +73,13 @@ function result(args: { requestId?: string; source: string; outcome: SourceReque
 
 export function serializeSourceRequest(row: Row) {
   return { request_id: row.id, source: row.source, purpose: row.purpose, level: row.level, status: row.status,
-    thread_id: row.threadId, result: row.settled, answered_at: row.answeredAt, created_at: row.createdAt };
+    thread_id: row.threadId, bud_id: row.budId, machine_id: row.machineId, expires_at: row.expiresAt, result: row.settled, answered_at: row.answeredAt, created_at: row.createdAt };
 }
 
 /** The tool result for a request that is no longer pending. */
 export function sourceRequestToolResult(row: Row): Record<string, unknown> {
   if (row.settled) return row.settled;
+  if (row.status === "canceled") return { request_id: row.id, outcome: "canceled", next: "The review ended without approval." };
   return result({ requestId: row.id, source: row.source, outcome: "superseded", asked: true });
 }
 
@@ -102,7 +104,7 @@ export class SourceRequests {
       eq(requests.callId, context.callId), eq(requests.createdByUserId, context.owner)));
     if (existing) return { kind: "request", request: serializeSourceRequest(existing) };
     const access = await this.sources.access(context.owner, value.source, tx);
-    access.agent_allowed &&= !!await budReadVersion(tx, context.owner, invocation.budId, value.source);
+    access.agent_allowed &&= !!await budReadVersion(tx, context.owner, invocation.budId, value.source, context.machineId);
     const [declined] = await tx.select({ id: requests.id }).from(requests).where(and(eq(requests.createdByUserId, context.owner),
       eq(requests.threadId, invocation.threadId), eq(requests.turnId, invocation.turnId), eq(requests.source, value.source),
       eq(requests.status, "declined"))).limit(1);
@@ -112,6 +114,7 @@ export class SourceRequests {
     if (inOrder && value.source !== "location") return { kind: "settled", result: result({ source: value.source, outcome: "granted", asked: false, access }) };
     const [row] = await tx.insert(requests).values({ id: `dsr_${ulid()}`, invocationId: invocation.id, threadId: invocation.threadId,
       budId: invocation.budId, turnId: invocation.turnId, callId: context.callId, source: value.source, purpose: value.purpose,
+      machineId: context.machineId, expiresAt: new Date(this.now().getTime() + 86400_000),
       level: value.level ?? null, createdByUserId: context.owner, tenantId: invocation.tenantId, createdAt: this.now(), updatedAt: this.now() }).returning();
     await this.enqueuePush(tx, row);
     return { kind: "request", request: serializeSourceRequest(row) };
@@ -150,6 +153,20 @@ export class SourceRequests {
     return row;
   }
 
+  private async current(tx: Transaction, row: Row) {
+    if (row.expiresAt && row.expiresAt <= this.now())
+      throw new DataRequestError(409, "source_request_expired", "This review has expired");
+    if (!row.machineId) return; // Already parked before migration 0100.
+    const [live] = await tx.select({ id: invocations.id }).from(invocations)
+      .innerJoin(threads, and(eq(threads.threadId, invocations.threadId), eq(threads.budId, row.budId),
+        eq(threads.createdByUserId, row.createdByUserId), isNull(threads.deletedAt)))
+      .where(and(eq(invocations.id, row.invocationId), eq(invocations.budId, row.budId),
+        eq(invocations.createdByUserId, row.createdByUserId), eq(invocations.origin, "human"),
+        eq(invocations.status, "waiting_for_user"), isNull(invocations.cancelRequestedAt)));
+    if (!live || !await getThreadMachine(row.threadId, row.machineId, tx))
+      throw new DataRequestError(409, "source_request_changed", "The requesting machine or turn is no longer available");
+  }
+
   /** The request and its source's current state, for the card. Showing it counts as seen. */
   async get(owner: string, id: string) {
     const row = await this.load(this.database, owner, id);
@@ -158,8 +175,10 @@ export class SourceRequests {
     const source = (await this.sources.document(owner)).sources.find(entry => entry.id === row.source)!;
     const { items, grant } = await new BudAccess(this.database).list(owner, row.budId);
     const access = items.find(item => item.source === row.source)!;
+    if (!access) throw new DataRequestError(404, "source_request_not_found", "Request not found");
+    const authorized = !row.machineId || access.machines.some(m => m.machine_id === row.machineId && m.selected);
     return { request: serializeSourceRequest(row), access, grant,
-      source: { ...source, agent: { ...source.agent, allowed: access.account_allowed && access.allowed && !access.legacy } } };
+      source: { ...source, agent: { ...source.agent, allowed: authorized && access.account_allowed && access.allowed && !access.legacy } } };
   }
 
   /**
@@ -171,7 +190,8 @@ export class SourceRequests {
     await this.database.transaction(async tx => {
       const row = await this.load(tx, owner, id, true);
       if (row.status !== "pending") throw new DataRequestError(409, "source_request_not_pending", "This request is no longer open");
-      await new BudAccess(tx).approveRequest(tx, owner, row.budId, row.source, body);
+      await this.current(tx, row);
+      await new BudAccess(tx).approveRequest(tx, owner, row.budId, row.source, body, row.machineId);
       await new DataSources(tx).set(owner, row.source, { enabled: true }, client);
     });
     return this.get(owner, id);
@@ -192,8 +212,9 @@ export class SourceRequests {
         if (row.answeredAt && row.settled?.given === answer.outcome) return;
         throw new DataRequestError(409, "source_request_not_pending", "This request is no longer open");
       }
+      if (answer.outcome === "granted") await this.current(tx, row);
       const access = await this.sources.access(owner, row.source as SourceId, tx);
-      access.agent_allowed &&= !!await budReadVersion(tx, owner, row.budId, row.source as SourceId);
+      access.agent_allowed &&= !!await budReadVersion(tx, owner, row.budId, row.source as SourceId, row.machineId ?? undefined);
       const usable = access.enabled && access.agent_allowed;
       // A client can't report access that doesn't exist.
       const outcome = answer.outcome === "granted" && !usable ? "unavailable" : answer.outcome;
@@ -203,7 +224,7 @@ export class SourceRequests {
         access: { enabled: access.enabled, agent_allowed: access.agent_allowed, permission: access.permission, level: access.level }, reading }),
         given: answer.outcome };
       await tx.update(requests).set({ status: outcome, settled, readingEventId: answer.reading_event_id ?? null,
-        answeredFrom: client, answeredAt: this.now(), updatedAt: this.now() }).where(eq(requests.id, id));
+        answeredByUserId: owner, answeredFrom: client, answeredAt: this.now(), updatedAt: this.now() }).where(eq(requests.id, id));
       recordInvocationChange(tx, row.invocationId);
     });
     return { request: serializeSourceRequest(await this.load(this.database, owner, id)) };
