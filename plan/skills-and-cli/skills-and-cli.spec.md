@@ -1,10 +1,10 @@
 # Skills and the Bud CLI
 
-**Status** · Phases 1–5 are implemented. Phase 5 has [manual checks pending](validation-checklist.md#phase-5-evidence).
+**Status** · Phases 1–6 are implemented. Phase 5 has [manual checks pending](validation-checklist.md#phase-5-evidence).
 CLI v9 covers context, receipts, web views, browser scripts, durable
 browser handoffs, Contacts, Location, Places and Health. Phase 4c retires the browser tools. Phase 5 adds the
 repository mirror and an installable [preview skill](preview/preview.spec.md).
-[Phase 6a](phase-6a-authorization.md) implements consent and authorization. [6b](phase-6b-contacts.md) implements Contacts. [6c](phase-6c-location.md) implements Location and Places. [6d](phase-6d-health.md) implements Health. [6e](phase-6e-applications.md) adds standing app access, owner reviews and activity. Next is [Phase 7](phase-7-integrations.md).
+[Phase 6a](phase-6a-authorization.md) implements consent and authorization. [6b](phase-6b-contacts.md) implements Contacts. [6c](phase-6c-location.md) implements Location and Places. [6d](phase-6d-health.md) implements Health. [6e](phase-6e-applications.md) adds standing app access, owner reviews and activity. [Phase 6 rollout checks](validation-checklist.md#personal-data--phase-6) remain open. Next is [7a](phase-7a-google-authorization.md).
 
 [Implementation spec](implementation-spec.md) ·
 [Execution and authorization](../../design/cli-execution-and-authorization.md) ·
@@ -54,6 +54,16 @@ sets the delivery order, retention and rollout rules.
 - [6c · Location and places](phase-6c-location.md) separates reads, external lookups and saving places.
 - [6d · Health](phase-6d-health.md) covers workouts, sleep and local aggregation.
 - [6e · Applications and activity](phase-6e-applications.md) covers standing API and CLI access, approvals and the owner dashboard.
+
+## Phase 7 · Integrations
+
+The [overview](phase-7-integrations.md) covers sequencing and cutover.
+Record results in the [Phase 7 checklist](validation-checklist.md#integrations--phase-7).
+
+- [7a · Google authorization review](phase-7a-google-authorization.md) traces current consent and decides account, machine and write policy.
+- [7b · Google reads](phase-7b-google-reads.md) adds account selection and read-only Calendar, Gmail and Drive commands.
+- [7c · Google writes](phase-7c-google-writes.md) covers mutations, owner decisions, uncertain outcomes and Google tool retirement.
+- [7d · Public web research](phase-7d-web-research.md) moves public search and reading to a skill while retaining evidence and citations.
 
 ## Related plans
 

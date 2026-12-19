@@ -36,6 +36,12 @@ its sole machine in the owner's decision. With several machines, preselect
 the default and persist the owner's choices. Keep standing app access separate. Explain retained copies
 and shared servers before approval.
 
+**Integrations** · [Phase 7](phase-7-integrations.md) starts with an
+[authorization review](phase-7a-google-authorization.md) before moving
+[Google reads](phase-7b-google-reads.md) and [writes](phase-7c-google-writes.md)
+to the CLI. [Public web research](phase-7d-web-research.md) has independent
+eligibility, budgets and tool retirement.
+
 ## Shared command contract
 
 - Extend the installed `bud` binary. Preserve install, lifecycle, diagnosis,
@@ -116,6 +122,7 @@ skill catalog. A disconnect or rollback never implies a safe mutation retry.
 | Wire, capabilities and events | [Protocol](../../docs/proto.md), [protobuf](../../proto/bud/v1/v1.spec.md), [service codec](../../service/src/proto/proto.spec.md), [transport](../../service/src/transport/transport.spec.md), [WS](../../service/src/ws/ws.spec.md), [gRPC](../../service/src/grpc/grpc.spec.md) |
 | Access and persistence | [Machines](../../service/src/machines/machines.spec.md), [runtime terminal](../../service/src/runtime/terminal/terminal.spec.md), [DB](../../service/src/db/db.spec.md), [migrations](../../service/drizzle/migrations/migrations.spec.md) |
 | Personal data and sharing | [Data and apps](../../service/src/personal-data/personal-data.spec.md), [proxy](../../service/src/proxy/proxy.spec.md), [components](../../web/src/components/components.spec.md), [client contracts](../../web/src/lib/lib.spec.md) and the mobile client in its own repository |
+| Integrations | [Google](../../service/src/google/google.spec.md), [Google services](../../docs/google-services.md), [retrieval](../../service/src/web-retrieval/web-retrieval.spec.md), [web protocol](../../docs/web-retrieval.md) and [built-in skills](../../service/src/agent/skills/skills.spec.md) |
 | UI | [Thread route](../../web/src/routes/$budId/budId.spec.md), [threads](../../web/src/features/threads/threads.spec.md), [browser](../../web/src/features/browser/browser.spec.md), [messages](../../web/src/components/message-renderers/message-renderers.spec.md) |
 
 For DB changes update the Drizzle schema, review and apply `pnpm db:push`

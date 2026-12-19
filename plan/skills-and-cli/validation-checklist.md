@@ -119,11 +119,39 @@ separately for each [phase](phase-6-personal-data.md).
   live event delivery, receipts, diagnostics and mirrored skills for disclosure.
   Repeat the CLI flows on Linux.
 
-## Protected operations · Phases 7–8
+## Integrations · Phase 7
 
-- [ ] Confirm the exact account and approved inputs for Google. Test a
-  changed attachment, unknown external outcome and repeated receipt.
-  Public web references remain thread-scoped and cite the original page.
+Use isolated owners, synthetic Google responses and controlled public
+pages. For each CLI family repeat the [terminal checks](#unix-and-authority--phase-2)
+on both carriers. Record local evidence and rollout checks separately.
+
+- [ ] **[7a](phase-7a-google-authorization.md)** Verify the 34-operation
+  inventory and baseline human, delegated, automated and offline behavior.
+  Compare account addition, targeted consent, partial scopes, refresh and
+  removal. Check Google requirements for Bud's use case, compare direct
+  APIs with backend MCP and record the proposed CLI subset and any gaps.
+  Record decisions on identity visibility, machine selection,
+  existing grants, per-action review and the interim tool catalog.
+- [ ] **[7b](phase-7b-google-reads.md)** Check selected reads on two accounts
+  and verify the service refuses excluded operations.
+  Verify read-only scope, ambiguous accounts, Add and reconnect, consent
+  on mobile, pagination, redirection and incomplete results. Reject another
+  owner, an unapproved machine, a revoked scope and a stale turn at release.
+- [ ] **[7c](phase-7c-google-writes.md)** Use synthetic responses for supported
+  writes and verify excluded writes cannot dispatch. Change account, recipients, draft, upload bytes and
+  version after preparation. Check duplicate or stale approvals, cancellation,
+  a lost reply, repeated receipt lookup and restart without duplicate effects.
+  Verify both Google tools leave the live catalog together.
+- [ ] **[7d](phase-7d-web-research.md)** Compare search, saved page offsets,
+  citations and expiry. Reject local URLs and foreign references. Test disabled
+  configuration, concurrent budgets, restart and canceled delivery. Verify
+  old citations render after both retrieval tools leave the live catalog.
+- [ ] **Rollout** Exercise natural requests without naming commands. Compare
+  eligible tools, context cost and task results. Check unsupported versions,
+  reconnect, retained history and rollback with an unresolved action.
+
+## Agent operations · Phase 8
+
 - [ ] Check automation activation, pause, bootstrap, expiry and zero
   machines. Verify delegated waits deliver once and arbitrary terminal
   code cannot approve an action. Restore an edited skill from history.

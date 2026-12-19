@@ -1,41 +1,48 @@
 # Phase 7 · Connected accounts and public web research
 
-[Parent plan](implementation-spec.md) · Requires phase 6
+[Parent plan](implementation-spec.md) · [Phase 6](phase-6-personal-data.md) · [Validation](validation-checklist.md#integrations--phase-7)
 
-## Connected Google services
+**Planned.** Move the existing Google and public research operations into
+skills and ordinary CLI commands. The service keeps provider credentials,
+account policy, durable decisions and retrieval artifacts. The names below
+are proposals. This plan adds no provider operations.
 
-Map the currently supported [Google operations](../../service/src/google/google.spec.md)
-to command groups and short skill descriptions. Start with read-only
-calendar, Gmail and Drive tasks. Preserve command discovery, existing
-account choices, grants, scopes and review cards. Avoid duplicating API
-schemas in Markdown or requiring a model to discover the same action twice.
+## Delivery order
 
-- Provide concise `--help`, bounded pagination and unambiguous account
-  selection. A script can use the same commands as the agent. Reuse [6a's machine selection](phase-6a-authorization.md)
-  for each approved account. Require the provider's own account permissions
-  and scopes. Never return OAuth credentials.
-- Keep Google's human-origin restriction. Reject delegated or automated
-  turns when today's tool would be unavailable. Human origin alone does
-  not prove approval for an individual effect.
-- Preserve existing preparation and review for mutations. Bind decisions
-  to exact account, destination, normalized inputs and immutable content
-  including attachments. A changed file needs a new decision. Use provider
-  reconciliation for an interrupted mutation.
-- Retire `google_search_tools` and `google_call` after parity. Adding new
-  provider operations is outside this migration.
+| Step | Deliverable | Depends on |
+| --- | --- | --- |
+| [7a · Google authorization review](phase-7a-google-authorization.md) | Document current behavior, choose the account and machine policy, and decide which writes require owner review. | Phase 6 |
+| [7b · Google reads](phase-7b-google-reads.md) | Ship account selection, consent and the reads selected in 7a. | 7a |
+| [7c · Google writes](phase-7c-google-writes.md) | Support approved mutations, resolve interrupted actions and retire both Google tools after validation. | 7a and 7b |
+| [7d · Public web research](phase-7d-web-research.md) | Replace search and read while preserving citations, references and budgets. | Phase 6, independent of Google |
 
-## Public web
+Start with 7a. The 13 reads and 21 writes describe today's inventory.
+Decide which operations Bud should expose separately from how the service
+connects to Google. Compare direct API access with a backend MCP connection
+before committing to either approach.
 
-Replace `web_search` and `web_read` with a research skill and ordinary CLI
-commands backed by the [retrieval service](../../service/src/web-retrieval/web-retrieval.spec.md).
-Preserve source URLs, thread-scoped references, pagination, response sizes
-and configuration gates. Keep users' authenticated browser sessions and
-localhost outside the public research path.
+A Google access card today connects an account or changes
+scopes. Approving one specific send or edit would be a new interaction.
+Settle that distinction before building the account controls. Research
+can proceed separately if a Google decision takes longer.
 
-## Exit evidence
+## Shared delivery rules
 
-Verify natural requests discover the right skill, including multiple
-accounts, account removal, denied scopes, missing configuration, an
-expired reference and another thread's reference. Check stable citations.
-Confirm approvals cannot be replayed and a lost reply never causes a
-duplicate external action. Update provider, retrieval, skill and UI specs.
+- Follow the [CLI contract](implementation-spec.md#shared-command-contract)
+  and [terminal trust model](../../design/cli-execution-and-authorization.md).
+  Require a live invocation for service requests. Local help works offline.
+  Use typed operations and domain skills. Avoid a generic provider dispatcher
+  or a second schema discovery step.
+- Verify the terminal, machine grant, owner, thread, invocation, generation,
+  lease, fence and cancellation at admission, dispatch and result delivery.
+  Give each child request its own identity even inside one shell pipeline.
+  A quiet command still produces service evidence. Keep sensitive arguments,
+  content and credentials out of receipts, diagnostics and mirrored skills.
+- Follow the [rollout order](implementation-spec.md#contracts-and-rollout)
+  for each family. Verify WebSocket and gRPC, reconnect and old holders.
+  Record migrations, minimum versions, client changes and rollback steps.
+  Explain how to reconnect or upgrade when a machine is unavailable.
+  Preserve old transcripts, citations, pending decisions and unresolved writes.
+- Record [evidence](validation-checklist.md#integrations--phase-7) before
+  removing live provider tools. Check prompt size, skill discovery, historical
+  replay and compaction across model providers.
