@@ -78,12 +78,23 @@ requests cannot start duplicate threads or deliveries.
 
 ## 8c · Bud content
 
-Move `bud_read` and `bud_apply_patch` to content commands. Preserve fresh
-reads, expected-parent conflicts, owner checks and the single acceptance
-path for edits. Use the service repository and pinned revision rules.
-Attribute edits to the thread, invocation and child action. Keep the mirror
-read-only and preserve the automation edit prohibition. Retain `skill_load`
-for discovery and revision selection.
+**Planned** · A Bud can write and test its own files with Unix tools.
+Publish a complete edit to the service before delegating work that needs
+it. Other machines catch up through the [existing mirror](phase-5-scripts.md).
+The owner can still inspect, edit and restore published content with all
+machines offline.
+
+| Step | Deliverable | Done when |
+| --- | --- | --- |
+| [8c.1 · Publication](phase-8c1-content-publication.md) | Revision reads and atomic, attributed publication | Concurrent edits, revoke and lost replies leave one unambiguous history. |
+| [8c.2 · Local editing](phase-8c2-local-editing.md) | `bud content checkout`, `status`, `diff`, `publish` and `edit` | A real terminal can author and test a skill, publish it once and recover a failed draft. |
+| [8c.3 · Agent integration](phase-8c3-agent-integration.md) | Skill, guidance, fork revision selection and tool retirement | A new chat and a fork on the same Bud discover the change while running scripts keep their pins. |
+
+These are implementation steps for one coordinated release. Keep
+`skill_load` and the read-only mirror. Exclude continuous filesystem
+watching, automatic merging, publication on reconnect or turn completion,
+and direct Git credentials on machines. The CLI handles file changes
+without asking the model to construct a patch.
 
 ## Exit evidence
 

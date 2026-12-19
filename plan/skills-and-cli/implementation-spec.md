@@ -53,6 +53,13 @@ migration 0103 move delegation into [five commands](../../docs/proto.md#delegati
 Only human and agent turns can call them. A registered wait ends the
 turn after the current step.
 
+**[Phase 8c](phase-8-agent-operations.md#8c--bud-content)** · Planned.
+Edit ordinary files in a private working directory on the selected machine.
+The service accepts a complete change against a known parent and returns
+the Git commit. The [Phase 5 mirror](phase-5-scripts.md) distributes it
+asynchronously. New chats and forks take the published revision at creation.
+Keep the current content tools until the checkout workflow passes validation.
+
 ## Shared command contract
 
 - Extend the installed `bud` binary. Preserve install, lifecycle, diagnosis,

@@ -167,8 +167,34 @@ on both carriers. Record local evidence and rollout checks separately.
   See [evidence](../../debug/phase-8b-cli.md).
 - [ ] **8b rollout** On matching live v12 machines, check the started
   threads and pending waits panels, send a follow-up and stop linked work.
-- [ ] **8c** Verify arbitrary terminal
-  code cannot approve an action. Restore an edited skill from history.
+- [ ] **[8c.1](phase-8c1-content-publication.md)** Publish to an empty Bud.
+  Check one attributed commit for a multi-file update, mode change and
+  deletion. Reject an invalid batch in full. Read a historical revision
+  across pages while the head moves. Test maximum sizes and encoded limits.
+- [ ] **8c.1** Race a second machine, owner edit and restore against the
+  same parent. Cancel, revoke or replace the worker during pack storage.
+  Verify the pointer, audit and receipt agree after rollback or reply loss.
+  Check duplicate requests, two owners and two Buds on one machine.
+  Confirm terminal code cannot approve actions or publish in an automation.
+- [ ] **[8c.2](phase-8c2-local-editing.md)** Use a real terminal to test
+  checkout, status, diff, publish and automatic publication. Verify two
+  drafts stay independent and the mirror stays unchanged during edits.
+  Reject links, incomplete scans and unsupported files. Preserve edits
+  made while a publication is in flight.
+- [ ] **8c.2** Interrupt the child, change execution generation, restart
+  the daemon and reconnect. Verify no implicit retry, offline diff after
+  pruning and explicit recovery from a stale base or an unknown outcome.
+- [ ] **[8c.3](phase-8c3-agent-integration.md)** Author a skill on one
+  machine and load it on another. Verify new chat, fork, nested fork,
+  checkpoint, explicit reload, pinned script, clone and restore behavior.
+  Check source history, unchanged prompt reuse and changed prompt cost.
+- [ ] **8c.3** Retire both content tools while preserving replay. Exercise
+  service prompts, owner edits and skill instructions without a daemon.
+  Verify recovery guidance and the final catalog across providers.
+- [ ] **8c rollout** Rehearse migration and rollback with a pending request.
+  Check WebSocket and both gRPC modes, separate gateways and workers,
+  surviving holders and unsupported versions. Record macOS and Linux
+  evidence separately.
 
 ## Completion · Phase 9 and each rollout
 

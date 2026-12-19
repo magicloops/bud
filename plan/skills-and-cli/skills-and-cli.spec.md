@@ -1,7 +1,7 @@
 # Skills and the Bud CLI
 
 **Status** · Phases 1–6 are implemented. Phase 5 has [manual checks pending](validation-checklist.md#phase-5-evidence).
-[Phase 8a](phase-8-agent-operations.md) adds automation management. [Phase 8b](phase-8-agent-operations.md#8b--delegation) adds `bud thread` and the delegation skill. Phase 8c covers Bud content.
+[Phase 8a](phase-8-agent-operations.md) adds automation management. [Phase 8b](phase-8-agent-operations.md#8b--delegation) adds `bud thread` and the delegation skill. [Phase 8c](phase-8-agent-operations.md#8c--bud-content) is planned.
 CLI v12 covers context, receipts, web views, browser scripts, durable
 browser handoffs, Contacts, Location, Places and Health. Phase 4c retires the browser tools. Phase 5 adds the
 repository mirror and an installable [preview skill](preview/preview.spec.md).
@@ -68,6 +68,14 @@ Record results in the [Phase 7 checklist](validation-checklist.md#integrations--
 - [7b · Google reads](phase-7b-google-reads.md) adds account selection and read-only Calendar, Gmail and Drive commands.
 - [7c · Google writes](phase-7c-google-writes.md) covers mutations, owner decisions, uncertain outcomes and Google tool retirement.
 - [7d · Public web research](phase-7d-web-research.md) moves public search and reading to a skill while retaining evidence and citations.
+
+## Phase 8c · Bud content
+
+Build in order. Record results in the [Phase 8 checklist](validation-checklist.md#agent-operations--phase-8).
+
+- [8c.1 · Publication](phase-8c1-content-publication.md) authorizes reads and commits one batch of changes to the Bud's service repository.
+- [8c.2 · Local editing](phase-8c2-local-editing.md) adds writable checkouts, review, explicit publication and automatic publication after a successful command.
+- [8c.3 · Agent integration](phase-8c3-agent-integration.md) teaches the workflow, refreshes content for new forks and retires the two dedicated content tools.
 
 ## Related plans
 
