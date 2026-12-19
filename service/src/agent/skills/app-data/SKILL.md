@@ -7,7 +7,7 @@ metadata:
 
 # Personal data permissions
 
-Use a terminal on the intended machine with Bud CLI and daemon v11. Only
+Use a terminal on the intended machine with Bud CLI and daemon v12. Only
 a live human turn can propose access. The signed-in owner decides in Bud.
 Never use an app credential to bypass a missing Bud permission.
 

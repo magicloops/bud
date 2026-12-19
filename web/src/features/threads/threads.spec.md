@@ -1066,9 +1066,9 @@ Pure helpers, Node-tested in `started-threads.test.ts`:
 `{ threads, refresh }` from `GET /api/threads/:thread_id/started`. It reads on
 mount, whenever `parentActive` flips (the route passes "a turn is live"), on
 `refresh()` (the route calls it when a thread tool result arrives), and every
-`pollMs` while `startedThreadsNeedRefresh(threads)`; a hidden tab skips its
-polls. Once every started thread is settled nothing is read until one of the
-other triggers. A failed read keeps the last list; a stale response is dropped.
+`pollMs` while the parent is active or `startedThreadsNeedRefresh(threads)`.
+This discovers CLI starts during a turn. A hidden tab skips polls. Polling
+ends when the parent is idle and all children are settled. A failed read keeps the last list; a stale response is dropped.
 
 ### `thread-waits.ts`
 

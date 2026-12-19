@@ -20,6 +20,6 @@ export interface AgentExecutionHooks {
   parkUserBrowserHandoff?(nextCall?:AgentToolCallDirective): ReturnType<InvocationRepository["parkUserBrowserHandoff"]>;
   parkQuestion?(directive: AgentToolCallDirective, questionRequestId: string): Promise<void>;
   /** A delegated wait on other threads. Never parks; the turn ends after the step that registered one. */
-  registerThreadWait?(callId: string, clientId: string, input: Parameters<InvocationRepository["registerThreadWait"]>[3]): ReturnType<InvocationRepository["registerThreadWait"]>;
+  hasDelegatedWait?(): Promise<boolean>;
   afterTool(directive: AgentToolCallDirective, execution: ExecutedAgentTool, messageId: string): Promise<void>;
 }

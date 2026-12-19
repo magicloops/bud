@@ -10,7 +10,7 @@ import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { ulid } from "ulid";
 import { db, type Database } from "../db/client.js";
 import { generateMessageClientId } from "../db/message-client-id.js";
-import { agentInvocationTable as inv, agentInvocationActionTable as action, agentQuestionRequestTable as question, llmCallTable, llmCallItemTable, threadTable, budTable, messageTable } from "../db/schema.js";
+import { terminalCliActionTable as cli, agentInvocationTable as inv, agentInvocationActionTable as action, agentQuestionRequestTable as question, llmCallTable, llmCallItemTable, threadTable, budTable, messageTable } from "../db/schema.js";
 import { canonicalBlockFromLedgerItem } from "../llm/provider-ledger.js";
 import { parseStoredAskUserQuestionsRequest, validateAskUserQuestionsResponse, buildAskUserQuestionsToolResult } from "./user-question-contracts.js";
 import { buildExecutedUserQuestionTool } from "./user-question-repository.js";
@@ -27,8 +27,7 @@ import { AutomationProposals, AUTOMATION_PROPOSAL_TOOL, serializeAutomationPropo
 
 import { AutomationBootstrapProposals, BOOTSTRAP_PROPOSAL_TOOL, serializeBootstrapProposal } from "../personal-data/automation-bootstrap-proposals.js";
 
-import { FINISHED_INVOCATION_STATUSES, cancelThreadWaitsOf, deliverThreadWaits, lockThreadWaitOwner, registerThreadWait,
-  type ThreadWaitUntil } from "./thread-waits.js";
+import { FINISHED_INVOCATION_STATUSES, cancelThreadWaitsOf, deliverThreadWaits } from "./thread-waits.js";
 
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 /** Who sent an `agent`-origin input: another thread's agent, named so the row can be attributed. */
@@ -525,7 +524,11 @@ export class InvocationRepository {
    * A follow-up message is not a Stop and never reaches here.
    */
   async cancelStartedThreads(owner: string, threadId: string): Promise<string[]> {
-    const rows = (await this.database.execute<{ thread_id: string; invocation_id: string }>(sql`
+    return invocationTimingTransaction(this.database, tx => this.cancelDescendants(tx, owner, threadId));
+  }
+
+  private async cancelDescendants(tx: Transaction, owner: string, threadId: string) {
+    const rows = (await tx.execute<{ thread_id: string; invocation_id: string }>(sql`
       with recursive down as (
         select thread_id, 1 as depth from thread where created_by_thread_id = ${threadId}::uuid
           and created_by_user_id = ${owner} and cancel_with_creator
@@ -535,8 +538,8 @@ export class InvocationRepository {
       ) select d.thread_id, i.id as invocation_id from down d join agent_invocation i on i.thread_id = d.thread_id
         where i.created_by_user_id = ${owner} and i.status not in ('succeeded','failed','canceled','expired','needs_review')`)).rows;
     // Nothing is delivered after Stop: not to this thread, and not to a thread stopped with it.
-    await this.database.transaction(tx => cancelThreadWaitsOf(tx, owner, [threadId, ...new Set(rows.map(row => row.thread_id))]));
-    for (const row of rows) await this.requestCancel(owner, row.invocation_id);
+    await cancelThreadWaitsOf(tx, owner, [threadId, ...new Set(rows.map(row => row.thread_id))]);
+    for (const row of rows) await this.requestCancelInTransaction(tx, owner, row.invocation_id);
     return [...new Set(rows.map(row => row.thread_id))];
   }
 
@@ -548,11 +551,15 @@ export class InvocationRepository {
    * Used by `thread_stop` and by Stop on an awaited thread.
    */
   async stopThread(owner: string, threadId: string): Promise<{ threadIds: string[]; stoppedInvocations: number }> {
-    const open = await this.database.select({ id: inv.id }).from(inv).where(and(eq(inv.threadId, threadId),
+    return invocationTimingTransaction(this.database, tx => this.stopThreadInTransaction(tx, owner, threadId));
+  }
+
+  async stopThreadInTransaction(tx: Transaction, owner: string, threadId: string) {
+    const open = await tx.select({ id: inv.id }).from(inv).where(and(eq(inv.threadId, threadId),
       eq(inv.createdByUserId, owner), sql`${inv.status} not in ('succeeded','failed','canceled','expired','needs_review')`))
       .orderBy(asc(inv.createdAt), asc(inv.id));
-    for (const row of open) await this.requestCancel(owner, row.id);
-    const cascaded = await this.cancelStartedThreads(owner, threadId);
+    for (const row of open) await this.requestCancelInTransaction(tx, owner, row.id);
+    const cascaded = await this.cancelDescendants(tx, owner, threadId);
     return { threadIds: [threadId, ...cascaded.filter(id => id !== threadId)], stoppedInvocations: open.length };
   }
 
@@ -815,25 +822,15 @@ export class InvocationRepository {
     });
   }
 
-  /**
-   * Registers a delegated wait (`thread_wait`) for invocations on other
-   * threads, or returns their outcomes at once when the condition already
-   * holds. Never parks: the turn keeps its lease and ends after this step,
-   * and the results arrive later as a message in this thread.
-   */
-  async registerThreadWait(lease: InvocationLease, callId: string, clientId: string,
-    input: { targets: Array<{ threadId: string; invocationId?: string | null }>; until: ThreadWaitUntil }) {
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clientId))
-      throw new InvocationError("invalid_tool_client_id");
-    return this.database.transaction(async tx => {
-      // Owner lock before the lease row: two turns that register waits on each
-      // other at the same moment would otherwise each hold their own row and
-      // wait for the other's.
-      await lockThreadWaitOwner(tx, lease.createdByUserId);
-      const row = await this.lockedLease(tx, lease, ["running"]);
-      return registerThreadWait(tx, { owner: lease.createdByUserId, waiting: row, callId, toolClientId: clientId,
-        targets: input.targets, until: input.until });
-    });
+  // The CLI commits this marker with registration, including reuse of a
+  // pending wait from an earlier turn. Delivery can win the race to the
+  // step boundary, so neither pending status nor terminal output suffices.
+  async hasDelegatedWait(lease: Invocation) {
+    const [registration] = await this.database.select({ id: cli.requestId }).from(cli).where(and(
+      eq(cli.createdByUserId, lease.createdByUserId), eq(cli.threadId, lease.threadId),
+      eq(cli.invocationId, lease.id), eq(cli.fence, lease.fence), eq(cli.operation, "thread.wait"),
+      eq(cli.state, "completed"), sql`${cli.outcomeRef} is not null`)).limit(1);
+    return !!registration;
   }
 
   /**

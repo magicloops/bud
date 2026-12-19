@@ -16,7 +16,7 @@ use tokio::time::timeout;
 
 use crate::terminal::TerminalManager;
 
-pub(crate) const VERSION: u8 = 11;
+pub(crate) const VERSION: u8 = 12;
 pub const SOCKET_ENV: &str = "BUD_CLI_SOCKET";
 // JSON escaping can expand each source byte to six ASCII characters.
 const MAX_REQUEST: usize = 400 * 1024;
@@ -180,6 +180,14 @@ pub async fn run(command: crate::config::BudCommand) -> i32 {
         BudCommand::Web { json, command } => match command.arguments() {
             Some((op, args)) => (json, op, None, Some(Args::Data(args))),
             None => return report(json, Response::error("invalid_input")),
+        },
+        BudCommand::Thread {
+            json,
+            file,
+            command,
+        } => match command.arguments(file) {
+            Some((op, args)) => (json, op, None, Some(Args::Data(args))),
+            None => return report(json, Response::error("invalid_thread")),
         },
         BudCommand::Automation {
             json,
@@ -362,6 +370,18 @@ pub async fn run(command: crate::config::BudCommand) -> i32 {
                 line
             }
             _ => return report(as_json, Response::error("UNAVAILABLE")),
+        };
+        return if writeln!(io::stdout().lock(), "{line}").is_ok() {
+            0
+        } else {
+            1
+        };
+    }
+    if operation == "thread.wait" && response.pending_ack() {
+        let line = if as_json {
+            json!({"ok":true,"kind":"thread","operation":"wait","status":"waiting","request_id":response.request_id}).to_string()
+        } else {
+            "Waiting. Results will arrive in this thread after the turn ends.".to_owned()
         };
         return if writeln!(io::stdout().lock(), "{line}").is_ok() {
             0
@@ -610,6 +630,7 @@ impl Listener {
                         ensure!(
                             request.operation == "browser.exec"
                                 || ((request.operation.starts_with("web.")
+                                    || request.operation.starts_with("thread.")
                                     || request.operation.starts_with("automation.")
                                     || request.operation.starts_with("google."))
                                     && serde_json::to_vec(&request)?.len() <= 62464)

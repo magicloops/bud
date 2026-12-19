@@ -64,6 +64,7 @@ pub async fn run(args: BudArgs) -> anyhow::Result<()> {
             | BudCommand::Receipt { .. }
             | BudCommand::WebView { .. }
             | BudCommand::Web { .. }
+            | BudCommand::Thread { .. }
             | BudCommand::Automation { .. }
             | BudCommand::Google { .. }
             | BudCommand::Health { .. }

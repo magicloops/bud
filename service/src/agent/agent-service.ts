@@ -62,7 +62,6 @@ import {
 	  isTerminalManageToolDirective,
 	  isUserQuestionToolDirective,
       isPersonalDataToolDirective,
-      isThreadToolDirective,
       isBudToolDirective,
       isAutomationToolDirective,
 	} from "./contracts.js";
@@ -73,9 +72,7 @@ import {
 } from "./environment.js";
 import { TerminalToolExecutor, UnknownTerminalError } from "./terminal-tool-executor.js";
 import { AgentTranscriptWriter } from "./transcript-writer.js";
-import { ThreadToolExecutor, parseThreadWaitArgs, threadToolResult, threadWaitResult, type ExecutedThreadTool } from "./thread-tool-executor.js";
 import { BudToolExecutor, budToolResult } from "./bud-tool-executor.js";
-import { ThreadWaitError } from "./thread-waits.js";
 import {
   AgentUserQuestionRegistry,
   type ResolvedUserQuestionResponse,
@@ -120,8 +117,6 @@ export class AgentService {
   private readonly modelRunner: AgentModelRunner;
   private readonly toolExecutor: TerminalToolExecutor;
   private readonly googleToolExecutor = new GoogleAgentExecutor();
-  // `thread_stop` interrupts work running in memory on the stopped thread, as the Stop button does.
-  private readonly threadToolExecutor = Object.assign(new ThreadToolExecutor(), { stopThread: (id: string) => this.cancelThread(id, { interruptCommands: true }) });
   private readonly budToolExecutor = new BudToolExecutor();
   private readonly transcriptWriter: AgentTranscriptWriter;
   private readonly contextCompactor: AgentContextCompactor;
@@ -272,8 +267,6 @@ export class AgentService {
     return resolveAgentToolsForEnvironment(environment, {
       google: Boolean(ownerUserId && googleConfigured() &&
         (hooks ? hooks.googleEnabled && hooks.invocation : this.durableInvocations)),
-      // Handing work to other threads needs a durable invocation: for attribution, and to register a wait.
-      threads: Boolean(ownerUserId) && (hooks ? Boolean(hooks.invocation && hooks.registerThreadWait) : durable),
       // The Bud's own files need a durable invocation, for attribution.
       budContent: Boolean(ownerUserId) && (hooks ? Boolean(hooks.invocation) : durable),
       budContentEdit: hooks ? hooks.budContentEdit === true : durable,
@@ -802,32 +795,12 @@ export class AgentService {
           });
 
           const toolResultBlocks: CanonicalContentBlock[] = [];
-          // Set when a `thread_wait` in this step registered a delivery: the turn ends after the step.
-          let waitingForThreads = false;
 
           for (const toolCall of toolCalls) {
             if(await parkForUserBrowser(toolCall))return {status:"waiting_for_user"};
             await args.executionHooks?.checkpoint();
             const toolClientId = generateMessageClientId();
             const startedAt = new Date();
-            // A wait on other threads is delegation: it returns their results at once if they
-            // are already done, or registers a delivery and ends the turn after this step.
-            let threadWaitSettled: ExecutedThreadTool | null = null;
-            if (isThreadToolDirective(toolCall) && toolCall.tool === "thread_wait") {
-              if (!args.executionHooks?.registerThreadWait) throw new Error("thread_tools_unavailable");
-              await args.executionHooks.beforeTool(toolCall);
-              if (controller.signal.aborted) throw new Error("agent_canceled");
-              const parsed = parseThreadWaitArgs(toolCall.args);
-              try {
-                if ("error" in parsed) throw new ThreadWaitError("invalid_arguments", parsed.error);
-                const result = await args.executionHooks.registerThreadWait(toolCall.callId, toolClientId, parsed);
-                if (result.kind === "waiting") waitingForThreads = true;
-                threadWaitSettled = threadToolResult(toolCall, threadWaitResult(result));
-              } catch (failure) {
-                if (!(failure instanceof ThreadWaitError)) throw failure;
-                threadWaitSettled = threadToolResult(toolCall, { error: failure.code, message: failure.message });
-              }
-            }
             let effectiveToolCall = toolCall;
             let durableQuestionRequestId: string | null = null;
             let pendingQuestionResponse:
@@ -874,7 +847,7 @@ export class AgentService {
 
 	            if (
 	              isTerminalToolDirective(effectiveToolCall) ||
-	              (!isGoogleToolDirective(effectiveToolCall) && !isUserQuestionToolDirective(effectiveToolCall) && !isWebRetrievalToolDirective(effectiveToolCall) && !isPersonalDataToolDirective(effectiveToolCall) && !isAutomationToolDirective(effectiveToolCall) && !isThreadToolDirective(effectiveToolCall) && !isBudToolDirective(effectiveToolCall))
+	              (!isGoogleToolDirective(effectiveToolCall) && !isUserQuestionToolDirective(effectiveToolCall) && !isWebRetrievalToolDirective(effectiveToolCall) && !isPersonalDataToolDirective(effectiveToolCall) && !isAutomationToolDirective(effectiveToolCall) && !isBudToolDirective(effectiveToolCall))
 	            ) {
 	              const refreshedToolEnvironment = await this.refreshEnvironmentForProviderStep({
 	                threadId,
@@ -898,7 +871,7 @@ export class AgentService {
 	                : null
 	              : null;
 
-            if (!threadWaitSettled) await args.executionHooks?.beforeTool(effectiveToolCall);
+            await args.executionHooks?.beforeTool(effectiveToolCall);
             if (controller.signal.aborted) throw new Error("agent_canceled");
             if (durableQuestionRequestId && args.executionHooks?.parkQuestion) {
               await args.executionHooks.parkQuestion(effectiveToolCall, durableQuestionRequestId);
@@ -933,10 +906,6 @@ export class AgentService {
               shouldRefreshContext = effectiveToolCall.tool !== "terminal.observe";
             } else if (isTerminalManageToolDirective(effectiveToolCall)) {
               execution = await this.toolExecutor.executeManage(threadId, effectiveToolCall, { ownerUserId, machines: environment.machines });
-            } else if (isThreadToolDirective(effectiveToolCall)) {
-              execution = threadWaitSettled ?? (args.executionHooks?.invocation && ownerUserId
-                ? await this.threadToolExecutor.execute({ threadId, ownerUserId, invocationId: args.executionHooks.invocation.id }, effectiveToolCall)
-                : threadToolResult(effectiveToolCall, { error: "unavailable", message: "Starting and messaging other threads is not available in this turn." }));
             } else if (isBudToolDirective(effectiveToolCall)) {
               execution = args.executionHooks?.invocation && ownerUserId
                 ? await this.budToolExecutor.execute({ threadId, ownerUserId, invocationId: args.executionHooks.invocation.id }, effectiveToolCall)
@@ -1077,7 +1046,7 @@ export class AgentService {
             });
           }
 
-          if (waitingForThreads) {
+          if (await args.executionHooks?.hasDelegatedWait?.()) {
             // The results arrive later as a message in this thread, which starts
             // the next turn. Nothing more to do now: no further provider call.
             this.runtime.emit(threadId, {

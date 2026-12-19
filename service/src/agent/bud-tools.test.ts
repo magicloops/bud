@@ -9,10 +9,10 @@ const names = (options: Parameters<typeof resolveAgentToolsForEnvironment>[1]) =
   resolveAgentToolsForEnvironment(buildAgentEnvironmentSnapshot({ budId: asBudId("bud_test"), machines: [] }), options).map(tool => tool.name);
 
 test("the Bud's own file tools need no machine and are offered last", () => {
-  const offered = names({ threads: true, budContent: true, budContentEdit: true });
+  const offered = names({ budContent: true, budContentEdit: true });
   assert.deepEqual(offered.slice(-3), ["bud_read", "bud_apply_patch", "skill_load"]);
   // Adding them moves no other tool.
-  assert.deepEqual(offered.slice(0, -3), names({ threads: true }));
+  assert.deepEqual(offered.slice(0, -3), names({}));
 });
 
 test("a turn that may not edit is offered reading only", () => {

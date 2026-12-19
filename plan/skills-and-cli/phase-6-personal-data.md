@@ -2,7 +2,7 @@
 
 [Parent plan](implementation-spec.md) · [Authorization review](phase-6-authorization-review.md) · [Validation](validation-checklist.md#personal-data--phase-6)
 
-**6a–6e implemented.** Contacts, Location, Places and Health use CLI v11. The app API and explicit app CLI use a standing installation grant.
+**6a–6e implemented.** Contacts, Location, Places and Health use CLI v12. The app API and explicit app CLI use a standing installation grant.
 
 Phases 4 and 5 provide durable consent handling and reusable
 scripts. This phase lets a Bud use approved records during a task and lets

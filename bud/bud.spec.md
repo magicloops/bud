@@ -338,7 +338,7 @@ and handle. JSON includes a request ID. Use `bud receipt REQUEST_ID [--json]`
 to recover the state on that machine in that thread. Local help works offline.
 Exit codes are 0 success, 1 output failure, 2 usage, 3 denial, 4 unavailable,
 5 pending and 6 unknown outcome. Errors go to stderr. Check the status
-and enable pipefail in pipelines. See [CLI v11](../docs/proto.md#terminal-cli-v11).
+and enable pipefail in pipelines. See [CLI v12](../docs/proto.md#terminal-cli-v12).
 
 Use `bud contacts search`, `get` or `history` on an approved machine during
 an active turn. Supply a JSON filter via `--file -` to keep it out of argv.
@@ -383,7 +383,7 @@ Both accept JSON arguments from stdin and return bounded pages. See the
 
 Build from the repository checkout. `cli_app.rs` embeds the public backend
 helper from the service tree and requires Node 20+ at runtime for app work.
-Install the v11 binary and restart the daemon with the matching service.
+Install the v12 binary and restart the daemon with the matching service.
 `bud app` queries can run between turns. `bud source request` and
 `bud app request` use the active human turn.
 

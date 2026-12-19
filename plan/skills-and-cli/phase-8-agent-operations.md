@@ -46,6 +46,25 @@ Do not replay interrupted effects on reconnect.
 
 ## 8b · Delegation
 
+**Implemented in CLI v12.** [Skill](../../service/src/agent/skills/delegation/SKILL.md) · [Validation](../../debug/phase-8b-cli.md)
+
+Use `bud thread list-buds|start|send|wait|stop` and the delegation skill.
+Authorize human and agent invocations on the bound machine. Keep inputs
+in the gateway until worker release. Use a single transaction for each
+effect and receipt, serialize delegation per owner before locking leases,
+and interrupt stopped terminals after commit. Capture forks at the
+conversation snapshot. A completed wait receipt with a wait ID ends
+the step even when the response is lost. A pending registration rotates
+the terminal generation, so return only a payload-free acknowledgement.
+
+Update the [agent](../../service/src/agent/agent.spec.md),
+[thread](../../service/src/routes/threads/threads.spec.md),
+[database](../../service/src/db/db.spec.md), [CLI](../../bud/src/src.spec.md)
+and [protocol](../../docs/proto.md) specs. Apply 0103 before upgrading
+the service and workers, then restart daemons with CLI v12.
+Test both carriers, a real holder, turn completion, cancellation,
+replay and rollback against PostgreSQL.
+
 Move Bud inventory, thread start, send, wait and stop to ordinary commands.
 Preserve owner checks, machine grant subsets, fork and clone semantics,
 attributed messages, caps, cancellation and automation restrictions.
@@ -75,3 +94,13 @@ a delayed request never acquires a later turn's rights. Check that records
 agree on the acting Bud, origin and target. Retire each corresponding
 model tool after parity and update automation, thread, content, scheduler
 and prompt specs.
+
+## Phase 8b UI verification
+
+A terminal script can start the first child during a long turn without a
+thread tool event. Reuse the [started thread hook](../../web/src/features/threads/threads.spec.md)
+and its visible-tab polling interval while the parent is active. The thread
+belongs to the viewer's Bud. The existing authenticated session and
+`requireAuthorizedThreadAccess` guard the owner-scoped started list. This is
+a read with no new route, stream or row stamping. Verify discovery and
+cleanup with a controlled interval.

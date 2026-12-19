@@ -101,7 +101,7 @@ separately for each [phase](phase-6-personal-data.md).
   enrichment, missing days and daylight saving changes. Compare a piped
   aggregate with printed records in terminal history and model context.
   See [local evidence](../../debug/phase-6d-validation.md).
-- [ ] **6d rollout** With a paired v11 daemon, review Health access on
+- [ ] **6d rollout** With a paired v12 daemon, review Health access on
   the web and compare a recent workout and a week of sleep with the phone.
   Repeat the comparison with a missing night and a revoked selection.
 - [x] **6e.1** Exercise API and CLI reads for a named job and a web
@@ -113,7 +113,7 @@ separately for each [phase](phase-6-personal-data.md).
 - [x] **6e.3** Verify owner isolation, grouped activity, denials, decision
   times, share indicators and web and iOS controls in automated tests.
   See [local evidence](../../debug/phase-6e-validation.md).
-- [ ] **6e rollout** Pair a v11 daemon and phone. Check a live broader Bud grant
+- [ ] **6e rollout** Pair a v12 daemon and phone. Check a live broader Bud grant
   against a narrower app grant and compare requests and reads on both clients.
   Interrupt setup, restart, retry and revoke. Check a second signed-in owner,
   live event delivery, receipts, diagnostics and mirrored skills for disclosure.
@@ -161,7 +161,13 @@ on both carriers. Record local evidence and rollout checks separately.
   Exercise zero grants, deadlines and retry. See [evidence](../../debug/phase-8a-cli.md).
 - [ ] **8a rollout** Confirm owner warnings, cancellation, pending reviews
   after a client restart, expiry offline and reconnect with a live daemon.
-- [ ] **8b and 8c** Verify delegated waits deliver once and arbitrary terminal
+- [x] **8b** Verify one-shot starts, owner checks, automation denial,
+  fork snapshots, grant subsets, cancellation and exactly one delivery.
+  Exercise an early result and registration across a generation change.
+  See [evidence](../../debug/phase-8b-cli.md).
+- [ ] **8b rollout** On matching live v12 machines, check the started
+  threads and pending waits panels, send a follow-up and stop linked work.
+- [ ] **8c** Verify arbitrary terminal
   code cannot approve an action. Restore an edited skill from history.
 
 ## Completion · Phase 9 and each rollout

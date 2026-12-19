@@ -1,4 +1,3 @@
-import { isThreadToolName } from "./thread-tools.js";
 import { isBudToolName } from "./bud-tools.js";
 import { hydrateBrowserImages } from "../browser/image-artifacts.js";
 import { ulid } from "ulid";
@@ -668,7 +667,6 @@ export class AgentModelRunner {
     const args = toolCall.input;
 
     // Kept as given: invalid arguments are answered with a tool error when the call runs.
-    if (isThreadToolName(toolCall.name)) return { type: "tool_call", tool: toolCall.name, callId: toolCall.id, args };
     if (isBudToolName(toolCall.name)) return { type: "tool_call", tool: toolCall.name, callId: toolCall.id, args };
 
     switch (toolCall.name) {

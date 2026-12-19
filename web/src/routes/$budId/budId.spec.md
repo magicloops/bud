@@ -511,7 +511,8 @@ that thread, and links to other threads go through their own loaders.
 
 - **Started list**: `useStartedThreads(threadId, liveTurnId !== null)` feeds
   `StartedThreads`, a collapsed strip at the top of the chat pane. The route
-  calls `refresh()` when a thread tool result (`isThreadToolName`) arrives.
+  calls `refresh()` for historical thread tool results. While a turn is live,
+  the hook polls for CLI starts in the visible tab even with no prior child.
 - **Markers**: `useStartedBySource(initialThread)` gives the "Started by"
   marker (`startedByMarker`), above the fork marker; a thread can have both.
 - **Links**: the route provides `ThreadLinksContext`: `openThread` navigates

@@ -1,3 +1,4 @@
+import { registerCliInterrupt } from "./agent/terminal-cli-store.js";
 import { registerMirrorRoutes } from "./bud-content/mirror.js";
 import { subscribeTurnTimings, subscribeInvocationChanges } from "./agent/invocation-timing.js";
 import { invocationEvents } from "./agent/invocation-events.js";
@@ -209,6 +210,7 @@ export async function buildServer(): Promise<FastifyInstance> {
     invocationWorker?.wake();
     invocationPublisher.changed(ids);
   };
+  const unsubscribeInterrupt = registerCliInterrupt(db, id => agentService.cancelThread(id, { interruptCommands: true }));
   const unsubscribeInvocationChanges = subscribeInvocationChanges(db, committedInvocations);
   const unsubscribeBrowserInvocations = subscribeInvocationChanges(pool, committedInvocations);
   const automationWorker = invocationSettings.automationsEnabled ? new AutomationWorker(undefined,
@@ -307,6 +309,7 @@ export async function buildServer(): Promise<FastifyInstance> {
     await stopGuestUsageFlush();
     terminalSessionManager.stopIdleChecks();
     unsubscribeTiming();
+    unsubscribeInterrupt();
     unsubscribeInvocationChanges();
     unsubscribeBrowserInvocations();
     await invocationPublisher.flush();

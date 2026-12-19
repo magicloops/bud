@@ -51,7 +51,7 @@ for (const permission of ["automation.request-activation", "automation.request-e
       assert.ok((args[6] as CanonicalTool[]).some(tool => tool.name === call.name));
       assert.ok(!(args[6] as CanonicalTool[]).some(tool => tool.name.startsWith("automations_")));
       events.push("provider");
-      const calls = [call, { id: "later", name: "bud_list", input: {} }];
+      const calls = [call, { id: "later", name: "terminal_list", input: {} }];
       return { response: { id: "response", stopReason: "tool_use" as const,
         content: calls.map(tool => ({ type: "tool_use" as const, ...tool })), toolCalls: calls },
         assistantClientId: null, provider: "openai" as const, providerModel: "fixture", reasoningSegments: [], assistantTiming: null };

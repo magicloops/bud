@@ -402,6 +402,7 @@ impl TerminalManager {
                             | "source.request"
                             | "automation.request-activation"
                             | "automation.request-existing-contacts"
+                            | "thread.wait"
                     ),
                     tx,
                 ),
@@ -468,6 +469,7 @@ impl TerminalManager {
                         | "source.request"
                         | "automation.request-activation"
                         | "automation.request-existing-contacts"
+                        | "thread.wait"
                 ) && response.pending_ack()))
             || !peer.live()
         {

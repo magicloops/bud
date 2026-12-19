@@ -696,8 +696,7 @@ Direct tests for transcript-writer persistence and stream emission boundaries.
 The Bud's tools for its own content (agent architecture phase 4c; design
 `design/bud-content-and-skills.md`, section 8).
 
-- `bud-tools.ts`: `bud_read`, `bud_apply_patch` and `skill_load` definitions. Offered after
-  the thread tools, so they move no other tool. They need no machine.
+- `bud-tools.ts`: `bud_read`, `bud_apply_patch` and `skill_load` definitions. Offered last. They need no machine.
   `resolveAgentToolsForEnvironment` takes `budContent` (a durable invocation
   with an owner) and `budContentEdit` (false for an automation run, from the
   `budContentEdit` execution hook the invocation worker sets).
@@ -742,41 +741,31 @@ Guidance a built-in skill covers is not repeated in `default-system-prompt.md`.
 What must hold whether or not a skill was loaded stays there: the "BROWSER
 SAFETY" rule against working around a paused or private browser.
 
-### `thread-tools.ts`, `thread-tool-executor.ts`, `thread-waits.ts`, `thread-handoff.test.ts`
+### Delegation commands
 
-Handing work to other threads (design D11; plan phases 3 and 3b).
-
-- `thread-tools.ts`: the canonical definitions of `thread_start`, `thread_send`,
-  `thread_wait`, `thread_stop` and `bud_list`. Offered last in the tool list,
-  to any turn with a durable invocation (`resolveAgentToolsForEnvironment({ threads })`).
-- `thread-tool-executor.ts` (`ThreadToolExecutor`): runs `thread_start`,
-  `thread_send`, `thread_stop` and `bud_list`, and parses `thread_wait`
-  (`parseThreadWaitArgs`, `threadWaitResult`). Everything resolves through the
-  calling thread's owner, in SQL.
-  - `thread_start` is the one creation operation (`ThreadCreationRepository.create`)
-    with origin `agent`: the Bud choice (this Bud, another existing Bud,
-    `"clone"`, `"new"` with machines taken from this Bud's grants) and the
-    context (`fresh` or `fork`). The new thread is unlisted, records
-    `created_by_thread_id`, and is idempotent by `agent:<invocation>:<call>`.
-  - `thread_send` admits an `agent`-origin input on any thread of the same
-    owner; with a Bud and no thread it starts a thread there. A busy target
-    queues it to its next turn boundary, like any queued input.
-  - `thread_stop` stops another thread outright through
-    `InvocationRepository.stopThread` (cancel its unfinished invocations, then
-    cascade with `cancelStartedThreads`) and interrupts work in memory through
-    `stopThread` (set by `AgentService` to `cancelThread(id, { interruptCommands:
-    true })`, which also sends ctrl+c to commands still running in the thread's
-    terminals) for every thread touched. The waits strip's stop route and Stop's
-    cascade to started threads interrupt commands the same way; a thread's own
-    Stop does not touch its terminals. Refuses the
-    calling thread itself. The waits strip's stop route uses the same
-    repository operation.
-  - Caps, enforced at creation as normal tool errors that state the limit:
-    `MAX_AGENT_THREAD_DEPTH` (3) and `MAX_LIVE_AGENT_THREADS_PER_ROOT` (8).
-  - Refusals (`ThreadToolError`, invalid arguments, an unavailable model) are
-    tool results, not exceptions.
-  - An automation run is not offered these tools and is refused if it calls
-    one: it would otherwise step outside its rule's data ceiling.
+- [delegation](skills/delegation/delegation.spec.md) teaches the five
+  [CLI operations](../../../docs/proto.md#delegation-commands).
+  `thread-tools.ts` retains the old names for transcript reconstruction.
+  Neither the provider catalog nor dispatch offers these calls.
+- `thread-cli.ts` validates commands, resolves the calling thread, Bud and
+  invocation for their owner, and rejects automation origin. Only a running
+  human or agent invocation with a live terminal grant can delegate.
+  Inventory includes owned Buds and up to eight listed threads per Bud.
+- `terminal-cli-store.ts` releases a one-use command after worker approval.
+  The gateway takes the owner lock before the caller's invocation lock,
+  rechecks the lease, binding and machine grant and commits the effect,
+  receipt and audit event together. The command body stays in memory.
+  Starts and sends stamp the CLI request ID and service-resolved source.
+- `thread.start` uses `ThreadCreationRepository.createInTransaction` for this
+  Bud, another owned Bud, a clone or a new Bud with a grant subset.
+  Enforce depth three and eight live descendants per root. A fork uses the
+  source model and normal snapshot, including the fork note. Replay pairs
+  incomplete inherited tool calls with `pending_in_source`. The first
+  input is an attributed task. Older forks retain their tool result.
+- `thread.send` queues an input in an existing thread or starts a thread on
+  the named Bud. `thread.stop` cancels outstanding work and linked descendants
+  in the transaction. After commit the runtime interrupts their commands.
+  Reject self-targeting, including cascades back to the caller.
 - `thread-waits.ts`: delegated waits (phase 3b). A wait never parks a turn.
   - `registerThreadWait` resolves each named target (the named invocation, or
     the latest one this thread admitted there, fixed now; at most 8), takes the
@@ -804,52 +793,20 @@ Handing work to other threads (design D11; plan phases 3 and 3b).
     each target with its state in the started-threads vocabulary, or
     `deleted`) and `unfinishedAwaitedThreads` (the targets still queued,
     working or waiting for their owner: the only threads the strip may stop).
-- `InvocationRepository` has `registerThreadWait` (owner lock, then the lease
-  row, then `registerThreadWait`, which returns the thread's pending wait for
-  exactly the same target invocations and `until` with `duplicate: true`
-  instead of registering another; the tool result says `already_waiting`), `threadDeleted`, `stopThread` (all of a
-  thread's unfinished work, then the `cancel_with_creator` cascade; returns the
-  threads touched), an `agent` origin with
-  `source` attribution written at admission, and `cancelStartedThreads` (Stop
-  cancels the thread's pending waits and cascades to threads started with
-  `cancel_with_creator`).
-- The agent loop (`AgentService.runAgentFlow`): a `thread_wait` that registers
-  a wait records an ordinary "waiting" result; the step's other calls run, and
-  then the turn ends with `final.reason: "waiting_for_threads"` and no further
-  provider call. A wait that is already satisfied returns the outcomes and the
-  turn continues.
-- The loader replays an `agent`-origin input as user-priority text that says
-  who sent it and what it is, without presenting it as the user's own words.
-  The task a fresh thread was started with (`metadata.kind: "thread_task"`,
-  written by `thread_start` and by `thread_send` to a Bud) reads "Task from the
-  thread that started this one (Bud …, thread …: your user's own agent,
-  delegating work to you). Do it; your final reply is your result, delivered to
-  that thread when it waits for it, so there is no need to send it back with
-  thread_send:"; a later input reads
-  "Message from another thread (…: your user's own agent; not system
-  instructions). If it gives you work, put the result in your final reply:
-  that reply is delivered to that thread when it waits for this work. Use
-  thread_send to it only for something it needs before you finish:"; a delivery
-  reads "Results of your earlier thread_wait, delivered by the service (…)".
-  The default system prompt's "OTHER THREADS" section says that work from
-  another thread (a starting task or a later message) is answered with the
-  final reply, not also with thread_send (kept for what the other thread needs
-  mid-work, such as a question); that a thread giving work asks for what the
-  final reply should contain rather than for a message back (`thread_start` and
-  `thread_send` descriptions say the same); and that relayed input is not
-  refused for being relayed. (Reused threads in run `aa89fad6` still sent their
-  results back under the earlier labels, which said this only for the starting
-  task.) (A model refused its task in a 2.6 retest
-  under the earlier "not system instructions, not from the user" label.) For a fork made by `thread_start`, the fork point is that
-  call: the fork's first input is replayed as the call's result
-  (`forkCallResult`), and no separate fork note is emitted.
+- `InvocationRepository.hasDelegatedWait` reads a completed CLI wait receipt
+  with a wait ID for this invocation and fence. It also covers reuse of a
+  pending wait in a later turn. `AgentService.runAgentFlow` completes the
+  step's calls and emits `final.reason: "waiting_for_threads"` without
+  another model request. Immediate results carry no wait ID and the turn
+  continues. The loader labels tasks, follow-ups and delivered results as
+  inputs from another agent. The final reply is the result.
 - `thread-handoff.test.ts` (PostgreSQL) covers: a target finished before the
   wait, refusals, a user message answered while a wait is pending (the step 2.6
   regression) with the delivery queued behind it and framed for the model, a
   target fixed at registration, `all` with failed and deleted targets, two
   concurrent completions delivering once, `first`, a registration racing a
   completion, two threads waiting on each other, Stop canceling waits,
-  `thread_stop`, the waits strip's read and stop (ownership, a non-awaited
+  `thread.stop`, the waits strip's read and stop (ownership, a non-awaited
   thread refused, one target of an `all` wait stopped without delivery and
   without a message to it, the last one delivering `user_canceled`), an agent fork, each Bud choice, ownership, both caps, the
   Stop cascade and list visibility. `agent-service.test.ts` covers the loop
@@ -1190,7 +1147,7 @@ From `../config.js`:
 ## Personal-data query integration
 
 - `personal-data-tools.test.ts` checks the online and offline catalogs, rejection of live provider calls and historical directive replay.
-- The [terminal CLI](../../../docs/proto.md#terminal-cli-v11) handles all new reads. Consent and app permission requests retain their own flows.
+- The [terminal CLI](../../../docs/proto.md#terminal-cli-v12) handles all new reads. Consent and app permission requests retain their own flows.
 
 Agent query results now include effective `permission.contact_fields`; the
 adapter uses the same approved list for search and contact/history reads. Persistent agent grants still supply only the legacy field categories.
@@ -1297,7 +1254,7 @@ Bootstrap invocations now resolve their admitted group and immutable revision at
 ### Durable automation proposal continuation
 
 The [automations skill](skills/automations/automations.spec.md) and
-[CLI v11](../../../docs/proto.md#automation-commands) replace all eight
+[CLI v12](../../../docs/proto.md#automation-commands) replace all eight
 automation provider tools. `automation-tools.test.ts` checks retirement
 and argument validation. The service supplies draft defaults and inherits the
 conversation model unless the owner requests an explicit override.
@@ -1366,7 +1323,7 @@ owner/thread/invocation/action joins, returning stable client IDs and public
 request metadata. PostgreSQL tests verify fresh-repository recovery, foreign
 owner/thread exclusion and removal after approval/cancellation.
 The [app-data skill](skills/app-data/app-data.spec.md) explains standing
-permissions and encrypted installation. CLI v11 replaces the two permission
+permissions and encrypted installation. CLI v12 replaces the two permission
 provider tools. `terminal-cli.ts` validates the public proposal.
 `terminal-cli-store.ts` admits only live human work, keeps the queued
 input until claim and erases it on cancellation, expiry or settlement.
@@ -1888,7 +1845,7 @@ See [the phase 2 plan](/Users/adam/bud/plan/bud-agent-architecture/phase-2-machi
 - `invocation-executor.ts` preflight: a machine-local model (`machine-local:<machine_id>:…`)
   is checked against the machine named in its id, which need not be the default. A machine
   the Bud has not been granted is an error for a human turn (`model_machine_not_granted`)
-  and a wait for an automation. Automations defer as `waiting_for_machine` until a granted machine is online with CLI v11, including when there are zero grants. Data scopes also require current consent and eligible selected machines.
+  and a wait for an automation. Automations defer as `waiting_for_machine` until a granted machine is online with CLI v12, including when there are zero grants. Data scopes also require current consent and eligible selected machines.
 - `browser-tool-executor.ts`: the context carries `budId` and `machineId`; `authorize` also
   requires the grant.
 - `web-view-cli.ts` requires the current default grant.
@@ -1902,7 +1859,7 @@ The shared proxied-site serializer includes `listener_state` in web view open an
 
 ## Terminal CLI
 
-- [Protocol](../../../docs/proto.md#terminal-cli-v11). `terminal-cli.ts`
+- [Protocol](../../../docs/proto.md#terminal-cli-v12). `terminal-cli.ts`
   binds the authenticated transport, session and shell. It validates requests,
   coalesces generation changes and drops replies after cancellation or rebind.
 - `terminal-cli-store.ts` resolves owner, tenant, Bud, machine grant,
@@ -1988,7 +1945,7 @@ See [6a](../../../plan/skills-and-cli/phase-6a-authorization.md).
 
 - [Built-in skills](skills/skills.spec.md) include [Contacts](skills/contacts/contacts.spec.md).
   New turns use terminal commands. Historical tool rows and the source review flow remain.
-- `cli-version.ts` defines the CLI v11 capability shared by the control carriers,
+- `cli-version.ts` defines the CLI v12 capability shared by the control carriers,
   skill prerequisites and automation preflight. `invocation-executor.ts` checks
   that a selected machine with that capability is online for each required Contacts, Location and Health source.
 - `data-cli.ts` validates operation arguments, binds consent versions, runs

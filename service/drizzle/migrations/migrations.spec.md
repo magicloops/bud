@@ -1031,3 +1031,9 @@ and worker startup. Retain these additive tables on rollback.
 terminal CLI action checks. Existing rules, deliveries, grants, proposal
 decisions and terminal receipts remain intact. Run before deploying
 the v11 service and workers, then restart daemons with the matching CLI.
+
+### `0103_cli_delegation.sql`
+
+Replace the two CLI action checks to permit the five [delegation commands](../../../docs/proto.md#delegation-commands)
+with invocation authority and worker release. Existing rows and generation
+triggers stay intact. Apply before the coordinated v12 upgrade.

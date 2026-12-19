@@ -1,3 +1,5 @@
+import { DelegationError, isThreadCommand, ThreadCommands } from "./thread-cli.js";
+import { lockThreadWaitOwner } from "./thread-waits.js";
 import { isManagement, manageAutomation } from "../personal-data/automation-management.js";
 import { invocationTimingTransaction } from "./invocation-timing.js";
 import { integrationCommand, isIntegration, runIntegration, type Integration } from "./integration-cli.js";
@@ -28,7 +30,7 @@ type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 export type CliAction = typeof actions.$inferSelect;
 type Binding = typeof bindings.$inferSelect;
 export type CliSource = Pick<Binding, "machineId" | "sessionId" | "bindingId" | "transportId" | "shellGeneration">;
-export type CliInput = CliSource & Pick<CliAction, "generation" | "operation" | "requestId" | "targetRequestId" | "deadline"> & { automation?: Record<string, unknown>; integration?: Integration; permission?: Record<string, unknown>; personalData?: DataCommand; webView?: WebViewCommand; browser?: BrowserCliInput; handoff?: { reason: string; boot: string } };
+export type CliInput = CliSource & Pick<CliAction, "generation" | "operation" | "requestId" | "targetRequestId" | "deadline"> & { delegation?: Record<string, unknown>; automation?: Record<string, unknown>; integration?: Integration; permission?: Record<string, unknown>; personalData?: DataCommand; webView?: WebViewCommand; browser?: BrowserCliInput; handoff?: { reason: string; boot: string } };
 const permissions = ["app.request", "source.request", "automation.request-activation", "automation.request-existing-contacts"] as const;
 const waitOperations: CliAction["operation"][] = ["browser.handoff", ...permissions];
 const key = (input: Pick<CliInput, "machineId" | "requestId">) =>
@@ -92,6 +94,7 @@ async function authorize(tx: Tx, input: CliInput) {
   }
   const { turn, live } = active;
   if (!turn.reservesThread || turn.status !== "running" || !turn.workerId || !live || turn.cancelRequestedAt) return null;
+  if (isThreadCommand(input.operation) && turn.origin === "automation") return null;
   if ((isManagement(input.operation) || waitOperations.includes(input.operation) || input.operation.startsWith("google.")) && turn.origin !== "human") return null;
   // Reuse the complete automation evidence and grant checks. No missing
   // ceiling or suspended run may downgrade to the idle path.
@@ -161,7 +164,8 @@ async function receipt(tx: Tx, input: CliInput, scope: Authority) {
 }
 
 function fingerprint(input: CliInput, grant?: string) {
-  const args = input.automation ? [grant, canonicalJson(input.automation)] : input.permission ? [grant, canonicalJson(input.permission)] : input.handoff ? input.handoff.reason : input.browser ? [input.browser.summary, input.browser.code]
+  const local = input.automation ?? input.delegation;
+  const args = local ? [grant, canonicalJson(local)] : input.permission ? [grant, canonicalJson(input.permission)] : input.handoff ? input.handoff.reason : input.browser ? [input.browser.summary, input.browser.code]
     : input.webView ? webViewCommand.parse(input.webView) : null;
   return createHash("sha256").update(JSON.stringify([input.operation, input.targetRequestId, args])).digest("hex");
 }
@@ -190,7 +194,7 @@ type LocalEffect = (tx: Tx, action: CliAction, scope: Authority) => Promise<Outc
 
 // Effects run inside the claim transaction. No user or carrier wait here.
 const dispatch: LocalEffect = async (tx, action, scope) => {
-  if (isManagement(action.operation) || isIntegration(action.operation)) return { state: "ready" };
+  if (isThreadCommand(action.operation) || isManagement(action.operation) || isIntegration(action.operation)) return { state: "ready" };
   if (dataOperation(action.operation)) {
     const code = await checkRead(tx, action, scope);
     if (!code) return { state: "ready" };
@@ -232,12 +236,12 @@ async function execute(tx: Tx, action: CliAction, effect: LocalEffect) {
   return settled;
 }
 
-async function audit(tx: Tx, action: CliAction, state: CliAction["state"]) {
+async function audit(tx: Tx, action: CliAction, state: CliAction["state"], target?: Record<string, unknown>) {
   await tx.insert(auditEventTable).values({
     auditEventId: "cli_" + ulid(), machineId: action.machineId, tenantId: action.tenantId,
     createdByUserId: action.createdByUserId, eventType: "terminal_cli." + action.operation,
     eventData: { thread_id: action.threadId, session_id: action.sessionId, binding_id: action.bindingId,
-      request_id: action.requestId, invocation_id: action.invocationId, state },
+      request_id: action.requestId, invocation_id: action.invocationId, state, ...target },
   });
 }
 
@@ -300,13 +304,21 @@ export async function settlePermission(tx: Tx, row: CliAction, state: "pending" 
   await tx.execute(sql`select pg_notify('bud_terminal_cli', ${"done:" + row.requestId})`);
 }
 
+// The runtime owns live terminal commands. The database owns durable
+// cancellation. Only interrupt after the cancellation transaction commits.
+const interrupts = new WeakMap<Database, (threadId: string) => Promise<void>>();
+export function registerCliInterrupt(database: Database, interrupt: (threadId: string) => Promise<void>) {
+  interrupts.set(database, interrupt);
+  return () => { if (interrupts.get(database) === interrupt) interrupts.delete(database); };
+}
+
 export class TerminalCliStore {
   constructor(private readonly database: Database = db, private readonly effect: LocalEffect = dispatch,
     private readonly geoapify = new Geoapify(), private readonly google?: GoogleTasks) {}
 
   // One-shot capability keyed by the original in-memory admission. A row
   // loaded by another connection, a receipt or a retry cannot redeem it.
-  private readonly management = new WeakMap<CliAction, Record<string, unknown>>();
+  private readonly localCommands = new WeakMap<CliAction, Record<string, unknown>>();
   private readonly integrations = new WeakMap<CliAction, { command: Integration; grant: string; turnId: string }>();
   private readonly reads = new WeakMap<CliAction, DataCommand>();
 
@@ -344,6 +356,10 @@ export class TerminalCliStore {
       and pg_get_constraintdef(oid) like '%automation.list%'
       and (conname='cli_action_state' or pg_get_constraintdef(oid) like '%automation.request-existing-contacts%')`);
     if (management.rows[0].installed !== 2) throw new Error("terminal_cli_requires_migration_0102");
+    const delegation = await this.database.execute(sql`select count(*)::int as installed from pg_constraint
+      where conrelid='terminal_cli_action'::regclass and conname in ('cli_action_state','cli_action_operation')
+      and pg_get_constraintdef(oid) like '%thread.list-buds%thread.start%thread.send%thread.wait%thread.stop%'`);
+    if (delegation.rows[0].installed !== 2) throw new Error("terminal_cli_requires_migration_0103");
     await this.database.execute(sql`select can_save_places from bud_data_grant limit 0`);
     await this.database.execute(sql`select a.generation, a.read_rows, a.read_bytes, a.web_view_input, a.handoff_input, a.browser_images, b.shell_generation, e.generation
       from terminal_cli_action a, terminal_cli_binding b, terminal_cli_epoch e limit 0`);
@@ -392,13 +408,14 @@ export class TerminalCliStore {
       if (!scope || !current()) return "denied" as const;
       if (!await capacity(tx, input, scope)) return "busy" as const;
       if (!current()) return "denied" as const;
-      const { automation, integration, webView, browser, handoff, permission, personalData, ...source } = input;
+      const { delegation, automation, integration, webView, browser, handoff, permission, personalData, ...source } = input;
       if (!!integration !== isIntegration(input.operation) || integration && integration.operation !== input.operation) return "denied" as const;
       const external = integration && scope.invocationId ? { command: integrationCommand.parse(integration),
         grant: await machineGrant(tx, scope, input.machineId), turnId: scope.turnId } : null;
       if (integration && !external?.grant) return "denied" as const;
       if (!!permission !== permissions.some(op => op === input.operation) || !!automation !== isManagement(input.operation)) return "denied" as const;
-      const grant = permission || automation ? await machineGrant(tx, scope, input.machineId) : undefined;
+      if (!!delegation !== isThreadCommand(input.operation)) return "denied" as const;
+      const grant = permission || automation || delegation ? await machineGrant(tx, scope, input.machineId) : undefined;
       if (grant === "") return "denied" as const;
       if (personalData ? personalData.operation !== input.operation : dataOperation(input.operation)) return "denied" as const;
       const command = personalData ? dataCommand.parse(personalData) : null;
@@ -427,7 +444,8 @@ export class TerminalCliStore {
       // The CLI never retransmits a command. Even an identical duplicate
       // must recover through a separately authorized receipt lookup.
       if (!action) return "denied" as const;
-      if (automation) this.management.set(action, automation);
+      const local = automation ?? delegation;
+      if (local) this.localCommands.set(action, local);
       if (external) this.integrations.set(action, external);
       if (command) this.reads.set(action, command);
       if (action.workerId) {
@@ -438,40 +456,74 @@ export class TerminalCliStore {
     });
   }
 
-  async deliverAutomation(action: CliAction, current: () => boolean): Promise<{ code: string; result?: Record<string, unknown> }> {
-    const automation = this.management.get(action);
-    this.management.delete(action);
-    if (!automation || !current() || !action.invocationId) return { code: "DENIED" };
+  async deliverLocal(action: CliAction, current: () => boolean): Promise<{ code: string; result?: Record<string, unknown> }> {
+    const args = this.localCommands.get(action);
+    this.localCommands.delete(action);
+    if (!args || !current() || !action.invocationId) return { code: "DENIED" };
+    const interrupted: string[] = [];
     try {
-      return await invocationTimingTransaction(this.database, async tx => {
+      const response = await invocationTimingTransaction(this.database, async tx => {
         await tx.execute(sql`set local statement_timeout = '1500ms'`);
-        await lockDataOwner(tx, action.createdByUserId);
-        await tx.select({ id: invocation.id }).from(invocation).where(eq(invocation.id, action.invocationId!)).for("update");
+        // Serialize caps, mutual waits and opposing sends before either
+        // caller takes an invocation lock.
+        if (isThreadCommand(action.operation)) await lockThreadWaitOwner(tx, action.createdByUserId);
+        else await lockDataOwner(tx, action.createdByUserId);
+        const [caller] = await tx.select({ origin: invocation.origin }).from(invocation)
+          .where(and(eq(invocation.id, action.invocationId!), eq(invocation.createdByUserId, action.createdByUserId),
+            eq(invocation.threadId, action.threadId), eq(invocation.budId, action.budId))).for("update");
         const [row] = await tx.select().from(actions).where(and(key(action), eq(actions.state, "ready"))).for("update");
-        if (!row || !isManagement(row.operation)) return { code: "DENIED" };
+        if (!row || row.operation !== action.operation || row.bindingId !== action.bindingId ||
+            row.generation !== action.generation || row.transportId !== action.transportId) return { code: "DENIED" };
         const scope = await authorize(tx, row);
-        if (!sameAuthority(action, scope) || row.fingerprint !== action.fingerprint ||
-            row.fingerprint !== fingerprint({ ...row, automation }, await machineGrant(tx, scope, row.machineId)) || !current())
-          throw new DataRequestError(403, "DENIED", "Automation authority changed");
-        const value = await manageAutomation(tx, row, row.operation, automation);
-        const result = { ...value, kind: "automation", operation: row.operation.slice("automation.".length), ok: true };
+        const command = isManagement(row.operation) ? { automation: args } : { delegation: args };
+        if (!caller || !sameAuthority(action, scope) || row.fingerprint !== action.fingerprint ||
+            row.fingerprint !== fingerprint({ ...row, ...command }, await machineGrant(tx, scope, row.machineId)) || !current())
+          throw new DataRequestError(403, "DENIED", "CLI authority changed");
+        let value: Record<string, unknown>;
+        let reference: unknown;
+        if (isThreadCommand(row.operation)) {
+          const threads = new ThreadCommands(tx, this.database);
+          value = await threads.execute({ threadId: row.threadId, ownerUserId: row.createdByUserId, invocationId: action.invocationId! },
+            { operation: row.operation, args, requestId: row.requestId });
+          interrupted.push(...threads.interrupted);
+          reference = value.thread_wait_id ?? value.thread_id;
+        } else if (isManagement(row.operation)) {
+          value = await manageAutomation(tx, row, row.operation, args);
+          reference = value.automation_id;
+        } else return { code: "DENIED" };
+        const [kind, operation] = row.operation.split(".");
+        const result = { ...value, kind, operation, ok: true };
         if (Buffer.byteLength(JSON.stringify(result)) > 240 * 1024)
-          throw new DataRequestError(400, "automation_too_large", "Narrow the request");
+          throw new DataRequestError(400, kind + "_too_large", "Narrow the request");
         await tx.update(actions).set({ state: "completed", settledAt: now,
-          outcomeRef: typeof value.automation_id === "string" ? value.automation_id : null }).where(key(row));
-        await audit(tx, row, "completed");
+          outcomeRef: typeof reference === "string" ? reference : null }).where(key(row));
+        await audit(tx, row, "completed", kind === "thread" ? {
+          bud_id: row.budId, origin: caller.origin, target_bud_id: value.bud_id, target_thread_id: value.thread_id,
+          target_invocation_id: value.invocation_id, thread_wait_id: value.thread_wait_id,
+        } : undefined);
         if (!await liveLease(tx, action.invocationId!, row.deadline) || !current())
-          throw new DataRequestError(403, "DENIED", "Automation authority changed");
-        return { code: "OK", result };
+          throw new DataRequestError(403, "DENIED", "CLI authority changed");
+        // A wait insert rotates the epoch. Only acknowledge registration
+        // across that boundary, never release another thread's output.
+        return row.operation === "thread.wait" && reference ? { code: "PENDING" } : { code: "OK", result };
       });
+      const interrupt = interrupts.get(this.database);
+      if (interrupt) await Promise.allSettled(interrupted.map(interrupt));
+      return response;
     } catch (error) {
-      if (!(error instanceof DataRequestError)) throw error;
+      if (!(error instanceof DataRequestError || error instanceof DelegationError)) throw error;
       // The entire change, including any pause cancellations, rolled back.
       await this.transaction(async tx => {
         const [row] = await tx.update(actions).set({ state: "denied", settledAt: now })
           .where(and(key(action), eq(actions.state, "ready"))).returning();
         if (row) await audit(tx, row, "denied");
       });
+      if (error instanceof DelegationError) {
+        const known = ["thread_not_found", "bud_not_found", "invocation_not_found", "nothing_to_wait_for",
+          "machine_not_granted", "depth_limit", "live_thread_limit", "self_send", "self_wait", "self_stop", "fork_requires_same_bud"];
+        return { code: known.includes(error.code) ? error.code : "invalid_thread" };
+      }
+      if (error.code === "thread_too_large") return { code: error.code };
       return { code: error.code === "automation_conflict" || error.code === "automation_too_large" ? error.code
         : error.statusCode === 400 ? "invalid_automation" : "DENIED" };
     }

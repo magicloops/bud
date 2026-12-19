@@ -25,13 +25,12 @@ test("live and idle catalogs exclude both browser tools even on a capable defaul
     // A turn the user started can change its Bud's own files, as the idle catalog assumes.
     budContentEdit: true,
     async checkpoint() {}, async beforeTool() {}, async afterTool() {},
-    // And any durable turn can wait on another thread.
-    async registerThreadWait() { throw new Error("catalog lookup must not register a wait"); },
   };
   const service = makeService(true);
   const live = await service.getContextTools(environment, "thread", "owner", hooks);
   const idle = await service.getContextTools(environment, "thread", "owner");
   assert.deepEqual(live, idle);
+  for (const tool of live) assert.doesNotMatch(tool.name, /^(thread_(start|send|stop|wait)|bud_list)$/);
   assert.ok(live.some(tool => tool.name === "terminal_send"));
   for (const tools of [live, idle,
     await makeService(false).getContextTools(environment, "thread", "owner"),

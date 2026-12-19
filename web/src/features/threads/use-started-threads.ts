@@ -11,7 +11,7 @@ export const STARTED_THREADS_POLL_MS = 5000
  * which the service authorizes through the owned thread). Read when the thread
  * opens, whenever `parentActive` flips (a turn started or ended), on
  * `refresh()` (a thread tool result arrived), and every `pollMs` while any
- * started thread is not settled. Nothing is read once all are settled. A
+ * started thread is not settled or the parent can start new work. A
  * failed read keeps the last list. Mount it per thread.
  */
 export function useStartedThreads(threadId: string, parentActive: boolean, pollMs = STARTED_THREADS_POLL_MS) {
@@ -34,7 +34,8 @@ export function useStartedThreads(threadId: string, parentActive: boolean, pollM
 
   useEffect(() => { refresh() }, [refresh, parentActive])
 
-  const polling = startedThreadsNeedRefresh(threads)
+  // A script can start the first child without a thread tool event.
+  const polling = parentActive || startedThreadsNeedRefresh(threads)
   useEffect(() => {
     if (!polling) return
     const timer = setInterval(() => {

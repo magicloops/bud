@@ -48,6 +48,11 @@ management during human turns and requires migration 0102. Automated
 work waits for a granted online CLI. The destination thread still owns
 the terminal. See [the protocol](../../docs/proto.md#automation-commands).
 
+**[Phase 8b](phase-8-agent-operations.md#8b--delegation)** · CLI v12 and
+migration 0103 move delegation into [five commands](../../docs/proto.md#delegation-commands).
+Only human and agent turns can call them. A registered wait ends the
+turn after the current step.
+
 ## Shared command contract
 
 - Extend the installed `bud` binary. Preserve install, lifecycle, diagnosis,

@@ -722,6 +722,13 @@
       "when": 1797695354949,
       "tag": "0102_cli_automations",
       "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1797707143279,
+      "tag": "0103_cli_delegation",
+      "breakpoints": true
     }
   ]
 }

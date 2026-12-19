@@ -810,7 +810,7 @@ and `answered_at`. A trigger publishes pending-request hints for the thread.
   `created_at`: a wait with no invocation named resolves to the latest one a
   thread admitted on the target).
 - `thread_wait`: replaced in migrations `0084`/`0085`; see "Delegated waits" below.
-- `thread.fork_call_id`: the `thread_start` call that made an agent's fork.
+- `thread.fork_call_id`: the historical `thread_start` model call. CLI forks leave this null.
   `thread.cancel_with_creator`: whether Stop on the creating thread stops this
   one.
 
@@ -970,3 +970,13 @@ the operation and state checks on terminal_cli_action. Six management
 operations can enter ready under a running invocation. Two owner review
 operations keep permission_input only while queued. Their outcome_ref
 identifies the existing activation or bootstrap proposal. No new tables.
+
+## CLI v12 delegation
+
+[0103](../../drizzle/migrations/0103_cli_delegation.sql) extends both
+`terminal_cli_action` checks with five invocation-bound thread operations.
+A completed wait records the registered wait ID in `outcome_ref`. An immediate
+wait leaves it null. Use the indexed invocation and fence to end the current
+step. `thread_wait.call_id` is the CLI request ID and `tool_client_id` is a
+service-generated UUID. Start, send and stop reference their target thread.
+The action ledger holds no delegation payloads.

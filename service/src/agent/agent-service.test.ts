@@ -1125,7 +1125,7 @@ test("supersedePendingTerminalWaitForFollowUp is a no-op unless the turn is park
   assert.deepEqual(terminalCalls, []);
 });
 
-test("a step that registers a thread_wait runs its other calls, then ends the turn without another provider call", async (t) => {
+test("a step that registers a CLI thread wait runs its other calls, then ends the turn without another provider call", async (t) => {
   t.after(() => {
     mock.restoreAll();
   });
@@ -1147,32 +1147,31 @@ test("a step that registers a thread_wait runs its other calls, then ends the tu
       return { messages: [{ role: "user", content: "Research both in parallel" }], reconstruction: { mode: "canonical_only" } };
     },
   });
-  const waitArgs = { threads: [{ thread: "11111111-1111-4111-8111-111111111111" }, { thread: "22222222-2222-4222-8222-222222222222" }] };
+  const waitArgs = { text: "bud thread wait --file targets.json" };
   let invokeCount = 0;
   Reflect.set(service, "modelRunner", {
     resolveProviderName() { return "openai"; },
     async invokeModel() {
       invokeCount += 1;
-      const calls = [{ id: "call-wait", name: "thread_wait", input: waitArgs }, { id: "call-list", name: "bud_list", input: {} }];
+      const calls = [{ id: "call-wait", name: "terminal_send", input: waitArgs }, { id: "call-list", name: "terminal_list", input: {} }];
       return { assistantClientId: null, response: { id: "resp", stopReason: "tool_use",
         content: [{ type: "text", text: "Both are running; I will report when they finish." },
           ...calls.map(call => ({ type: "tool_use", ...call }))], toolCalls: calls } };
     },
     extractToolCalls() {
-      return [{ type: "tool_call", tool: "thread_wait", args: waitArgs, callId: "call-wait" },
-        { type: "tool_call", tool: "bud_list", args: {}, callId: "call-list" }];
+      return [{ type: "tool_call", tool: "terminal.send", ...waitArgs, callId: "call-wait" },
+        { type: "tool_call", tool: "terminal.list", callId: "call-list" }];
     },
     completeAssistantDraft() {},
     parseFinalResponse() { assert.fail("no final answer in this turn"); },
   });
   const executed: string[] = [];
-  Reflect.set(service, "threadToolExecutor", {
-    async execute(_context: unknown, directive: { tool: string; callId: string; args: Record<string, unknown> }) {
-      executed.push(directive.tool);
-      return { directive, args: directive.args, summary: "1 Bud.", outputTruncationReason: null, result: { kind: "thread", ok: true },
-        payload: { tool: directive.tool, call_id: directive.callId, kind: "thread", ok: true } };
-    },
-  });
+  const run = async (_thread: string, directive: { tool: string; callId: string }) => {
+    executed.push(directive.tool);
+    return { directive, args: {}, summary: "Done", outputTruncationReason: null, result: { kind: "terminal", ok: true },
+      payload: { tool: directive.tool, call_id: directive.callId, kind: "terminal", ok: true } };
+  };
+  Reflect.set(service, "toolExecutor", { execute: run, executeManage: run });
   const recorded: Array<Record<string, unknown>> = [];
   Reflect.set(service, "transcriptWriter", {
     async recordAssistantTextSegment() { return { message_id: "message-intermediate" }; },
@@ -1184,17 +1183,10 @@ test("a step that registers a thread_wait runs its other calls, then ends the tu
     async recordFinalAssistant() { assert.fail("no final assistant message"); },
   });
 
-  const registered: unknown[] = [];
   const hooks = {
     invocation: { id: "inv-1", fence: 1, workerId: "worker" },
     async checkpoint() {}, async beforeTool() {}, async afterTool() {},
-    async registerThreadWait(callId: string, _clientId: string, input: unknown) {
-      registered.push({ callId, input });
-      return { kind: "waiting", until: "all", wait: { id: "wait-1" }, outcomes: [
-        { thread_id: "t1", bud_id: "b", title: "A", invocation_id: "i1", status: "running", final_message: null, reason: null, summary: "Still working." },
-        { thread_id: "t2", bud_id: "b", title: "B", invocation_id: "i2", status: "running", final_message: null, reason: null, summary: "Still working." },
-      ] };
-    },
+    async hasDelegatedWait() { return recorded.length === 2; },
   };
   const result = await Reflect.get(service, "runAgentFlow").call(service, {
     threadId: "017dbb12-3865-44fc-8228-17bc55af2cd5", turnId: "01KQG8FX9YZAR32E4RGWVVA67G", sessionId: "sess_test",
@@ -1205,12 +1197,8 @@ test("a step that registers a thread_wait runs its other calls, then ends the tu
 
   assert.deepEqual(result, { status: "succeeded", reason: "waiting_for_threads" });
   assert.equal(invokeCount, 1, "no provider call after the step that registered the wait");
-  assert.deepEqual(registered, [{ callId: "call-wait", input: { targets: [
-    { threadId: "11111111-1111-4111-8111-111111111111", invocationId: null },
-    { threadId: "22222222-2222-4222-8222-222222222222", invocationId: null }], until: "all" } }]);
-  assert.deepEqual(executed, ["bud_list"], "the sibling call in the same step still runs");
-  assert.deepEqual(recorded.map(payload => [payload.tool, payload.status ?? null]), [["thread_wait", "waiting"], ["bud_list", null]]);
-  assert.match(String(recorded[0].summary), /^Waiting for 2 threads\. When all of them have finished, the results arrive in this thread/);
+  assert.deepEqual(executed, ["terminal.send", "terminal.list"]);
+  assert.deepEqual(recorded.map(payload => payload.tool), executed);
   assert.deepEqual(events.filter(event => event.event === "final").map(event => event.data.reason), ["waiting_for_threads"]);
   assert.equal(finished, 1);
 });

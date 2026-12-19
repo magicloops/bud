@@ -8,6 +8,7 @@ on demand. A Bud's own skill with the same name takes precedence.
 - [Automations](automations/automations.spec.md) covers schedules, event rules, history and owner review.
 - [Browser](browser/browser.spec.md) covers scripted browsing and user handoff.
 - [Contacts](contacts/contacts.spec.md) covers approved terminal reads and local filtering.
+- [Delegation](delegation/delegation.spec.md) covers Bud inventory, starting and messaging threads, result delivery and stopping work.
 - [Frontend](frontend/frontend.spec.md) guides interface implementation.
 - [Health](health/health.spec.md) covers stored workouts, nights of sleep, coverage and local comparison. The example runs with Python 3.9+ and zoneinfo.
 - [Location](location/location.spec.md) covers phone observations, visits and contact context.

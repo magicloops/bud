@@ -3,7 +3,6 @@ import type { CanonicalTool } from "../llm/index.js";
 import type { AgentEnvironmentSnapshot } from "./environment.js";
 import { estimateCanonicalToolsTokens } from "./context-budget.js";
 import { ASK_USER_QUESTIONS_TOOL } from "./user-question-contracts.js";
-import { THREAD_CANONICAL_TOOLS } from "./thread-tools.js";
 import { BUD_APPLY_PATCH_CANONICAL_TOOL, BUD_READ_CANONICAL_TOOL, SKILL_LOAD_CANONICAL_TOOL } from "./bud-tools.js";
 
 // Canonical tool definitions using standard JSON Schema.
@@ -256,12 +255,11 @@ const TERMINAL_TOOL_NAMES: ReadonlySet<string> = new Set([
 
 export function resolveAgentToolsForEnvironment(
   environment: AgentEnvironmentSnapshot,
-  options: { google?: boolean; threads?: boolean; budContent?: boolean; budContentEdit?: boolean } = {},
+  options: { google?: boolean; budContent?: boolean; budContentEdit?: boolean } = {},
 ): CanonicalTool[] {
   const tools = [...AGENT_CANONICAL_TOOLS,
     ...(options.google ? GOOGLE_AGENT_TOOLS : []),
     // Last, so adding them leaves the position of every other tool unchanged.
-    ...(options.threads ? THREAD_CANONICAL_TOOLS : []),
     // After those, for the same reason. The Bud's own files need no machine.
     ...(options.budContent ? [BUD_READ_CANONICAL_TOOL] : []),
     ...(options.budContent && options.budContentEdit ? [BUD_APPLY_PATCH_CANONICAL_TOOL] : []),

@@ -9,7 +9,7 @@ metadata:
 
 Use a terminal on a machine approved for Location in this turn. Use
 `terminal_list` and `terminal_open` with its name if necessary. If offline,
-help reconnect. Check for CLI and daemon version 11. Load the location
+help reconnect. Check for CLI and daemon version 12. Load the location
 skill for readings and visit IDs.
 
 ## Find a place

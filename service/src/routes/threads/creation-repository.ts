@@ -21,6 +21,11 @@ export function creationFingerprint(input: unknown): string {
   return createHash("sha256").update(JSON.stringify(canonical(input))).digest("hex");
 }
 
+type CreationInput = { owner: string; budId: BudId; key: string; fingerprint: string;
+    bud?: BudChoice; context?: ThreadContext; origin?: InvocationAdmission["origin"];
+    source?: InvocationAdmission["source"] } & CreationProvenance;
+type PrepareCreation = (bud: { budId: BudId; defaultModelId: string | null; defaultReasoningEffort: string | null }) => Promise<PreparedCreation | null>;
+
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 /**
@@ -179,55 +184,54 @@ export class ThreadCreationRepository {
    * A thread with its first message, admitted in one transaction. `bud`
    * defaults to the existing Bud `budId`; `context` defaults to fresh.
    */
-  async create(input: { owner: string; budId: BudId; key: string; fingerprint: string;
-    bud?: BudChoice; context?: ThreadContext; origin?: InvocationAdmission["origin"];
-    source?: InvocationAdmission["source"] } & CreationProvenance,
-    prepare: (bud: { budId: BudId; defaultModelId: string | null; defaultReasoningEffort: string | null }) => Promise<PreparedCreation | null>) {
-    const choice = input.bud ?? { kind: "existing" as const, budId: input.budId };
-    return invocationTimingTransaction(this.database, async tx => {
-      // The unique constraint is the durable invariant. This transaction lock
-      // also serializes preparation, so a retry never resolves new defaults.
-      const receipt = await this.lockKey(tx, input.owner, input.key);
-      if (receipt) {
-        if (receipt.fingerprint !== input.fingerprint) throw new InvocationError("creation_key_conflict");
-        if (!receipt.threadId || !receipt.messageId || !receipt.invocationId) throw new InvocationError("thread_not_found");
-        const [result] = await tx.select({ thread: threadTable, message: messageTable, invocation: agentInvocationTable })
-          .from(threadTable).innerJoin(messageTable, and(eq(messageTable.messageId, receipt.messageId),
-            eq(messageTable.threadId, threadTable.threadId), eq(messageTable.createdByUserId, input.owner)))
-          .innerJoin(agentInvocationTable, and(eq(agentInvocationTable.id, receipt.invocationId),
-            eq(agentInvocationTable.threadId, threadTable.threadId), eq(agentInvocationTable.inputMessageId, messageTable.messageId),
-            eq(agentInvocationTable.createdByUserId, input.owner)))
-          .where(and(eq(threadTable.threadId, receipt.threadId),
-            // A retry names the same existing Bud. A Bud this creation made is found through its thread.
-            choice.kind === "existing" ? eq(threadTable.budId, choice.budId) : undefined,
-            eq(threadTable.createdByUserId, input.owner), isNull(threadTable.deletedAt))).limit(1);
-        if (!result) throw new InvocationError("thread_not_found");
-        return { ...result, duplicate: true };
-      }
-      const provenance = { createdByThreadId: input.createdByThreadId, listed: input.listed, cancelWithCreator: input.cancelWithCreator };
-      const { bud, created } = await resolveBudChoice(tx, input.owner, choice, provenance);
-      const prepared = await prepare(bud);
-      if (!prepared) {
-        // Nothing may outlive a refused creation, a Bud made for it included.
-        if (created) throw new CreationAbandoned();
-        return null;
-      }
-      const thread = await insertThread(tx, { owner: input.owner, budId: bud.budId, title: prepared.title,
-        modelId: prepared.modelId, reasoningEffort: prepared.reasoningEffort, context: input.context, ...provenance });
-      const receiptId = ulid();
-      const admitted = await new InvocationRepository(this.database).admitInTransaction(tx, {
-        ...prepared.admission, owner: input.owner, threadId: thread.threadId,
-        origin: input.origin ?? "human", source: input.source, idempotencyKey: `thread_creation:${receiptId}`,
-      });
-      await tx.insert(receipts).values({ id: receiptId, creationKey: input.key, fingerprint: input.fingerprint,
-        threadId: thread.threadId, messageId: admitted.message.messageId, invocationId: admitted.invocation.id,
-        budId: created ? bud.budId : null, createdByUserId: input.owner, tenantId: bud.tenantId });
-      const [currentThread] = await tx.select().from(threadTable).where(eq(threadTable.threadId, thread.threadId));
-      return { thread: currentThread, ...admitted };
-    }).catch(error => {
+  async create(input: CreationInput, prepare: PrepareCreation) {
+    return invocationTimingTransaction(this.database, tx => this.createInTransaction(tx, input, prepare)).catch(error => {
       if (error instanceof CreationAbandoned) return null;
       throw error;
     });
+  }
+
+  async createInTransaction(tx: Transaction, input: CreationInput, prepare: PrepareCreation) {
+    const choice = input.bud ?? { kind: "existing" as const, budId: input.budId };
+    // The unique constraint is the durable invariant. This transaction lock
+    // also serializes preparation, so a retry never resolves new defaults.
+    const receipt = await this.lockKey(tx, input.owner, input.key);
+    if (receipt) {
+      if (receipt.fingerprint !== input.fingerprint) throw new InvocationError("creation_key_conflict");
+      if (!receipt.threadId || !receipt.messageId || !receipt.invocationId) throw new InvocationError("thread_not_found");
+      const [result] = await tx.select({ thread: threadTable, message: messageTable, invocation: agentInvocationTable })
+        .from(threadTable).innerJoin(messageTable, and(eq(messageTable.messageId, receipt.messageId),
+          eq(messageTable.threadId, threadTable.threadId), eq(messageTable.createdByUserId, input.owner)))
+        .innerJoin(agentInvocationTable, and(eq(agentInvocationTable.id, receipt.invocationId),
+          eq(agentInvocationTable.threadId, threadTable.threadId), eq(agentInvocationTable.inputMessageId, messageTable.messageId),
+          eq(agentInvocationTable.createdByUserId, input.owner)))
+        .where(and(eq(threadTable.threadId, receipt.threadId),
+          // A retry names the same existing Bud. A Bud this creation made is found through its thread.
+          choice.kind === "existing" ? eq(threadTable.budId, choice.budId) : undefined,
+          eq(threadTable.createdByUserId, input.owner), isNull(threadTable.deletedAt))).limit(1);
+      if (!result) throw new InvocationError("thread_not_found");
+      return { ...result, duplicate: true };
+    }
+    const provenance = { createdByThreadId: input.createdByThreadId, listed: input.listed, cancelWithCreator: input.cancelWithCreator };
+    const { bud, created } = await resolveBudChoice(tx, input.owner, choice, provenance);
+    const prepared = await prepare(bud);
+    if (!prepared) {
+      // Nothing may outlive a refused creation, a Bud made for it included.
+      if (created) throw new CreationAbandoned();
+      return null;
+    }
+    const thread = await insertThread(tx, { owner: input.owner, budId: bud.budId, title: prepared.title,
+      modelId: prepared.modelId, reasoningEffort: prepared.reasoningEffort, context: input.context, ...provenance });
+    const receiptId = ulid();
+    const admitted = await new InvocationRepository(this.database).admitInTransaction(tx, {
+      ...prepared.admission, owner: input.owner, threadId: thread.threadId,
+      origin: input.origin ?? "human", source: input.source, idempotencyKey: `thread_creation:${receiptId}`,
+    });
+    await tx.insert(receipts).values({ id: receiptId, creationKey: input.key, fingerprint: input.fingerprint,
+      threadId: thread.threadId, messageId: admitted.message.messageId, invocationId: admitted.invocation.id,
+      budId: created ? bud.budId : null, createdByUserId: input.owner, tenantId: bud.tenantId });
+    const [currentThread] = await tx.select().from(threadTable).where(eq(threadTable.threadId, thread.threadId));
+    return { thread: currentThread, ...admitted };
   }
 
   /**

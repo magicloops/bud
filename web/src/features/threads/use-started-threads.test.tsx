@@ -30,7 +30,8 @@ async function withFetch(respond: (request: Request, index: number) => Response,
   try { await body(requests) } finally { globalThis.fetch = original }
 }
 
-test('started threads: read on open, read again while one is moving, and no more once all are settled', async () => {
+test('started threads: read on open, read again while one is moving, and no more once all are settled', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
   const states = ['working', 'working', 'finished']
   await withFetch((_request, index) => Response.json({ threads: [row(states[Math.min(index, states.length - 1)]!)] }), async (requests) => {
     let seen: string[] = []
@@ -40,18 +41,38 @@ test('started threads: read on open, read again while one is moving, and no more
     }
     let view!: ReactTestRenderer
     await act(async () => { view = create(createElement(Harness)) })
-    await wait(5)
+    t.after(async () => { await act(async () => view.unmount()) })
     assert.deepEqual(requests.map((request) => request.url), ['/api/threads/t_parent/started'])
     assert.deepEqual(seen, ['working'])
-    // State set inside `act` is applied when it returns, so step in short waits.
-    for (let step = 0; step < 20 && seen[0] !== 'finished'; step += 1) await wait(10)
+    for (let step = 0; step < 2; step += 1) {
+      await act(async () => { t.mock.timers.tick(20) })
+    }
     assert.deepEqual(seen, ['finished'])
     assert.ok(requests.length >= 3)
     const settledAt = requests.length
-    await wait(50)
-    await wait(50)
+    await act(async () => { t.mock.timers.tick(100) })
     assert.equal(requests.length, settledAt)
-    await act(async () => view.unmount())
+  })
+})
+
+test('started threads: an active parent discovers its first CLI child without a tool result', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  await withFetch((_request, index) => Response.json({ threads: index ? [row('finished')] : [] }), async (requests) => {
+    let hook!: ReturnType<typeof useStartedThreads>
+    function Harness({ active }: { active: boolean }) {
+      hook = useStartedThreads('t_parent', active, 5000)
+      return null
+    }
+    let view!: ReactTestRenderer
+    await act(async () => { view = create(createElement(Harness, { active: true })) })
+    t.after(async () => { await act(async () => view.unmount()) })
+    assert.equal(hook.threads.length, 0)
+    await act(async () => { t.mock.timers.tick(5000) })
+    assert.equal(hook.threads[0]?.thread_id, 't_child')
+    await act(async () => view.update(createElement(Harness, { active: false })))
+    const settled = requests.length
+    await act(async () => { t.mock.timers.tick(10000) })
+    assert.equal(requests.length, settled)
   })
 })
 

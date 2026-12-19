@@ -9,8 +9,7 @@ import type {
 } from "../terminal/types.js";
 import { normalizeTerminalSendKeyName } from "../terminal/types.js";
 import { PERSONAL_DATA_TOOLS, type PersonalDataTool } from "../personal-data/tool-names.js";
-import { isThreadToolName, type ThreadToolName } from "./thread-tools.js";
-import type { ExecutedThreadTool, ThreadToolDirective } from "./thread-tool-executor.js";
+import type { ThreadToolName } from "./thread-tools.js";
 import { isBudToolName, type BudToolName } from "./bud-tools.js";
 import type { BudToolDirective, ExecutedBudTool } from "./bud-tool-executor.js";
 import {
@@ -22,13 +21,12 @@ import {
 // Old provider calls remain readable in stored conversations, never dispatchable.
 type BrowserToolName = "browser_exec" | "browser_request_handoff";
 export type StoredToolDirective = AgentToolCallDirective
-  | { type: "tool_call"; tool: BrowserToolName; args: Record<string, unknown>; callId: string };
+  | { type: "tool_call"; tool: BrowserToolName | ThreadToolName; args: Record<string, unknown>; callId: string };
 
 export type AgentToolCallDirective =
   | { type: "tool_call"; tool: GoogleToolName; args: Record<string, unknown>; callId: string }
   | { type: "tool_call"; tool: WebTool; args: Record<string, unknown>; callId: string }
   | { type: "tool_call"; tool: AutomationToolName; args: Record<string, unknown>; callId: string }
-  | { type: "tool_call"; tool: ThreadToolName; args: Record<string, unknown>; callId: string }
   | { type: "tool_call"; tool: BudToolName; args: Record<string, unknown>; callId: string }
   | { type: "tool_call"; tool: PersonalDataTool; args: Record<string, unknown>; callId: string }
   | {
@@ -356,15 +354,10 @@ export type ExecutedAgentTool =
   | ExecutedTerminalManageTool
   | ExecutedUserQuestionTool
   | ExecutedPersonalDataTool
-  | ExecutedThreadTool
   | ExecutedBudTool;
 
 export function isBudToolDirective(directive: AgentToolCallDirective): directive is BudToolDirective {
   return isBudToolName(directive.tool);
-}
-
-export function isThreadToolDirective(directive: AgentToolCallDirective): directive is ThreadToolDirective {
-  return isThreadToolName(directive.tool);
 }
 
 export const AGENT_MESSAGE_DURATION_SOURCE = "service_wall_clock" as const;

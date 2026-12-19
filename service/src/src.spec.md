@@ -596,3 +596,7 @@ Shutdown unregisters CLI access before stopping browser control.
 `server.ts` registers the [Bud content](bud-content/bud-content.spec.md)
 manifest and file endpoints. Each request needs a scoped daemon sync ticket
 and a live grant on the current authenticated transport.
+
+[Delegation](agent/agent.spec.md#delegation-commands) uses `server.ts` to
+register and remove the post-commit thread interruption callback alongside
+the invocation runtime.

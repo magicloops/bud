@@ -1127,3 +1127,12 @@ machine only through its Bud's grant.
 - [ ] Open Automations as two owners and verify only the owner sees the
   machine warning, including after a draft retargets an active rule.
   Reconnect while each review is pending and verify one card per request.
+
+## CLI v12 delegation
+
+- [ ] In two owners' live terminals check inventory, cross-owner send,
+  fork, wait and stop refusals, including uppercase UUIDs. Check a new
+  Bud cannot receive a machine outside the creating Bud's grants.
+- [ ] Confirm idle, automated, canceled and superseded turns cannot
+  delegate. Check the originating thread, Bud and invocation on received
+  messages and the target IDs in the audit records.

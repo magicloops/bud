@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { InvocationError, InvocationRepository, type Invocation } from "./invocation-repository.js";
 import type { AgentExecutionHooks, AgentTurnOutcome } from "./execution-lifecycle.js";
 
-type Repository = Partial<Pick<InvocationRepository, "parkTerminalCliWait" | "parkUserBrowserHandoff" | "registerThreadWait">>
+type Repository = Partial<Pick<InvocationRepository, "parkTerminalCliWait" | "parkUserBrowserHandoff" | "hasDelegatedWait">>
   & Pick<InvocationRepository,
     | "claim" | "recoverExpired" | "expireQueued" | "heartbeat" | "start" | "defer" | "recordAction" | "completeAction"
     | "parkQuestion"
@@ -190,15 +190,9 @@ export class InvocationWorker {
           await this.repository.parkQuestion(invocation, directive.callId, questionRequestId);
           parked = true;
         },
-        // Not for an automation run. It is held to its rule's data ceiling and
-        // fed untrusted event input; a thread it started would run with the
-        // owner's full agent permissions and outside the automation cap.
-        ...(invocation.origin !== "automation" && this.repository.registerThreadWait ? { registerThreadWait: async (callId: string, clientId: string,
-          input: Parameters<InvocationRepository["registerThreadWait"]>[3]) => {
-          // Registration never parks: the lease stays this worker's and the turn ends after this step.
-          await renew();
-          return this.repository.registerThreadWait!(invocation, callId, clientId, input);
-        } } : {}),
+        ...(invocation.origin !== "automation" && this.repository.hasDelegatedWait ? {
+          hasDelegatedWait: () => this.repository.hasDelegatedWait!(invocation),
+        } : {}),
         afterTool: async (directive, execution, messageId) => {
           await renew();
           // Store references and compact facts, not contacts/credentials or

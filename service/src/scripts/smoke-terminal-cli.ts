@@ -71,6 +71,11 @@ export async function verifyTerminalCli(
     if (context.machine !== machine || context.terminal !== session.handle || !context.available) {
       throw new Error("CLI returned the wrong terminal context");
     }
+    const inventory = await run("bud thread list-buds --json");
+    if (inventory.kind !== "thread" || inventory.operation !== "list-buds" ||
+        inventory.buds.filter((bud: { this_bud: boolean }) => bud.this_bud).length !== 1) {
+      throw new Error("Incorrect delegation inventory");
+    }
     const helper = process.env.SMOKE_SKILL === "1" ? await verifySkill(threadId, userId, run, second) : undefined;
     await verifyWebViews(threadId, userId, run, helper);
     if (process.env.SMOKE_CLI_BROWSER === "1") await verifyBrowser(threadId, userId, run, quoted);

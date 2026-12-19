@@ -305,9 +305,13 @@ New sessions receive the discovery variable `BUD_CLI_SOCKET` and a private
 bin directory containing just a link to this daemon's executable. The zsh
 and bash shims reassert this directory after startup files. An earlier
 shell without that environment can stay open. Use a fresh terminal for
-CLI work. [Wire details](../../../docs/proto.md#terminal-cli-v11).
+CLI work. [Wire details](../../../docs/proto.md#terminal-cli-v12).
 
 The pending acknowledgement exception also covers source and installation
 proposals. A generation rotation still prevents returning records.
 
 The two [automation reviews](../../../docs/proto.md#automation-commands) use the same payload-free pending acknowledgement across a change in generation as app and source requests. Other automation replies require the original generation.
+
+The manager also retains a pending `thread.wait` across execution
+generation rotation. Only the payload-free PENDING acknowledgement
+can complete it on a changed generation with the same live attachment.

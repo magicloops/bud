@@ -977,7 +977,7 @@ matching the thread's attachment can present a view. The built-in
 [web-view skill](service/src/agent/skills/web-view/SKILL.md) teaches safe
 local previews with `bud web-view`.
 
-[CLI v11](docs/proto.md#terminal-cli-v11) also supports `bud context` and
+[CLI v12](docs/proto.md#terminal-cli-v12) also supports `bud context` and
 `bud receipt`. The daemon verifies the caller and the service binds its
 shell to a granted machine and thread. Idle commands run at the gateway.
 During a turn the worker applies the invocation's policy. Site disable
@@ -1007,8 +1007,8 @@ account limits and an owner decision per Bud and source. [Phase 6b](plan/skills-
 adds `bud location` and `bud places`. Saving a place requires separate owner
 consent and a human-origin turn. [Phase 6d](plan/skills-and-cli/phase-6d-health.md)
 adds `bud health workouts` and `bud health sleep`. All three sources
-require owner review for legacy grants. Apply migrations through 0102,
-upgrade the service and workers together and restart the daemon with CLI v11.
+require owner review for legacy grants. Apply migrations through 0103,
+upgrade the service and workers together and restart the daemon with CLI v12.
 App keys remain independent.
 See [service policy](service/src/personal-data/personal-data.spec.md#bud-and-machine-consent).
 
@@ -1021,10 +1021,10 @@ sites, credentials and pending reviews survive migration 0100.
 
 ## Connected services and research
 
-[CLI v11](docs/proto.md#terminal-cli-v11) moves new public research to
+[CLI v12](docs/proto.md#terminal-cli-v12) moves new public research to
 `bud web`. Google MCP is restricted to synthetic integration hosts.
 Existing owner OAuth and human-chat Google tools remain active. Apply
-migrations through 0102 before upgrading gateways and workers, then restart the daemon
+migrations through 0103 before upgrading gateways and workers, then restart the daemon
 and refresh web clients. See [Phase 7](plan/skills-and-cli/phase-7-integrations.md).
 
 ## Automation management
@@ -1035,3 +1035,13 @@ The CLI requires a live human invocation. Only the owner can approve a
 revision or existing-contact snapshot. An automated invocation waits
 for an eligible online machine and uses the admitted thread's terminals.
 The Automations page flags destinations with no machine grant.
+
+## Delegation
+
+[Phase 8b](plan/skills-and-cli/phase-8-agent-operations.md#8b--delegation)
+moves inventory, thread start, send, wait and stop into the
+[delegation skill](service/src/agent/skills/delegation/SKILL.md).
+A granted terminal during a running human or agent turn can use
+`bud thread`. The service commits each command and receipt together.
+A registered wait ends the turn after the step and delivers an attributed
+message later. Existing fork and tool transcripts remain readable.

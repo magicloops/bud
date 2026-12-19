@@ -100,6 +100,18 @@ pub enum BudCommand {
         #[command(subcommand)]
         command: crate::cli_integrations::Web,
     },
+    /// Delegate work to the owner's threads during an active turn.
+    #[command(
+        after_help = "Use --file PATH or --file - for a JSON object. A waiting status ends the agent turn after this step. Check receipts before retrying changes."
+    )]
+    Thread {
+        #[arg(long, global = true)]
+        json: bool,
+        #[arg(long, global = true)]
+        file: Option<String>,
+        #[command(subcommand)]
+        command: crate::cli_integrations::Thread,
+    },
     /// Manage drafts, inspect runs and request owner review during a human turn.
     #[command(
         after_help = "Provide a JSON object with --file PATH or --file - for stdin. Exit 5 means stop for owner review. Check receipts before retrying changes."

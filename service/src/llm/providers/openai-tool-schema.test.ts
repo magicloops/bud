@@ -13,7 +13,7 @@ for (const [model, effort] of [
   test(`${model} accepts the full enabled tool catalog without forwarding uniqueItems`, async () => {
     const tools = resolveAgentToolsForEnvironment(
       buildAgentEnvironmentSnapshot({ budId: "fixture", machines: [{ machineId: "machine", name: "Fixture", os: "test", online: true, isDefault: true }] }),
-      { threads: true, budContent: true },
+      { budContent: true },
     );
     tools.push({ name: "fixture_unique", description: "Exercise uniqueItems removal",
       parameters: { type: "object", properties: { ids: { type: "array", items: { type: "string" }, uniqueItems: true } }, required: [] } });

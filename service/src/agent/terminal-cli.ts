@@ -1,3 +1,4 @@
+import { isThreadCommand, threadCommands } from "./thread-cli.js";
 import { isManagement, managementCommands } from "../personal-data/automation-management.js";
 import { AUTOMATION_TOOL_SCHEMAS } from "../personal-data/automation-tool-contracts.js";
 import { integrationCommand, isIntegration } from "./integration-cli.js";
@@ -214,6 +215,15 @@ export class TerminalCli {
       return;
     }
     let permission: CliInput["permission"];
+    let delegation: CliInput["delegation"];
+    if ("args" in data && isThreadCommand(data.operation)) {
+      const parsed = threadCommands[data.operation].safeParse(data.args);
+      if (!parsed.success || Buffer.byteLength(JSON.stringify(data)) > 64 * 1024) {
+        await channel.send("cli_result", { ...reply, code: "invalid_thread" });
+        return;
+      }
+      delegation = parsed.data;
+    }
     let automation: CliInput["automation"];
     if ("args" in data && (isManagement(data.operation) || data.operation === "automation.request-activation" ||
         data.operation === "automation.request-existing-contacts")) {
@@ -253,7 +263,7 @@ export class TerminalCli {
       return;
     }
     const input: CliInput = { ...entry.source, generation: execution_generation, requestId: request_id,
-      operation: data.operation, automation, integration: integration?.data, personalData: personalData?.data, handoff, permission, browser: browser ?? undefined, webView: webView?.data, deadline: new Date(data.deadline_ms),
+      operation: data.operation, delegation, automation, integration: integration?.data, personalData: personalData?.data, handoff, permission, browser: browser ?? undefined, webView: webView?.data, deadline: new Date(data.deadline_ms),
       targetRequestId: data.operation === "receipt" ? data.target_request_id : null };
     const abort = new AbortController();
     this.pending.set(request_id, { input, abort });
@@ -290,16 +300,20 @@ export class TerminalCli {
         }
         if (!current()) { await this.store.cancel(input); return; }
       }
-      const result = automation ? await this.store.deliverAutomation(action, current)
+      const result = delegation || automation ? await this.store.deliverLocal(action, current)
         : integration ? await this.store.deliverIntegration(action, abort.signal, current)
         : personalData ? await this.store.deliverRead(action, current)
         : browser ? await runBrowserCli(this.store, action, browser, abort.signal, current)
         : await this.store.deliver(action, input.webView);
+      if (data.operation === "thread.wait" && result?.code === "PENDING") {
+        if (attached()) await channel.send("cli_result", { ...reply, code: "PENDING" });
+        return;
+      }
       if (current()) await channel.send("cli_result", { ...reply, ...(result ?? { code: "DENIED" }) });
     } catch (error) {
-      if (automation || personalData || integration) await this.store.cancel(input).catch(() => {});
+      if (delegation || automation || personalData || integration) await this.store.cancel(input).catch(() => {});
       if (current()) await channel.send("cli_result", { ...reply, code: error instanceof ProxiedSiteValidationError
-        ? error.code : automation || integration || browser || handoff || permission || input.operation === "places.save" || input.operation.startsWith("web_view.") ? "UNKNOWN" : "UNAVAILABLE" });
+        ? error.code : delegation || automation || integration || browser || handoff || permission || input.operation === "places.save" || input.operation.startsWith("web_view.") ? "UNKNOWN" : "UNAVAILABLE" });
     } finally {
       this.pending.delete(request_id);
     }

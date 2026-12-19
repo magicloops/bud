@@ -441,3 +441,11 @@ request, owner, default machine and attachment. `web_view.changed`
 carries identifiers and the attachment revision for an open, or a detach
 signal. It has no transcript cursor or replay. Disconnect removes the
 listener. The existing authorized attachment endpoint supplies the URL.
+
+## Delegation
+
+[CLI v12](../../../../docs/proto.md#delegation-commands) uses
+`ThreadCreationRepository.createInTransaction` so Bud creation, fork snapshot,
+first input, admission and CLI receipt share a commit. The existing browser
+entry point owns its own transaction. Started threads and pending waits still
+come from their owner-scoped routes.

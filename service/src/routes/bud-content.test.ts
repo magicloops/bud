@@ -181,7 +181,7 @@ test("Bud content: the Bud's tools and the owner's routes", { skip: process.env.
   assert.equal((await load("frontend", elsewhere)).payload.source, "built_in");
   const missing = await load("nope");
   assert.equal(missing.result.error, "skill_not_found");
-  assert.deepEqual(missing.payload.available, ["app-data", "automations", "browser", "contacts", "deploy", "frontend", "health", "left", "location", "places", "research", "right", "web-view"]);
+  assert.deepEqual(missing.payload.available, ["app-data", "automations", "browser", "contacts", "delegation", "deploy", "frontend", "health", "left", "location", "places", "research", "right", "web-view"]);
   assert.equal((await tools.execute(context, call("skill_load", {}))).result.error, "invalid_arguments");
 
   // The catalog in the prompt: the Bud's skills and the built-ins it has not replaced, by name.
@@ -194,6 +194,7 @@ test("Bud content: the Bud's tools and the owner's routes", { skip: process.env.
     `- automations: ${BUILT_IN_SKILLS.find(entry => entry.name === "automations")!.description}`,
     `- browser: ${BUILT_IN_SKILLS.find(entry => entry.name === "browser")!.description}`,
     `- contacts: ${BUILT_IN_SKILLS.find(entry => entry.name === "contacts")!.description}`,
+    `- delegation: ${BUILT_IN_SKILLS.find(entry => entry.name === "delegation")!.description}`,
     "- deploy: Deploy the app.",
     "- frontend: House rules for user interfaces. Load before any UI work.",
     `- health: ${BUILT_IN_SKILLS.find(entry => entry.name === "health")!.description}`,
@@ -315,7 +316,7 @@ test("Bud content: the Bud's tools and the owner's routes", { skip: process.env.
   assert.deepEqual([untouched.commit, untouched.bud_md, untouched.files, untouched.skills], [null, "", [], []]);
   // Every Bud has the built-in skills, whatever it has written itself.
   assert.deepEqual(untouched.built_in_skills.map((entry: { name: string; replaced: boolean }) => [entry.name, entry.replaced]),
-    [["app-data", false], ["automations", false], ["browser", false], ["contacts", false], ["frontend", false], ["health", false], ["location", false], ["places", false], ["research", false], ["web-view", false]]);
+    [["app-data", false], ["automations", false], ["browser", false], ["contacts", false], ["delegation", false], ["frontend", false], ["health", false], ["location", false], ["places", false], ["research", false], ["web-view", false]]);
   assert.deepEqual(overview.body.skills.find((entry: { name: string }) => entry.name === "deploy"),
     { name: "deploy", description: "Deploy the app.", valid: true, problem: null, files: ["skills/deploy/SKILL.md"] });
 

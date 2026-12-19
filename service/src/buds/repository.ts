@@ -98,7 +98,11 @@ export async function cloneBud(tx: Transaction, input: {
     createdByUserId: input.owner,
   }).returning();
   if (!bud) throw new Error("bud_insert_failed");
-  const grants = await tx.select().from(budMachineTable).where(eq(budMachineTable.budId, source.budId));
+  // Keep every copied grant current through the clone commit, including
+  // grants other than the terminal's own machine.
+  const grants = await tx.select().from(budMachineTable).where(and(
+    eq(budMachineTable.budId, source.budId), eq(budMachineTable.createdByUserId, input.owner),
+  )).for("share");
   if (grants.length) {
     await tx.insert(budMachineTable).values(grants.map(grant => ({ budId: bud.budId, machineId: grant.machineId,
       isDefault: grant.isDefault, tenantId: grant.tenantId, createdByUserId: input.owner })));

@@ -1,4 +1,4 @@
-//! Automation management, public web research and staged Workspace operations. No provider credentials.
+//! Delegation, automation management, public web research and staged Workspace operations. No provider credentials.
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -158,6 +158,34 @@ impl Automation {
     }
 }
 
+#[derive(Debug, Clone, Subcommand)]
+pub enum Thread {
+    /// List Buds, machines and recent listed threads.
+    ListBuds,
+    /// Start a task. Optional bud, context, machines, name, title, model, stop_with_me.
+    Start,
+    /// Send text to a thread or start a thread on a Bud.
+    Send,
+    /// Get results or register delivery for threads, until all or first.
+    Wait,
+    /// Stop a thread and its linked work.
+    Stop,
+}
+
+impl Thread {
+    pub(crate) fn arguments(self, file: Option<String>) -> Option<(&'static str, Value)> {
+        let op = match self {
+            Self::ListBuds if file.is_none() => return Some(("thread.list-buds", json!({}))),
+            Self::ListBuds => "thread.list-buds",
+            Self::Start => "thread.start",
+            Self::Send => "thread.send",
+            Self::Wait => "thread.wait",
+            Self::Stop => "thread.stop",
+        };
+        file_arguments(op, file?)
+    }
+}
+
 fn file_arguments(op: &'static str, path: String) -> Option<(&'static str, Value)> {
     let input: Box<dyn Read> = if path == "-" {
         Box::new(std::io::stdin())
@@ -191,6 +219,11 @@ pub(crate) fn valid(op: &str, args: &Value) -> bool {
             | "google.create-draft"
             | "google.star"
             | "google.resume"
+            | "thread.list-buds"
+            | "thread.start"
+            | "thread.send"
+            | "thread.wait"
+            | "thread.stop"
             | "automation.list"
             | "automation.get"
             | "automation.history"
@@ -212,7 +245,7 @@ pub(crate) struct Output {
 }
 impl Output {
     pub(crate) fn render(&self, op: &str, as_json: bool, id: &str) -> Option<String> {
-        if !matches!((self.kind.as_str(),op.split_once('.')?),("web_retrieval",("web",name))|("automation",("automation",name))|("google",("google",name)) if name==self.operation)
+        if !matches!((self.kind.as_str(),op.split_once('.')?),("web_retrieval",("web",name))|("thread",("thread",name))|("automation",("automation",name))|("google",("google",name)) if name==self.operation)
             || self.data.get("ok")? != true
         {
             return None;
@@ -242,6 +275,27 @@ impl Output {
 }
 pub(crate) fn error(code: &str) -> Option<(i32, &'static str)> {
     Some(match code {
+        "invalid_thread" => (
+            2,
+            "Check the JSON input, model and target in the delegation skill.",
+        ),
+        "thread_not_found" | "bud_not_found" | "invocation_not_found" => {
+            (3, "Check the target with bud thread list-buds.")
+        }
+        "nothing_to_wait_for" => (
+            2,
+            "Send work first or supply an invocation on the named thread.",
+        ),
+        "machine_not_granted" => (3, "Use only machines granted to this Bud."),
+        "depth_limit" | "live_thread_limit" => {
+            (3, "Finish existing work before delegating further.")
+        }
+        "self_send" | "self_wait" | "self_stop" => (
+            2,
+            "Choose a different thread outside the calling thread's stop chain.",
+        ),
+        "fork_requires_same_bud" => (2, "Fork on the current Bud."),
+        "thread_too_large" => (3, "Request fewer results at once."),
         "invalid_automation" => (
             2,
             "Check the JSON object, required fields and --file input.",
