@@ -156,7 +156,7 @@ return { messagePage, agentState, thread }
    - Applies `thread.title` patches into the Bud-level thread-summary state so the thread list and workspace top bar update live
    - Shared auth-expiry detection before reconnecting, including reconnect-loop aborts after redirect
    - Relies on `useAgentStream(...)` bootstrap recovery to close native EventSource stale-cursor loops, refetch `/open` and reconcile loaded older message IDs, and reconnect from the refreshed stream cursor
-   - Tracks `/agent/state.environment` so sends to a Bud whose machine is offline (or that has none) remain successful UI submissions while the composer shows machine tools are unavailable. The terminal connection is applied to the environment through `applyTerminalMachinePresence` only when the terminal on screen runs on the Bud's default machine
+   - Tracks the authorized `/agent/state.environment`. Reconcile on grant or default changes, owner feed readiness, presence, foreground return and manual refresh. Only apply the latest response for this visit. Terminal presence updates a known grant without redirecting local work.
    - Tracks `/agent/state.last_error` on loader bootstrap, normal state refresh, and stream resync so non-cancel runtime failures render in the composer error slot even if the live failed final event was missed
    - Passes the route-owned cancel action into the shared composer so the send button becomes a context-budget-aware stop button during dispatching/streaming agent turns
    - Preserves the local dispatching state if the immediate post-send `/agent/state` refresh races ahead of backend active-turn visibility, so the stop affordance remains available before the first stream token/tool event
@@ -391,8 +391,10 @@ New-thread sends include model/effort only after a deliberate picker change.
 Existing-thread sends otherwise omit those fields and let the service resolve
 the saved preference. Picker changes still PATCH preferences and may accompany
 send while persistence is in flight. Bootstrap/default/fallback display does not
-become an explicit preference write. Server `model_warning` appears in the chat
-and clears after a supported deliberate replacement.
+become an explicit preference write. A missing local selection stays selected
+across catalog changes. The composer offers recovery using live availability.
+Other server warnings clear on deliberate replacement. A rejected model
+selection restores the unsent draft. Accepted messages are never resubmitted.
 
 ## Web streaming parity (September 13, 2026)
 

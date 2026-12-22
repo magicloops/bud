@@ -24,6 +24,7 @@ export type AgentEnvironmentMachine = {
   status: "online" | "offline";
   is_default: boolean;
   mirror_state?: string;
+  cli_available?: boolean;
   last_seen_at: string | null;
 };
 
@@ -42,11 +43,12 @@ export type AgentEnvironmentSnapshot = {
 
 export function buildAgentEnvironmentSnapshot(args: {
   budId: BudId;
-  machines: ReadonlyArray<{ machineId: MachineId; name: string; os: string; online: boolean; isDefault: boolean; mirrorState?: string; lastSeenAt?: Date | null }>;
+  machines: ReadonlyArray<{ machineId: MachineId; name: string; os: string; online: boolean; isDefault: boolean; cliAvailable?: boolean; mirrorState?: string; lastSeenAt?: Date | null }>;
 }): AgentEnvironmentSnapshot {
   const machines: AgentEnvironmentMachine[] = args.machines.map(machine => ({
     machine_id: machine.machineId, name: machine.name, os: machine.os,
     status: machine.online ? "online" : "offline", is_default: machine.isDefault,
+    ...(machine.online && machine.cliAvailable !== undefined ? { cli_available: machine.cliAvailable } : {}),
     ...(machine.mirrorState ? { mirror_state: machine.online ? machine.mirrorState : 'offline' } : {}),
     last_seen_at: machine.lastSeenAt?.toISOString() ?? null,
   }));
@@ -80,54 +82,42 @@ export function buildAgentEnvironmentTools(
 }
 
 function describeMachine(machine: AgentEnvironmentMachine): string {
-  return `${machine.name} (${machine.os}, ${machine.status}${machine.is_default ? ", default" : ""}${machine.mirror_state ? ", skill mirror " + machine.mirror_state : ""})`;
+  const details = [machine.os, machine.status];
+  if (machine.is_default) details.push("default");
+  if (machine.cli_available === false) details.push("Bud CLI unavailable");
+  if (machine.mirror_state) details.push("skill mirror " + machine.mirror_state);
+  if (machine.status === "offline" && machine.last_seen_at) details.push("last seen " + machine.last_seen_at);
+  // Names are chosen by owners. Keep control characters inside the label.
+  return machine.name.replace(/[\x00-\x1f\x7f]/g, " ") + " (" + details.join(", ") + ")";
 }
 
-export function buildAgentEnvironmentInstruction(
-  environment: AgentEnvironmentSnapshot,
-): string | null {
-  if (environment.mode === "no_machine") {
-    return [
-      "This Bud has no machine connected yet.",
-      "You cannot run commands, inspect terminal state, open local web views, read files or use proxy features, because there is no machine to do them on.",
-      "You may still use the tools that need no machine, including asking the user structured questions.",
-      "Do not claim to have used a machine or observed any machine's state.",
-      "If the user asks for work that needs a machine, say that this Bud has none yet and that they can add one from the Bud's settings.",
-      "If the request does not need a machine, answer normally.",
-    ].join(" ");
+export function buildAgentEnvironmentInstruction(environment: AgentEnvironmentSnapshot): string | null {
+  const { machines, mode } = environment;
+  if (mode === "no_machine") {
+    return "This Bud has no machine connected yet. Answer normally when possible. For device work, help the owner grant or connect a machine in Bud settings. No terminal, local files, browser or preview is available.";
   }
-  const others = environment.machines.filter(machine => !machine.is_default);
-  if (environment.mode === "machine_offline") {
-    const online = others.filter(machine => machine.status === "online");
-    if (online.length > 0) {
-      // The default machine is down but the Bud can still work elsewhere.
-      return [
-        "This Bud's default machine is currently offline.",
-        `Its machines: ${environment.machines.map(describeMachine).join("; ")}.`,
-        "Terminal tools still work on the machines that are online: open a terminal on one with terminal_open and its `machine` name.",
-        "A terminal on an offline machine, local web views and the browser are unavailable until that machine reconnects.",
-        "Do not claim to have used a machine that is offline or observed its current state.",
-      ].join(" ");
+  const notes: string[] = [];
+  const inventory = machines.map(describeMachine).join("; ");
+  if (mode === "machine_offline") {
+    if (environment.tools.terminal === "available") {
+      notes.push("This Bud's default machine is currently offline. Its machines: " + inventory + ".",
+        "Use terminal_open with an online machine's name only for independent work. Check personal-data permissions there. Keep local URLs, previews and browser work on the default.");
+    } else {
+      notes.push("This Bud's machine is currently offline. Last known machines: " + inventory + ".",
+        "Answer general questions normally. Terminal and local work must wait.");
     }
-    return [
-      "This Bud's machine is currently offline.",
-      "You cannot inspect terminal state, run commands, open local web views, read files from the machine, or use proxy features while it is offline.",
-      "You may still use available non-device tools, including asking the user structured questions.",
-      "Do not claim to have used the machine or observed current device state.",
-      "If the user asks for device work, explain that machine tools are unavailable and help them reconnect or describe what you would do once the machine is online.",
-      "If the request does not require the machine, answer normally.",
-    ].join(" ");
+    notes.push("Do not claim current observations. For reconnect help, have the owner run bud status on that machine under the original account and configuration, then bud start if stopped or bud doctor if still disconnected.");
+  } else if (machines.length > 1) {
+    notes.push("This Bud can use several machines: " + inventory + ".",
+      "Use terminal_open with a machine name for another machine. Existing terminals stay on their original machine. Browser and web views require the default.");
+  } else {
+    const mirror = machines[0]?.mirror_state;
+    if (mirror && mirror !== "ready") notes.push("Skill mirror " + mirror + ". Check skill_load before running scripts.");
   }
-  // Avoid a separate runtime note for a healthy single machine.
-  if (others.length === 0) {
-    const state = environment.machines[0]?.mirror_state;
-    return state && state !== "ready" ? "Skill mirror " + state + ". Check skill_load before running scripts." : null;
+  if (machines.some(machine => machine.cli_available === false)) {
+    notes.push("An online machine lacks the required Bud CLI. Ordinary shell work can continue. Use a matching daemon and CLI, restart the daemon and try a fresh terminal. Preserve existing shells.");
   }
-  return [
-    `This Bud can use several machines: ${environment.machines.map(describeMachine).join("; ")}.`,
-    "Tools that name no machine use the default one. To work on another, open a terminal there with terminal_open and its `machine` name; a terminal stays on the machine it was opened on.",
-    "A call against an offline machine fails for that call only.",
-  ].join(" ");
+  return notes.join(" ") || null;
 }
 
 /** The runtime (developer-style) system messages for the current environment; empty when nothing applies. */

@@ -139,7 +139,7 @@ function BudLayout() {
     setStatusBuds(apiBuds)
   }, [apiBuds, setStatusBuds])
   const [threadPanelStatus, setThreadPanelStatus] = useState<{ tone: MutationStatusTone; message: string } | null>(null)
-  const { threads, setThreads, canLoadMore, loadMore, showLatest, error: listError } = useThreadList(budId, updateMachineStatus)
+  const { threads, setThreads, canLoadMore, loadMore, showLatest, machineRevision, refreshMachines, error: listError } = useThreadList(budId, updateMachineStatus)
   const [creatingBud, setCreatingBud] = useState(false)
   const [addingMachine, setAddingMachine] = useState(false)
 
@@ -425,6 +425,12 @@ function BudLayout() {
             defaultMachineId: activeApiBud?.default_machine_id ?? null,
             buds: apiBuds,
             openAddMachine,
+            openMachineSettings: () => handleOpenBudSettings('machines'),
+            machineRevision,
+            refreshMachines: () => {
+              refreshMachines()
+              if (!activeThreadId) void router.invalidate()
+            },
             threads,
             upsertThreadSummary,
             patchThreadSummary,

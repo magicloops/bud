@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
 import { db } from "../db/client.js";
+import { ProviderContextWindowError } from "../llm/provider.js";
 import { AgentService } from "./agent-service.js";
 import {
   buildAgentEnvironmentSnapshot,
@@ -344,6 +345,39 @@ test("automatic compaction emits sanitized failure events", async (t) => {
   assert.equal("message" in failed, false);
   assert.equal("summary" in failed, false);
   assert.equal("replacement_history" in failed, false);
+});
+
+test("a forced compaction retry refreshes grants, runtime instructions and provider tools", async () => {
+  const service = new AgentService({} as never, {
+    emit() {}, markThinking() {}, setEnvironment() {}, finishTurn() {}, setLastError() {},
+  } as never, createLogger() as never, false, false);
+  const environment = stubNormalEnvironment(service);
+  const args = buildCompactionArgs();
+  const loadedConversation = { messages: args.conversation, reconstruction: { mode: "canonical_only" } };
+  Reflect.set(service, "conversationLoader", { async loadWithDiagnostics() { return loadedConversation; } });
+  Reflect.set(service, "compactConversationIfNeeded", async ({ force }: { force?: boolean }) => {
+    if (!force) return null;
+    service.getEnvironmentForThread = async () => buildAgentEnvironmentSnapshot({ budId: "bud-1", machines: [] });
+    return { loadedConversation };
+  });
+  const attempts: { messages: unknown; names: string[] }[] = [];
+  Reflect.set(service, "modelRunner", {
+    resolveProviderName() { return "openai"; },
+    async invokeModel(...params: unknown[]) {
+      attempts.push({ messages: params[2], names: (params[6] as { name: string }[]).map(tool => tool.name) });
+      if (attempts.length === 1) throw new ProviderContextWindowError({
+        provider: "openai", model: args.model, message: "fixture overflow",
+      });
+      throw new Error("retry captured");
+    },
+  });
+  await assert.rejects(Reflect.get(service, "runAgentFlow").call(service, {
+    ...args, environment, modelSelection: { model: args.model, reasoningEffort: "low", source: "service_default" },
+  }), /retry captured/);
+  assert.equal(attempts.length, 2);
+  assert.ok(attempts[0].names.includes("terminal_send"));
+  assert.deepEqual(attempts[1].names, ["ask_user_questions"]);
+  assert.match(JSON.stringify(attempts[1].messages), /no machine connected/);
 });
 
 test("agent flow stores sanitized runtime error after non-cancel provider failure", async (t) => {

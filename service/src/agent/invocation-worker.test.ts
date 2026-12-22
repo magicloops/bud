@@ -6,7 +6,7 @@ import { InvocationError, type Invocation } from "./invocation-repository.js";
 import type { AgentExecutionHooks } from "./execution-lifecycle.js";
 
 const invocation = { id: "inv", threadId: "thread", createdByUserId: "owner", fence: 1, workerId: "worker" } as Invocation;
-const directive = { type: "tool_call", tool: "contacts_search", callId: "call", args: {} } as const;
+const directive = { type: "tool_call", tool: "skill_load", callId: "call", args: {} } as const;
 
 test("wake fills free slots and completion refills without another timer tick", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -78,7 +78,7 @@ test("invocation worker fences dispatch and stores evidence before completion", 
       await hooks.checkpoint();
       await hooks.beforeTool(directive);
       events.push("dispatch");
-      await hooks.afterTool(directive, { result: { kind: "personal_data" }, payload: { private: "private contact" } } as never, "message-id");
+      await hooks.afterTool(directive, { result: { kind: "bud_content" }, payload: { private: "private contact" } } as never, "message-id");
       return { status: "succeeded" };
     },
   }, repository(events));

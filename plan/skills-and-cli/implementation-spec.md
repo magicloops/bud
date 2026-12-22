@@ -40,8 +40,8 @@ and shared servers before approval.
 Google-hosted MCP servers with the client in the Bud service.
 [Google reads](phase-7b-google-reads.md) and [writes](phase-7c-google-writes.md)
 need their own release and deletion checks before terminal delivery. [Public web research](phase-7d-web-research.md) has independent
-eligibility and budgets. CLI v10 retires both public web tools. Google
-remains synthetic only. See [current status](phase-7-integrations.md).
+eligibility and budgets. CLI v10 retires both public web tools. The Google CLI pilot
+remains synthetic. Existing Google tools remain conditional. See [current status](phase-7-integrations.md).
 
 **[Phase 8a](phase-8-agent-operations.md)** · CLI v11 adds automation
 management during human turns and requires migration 0102. Automated
@@ -64,6 +64,15 @@ the Git commit. The [Phase 5 mirror](phase-5-scripts.md) distributes it
 asynchronously. New chats and forks take the published revision at creation.
 Existing threads refresh on compaction. Explicit `skill_load` reads the latest
 publication. Historical file tools remain readable in transcripts.
+
+**[Phase 9](phase-9-minimal-agent.md)** · [9a](phase-9a-prompt-and-tools.md)
+reduces the connected fixture from 9,839 to 4,138 estimated tokens and
+matches inspection to the reserving invocation. [9b](phase-9b-machine-recovery.md)
+adds per-grant recovery and preserves local model choices on web and iOS.
+[9c](phase-9c-validation.md) records [local results and the rollout hold](../../debug/phase-9-validation.md#validation-and-rollout).
+Keep the Google exception until 7b and 7c complete. Retain CLI v13 and
+migrations through 0104. Deploy gateway, worker, prompt and skills together,
+then the clients. Online machine entries add optional `cli_available`.
 
 ## Shared command contract
 

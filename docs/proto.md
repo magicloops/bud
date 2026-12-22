@@ -993,7 +993,7 @@ Rejected file opens and resolves use the same frame-family shape with
   "reason": "machine_disconnected|no_machine|null",
   "last_seen_at": "2026-05-26T22:48:20.000Z",
   "machines": [
-    { "machine_id": "b_01H...", "name": "laptop", "os": "macos", "status": "online|offline", "is_default": true, "last_seen_at": "2026-05-26T22:48:20.000Z" }
+    { "machine_id": "b_01H...", "name": "laptop", "os": "macos", "status": "online", "is_default": true, "cli_available": true, "last_seen_at": "2026-05-26T22:48:20.000Z" }
   ],
   "tools": {
     "terminal": "available|unavailable",
@@ -1003,7 +1003,9 @@ Rejected file opens and resolves use the same frame-family shape with
 }
 ```
 
-- When `mode` is `machine_offline` or `no_machine`, provider calls use a machine-tool denylist: `terminal_send`, `terminal_observe` and `terminal_wait` are omitted. Service-level tools that need no machine remain available by default.
+- `machines[].cli_available` is optional. For online grants it reports compatibility with CLI v13 and its operations. Absence means unknown. A compatible daemon still needs a bound terminal, an eligible invocation and permission for the operation.
+- The default determines `mode`. Any online grant enables all six terminal schemas. An offline default still prevents local previews and browser commands there. Owned durable turns retain `skill_load` and `ask_user_questions` even without grants. The configured Google pair is restricted to human turns.
+- Model-context and budget estimates use the reserving invocation's origin, model and reasoning when available. An idle preview assumes a human turn. Active budget snapshots must match the current turn ID. A later step can see different grants or connectivity.
 - `context_budget` reports the shared service utilization/compaction total. Compatible completed provider input plus estimated appended canonical content drives `estimated_input_tokens`; otherwise it falls back to `message_estimated_tokens + tool_schema_tokens`. Raw output/reasoning usage is not added. `basis` is `provider_token_count` for unchanged measured input, `provider_usage_trigger` for measured input plus estimated additions, or `model_agnostic_estimate` for fallback. Optional `provider_usage_estimate` describes the same validated anchor, not independent accounting. Provenance (`source`, `phase`, `turn_id`, `checked_at`) is unchanged.
 - `breakdown` entries `{kind,tokens,percent_of_estimated_input}` describe **estimated composition** across system_prompt, bud_content (the Bud's own instructions, `BUD.md`, and the skill catalog), runtime_instructions, compaction_summary, user_messages, assistant_text, reasoning, tool_calls, tool_output, images and tool_schemas. Their sum is the heuristic message/tool total, which may differ from primary usage; percentages use that composition sum. `compaction_count` is completed checkpoints or null when not counted. Existing field shapes remain compatible; clients must not treat categories as measured attribution. Model-context top-level/per-message estimates remain heuristic composition; its nested `context_budget` carries shared utilization.
 

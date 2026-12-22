@@ -40,6 +40,7 @@ for (const [model, effort] of [
       assert.deepEqual(params.include, ["reasoning.encrypted_content"]);
       assert.equal(params.temperature, undefined);
       assert.equal(params.top_p, undefined);
+      assert.deepEqual(params.tools.map((tool: { name: string }) => tool.name), tools.map(tool => tool.name));
       assert.equal(params.tools.length, tools.length);
       for (const tool of params.tools) {
         assert.equal(tool.strict, true);

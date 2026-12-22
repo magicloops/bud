@@ -17,6 +17,8 @@ import { ChatTimeline, type ChatMessage } from '@/components/workbench/chat-time
 import { CommandComposer } from '@/components/workbench/command-composer'
 import { DebugPanel } from '@/components/debug-panel'
 import { useLayout } from '@/contexts/layout-context'
+import { useBudStatus } from '@/contexts/bud-status-context'
+import { newChatRecoveryState } from '@/features/threads/agent-environment'
 import { useBudRouteContext } from '@/contexts/bud-route-context'
 import {
   normalizeReasoningForModel,
@@ -61,9 +63,11 @@ function NewThreadView() {
     setViewMode((current) => (view === current && view !== 'chat' ? 'none' : view))
   }, [])
   // The picker starts on the Bud's default model and follows a change to it in Bud settings.
-  const bud = useBudRouteContext().buds.find((entry) => entry.bud_id === budId)
+  const { buds, machineRevision, refreshMachines, openMachineSettings } = useBudRouteContext()
+  const { machineStatuses } = useBudStatus()
+  const bud = buds.find((entry) => entry.bud_id === budId)
   const { models, selectedModel, setSelectedModel, defaultReasoningEffort } = useAvailableModels(
-    budId, `${bud?.default_model ?? ''} ${bud?.default_reasoning_effort ?? ''}`)
+    budId, `${machineRevision} ${bud?.default_model ?? ''} ${bud?.default_reasoning_effort ?? ''}`, bud?.default_model)
 
   // Terminal state (no connection in "new thread" mode)
   const [terminalState] = useState<string>('idle')
@@ -187,6 +191,10 @@ function NewThreadView() {
       })
       if (!threadResp.ok) {
         const body = await threadResp.json().catch(() => ({}))
+        if (body.error === 'local_model_unavailable' || body.error === 'invalid_model') {
+          refreshMachines()
+          throw new Error('The selected model is unavailable. Reconnect its machine or choose another model.')
+        }
         throw new Error(body.error ?? `HTTP ${threadResp.status}`)
       }
       const { thread_id } = (await threadResp.json()) as { thread_id: string }
@@ -195,7 +203,7 @@ function NewThreadView() {
       await navigate({ to: '/$budId/$threadId', params: { budId, threadId: thread_id } })
     } catch (err) {
       setOptimisticMessage(null)
-      setMessageText(trimmedMessage)
+      setMessageText(submittedMessage)
       setStatus('idle')
       setError(err instanceof Error ? err.message : 'Failed to create thread')
     } finally {
@@ -278,6 +286,9 @@ function NewThreadView() {
           onModelChange={handleModelChange}
           reasoningEffort={reasoningEffort}
           onReasoningChange={handleReasoningChange}
+          environment={bud ? newChatRecoveryState(bud, machineStatuses) : null}
+          onMachineSettings={openMachineSettings}
+          onRefreshMachines={refreshMachines}
           alignToPaneRef={chatPaneRef}
           autoFocusKey={`${budId}:${viewMode}`}
         />

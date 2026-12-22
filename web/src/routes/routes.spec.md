@@ -258,6 +258,10 @@ Public machine-claim landing page for QR/link onboarding.
 
 ### `$budId.tsx`
 
+The existing owner feed supplies machine refresh signals to the active
+child route. Both composers can open the active Bud's Machines settings
+or request a fresh availability check.
+
 **Route**: `/$budId`
 
 Main bud layout with sidebar navigation.

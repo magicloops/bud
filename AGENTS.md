@@ -267,7 +267,7 @@ pending → creating → ready ↔ active → idle → closed
 
 ### 4.3) Agent Tools
 
-The LLM agent has these tools (defined in `service/src/agent/`):
+For an owned durable turn the service resolves tools at each step. Any online grant enables the six terminal tools. `skill_load` and `ask_user_questions` remain available offline. When Google is configured, only human turns also receive `google_search_tools` and `google_call`. Tool visibility never grants permission.
 
 | Tool | Purpose |
 |------|---------|
@@ -284,7 +284,7 @@ Load `content` for `bud content read|checkout|status|diff|publish|edit`. Read an
 
 A lost terminal (§4.2) is listed by `terminal_list` with `state: "lost"` and `lost_reason`. `terminal_send` to one starts a new shell in its place and **does not send the input**: the result is a failure (`ok: false`, `code: "TERMINAL_RESTARTED"`) that says nothing was typed and that running programs and shell state are gone. `terminal_observe` and `terminal_wait` on one start nothing and fail with `code: "TERMINAL_LOST"`.
 
-The terminal tools are defined in `service/src/agent/tool-definitions.ts`, alongside the consent tools. Load `automations` to manage rules with `bud automation` in a human turn. Activation and existing contacts each require owner review. Load `web-view` for local previews or `browser` for interactive browsing. Use `bud web-view` or `bud browser` in the granted default machine's terminal during an active turn. Request user assistance with `bud browser handoff`. Load `contacts`, `location`, `places` or `health` for the corresponding `bud` commands on an approved machine during a running turn. Saving places also requires separate permission and is unavailable to automations. Load `delegation` for `bud thread list-buds|start|send|wait|stop`. Human and agent turns can delegate on a granted machine. Automated runs cannot. A pending wait ends the turn after this step and delivers an attributed message later. Retired tool names remain in transcripts.
+The catalog is defined in `service/src/agent/tool-definitions.ts`. Load `content` for `bud content` edits and publication or `research` for public sources. Load `automations` to manage rules with `bud automation` in a human turn. Activation and existing contacts each require owner review. Load `web-view` for local previews or `browser` for interactive browsing. Use `bud web-view` or `bud browser` in the granted default machine's terminal during an active turn. Request user assistance with `bud browser handoff`. Load `contacts`, `location`, `places` or `health` for the corresponding `bud` commands on an approved machine during a running turn. Saving places also requires separate permission and is unavailable to automations. Load `delegation` for `bud thread list-buds|start|send|wait|stop`. Human and agent turns can delegate on a granted machine. Automated runs cannot. A pending wait ends the turn after this step and delivers an attributed message later. Retired tool names remain in transcripts.
 
 **Retired**: `bud_read`, `bud_apply_patch`, `shell.run`, `terminal.exec`, `terminal.run`, the dotted `terminal.send` / `terminal.observe` names, and `wait_for` mode selection.
 

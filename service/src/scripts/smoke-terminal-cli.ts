@@ -100,7 +100,7 @@ async function inTurn(sessionId: string, owner: string, probe: (threadId: string
   if (!owner.startsWith("smoke-user-") || !["localhost","127.0.0.1","[::1]"].includes(new URL(config.databaseUrl).hostname)) {
     throw new Error("Use an isolated local database and a synthetic smoke owner");
   }
-  const { authUserTable, agentInvocationTable, messageTable, terminalCliActionTable, terminalCliBindingTable, proxiedSiteTable } =
+  const { authUserTable, dataOwnerStateTable, agentInvocationTable, messageTable, terminalCliActionTable, terminalCliBindingTable, proxiedSiteTable } =
     await import("../db/schema.js");
   const { TerminalCliRuntime } = await import("../agent/terminal-cli-runtime.js");
   const gateway = new TerminalCliRuntime(randomUUID(), () => { throw new Error("gateway runtime failed"); });
@@ -153,6 +153,7 @@ async function inTurn(sessionId: string, owner: string, probe: (threadId: string
       await db.delete(agentInvocationTable).where(eq(agentInvocationTable.id, id));
       await db.delete(messageTable).where(eq(messageTable.messageId, inputMessageId));
       await db.delete(proxiedSiteTable).where(eq(proxiedSiteTable.createdByUserId, owner));
+      await db.delete(dataOwnerStateTable).where(eq(dataOwnerStateTable.createdByUserId, owner));
       await db.delete(authUserTable).where(eq(authUserTable.id, owner));
     }
   } finally {

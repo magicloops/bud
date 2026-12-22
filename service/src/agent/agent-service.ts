@@ -6,7 +6,6 @@ import { isGoogleToolDirective } from "./contracts.js";
 import { captureContextBaseline } from "./context-accounting.js";
 import { loadLatestContextUsageAnchor } from "../llm/provider-ledger.js";
 import type { AgentToolCallDirective } from "./contracts.js";
-import { isWebRetrievalToolDirective } from "./contracts.js";
 import type { AgentExecutionHooks, AgentTurnOutcome } from "./execution-lifecycle.js";
 import type { InvocationRepository } from "./invocation-repository.js";
 import { ulid } from "ulid";
@@ -61,9 +60,7 @@ import {
 	  isTerminalToolDirective,
 	  isTerminalManageToolDirective,
 	  isUserQuestionToolDirective,
-      isPersonalDataToolDirective,
       isBudToolDirective,
-      isAutomationToolDirective,
 	} from "./contracts.js";
 import {
   applyRuntimeInstructions,
@@ -86,6 +83,7 @@ import {
   type AcceptedQuestionResponse,
 } from "./user-question-repository.js";
 import { ASK_USER_QUESTIONS_TOOL } from "./user-question-contracts.js";
+import { supportsTerminalCli } from "./cli-version.js";
 import { resolveAgentToolsForEnvironment } from "./tool-definitions.js";
 import { AgentContextCompactor, type CompactContextResult } from "./context-compactor.js";
 import {
@@ -262,11 +260,11 @@ export class AgentService {
   }
 
   async getContextTools(environment: AgentEnvironmentSnapshot, _threadId: string, ownerUserId: string | null,
-    hooks?: AgentExecutionHooks): Promise<CanonicalTool[]> {
+    hooks?: AgentExecutionHooks, origin?: string): Promise<CanonicalTool[]> {
     const durable = Boolean(this.durableInvocations);
     return resolveAgentToolsForEnvironment(environment, {
       google: Boolean(ownerUserId && googleConfigured() &&
-        (hooks ? hooks.googleEnabled && hooks.invocation : this.durableInvocations)),
+        (hooks ? hooks.googleEnabled && hooks.invocation : durable && (origin === undefined || origin === "human"))),
       // Resolve skills through the thread and its owned invocation.
       budContent: Boolean(ownerUserId) && (hooks ? Boolean(hooks.invocation) : durable),
     });
@@ -321,6 +319,7 @@ export class AgentService {
 	        machineId: machine.machineId, name: machine.name, os: machine.os, isDefault: machine.isDefault,
 	        online: manager.isMachineOnline?.(machine.machineId) ?? machine.status === "online",
 	        lastSeenAt: machine.lastSeenAt, mirrorState: machine.mirrorState,
+	        cliAvailable: supportsTerminalCli(machine.capabilities.cli),
 	      })),
 	    });
 	  }
@@ -614,7 +613,7 @@ export class AgentService {
 	        environment = refreshedEnvironment.snapshot;
 	        this.runtime.setEnvironment(threadId, environment);
 	        this.runtime.markThinking(threadId);
-	        const modelTools = await this.getContextTools(environment, threadId, ownerUserId ?? null, args.executionHooks);
+	        let modelTools = await this.getContextTools(environment, threadId, ownerUserId ?? null, args.executionHooks);
 	        const conversationForModel = applyRuntimeInstructions(
 	          conversation,
 	          environment,
@@ -678,6 +677,12 @@ export class AgentService {
           loadedConversation = retryCompaction.loadedConversation;
           conversation = loadedConversation.messages;
           reconstruction = loadedConversation.reconstruction;
+          // Compaction can outlive a connection or grant. Rebuild the retry like a fresh step.
+          const retry = await this.refreshEnvironmentForProviderStep({ threadId, ownerUserId, currentSessionId });
+          currentSessionId = retry.sessionId;
+          environment = retry.snapshot;
+          this.runtime.setEnvironment(threadId, environment);
+          modelTools = await this.getContextTools(environment, threadId, ownerUserId ?? null, args.executionHooks);
           contextBaseline = captureContextBaseline(applyRuntimeInstructions(conversation, environment), {
             provider: providerName, model: modelReasoning.providerModel, reasoning: modelReasoning.reasoning,
             requestMode: buildRequestMode(providerName), checkpointId: reconstruction.checkpointId ?? null, tools: modelTools,
@@ -838,16 +843,11 @@ export class AgentService {
 	              sessionId: currentSessionId,
 	              threadId,
 	              tool: effectiveToolCall.tool,
-              ...((isGoogleToolDirective(effectiveToolCall) || isWebRetrievalToolDirective(effectiveToolCall)
-                || isPersonalDataToolDirective(effectiveToolCall) || isAutomationToolDirective(effectiveToolCall))
-                ? {} : { args: clientArgs }),
+              ...(isGoogleToolDirective(effectiveToolCall) ? {} : { args: clientArgs }),
               callId: effectiveToolCall.callId,
 	            });
 
-	            if (
-	              isTerminalToolDirective(effectiveToolCall) ||
-	              (!isGoogleToolDirective(effectiveToolCall) && !isUserQuestionToolDirective(effectiveToolCall) && !isWebRetrievalToolDirective(effectiveToolCall) && !isPersonalDataToolDirective(effectiveToolCall) && !isAutomationToolDirective(effectiveToolCall) && !isBudToolDirective(effectiveToolCall))
-	            ) {
+	            if (isTerminalToolDirective(effectiveToolCall) || isTerminalManageToolDirective(effectiveToolCall)) {
 	              const refreshedToolEnvironment = await this.refreshEnvironmentForProviderStep({
 	                threadId,
 	                ownerUserId,
@@ -911,12 +911,6 @@ export class AgentService {
                 : budToolResult(effectiveToolCall, { error: "unavailable", message: "This Bud's own files are not available in this turn." });
             } else if (isGoogleToolDirective(effectiveToolCall)) {
               execution = await this.googleToolExecutor.execute(threadId, effectiveToolCall, ownerUserId, controller.signal, args.executionHooks);
-            } else if (isWebRetrievalToolDirective(effectiveToolCall)) {
-              throw new Error("web_retrieval_tool_retired");
-            } else if (isPersonalDataToolDirective(effectiveToolCall)) {
-              throw new Error("personal_data_tool_retired");
-            } else if (isAutomationToolDirective(effectiveToolCall)) {
-              throw new Error("automation_tool_retired");
             } else if (isUserQuestionToolDirective(effectiveToolCall)) {
               if (!pendingQuestionResponse) {
                 throw new Error("missing_pending_question_response");
@@ -1070,7 +1064,7 @@ export class AgentService {
             phase: "mid_turn",
             reason: "context_limit",
             conversation: applyRuntimeInstructions(conversation, environment),
-            tools: modelTools,
+            tools: await this.getContextTools(environment, threadId, ownerUserId ?? null, args.executionHooks),
             ownerUserId,
             controller,
             compactedBoundaryKeys,

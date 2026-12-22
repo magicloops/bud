@@ -54,8 +54,12 @@ function invocationLabel(row: ApiAgentInvocation): string {
     case 'leased': return 'Preparing'
     case 'running': return 'Running'
     case 'retry_wait': return 'Waiting to retry'
-    case 'waiting_for_machine': return 'Waiting for the machine'
-    case 'waiting_for_model': return 'Waiting for the selected model'
+    case 'waiting_for_machine':
+    case 'waiting_for_model': {
+      const target = row.status === 'waiting_for_machine' ? 'a connected machine with the Bud CLI' : 'the selected model'
+      const deadline = row.latest_start_at ? `. Must start by ${new Date(row.latest_start_at).toLocaleString()}.` : ''
+      return `Waiting for ${target}${deadline}`
+    }
     case 'waiting_for_user': return 'Waiting for your answer'
     case 'needs_review': return 'Needs review. This thread is paused.'
     case 'expired': return row.origin === 'automation'

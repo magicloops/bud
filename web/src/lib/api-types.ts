@@ -299,6 +299,7 @@ export type ApiAgentEnvironmentMode = 'normal' | 'machine_offline' | 'no_machine
 export type ApiAgentMachineStatus = 'online' | 'offline' | 'none'
 
 export type ApiAgentEnvironmentMachine = {
+  cli_available?: boolean
   machine_id: string
   name: string
   os: string

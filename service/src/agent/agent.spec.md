@@ -266,7 +266,7 @@ Thin agent orchestrator over the extracted conversation/model/tool/transcript ow
 
 The prompt/tool-definition ownership now lives in the extracted modules:
 - `default-system-prompt.md` owns the canonical Bud Agent system prompt body used for every turn; `system-prompt.ts` is the single TypeScript module that loads and exports it
-- `tool-definitions.ts` owns the canonical `terminal_send`, `terminal_observe`, and `ask_user_questions` JSON Schema definitions passed to providers, the Bud-offline tool-catalog resolver, plus the normal agent-turn tool-schema token estimate; the `terminal_send` description directs interrupts/exits through `key` gestures (`ctrl+c`) or the program's own quit command — typed shell commands go to the foreground program while one is running
+- `tool-definitions.ts` defines the six terminal schemas, questions and the resolver for optional families. Send input to the foreground program. Use semantic keys for interrupts.
 
 **System Prompt Highlights**:
 - the terminal surface: `terminal.send` for everything typed (shell commands with real exit codes at a prompt, text/keys inside programs), `terminal.wait` for waiting, `terminal.observe` for looking at the screen
@@ -288,7 +288,7 @@ The prompt/tool-definition ownership now lives in the extracted modules:
 
 The retired 0.2 vocabulary (`wait_for`, readiness confidence/hints, `observe_after_ms`, `timeout_ms`) appears nowhere in tool schemas or prompt text. The service owns all terminal wait budgets (`await`ed sends get 2 minutes; `terminal_wait` gets 30 minutes; dispatch-only sends and plain observes get 30s).
 
-When the current agent environment is `machine_offline`, provider calls use a Bud-specific denylist that removes terminal (`terminal_send`, `terminal_observe`, `terminal_wait`) tools while keeping service-level tools, including `ask_user_questions`, available by default.
+An online grant enables terminal tools regardless of the default's status. When all grants are offline or absent, ordinary owned durable turns retain questions and skill loading. Configured human turns also retain Google. Historical directives are read for replay only. The runner rejects retired names.
 
 #### AgentService Class
 
@@ -388,7 +388,7 @@ startUserMessage()
 - Empty final responses now fail with a structured diagnostic error that includes the canonical response and any provider completion payload attached by the LLM adapter, so normal agent failure logs show the model result without requiring the OpenAI debug flag.
 - The model runner does not log response payloads. The "LLM response payload" debug log (the whole canonical response on every call) was removed; responses are in the `llm_call` ledger.
 - `startUserMessage()` now allocates the turn id and seeds `/agent/state` before terminal session ensure returns, so clients can bootstrap with a resumable cursor even before the first visible event; turn startup, explicit question responses, follow-up supersession, and cancel use a short per-thread transition guard for state handoffs.
-- If the resolved environment is `machine_offline`, startup skips path context and terminal ensure, then runs the provider with a request-time offline instruction plus the Bud-specific tool denylist. The user message still succeeds so the assistant can explain recovery or ask follow-up questions without terminal/web-view tools.
+- If the default is offline or absent, skip its path context and terminal ensure. Guide the user to reconnect or grant a machine. A new terminal on a named online secondary is available for independent tasks.
 - Active turns refresh the Bud environment before provider calls and before Bud-specific tool dispatch, allowing a reconnect during a turn to restore normal tool availability on a later step.
 - Normal online provider calls do not inject terminal freshness notes because toggling a transient top-of-context system message disrupts prompt-cache reuse for local providers such as ds4. The agent can still call `terminal.observe` explicitly when current terminal output or cwd matters.
 - Terminal tool rows still persist `message.metadata.terminal_visibility` watermarks (output-byte watermark, cwd, timestamp, session id, source) so a future append-only freshness prompt can be reintroduced without losing visibility state; the readiness-version component is always `null` under proto 0.3.
@@ -446,18 +446,16 @@ Integration-style tests for `AgentService.submitQuestionResponse(...)` and the l
 Canonical normal-agent tool schema registry shared by provider invocation and context-budget accounting.
 
 **Exports**:
-- `AGENT_CANONICAL_TOOLS` - the JSON Schema tool definitions passed to providers for ordinary agent turns
-- `resolveAgentToolsForEnvironment(environment)` - filters provider tools for the current Bud environment, using a Bud-specific denylist in offline mode so future non-Bud service tools remain available by default
-- `AGENT_TOOL_SCHEMA_TOKENS` - model-agnostic estimate of those serialized tool schemas, included in normal agent-turn context budgets
-
-Compaction-summary calls intentionally do not use these normal-agent tools and therefore do not add `AGENT_TOOL_SCHEMA_TOKENS` to their temporary summary budget.
+- `AGENT_CANONICAL_TOOLS` and `AGENT_TOOL_SCHEMA_TOKENS` describe the base registry of terminal and question schemas.
+- `resolveAgentToolsForEnvironment` filters terminal tools and adds eligible skill and Google schemas. `AgentService.getContextTools` applies invocation eligibility. Budget and compaction decisions measure that resolved list. Summary calls have no tools.
+- A forced provider retry refreshes grants, session, runtime guidance, schemas and accounting after compaction. `context-tool-catalog.test.ts` compares live and inspected origins. `agent-service.test.ts` drops the grant during a forced retry.
 
 ### `environment.ts`
 
 Client-safe agent environment helpers.
 
 **Responsibilities**:
-- define `normal` vs `machine_offline` agent environment snapshots
+- distinguish `normal`, `machine_offline` and `no_machine`. Include CLI compatibility on online grants and explain how to recover an incompatible terminal
 - expose tool availability for terminal, web-view, and `ask_user_questions` in `/agent/state`
 - build request-time offline instructions that are injected into provider calls without becoming transcript rows
 - `buildRuntimeInstructionMessages` / `applyRuntimeInstructionsWithSources`: the same placement `AgentService.applyRuntimeInstructions` uses (after the base system prompt), keeping the loader's provenance side-channel aligned for the model-view endpoint
@@ -504,7 +502,7 @@ Direct tests for the extracted model runner.
 - `terminal_send` tool calls parse into `terminal.send` directives (`text`, tolerating the legacy `raw_text` field); `terminal_run` is unknown and yields no directive
 - the provider catalog excludes all three retired web-view tools
 - user-question tool schema advertises `ask_user_questions` with skippable question kinds and no hard question-count cap
-- offline environment tool resolution removes Bud-specific terminal tools while preserving service-level tools such as `ask_user_questions`
+- no online grants removes all six terminal tools. A secondary online grant keeps them available
 - user-question request normalization treats strict-mode `null` optionals as omitted
 - streamed text blocks around multiple tool calls are retained in provider order
 - legacy `keys` arrays normalize into canonical semantic key strings during tool-call parsing

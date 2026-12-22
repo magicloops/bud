@@ -304,7 +304,9 @@ User Message
 - `bud web-view` runs in the default machine's terminal. The web-view skill covers port checks, existing servers and private presentation.
 - `ask_user_questions` - Structured user prompts that let the agent pause and resume with explicit human input
 
-Machine availability is treated as an agent environment (`normal`, `machine_offline`, or `no_machine` for a Bud with no machine). When the default machine of a thread's Bud is offline at send time, the message route still starts an assistant turn, exposes `machine_offline` through `/agent/state.environment` and the send response, injects request-time offline guidance, and removes only Bud-specific terminal tools from the provider catalog. Non-Bud service tools, including `ask_user_questions`, remain available by default, and active turns refresh the environment before provider/tool steps so a reconnect can restore Bud tools mid-turn.
+The default machine determines the agent environment (`normal`, `machine_offline` or `no_machine`). An online secondary grant still enables all six terminal tools for independent work there. Local previews and browser commands require the default. A compatible CLI is a separate capability. A working model can continue chat, questions and skill loads without a machine. The clients keep a missing local model selected until reconnection or an explicit change.
+
+[Phase 9](plan/skills-and-cli/phase-9-minimal-agent.md) keeps workflow details in loaded skills. The service refreshes the environment and eligible tools before provider steps including compaction retries. The context inspector and budget use the owner's reserving invocation when present and otherwise preview a human turn. Only configured human turns get the Google pair. [Local comparison and rollout gaps](debug/phase-9-validation.md) record the measured change.
 
 Current service ownership split:
 - `conversation-loader` builds canonical transcript context from persisted rows and latest completed context checkpoint boundaries

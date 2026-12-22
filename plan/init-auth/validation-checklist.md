@@ -1150,3 +1150,12 @@ machine only through its Bud's grant.
 - [ ] During checkout rollout verify the same account with two Buds and
   two owners on separate machines. Check denial of another thread's draft,
   offline recovery and a changed execution generation before publication.
+
+## Phase 9 context inspection
+
+- [x] In the invocation repository tests, resolve the reserving origin,
+  model and reasoning for the owning thread. A different viewer or
+  unreserved thread returns no selection.
+- [ ] With two signed-in viewers, verify foreign model-context, budget
+  and agent state requests return 404. Remove a secondary grant during
+  a turn and check both clients drop its name and availability on refresh.

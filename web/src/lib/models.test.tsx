@@ -53,3 +53,37 @@ test("the selection starts on the service's named default and follows a changed 
     globalThis.fetch = original
   }
 })
+
+test('a missing local model stays selected through outages until an explicit choice', async () => {
+  const original = globalThis.fetch
+  const local = 'machine-local:laptop:fixture'
+  let connected = false
+  globalThis.fetch = async () => Response.json({
+    models: connected ? [...catalog, model(local)] : catalog, default_model: 'service-model',
+  })
+  let current!: ReturnType<typeof useAvailableModels>
+  function Harness({ revision }: { revision: string }) {
+    current = useAvailableModels('bud', revision, local)
+    return null
+  }
+  let view!: ReactTestRenderer
+  try {
+    await act(async () => { view = create(createElement(Harness, { revision: '1' })) })
+    assert.equal(current.selectedModel, local)
+    assert.ok(!current.models.some(row => row.id === local))
+    connected = true
+    await act(async () => view.update(createElement(Harness, { revision: '2' })))
+    assert.equal(current.selectedModel, local)
+    assert.ok(current.models.some(row => row.id === local))
+    connected = false
+    await act(async () => view.update(createElement(Harness, { revision: '3' })))
+    assert.equal(current.selectedModel, local)
+    await act(async () => current.setSelectedModel('service-model'))
+    connected = true
+    await act(async () => view.update(createElement(Harness, { revision: '4' })))
+    assert.equal(current.selectedModel, 'service-model')
+  } finally {
+    await act(async () => view?.unmount())
+    globalThis.fetch = original
+  }
+})

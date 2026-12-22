@@ -14,6 +14,12 @@ Each provider implements the `LLMProvider` interface, handling:
 
 ### `openai.ts`
 
+`openai-tool-schema.test.ts` checks streaming and synchronous requests
+against the resolved catalog and a synthetic schema with `uniqueItems`.
+Conversion preserves order and caller-owned definitions while enforcing
+strict object schemas. The offline [comparison script](../../scripts/measure-agent-context.ts)
+captures initial request sizes before SDK transport.
+
 OpenAI provider using the Responses API (~795 lines).
 
 **Supported Models** (derived from the product catalog):

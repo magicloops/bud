@@ -4,6 +4,11 @@
 [Bud content parser](../../bud-content/bud-content.spec.md) at startup.
 The [agent](../agent.spec.md) lists descriptions and loads instructions
 on demand. A Bud's own skill with the same name takes precedence.
+Descriptions stay at the thread revision until compaction. Explicit
+loads use the latest publication. Instructions are available offline.
+Only a ready pinned root in the selected terminal can supply scripts.
+The base prompt also carries the port check, private browser, consent,
+publication and uncertain outcome rules needed before the first action.
 
 - [Automations](automations/automations.spec.md) covers schedules, event rules, history and owner review.
 - [Browser](browser/browser.spec.md) covers scripted browsing and user handoff.

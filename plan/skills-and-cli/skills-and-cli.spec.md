@@ -38,7 +38,7 @@ their attention.
 | [6. Personal data](phase-6-personal-data.md) | Authorize Buds and applications separately and show how each uses data. | 4, 5 |
 | [7. Integrations](phase-7-integrations.md) | Move Google and public web research behind skills with account and source checks. | 6 |
 | [8. Agent operations](phase-8-agent-operations.md) | Migrate automations, delegation and Bud content editing. | 4, 5, 6 |
-| [9. Minimal agent](phase-9-minimal-agent.md) | Trim the initial catalog and prove onboarding, recovery and parity. | All migrations |
+| [9. Minimal agent](phase-9-minimal-agent.md) | Simplify the initial context, guide recovery and compare task outcomes. | 8c.3 with Google tracked separately |
 
 The phase files describe work to do. The implementation spec covers shared
 contracts, owners, rollout and measures. The checklist tracks evidence across
@@ -76,6 +76,17 @@ See [macOS results](../../debug/phase-8c3-cli.md) and the [Phase 8 checklist](va
 - [8c.1 · Publication](phase-8c1-content-publication.md) authorizes reads and commits one batch of changes to the Bud's service repository.
 - [8c.2 · Local editing](phase-8c2-local-editing.md) adds writable checkouts, review, explicit publication and automatic publication after a successful command.
 - [8c.3 · Agent integration](phase-8c3-agent-integration.md) teaches the workflow, refreshes content for new forks and retires the two dedicated content tools.
+
+## Phase 9 · Minimal agent
+
+9a and 9b are implemented. [Local measurements and validation](../../debug/phase-9-validation.md#comparison-results)
+passed. Hold rollout for live agent, device and upgrade checks.
+
+[Overview](phase-9-minimal-agent.md) · [Checklist](validation-checklist.md#completion--phase-9-and-each-rollout)
+
+- [9a · Prompt and tools](phase-9a-prompt-and-tools.md) reviews the base prompt, skill discovery, catalog eligibility and context accounting.
+- [9b · Machine and model recovery](phase-9b-machine-recovery.md) aligns agent and client behavior during setup, machine loss and reconnect.
+- [9c · End-to-end validation](phase-9c-validation.md) pins the baseline and tracks paired tasks, provider usage and rollout evidence.
 
 ## Related plans
 

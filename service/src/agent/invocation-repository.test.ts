@@ -103,6 +103,11 @@ test("durable admission: atomic inputs, concurrency, stale fences and ambiguous 
   assert.equal(claims.filter(Boolean).length, 1);
   const first = claims.find(Boolean)!;
   assert.equal(first.turnId, admissions[0].invocation.turnId);
+  assert.deepEqual(await repo.reservedContext(owners[0], threads[0]), {
+    origin: input.origin, model: input.model, reasoningEffort: input.reasoningEffort,
+  });
+  assert.equal(await repo.reservedContext(owners[1], threads[0]), undefined);
+  assert.equal(await repo.reservedContext(owners[0], rolledBackThread), undefined);
   assert.equal(await repo.claim("worker-c", owners[0]), null);
   await database.update(schema.agentInvocationTable).set({ leaseExpiresAt: sql`clock_timestamp() - interval '1 second'` }).where(eq(schema.agentInvocationTable.id, first.id));
   assert.equal(await repo.recoverExpired(owners[0]), 1);

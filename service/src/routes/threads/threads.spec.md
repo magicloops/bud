@@ -16,6 +16,14 @@ Keeps browser-visible thread ownership checks explicit while splitting the old m
 
 ### Shared read loaders and `open.ts`
 
+`state-loader.ts` resolves the current authorized machine inventory including
+online CLI compatibility. For model inspection and budget estimation,
+`loadInspectionContext` uses `InvocationRepository.reservedContext` scoped by
+viewer and thread, even with a separate worker. It uses the reserved origin,
+model and reasoning, or previews a human turn with the thread defaults.
+Reuse a live budget only for its matching active turn. The result describes
+current eligibility, which can change before the next provider request.
+
 `summary-loader.ts` owns the list/open summary projection (attention, model and
 terminal fields). `message-loader.ts` owns the bounded history query and settled
 timings. `state-loader.ts` shares the authorized durable/runtime projection;

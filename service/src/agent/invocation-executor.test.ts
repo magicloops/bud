@@ -88,7 +88,7 @@ test("executor preserves invocation identity and fences tools if availability ch
     checkpoint: async () => {}, beforeTool: async () => { dispatched++; }, afterTool: async () => {},
   }), { status: "succeeded" });
   online = false;
-  await assert.rejects(guarded.beforeTool({ type: "tool_call", tool: "contacts_search", callId: "call", args: {} }), /selected_execution_unavailable/);
+  await assert.rejects(guarded.beforeTool({ type: "tool_call", tool: "skill_load", callId: "call", args: {} }), /selected_execution_unavailable/);
   assert.equal(dispatched, 0);
 });
 
@@ -176,7 +176,7 @@ test("automation policy defers paused work and rejects revoked authority before 
     checkpoint: async () => {}, beforeTool: async () => { dispatched = true; }, afterTool: async () => {},
   });
   revoked = true;
-  await assert.rejects(guarded.beforeTool({ type: "tool_call", tool: "contacts_search", callId: "revoked", args: {} }), /data_permission_changed/);
+  await assert.rejects(guarded.beforeTool({ type: "tool_call", tool: "skill_load", callId: "revoked", args: {} }), /data_permission_changed/);
   assert.equal(dispatched, false);
 });
 

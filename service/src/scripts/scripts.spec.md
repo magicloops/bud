@@ -8,6 +8,9 @@ Standalone scripts for database management and auth/bootstrap tasks like local s
 
 ## Files
 
+- `measure-agent-context.ts` produces the [Phase 9 comparison](../../../debug/phase-9-validation.md) as JSON. It measures eight synthetic catalogs, content variants, loaded skill bodies and ten initial requests through a local OpenAI adapter stub. Run `pnpm --dir service exec tsx src/scripts/measure-agent-context.ts` from the root. No model or database calls.
+- The Chrome path in `smoke-terminal-cli.ts` clears the synthetic owner's data state before deleting its temporary account.
+
 ### `probe-browser-lease-clock.mjs`
 
 Read-only diagnostic for browser takeover renewal clock validation. Defaults to

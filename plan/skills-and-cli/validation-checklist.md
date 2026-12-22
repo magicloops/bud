@@ -194,7 +194,7 @@ on both carriers. Record local evidence and rollout checks separately.
 - [x] **8c.3** Retire both content tools while preserving replay. Exercise
   service prompts, owner edits and skill instructions without a daemon.
   Check the [local catalog and prefix results](../../debug/phase-8c3-cli.md).
-- [ ] **8c.3 / Phase 9** Ask for a reusable skill in natural language.
+- [ ] **8c.3 / [9c](phase-9c-validation.md)** Ask for a reusable skill in natural language.
   Compare completion, recovery guidance and billed cache use across
   providers for new chats, unchanged forks and changed forks.
 - [ ] **8c rollout** Rehearse migration and rollback with a pending request.
@@ -204,14 +204,47 @@ on both carriers. Record local evidence and rollout checks separately.
 
 ## Completion · Phase 9 and each rollout
 
-- [ ] Test a new Bud, offline default, second online machine, offline local
-  model, lost shell, reconnect and canceled wait. Inspect web and mobile.
-- [ ] Repeat baseline tasks without mentioning tools. Compare discovery,
-  accuracy, time, context and cached usage by provider. Include compaction,
-  forks and replay of old calls. Record unresolved regressions.
-- [ ] Check auth coverage, specs, protocol, generated migrations, clean and
-  populated DBs, unsupported versions, coordinated upgrade and rollback
-  with a pending approval. Confirm no retired live tool remains exposed.
+### 9a · Prompt and tools
+
+- [x] Pin the [9c baseline](phase-9c-validation.md#comparison-baseline)
+  before edits. Record the prompt version, eligible names and separate
+  schema, base, runtime and catalog estimates.
+- [x] Exercise the [catalog matrix](phase-9a-prompt-and-tools.md) across
+  machines, turn origins and conditional Google access. Compare inspector,
+  budget, retry, compaction and provider inputs. Reject retired live calls
+  and replay historical conversations.
+- [x] Check discovery, essential preconditions, overrides, pinned scripts
+  and a newly published skill. Record matched before and after estimates.
+
+### 9b · Machine and model recovery
+
+- [x] Check grant-aware recovery, preserved local selection, editable draft,
+  stop and explicit refresh in web tests. Exercise iOS DTOs, send rejection
+  and terminal presence on the simulator.
+
+- [ ] Exercise [each recovery state](phase-9b-machine-recovery.md#user-experience)
+  on web and mobile. Include first setup, missing or incompatible CLI,
+  offline local model, an alternate grant, lost shell and automation expiry.
+- [ ] Disconnect during work and approval. Reconnect mid-turn and after
+  reload. Verify current grants and tool eligibility, owner isolation,
+  canceled waits, preserved history and no duplicate effects.
+
+### 9c · End-to-end validation
+
+- [x] [Local comparisons and release decision](../../debug/phase-9-validation.md#comparison-results)
+  include all ten initial requests, paired agent tests, builds and real
+  macOS terminal and browser smokes on all three transports.
+
+- [ ] Run the [starting tasks](phase-9c-validation.md#starting-tasks)
+  on paired builds without naming tools. Record completion, discovery,
+  latency and reported usage across providers. Include a nested agent,
+  compaction, historical replay and changed and unchanged forks.
+- [ ] Reconcile prior phases' open checks. Record Linux and macOS,
+  mobile and web, WebSocket and both gRPC modes separately. Check auth,
+  specifications, protocol, migrations, clean and populated databases,
+  unsupported versions and rollback with a pending approval.
+- [x] Link the comparison report. Document regressions, retests, remaining
+  exceptions including Google, untested cases and the release decision.
 
 ## Local evidence for the presentation and context pilot
 

@@ -395,12 +395,12 @@ test("environment snapshot follows the Bud's default machine across zero, one an
   assert.deepEqual(defaultDown.tools, { terminal: "available", web_view: "unavailable", ask_user_questions: "available" });
   assert.ok(toolNames(defaultDown).includes("terminal_open"));
   assert.ok(!toolNames(defaultDown).includes("web_view_open"));
-  assert.match(buildAgentEnvironmentInstruction(defaultDown) ?? "", /default machine is currently offline.*m-1 \(test, offline, default\); m-2 \(test, online\).*terminal_open/);
+  assert.match(buildAgentEnvironmentInstruction(defaultDown) ?? "", /default machine is currently offline.*m-1 \(test, offline, default, last seen 2026-05-01T00:00:00.000Z\); m-2 \(test, online\).*terminal_open/);
   const otherDown = buildAgentEnvironmentSnapshot({ budId: "bud-1", machines: [machine("m-1", false, false), machine("m-2", true, true)] });
   assert.deepEqual([otherDown.mode, otherDown.machine_id, otherDown.machine_status, otherDown.reason], ["normal", "m-2", "online", null]);
   assert.equal(otherDown.machines.length, 2);
   // Several machines, default online: the model is told what they are. One machine: nothing is added.
-  assert.match(buildAgentEnvironmentInstruction(otherDown) ?? "", /can use several machines: m-1 \(test, offline\); m-2 \(test, online, default\)/);
+  assert.match(buildAgentEnvironmentInstruction(otherDown) ?? "", /can use several machines: m-1 \(test, offline, last seen 2026-05-01T00:00:00.000Z\); m-2 \(test, online, default\)/);
   assert.deepEqual(otherDown.tools, { terminal: "available", web_view: "available", ask_user_questions: "available" });
 });
 

@@ -493,13 +493,18 @@ Node-tested in `thread-terminals.test.ts`.
 
 ### `agent-environment.ts`
 
-`applyTerminalMachinePresence(current, { budId, defaultMachineId, terminalMachineId, online })`:
-the terminal connection as live evidence for the agent environment. The
-environment follows the Bud's default machine, so it changes only when the
-terminal on screen runs on that machine (mode `normal` / `machine_offline`,
-`machine_status`, `reason`, that machine's entry in `machines`, machine tool
-availability). A terminal on another machine, and a `no_machine` environment,
-are left alone. Node-tested in `agent-environment.test.ts`.
+`newChatRecoveryState` uses the active Bud inventory and live presence before thread creation.
+Terminal presence updates a known grant only. The default controls the
+environment mode and local preview availability. Any connected grant
+enables terminal work. `machineRecovery` distinguishes missing grants,
+disconnection, secondary access and an incompatible CLI.
+`agent-environment.test.ts` covers changes of presence and unknown machines.
+
+`use-thread-list.ts` exposes `machineRevision` for feed readiness, presence,
+foreground return and manual refresh. The route reloads the authorized
+environment and scoped models without replaying stale conversation state.
+`client-recovery.test.tsx` checks invalidation. `invocation-state.ts`
+includes the latest start time for machine and model waits when supplied.
 
 ### `use-thread-terminals.ts`
 

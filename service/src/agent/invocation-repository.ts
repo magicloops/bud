@@ -87,6 +87,13 @@ export class InvocationRepository {
     return row ?? null;
   }
 
+  /** The invocation occupying the thread, including one running on another worker. */
+  async reservedContext(owner: string, threadId: string) {
+    const [row] = await this.database.select({ origin: inv.origin, model: inv.model, reasoningEffort: inv.reasoningEffort })
+      .from(inv).where(and(eq(inv.createdByUserId, owner), eq(inv.threadId, threadId), eq(inv.reservesThread, true))).limit(1);
+    return row;
+  }
+
   async listForThread(owner: string, threadId: string) {
     return attachInvocationReview(this.database, await this.database.select().from(inv).where(and(eq(inv.createdByUserId, owner), eq(inv.threadId, threadId)))
       .orderBy(desc(inv.reservesThread), desc(inv.createdAt), desc(inv.id)).limit(50));

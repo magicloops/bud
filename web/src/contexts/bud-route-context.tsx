@@ -11,6 +11,9 @@ export type BudRouteContextValue = {
   buds: ApiBud[]
   /** Opens the add-machine flow with the active Bud preselected. */
   openAddMachine: () => void
+  openMachineSettings: () => void
+  machineRevision: number
+  refreshMachines: () => void
   threads: ThreadSummary[]
   /** Merges a row into the thread list; a row with `listed: false` is removed instead. */
   upsertThreadSummary: (thread: ApiThread | ThreadSummary) => void

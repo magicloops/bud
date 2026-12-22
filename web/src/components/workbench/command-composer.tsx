@@ -10,9 +10,10 @@ import type {
 import { ChevronDown } from 'lucide-react'
 import { useComposerColumnAlignment } from '@/components/workbench/chat-pane-resize'
 import { hasCoarsePointer } from '@/lib/use-viewport'
-import { getReasoningOptionsForModel, type ModelInfo, type ReasoningLevel } from '@/lib/models'
+import { machineRecovery, type RecoveryState } from '@/features/threads/agent-environment'
+import { isLocalModel, getReasoningOptionsForModel, type ModelInfo, type ReasoningLevel } from '@/lib/models'
 import { ModelOptions } from '@/components/model-options'
-import type { ApiAgentEnvironment, ApiContextBudget } from '@/lib/api-types'
+import type { ApiContextBudget } from '@/lib/api-types'
 import type { WorkbenchStatus } from '@/components/workbench/workspace-top-bar'
 import { ContextSendButton } from './context-send-button'
 import { buildDescribe, shortBuildVersion } from '@/lib/build-info'
@@ -97,7 +98,9 @@ type CommandComposerProps = ComposerHistoryProps & {
   reasoningEffort: ReasoningLevel
   onReasoningChange: (value: ReasoningLevel) => void
   disabledReason?: string | null
-  environment?: ApiAgentEnvironment | null
+  environment?: RecoveryState | null
+  onMachineSettings?: () => void
+  onRefreshMachines?: () => void
   contextBudget?: ApiContextBudget | null
   /** Switches the transcript to the Model view (popover link). */
   onViewModelContext?: () => void
@@ -127,6 +130,8 @@ export function CommandComposer({
   onReasoningChange,
   disabledReason = null,
   environment = null,
+  onMachineSettings,
+  onRefreshMachines,
   contextBudget,
   onViewModelContext,
   alignToPaneRef,
@@ -142,7 +147,8 @@ export function CommandComposer({
   // Labels of the CURRENT selections, mirroring the option text exactly —
   // FitSelect measures these so each select hugs its selection.
   const selectedModelInfo = models.find((model) => model.id === selectedModel)
-  const selectedModelLabel =
+  const modelUnavailable = isLocalModel(selectedModel) && !selectedModelInfo
+  const selectedModelLabel = modelUnavailable ? 'Local model unavailable' :
     models.length === 0
       ? 'Loading...'
       : selectedModelInfo
@@ -155,12 +161,9 @@ export function CommandComposer({
     Boolean(onCancelAgentTurn) &&
     (canCancelInvocation || status === 'dispatching' || status === 'streaming' || status === 'waiting_for_terminal')
   const inputDisabled = status === 'dispatching' || Boolean(disabledReason)
-  // No machine is treated like an offline one, with wording that says which it is.
-  const machineNotice = environment?.mode === 'machine_offline'
-    ? "This Bud's machine is offline."
-    : environment?.mode === 'no_machine'
-      ? 'This Bud has no machine yet.'
-      : null
+  const machineNotice = modelUnavailable
+    ? 'The selected local model is unavailable. Reconnect its machine or choose another model. Your draft stays here.'
+    : machineRecovery(environment)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const history = useComposerHistory({
     messageHistory, hasOlderMessages, isLoadingOlderMessages, olderMessagesError,
@@ -243,6 +246,10 @@ export function CommandComposer({
   }
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    if (modelUnavailable) {
+      event.preventDefault()
+      return
+    }
     history.reset()
     setManualHeight(null)
     onSubmit(event)
@@ -307,8 +314,10 @@ export function CommandComposer({
       {error && <div className="whitespace-pre-line px-4 pt-3 text-xs text-destructive">{error}</div>}
       {disabledReason && <div className="px-4 pt-3 text-xs text-muted-foreground">{disabledReason}</div>}
       {machineNotice && (
-        <div className="px-4 pt-3 font-mono text-xs text-muted-foreground">
-          {machineNotice} The agent can still respond, but terminal and web-view tools are unavailable.
+        <div role="status" className="px-4 pt-3 text-xs text-muted-foreground">
+          {machineNotice}
+          {onMachineSettings && <button type="button" className="ml-2 underline" onClick={onMachineSettings}>Machines</button>}
+          {onRefreshMachines && <button type="button" className="ml-2 underline" onClick={onRefreshMachines}>Refresh</button>}
         </div>
       )}
       <textarea
@@ -363,6 +372,7 @@ export function CommandComposer({
           className="min-w-0 max-w-[140px] flex-none cursor-pointer appearance-none bg-transparent pb-0.5 pt-1.5 pr-4 font-mono text-[11px] text-muted-foreground transition-colors hover:text-foreground focus:outline-none disabled:cursor-default disabled:opacity-60"
           disabled={inputDisabled || models.length === 0}
         >
+          {modelUnavailable && <option value={selectedModel} disabled>Local model unavailable</option>}
           {models.length === 0 ? (
             <option value="">Loading...</option>
           ) : (
@@ -393,7 +403,7 @@ export function CommandComposer({
             contextBudget={contextBudget}
             modelLabel={models.find((model) => model.id === contextBudget?.model)?.display_name ?? null}
             onViewModelContext={onViewModelContext}
-            disabled={stopMode ? false : inputDisabled}
+            disabled={stopMode ? false : inputDisabled || modelUnavailable}
             dispatching={status === 'dispatching'}
             stopMode={stopMode}
             onStop={onCancelAgentTurn}

@@ -33,6 +33,11 @@ test('offline, expired and unknown statuses have honest labels without fallback'
   assert.equal(invocationSummary(state({ invocations: [invocation({ status: 'waiting_for_model' })] }))?.label, 'Waiting for the selected model')
   assert.equal(invocationSummary(state({ invocations: [invocation({ status: 'expired' })] }))?.canCancel, false)
   assert.equal(invocationSummary(state({ invocations: [invocation({ status: 'future_status' })] }))?.label, 'Status unavailable')
+  const waiting = invocationSummary(state({ invocations: [invocation({
+    origin: 'automation', status: 'waiting_for_machine', latest_start_at: '2026-09-04T01:00:00Z',
+  })] }))
+  assert.match(waiting!.label, /Waiting for .*Bud CLI.*Must start by/)
+  assert.equal(waiting!.canCancel, true)
   assert.equal(invocationSummary(state()), null)
 })
 
