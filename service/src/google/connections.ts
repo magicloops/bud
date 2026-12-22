@@ -13,6 +13,12 @@ import type { GoogleRequest } from "./tool-contracts.js";
 type Connection = typeof connections.$inferSelect;
 type DriveWrite = { fileKey: string; holder: string; preflightTime?: string; acquired: boolean; awaitingOutcome: boolean };
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
+/** Internal only. A transcript transaction holds the checked rows until its insert commits. */
+export type GoogleReleaseCheck = (tx?: Transaction) => Promise<boolean>;
+type Grant = { id: string; epoch: number } & (
+  | { scopes: string[] }
+  | { service: GoogleService; write: boolean }
+);
 type DispatchAccount = { connection_id: string; email: string | null };
 /** `bump` marks a change of authorization: the save raises `grant_epoch`. */
 type Snapshot = { row: Connection; data: GoogleCredentials; key?: Buffer; bump?: boolean;
@@ -66,12 +72,42 @@ export class GoogleConnections {
     private readonly key = readGoogleEncryptionKey, private readonly oauth = new GoogleOAuth(config),
     private readonly baseFetch: typeof fetch = fetch, private readonly operationMs = OPERATION_MS) {}
 
+  // Local consent, identity and client changes advance the epoch. A refresh
+  // can narrow scopes without advancing it. Do not capture tokens in the guard.
+  private releaseCheck(owner: string, grants: Grant[]): GoogleReleaseCheck {
+    const expected = new Map(grants.map(grant => [grant.id, grant]));
+    return async tx => {
+      if (!expected.size) return true;
+      const query = (tx ?? this.database).select({ id: connections.id, epoch: connections.grantEpoch,
+        scopes: connections.grantedScopes }).from(connections)
+        .where(and(eq(connections.createdByUserId, owner), isNotNull(connections.accountSubject),
+          inArray(connections.id, [...expected.keys()])));
+      // A concurrent edit wins if it already owns the row. Never wait on a
+      // credential lock while holding a transcript transaction open.
+      const current = await (tx ? query.for("share", { skipLocked: true }) : query);
+      return current.length === expected.size && current.every(row => {
+        const grant = expected.get(row.id);
+        if (!grant || row.epoch !== grant.epoch) return false;
+        if ("scopes" in grant) {
+          const scopes = new Set(row.scopes);
+          return grant.scopes.length === row.scopes.length && grant.scopes.every(scope => scopes.has(scope));
+        }
+        return serviceGranted(row.scopes, grant.service) && (!grant.write || serviceWriteGranted(row.scopes, grant.service));
+      });
+    };
+  }
+
   async list(owner: string) {
-    const rows = await this.database.select({ id: connections.id, status: connections.status, clientId: connections.oauthClientId,
+    return (await this.agentInventory(owner)).accounts;
+  }
+
+  async agentInventory(owner: string) {
+    const rows = await this.database.select({ id: connections.id, epoch: connections.grantEpoch,
+      status: connections.status, clientId: connections.oauthClientId,
       email: connections.accountEmail, scopes: connections.grantedScopes, encrypted: connections.encryptedCredentials, updatedAt: connections.updatedAt })
       .from(connections).where(and(eq(connections.createdByUserId, owner), isNotNull(connections.accountSubject)))
       .orderBy(connections.createdAt, connections.id);
-    return rows.map(row => {
+    const accounts = rows.map(row => {
       let data: GoogleCredentials = {}, recoveryRequired = false;
       try { if (row.encrypted) data = decryptGoogleCredentials(row.encrypted, JSON.stringify([owner, row.id, row.clientId]), this.key()); }
       catch (error) {
@@ -88,6 +124,8 @@ export class GoogleConnections {
         access, ...(recoveryRequired ? { recovery_required: true as const } : {}),
         updated_at: row.updatedAt.toISOString() };
     });
+    const check = this.releaseCheck(owner, rows.map(({ id, epoch, scopes }) => ({ id, epoch, scopes })));
+    return { accounts, check };
   }
 
   private clearFlow(row: Connection) { row.oauthStateHash = null; row.oauthSessionHash = null; row.oauthExpiresAt = null; }
@@ -494,7 +532,7 @@ export class GoogleConnections {
   }
 
   async call(owner: string, id: string, request: GoogleRequest, signal: AbortSignal,
-    beforeDispatch: (phase: "preflight" | "dispatch", account: DispatchAccount) => Promise<void>, service: GoogleService = "calendar",
+    beforeDispatch: (phase: "preflight" | "dispatch", account: DispatchAccount, check: GoogleReleaseCheck) => Promise<void>, service: GoogleService = "calendar",
     authorization?: { access: "read" | "write"; onDispatchChange?: (dispatched: boolean) => void }) {
     return this.admitted(owner, async () => {
       const timeout = AbortSignal.timeout(this.operationMs), callSignal = AbortSignal.any([signal, timeout]);
@@ -536,7 +574,8 @@ export class GoogleConnections {
         ? { fileKey: hashGoogleSecret(request.filePreflight.fileId), holder: ulid(), acquired: false, awaitingOutcome: false } : undefined;
       const driveDeadline = performance.now() + Math.min(this.operationMs, OPERATION_MS);
       const transport = (phase: "preflight" | "dispatch") => googleFetch(async (input, init) => {
-        await beforeDispatch(phase, { connection_id: state.row.id, email: state.row.accountEmail });
+        await beforeDispatch(phase, { connection_id: state.row.id, email: state.row.accountEmail },
+          this.releaseCheck(owner, [{ id, epoch, service, write: writes }]));
         if (driveWrite && phase === "dispatch") await this.claimDriveWrite(driveWrite, owner, state.row.tenantId);
         // After the async invocation and ownership checks: is this still the grant the call started under?
         const [current] = await this.database.select({ epoch: connections.grantEpoch, scopes: connections.grantedScopes,

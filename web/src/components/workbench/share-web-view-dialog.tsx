@@ -162,6 +162,7 @@ export function ShareWebViewDialog({ site, path, onClose }: ShareWebViewDialogPr
           <p className="font-semibold">{target}</p>
           <p className="text-xs text-muted-foreground">{site.display_name} · {site.endpoint_host}</p>
         </div>
+        <p className="text-xs text-muted-foreground">A server running in a Bud terminal can use that Bud’s permissions during a task and show personal data to guests, even without an app key.</p>
         {!data && !error && (
           <p className="flex items-center gap-2 text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin" /> Loading

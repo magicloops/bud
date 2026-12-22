@@ -1,16 +1,15 @@
+import type { GoogleReleaseCheck } from "../google/connections.js";
 import type { GoogleToolName } from "../google/agent-tools.js";
-import { isBrowserToolName, type BrowserToolName } from "./browser-tools.js";
-import { isWebTool, type WebTool } from "../web-retrieval/contracts.js";
-import { isAutomationToolName, type AutomationToolName } from "../personal-data/automation-tool-contracts.js";
+import type { WebTool } from "../web-retrieval/contracts.js";
+import type { AutomationToolName } from "../personal-data/automation-tool-contracts.js";
 import type {
   TerminalIntegration,
   TerminalMode,
   TerminalObservationView,
 } from "../terminal/types.js";
 import { normalizeTerminalSendKeyName } from "../terminal/types.js";
-import { PERSONAL_DATA_TOOLS, type PersonalDataTool } from "../personal-data/tool-names.js";
-import { isThreadToolName, type ThreadToolName } from "./thread-tools.js";
-import type { ExecutedThreadTool, ThreadToolDirective } from "./thread-tool-executor.js";
+import type { PersonalDataTool } from "../personal-data/tool-names.js";
+import type { ThreadToolName } from "./thread-tools.js";
 import { isBudToolName, type BudToolName } from "./bud-tools.js";
 import type { BudToolDirective, ExecutedBudTool } from "./bud-tool-executor.js";
 import {
@@ -19,16 +18,39 @@ import {
   type AskUserQuestionsToolResult,
 } from "./user-question-contracts.js";
 
+// Old provider calls remain readable in stored conversations, never dispatchable.
+type RetiredContentToolName = "bud_read" | "bud_apply_patch";
+type BrowserToolName = "browser_exec" | "browser_request_handoff";
+export type StoredToolDirective = AgentToolCallDirective
+  | {
+      type: "tool_call";
+      // Historical directives are still reconstructed for transcript replay.
+      tool: "web_view.open";
+      targetHost?: "127.0.0.1" | "localhost" | "::1";
+      allowDistinctHost?: boolean;
+      targetPort: number;
+      path?: string;
+      title?: string;
+      callId: string;
+    }
+  | {
+      type: "tool_call";
+      tool: "web_view.close";
+      proxiedSiteId?: string;
+      disable?: boolean;
+      callId: string;
+    }
+  | {
+      type: "tool_call";
+      tool: "web_view.list";
+      targetPort?: unknown;
+      callId: string;
+    }
+  | { type: "tool_call"; tool: BrowserToolName | ThreadToolName | RetiredContentToolName | WebTool | PersonalDataTool | AutomationToolName; args: Record<string, unknown>; callId: string };
+
 export type AgentToolCallDirective =
   | { type: "tool_call"; tool: GoogleToolName; args: Record<string, unknown>; callId: string }
-  | { type: "tool_call"; tool: BrowserToolName; args: Record<string, unknown>; callId: string }
-  | { type: "tool_call"; tool: WebTool; args: Record<string, unknown>; callId: string }
-  | { type: "tool_call"; tool: AutomationToolName; args: Record<string, unknown>; callId: string }
-  | { type: "tool_call"; tool: "data_request_api_key"; args: Record<string, unknown>; callId: string }
-  | { type: "tool_call"; tool: "data_source_request"; args: Record<string, unknown>; callId: string }
-  | { type: "tool_call"; tool: ThreadToolName; args: Record<string, unknown>; callId: string }
   | { type: "tool_call"; tool: BudToolName; args: Record<string, unknown>; callId: string }
-  | { type: "tool_call"; tool: PersonalDataTool; args: Record<string, unknown>; callId: string }
   | {
       type: "tool_call";
       tool: "terminal.send";
@@ -78,30 +100,6 @@ export type AgentToolCallDirective =
     }
   | {
       type: "tool_call";
-      tool: "web_view.open";
-      targetHost?: "127.0.0.1" | "localhost" | "::1";
-      allowDistinctHost?: boolean;
-      targetPort: number;
-      path?: string;
-      title?: string;
-      callId: string;
-    }
-  | {
-      type: "tool_call";
-      tool: "web_view.close";
-      proxiedSiteId?: string;
-      disable?: boolean;
-      callId: string;
-    }
-  | {
-      type: "tool_call";
-      tool: "web_view.list";
-      // Validate at execution so a malformed filter gets a paired tool error.
-      targetPort?: unknown;
-      callId: string;
-    }
-  | {
-      type: "tool_call";
       tool: typeof ASK_USER_QUESTIONS_TOOL;
       request: AskUserQuestionsRequest;
       callId: string;
@@ -142,11 +140,6 @@ export type TerminalToolCallDirective = Extract<
 export type TerminalManageToolCallDirective = Extract<
   AgentToolCallDirective,
   { tool: "terminal.open" | "terminal.close" | "terminal.list" }
->;
-
-export type WebViewToolCallDirective = Extract<
-  AgentToolCallDirective,
-  { tool: "web_view.open" | "web_view.close" | "web_view.list" }
 >;
 
 export type UserQuestionToolCallDirective = Extract<
@@ -300,34 +293,6 @@ export function isTerminalManageToolDirective(
   return directive.tool === "terminal.open" || directive.tool === "terminal.close" || directive.tool === "terminal.list";
 }
 
-export type WebViewCallResult = {
-  kind: "web_view";
-  action: "open" | "close" | "list";
-  proxiedSite?: Record<string, unknown> | null;
-  proxiedSites?: Record<string, unknown>[];
-  webView?: Record<string, unknown> | null;
-  transport?: Record<string, unknown> | null;
-  websocketTransport?: Record<string, unknown> | null;
-  /** The app's address on the machine, for the agent's own checks (browser_exec, curl). */
-  localUrl?: string;
-  /** What the view URL is for, so the agent does not test through it. */
-  note?: string;
-  disabled?: boolean;
-  detached?: boolean;
-  error?: string;
-  errorCode?: AgentToolErrorCode;
-  retryable?: boolean;
-};
-
-export type ExecutedWebViewTool = {
-  directive: WebViewToolCallDirective;
-  args: Record<string, unknown>;
-  summary: string;
-  outputTruncationReason: null;
-  result: WebViewCallResult;
-  payload: Record<string, unknown>;
-};
-
 export type UserQuestionCallResult = {
   kind: "user_questions";
   requestId: string;
@@ -343,55 +308,10 @@ export type ExecutedUserQuestionTool = {
   payload: Record<string, unknown>;
 };
 
-export type PersonalDataToolCallDirective = Extract<AgentToolCallDirective, { tool: PersonalDataTool }>;
-export type ExecutedPersonalDataTool = {
-  directive: PersonalDataToolCallDirective;
-  args: Record<string, unknown>;
-  summary: string;
-  outputTruncationReason: null;
-  result: { kind: "personal_data"; ok: boolean; error?: string; retryable?: boolean };
-  payload: Record<string, unknown>;
-};
-export type AutomationToolCallDirective = Extract<AgentToolCallDirective, { tool: AutomationToolName }>;
-export type ExecutedAutomationTool = {
-  directive: AutomationToolCallDirective; args: Record<string, unknown>; summary: string; outputTruncationReason: null;
-  result: { kind: "automation"; ok: boolean; error?: string; retryable?: boolean }; payload: Record<string, unknown>;
-};
-export function isAutomationToolDirective(directive: AgentToolCallDirective): directive is AutomationToolCallDirective {
-  return isAutomationToolName(directive.tool);
-}
-export type WebRetrievalToolCallDirective = Extract<AgentToolCallDirective, { tool: WebTool }>;
-export type ExecutedWebRetrievalTool = {
-  directive: WebRetrievalToolCallDirective; args: Record<string, unknown>; summary: string; outputTruncationReason: null;
-  result: { kind: "web_retrieval"; ok: boolean; error?: string; retryable?: boolean }; payload: Record<string, unknown>;
-};
-export function isWebRetrievalToolDirective(directive: AgentToolCallDirective): directive is WebRetrievalToolCallDirective {
-  return isWebTool(directive.tool);
-}
-export type ExecutedBrowserTool = {
-  directive: Extract<AgentToolCallDirective, { tool: BrowserToolName }>;
-  args: Record<string, unknown>; summary: string; outputTruncationReason: null;
-  result: { kind: "browser"; ok: boolean; error?: string; retryable?: boolean };
-  payload: Record<string, unknown>;
-};
-export function isBrowserToolDirective(directive: AgentToolCallDirective): directive is ExecutedBrowserTool["directive"] {
-  return isBrowserToolName(directive.tool);
-}
-export type SourceRequestToolCallDirective = Extract<AgentToolCallDirective, { tool: "data_source_request" }>;
-/** A request for a data source that was answered at once, with no card. */
-export type ExecutedSourceRequestTool = {
-  directive: SourceRequestToolCallDirective;
-  args: Record<string, unknown>;
-  summary: string;
-  outputTruncationReason: null;
-  result: { kind: "source_access"; ok: boolean; error?: string };
-  payload: Record<string, unknown>;
-};
-export function isSourceRequestToolDirective(directive: AgentToolCallDirective): directive is SourceRequestToolCallDirective {
-  return directive.tool === "data_source_request";
-}
 export type GoogleToolCallDirective = Extract<AgentToolCallDirective, { tool: GoogleToolName }>;
 export type ExecutedGoogleTool = {
+  /** Internal only. Never persist the guard or its owner in the tool payload. */
+  publication?: { owner: string; check: GoogleReleaseCheck; withheld: ExecutedGoogleTool };
   directive: GoogleToolCallDirective; args: Record<string, unknown>; summary: string; outputTruncationReason: null;
   result: { kind: "google"; ok: boolean; error?: string; retryable?: boolean }; payload: Record<string, unknown>;
 };
@@ -400,24 +320,13 @@ export function isGoogleToolDirective(directive: AgentToolCallDirective): direct
 }
 export type ExecutedAgentTool =
   | ExecutedGoogleTool
-  | ExecutedSourceRequestTool
-  | ExecutedBrowserTool
-  | ExecutedWebRetrievalTool
-  | ExecutedAutomationTool
   | ExecutedTerminalTool
   | ExecutedTerminalManageTool
-  | ExecutedWebViewTool
   | ExecutedUserQuestionTool
-  | ExecutedPersonalDataTool
-  | ExecutedThreadTool
   | ExecutedBudTool;
 
 export function isBudToolDirective(directive: AgentToolCallDirective): directive is BudToolDirective {
   return isBudToolName(directive.tool);
-}
-
-export function isThreadToolDirective(directive: AgentToolCallDirective): directive is ThreadToolDirective {
-  return isThreadToolName(directive.tool);
 }
 
 export const AGENT_MESSAGE_DURATION_SOURCE = "service_wall_clock" as const;
@@ -448,7 +357,7 @@ export type AgentTransportToolError = {
 };
 
 export function toolNameForConversation(
-  tool: AgentToolCallDirective["tool"],
+  tool: StoredToolDirective["tool"],
 ):
   | "terminal_send"
   | "terminal_observe"
@@ -461,10 +370,9 @@ export function toolNameForConversation(
   | "web_view_list"
   | GoogleToolName
   | BrowserToolName
+  | RetiredContentToolName
   | PersonalDataTool
   | WebTool
-  | "data_request_api_key"
-  | "data_source_request"
   | ThreadToolName
   | BudToolName
   | AutomationToolName
@@ -478,8 +386,6 @@ export function toolNameForConversation(
     case "automations_request_activation":
     case "automations_request_existing_contacts":
     case "automations_pause":
-    case "data_request_api_key":
-    case "data_source_request":
     case "thread_start":
     case "thread_send":
     case "thread_wait":
@@ -549,10 +455,6 @@ export function isUserQuestionToolDirective(
   return directive.tool === ASK_USER_QUESTIONS_TOOL;
 }
 
-export function isPersonalDataToolDirective(directive: AgentToolCallDirective): directive is PersonalDataToolCallDirective {
-  return (PERSONAL_DATA_TOOLS as readonly string[]).includes(directive.tool);
-}
-
 export function normalizeToolKeyInput(
   keyValue: unknown,
   keysValue: unknown,
@@ -575,7 +477,7 @@ export function normalizeToolKeyInput(
 }
 
 export function buildToolArgs(
-  directive: AgentToolCallDirective,
+  directive: StoredToolDirective,
 ): Record<string, unknown> {
   switch (directive.tool) {
     case "automations_list":
@@ -586,8 +488,6 @@ export function buildToolArgs(
     case "automations_request_activation":
     case "automations_request_existing_contacts":
     case "automations_pause":
-    case "data_request_api_key":
-    case "data_source_request":
     case "thread_start":
     case "thread_send":
     case "thread_wait":

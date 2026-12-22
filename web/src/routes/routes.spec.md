@@ -258,6 +258,10 @@ Public machine-claim landing page for QR/link onboarding.
 
 ### `$budId.tsx`
 
+The existing owner feed supplies machine refresh signals to the active
+child route. Both composers can open the active Bud's Machines settings
+or request a fresh availability check.
+
 **Route**: `/$budId`
 
 Main bud layout with sidebar navigation.
@@ -472,3 +476,8 @@ name the places.
 
 Authenticated `/data/location`, rendering `LocationScreen`. The Contacts, Health
 and Data sources pages link to it.
+
+The owner-scoped Automations inventory in `automations.tsx` shows the
+execution revision's name and trigger, falling back to the draft for
+unactivated rules. When machine_required is true it names the Bud that
+needs a machine and warns that work can expire. Editing still uses the draft.

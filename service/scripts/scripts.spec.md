@@ -39,7 +39,7 @@ npx tsx scripts/query-terminal-output.ts <session-id> [options]
 
 Opt-in Phase 4 comparison using actual provider usage and disposable Chrome,
 semantic engine and REPL worker. Fixed table, article and form tasks run with
-the current REPL catalog, repeating three times by default. An optional saved REPL
+the frozen provider catalog from `browser-repl-catalog.ts`, repeating three times by default. The benchmark keeps its own historical validator and schemas outside service code. An optional saved REPL
 catalog enables alternating baseline/candidate prompt comparison. No old-tool
 execution backend remains. Writes
 0600 JSON reports to an explicit path; no service DB or user Chrome profile.

@@ -172,3 +172,11 @@ There is no per-action approval layer. User requests govern actions after consen
 unknown write outcomes retain the existing stop-and-inspect behavior. See
 [Calendar API and ownership](./google-calendar.md) and the
 [combined implementation plan](../plan/google-task-access.md).
+
+## Google CLI development status
+
+The existing Google connection continues to serve eligible human chats.
+The CLI v13 Google commands use synthetic accounts in integration tests.
+On a normal installation they return `google_unavailable`. Connecting
+Google again does not enable them. Existing access settings, sign-in and
+the mobile chat link are unchanged. See the [release checklist](../plan/skills-and-cli/validation-checklist.md#integrations--phase-7).

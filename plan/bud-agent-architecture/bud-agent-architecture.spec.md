@@ -76,10 +76,8 @@ tool, reload at compaction, the Bud page, and instruction-only skills.
 
 ### `phase-5-machine-mirror.md`
 
-Scoped; detailed design in progress (slice 5.0, 2026-12-08): the one-way, read-only mirror of a Bud's
-repository on its machines, sync and readiness, and skills with scripts.
-Slice 5.1, one path per Bud file that tools hand out and the web opens on the
-Bud page, can ship before the mirror.
+Implemented with [CLI Phase 5](../skills-and-cli/phase-5-scripts.md). Bud file links
+open the service copy and terminal scripts use read-only, revision-specific trees.
 
 ### `manual-test-checklist.md`
 
@@ -110,5 +108,5 @@ report 0.
 ## TODOs
 
 <!-- SPEC:TODO -->
-- Review `design/bud-repository-mirror.md` (phase 5, slice 5.0; drafted 2026-12-08) and settle its open questions.
+- Complete the [remaining mirror validation](../skills-and-cli/validation-checklist.md#phase-5-evidence).
 - Plan MCP and its credential layer once skills have shipped.

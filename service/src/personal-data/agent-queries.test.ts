@@ -137,7 +137,7 @@ test("exact lookup uses contact/revision IDs and preserves field, history and re
     (error: unknown) => error instanceof DataRequestError && error.code === "grant_changed");
 });
 
-test("health tools need the health scope and the matching health type, within approved history", async () => {
+test("health reads need the health scope and the matching health type, within approved history", async () => {
   const f = fixture();
   const window = { from: "2026-09-01T00:00:00Z", to: "2026-09-04T00:00:00Z" };
   await assert.rejects(f.adapter.execute("alice", "health_workouts", window), { code: "data_permission_required" });
@@ -146,6 +146,12 @@ test("health tools need the health scope and the matching health type, within ap
   assert.deepEqual(f.calls.at(-1), { method: "workouts", args: ["alice", { ...window, limit: 10, cursor: undefined, activity_type: "running", order: undefined }] });
   await f.adapter.execute("alice", "health_sleep", { ...window, timezone: "America/New_York" });
   assert.deepEqual(f.calls.at(-1), { method: "sleep", args: ["alice", { ...window, timezone: "America/New_York" }, { notBefore: new Date("2026-08-05T12:00:00Z") }] });
+  const cutoff = new Date("2026-08-05T12:00:00Z");
+  for (const operation of ["health_workouts", "health_sleep"] as const) {
+    await f.adapter.execute("alice", operation, { ...window, from: cutoff.toISOString() });
+    await assert.rejects(f.adapter.execute("alice", operation, { ...window, from: new Date(+cutoff - 1).toISOString() }),
+      { code: "history_outside_grant" });
+  }
   f.setHealthTypes(["workouts"]);
   await assert.rejects(f.adapter.execute("alice", "health_sleep", window), { code: "data_permission_required" });
   await assert.rejects(f.adapter.execute("alice", "health_workouts", { ...window, from: "2026-07-01T00:00:00Z" }), { code: "history_outside_grant" });
@@ -164,7 +170,7 @@ test("location visit and recent tools need location access and respect approved 
   await assert.rejects(f.adapter.execute("alice", "location_recent", {}), { code: "data_permission_required" });
   const f2 = fixture();
   await f2.adapter.execute("alice", "location_visits", { ...window, order: "asc", limit: 5 });
-  assert.deepEqual(f2.calls.at(-1), { method: "visits", args: ["alice", { ...window, limit: 5, cursor: undefined, order: "asc" }] });
+  assert.deepEqual(f2.calls.at(-1), { method: "visits", args: ["alice", { ...window, limit: 5, cursor: undefined, order: "asc" }, { observedSince: new Date("2026-08-05T12:00:00Z"), contactFields: ["names","organization","phones","emails"], cursorBinding: "agents:1:30" }] });
   await f2.adapter.execute("alice", "location_recent", {});
   assert.deepEqual(f2.calls.at(-1), { method: "recent", args: ["alice", { notBefore: new Date("2026-08-05T12:00:00Z") }] });
   await f2.adapter.execute("alice", "timeline_query", { ...window, kind: "visits" });
@@ -181,21 +187,21 @@ test("place tools need location access, and agents save places at coordinates or
   const f2 = fixture();
   await f2.adapter.execute("alice", "places_list", {});
   assert.deepEqual(f2.calls.at(-1), { method: "places", args: ["alice"] });
-  await f2.adapter.execute("alice", "places_create", { name: "Gym", latitude: 1, longitude: 2, radius_m: 150 });
+  await f2.adapter.execute("alice", "places_create", { name: "Gym", latitude: 1, longitude: 2, radius_m: 150 }, undefined, { cursorBinding: "cli:test", savePlaces: true });
   assert.deepEqual(f2.calls.at(-1), { method: "createPlace", args: ["alice", { name: "Gym", latitude: 1, longitude: 2, radius_m: 150 }, "agent"] });
   // OpenAI's strict schemas send unused optional arguments as null: absent, so radius_m defaults.
-  await f2.adapter.execute("alice", "places_create", { name: "Gym", visit_id: null, latitude: 1, longitude: 2, radius_m: null, note: null });
+  await f2.adapter.execute("alice", "places_create", { name: "Gym", visit_id: null, latitude: 1, longitude: 2, radius_m: null, note: null }, undefined, { cursorBinding: "cli:test", savePlaces: true });
   assert.deepEqual(f2.calls.at(-1), { method: "createPlace", args: ["alice", { name: "Gym", latitude: 1, longitude: 2 }, "agent"] });
-  await f2.adapter.execute("alice", "places_create", { name: "Home", visit_id: "v-new", latitude: null, longitude: null });
+  await f2.adapter.execute("alice", "places_create", { name: "Home", visit_id: "v-new", latitude: null, longitude: null }, undefined, { cursorBinding: "cli:test", savePlaces: true });
   assert.deepEqual(f2.calls.at(-1)!.args[1], { name: "Home", latitude: 37.7, longitude: -122.4 });
-  await f2.adapter.execute("alice", "places_create", { name: "Home", visit_id: "v-new" });
+  await f2.adapter.execute("alice", "places_create", { name: "Home", visit_id: "v-new" }, undefined, { cursorBinding: "cli:test", savePlaces: true });
   assert.deepEqual(f2.calls.at(-1)!.args[1], { name: "Home", latitude: 37.7, longitude: -122.4 });
   // The address the user stated (Phase 10) reaches the place.
-  await f2.adapter.execute("alice", "places_create", { name: "Office", latitude: 1, longitude: 2, address: "3327 26th Street, San Francisco" });
+  await f2.adapter.execute("alice", "places_create", { name: "Office", latitude: 1, longitude: 2, address: "3327 26th Street, San Francisco" }, undefined, { cursorBinding: "cli:test", savePlaces: true });
   assert.deepEqual(f2.calls.at(-1)!.args[1], { name: "Office", latitude: 1, longitude: 2, address: "3327 26th Street, San Francisco" });
-  await assert.rejects(f2.adapter.execute("alice", "places_create", { name: "Old", visit_id: "v-old" }), { code: "visit_not_found" });
-  await assert.rejects(f2.adapter.execute("alice", "places_create", { name: "X", visit_id: "missing" }), { code: "visit_not_found" });
-  await assert.rejects(f2.adapter.execute("alice", "places_create", { name: "X", owner: "bob" }), { code: "invalid_query" });
+  await assert.rejects(f2.adapter.execute("alice", "places_create", { name: "Old", visit_id: "v-old" }, undefined, { cursorBinding: "cli:test", savePlaces: true }), { code: "visit_not_found" });
+  await assert.rejects(f2.adapter.execute("alice", "places_create", { name: "X", visit_id: "missing" }, undefined, { cursorBinding: "cli:test", savePlaces: true }), { code: "visit_not_found" });
+  await assert.rejects(f2.adapter.execute("alice", "places_create", { name: "X", owner: "bob" }, undefined, { cursorBinding: "cli:test", savePlaces: true }), { code: "invalid_query" });
 });
 
 test("Phase 13: places_nearby searches around the latest location, a visit or a coordinate, and place_details reads hours", async () => {

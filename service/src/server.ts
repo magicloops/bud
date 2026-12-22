@@ -1,3 +1,5 @@
+import { registerCliInterrupt } from "./agent/terminal-cli-store.js";
+import { registerMirrorRoutes } from "./bud-content/mirror.js";
 import { subscribeTurnTimings, subscribeInvocationChanges } from "./agent/invocation-timing.js";
 import { invocationEvents } from "./agent/invocation-events.js";
 import { registerAccessLog } from "./access-log.js";
@@ -10,7 +12,8 @@ import { retrievalAvailable } from "./web-retrieval/config.js";
 import { BrowserBroker } from "./browser/broker.js";
 import { BrowserMedia } from "./browser/media.js";
 import { registerBrowserRoutes } from "./browser/routes.js";
-import { BrowserToolExecutor } from "./agent/browser-tool-executor.js";
+import { registerCliBrowser } from "./agent/browser-cli.js";
+import { BrowserCellExecutor } from "./agent/browser-tool-executor.js";
 import { RetrievalRepository } from "./web-retrieval/repository.js";
 import Fastify, { FastifyInstance, FastifyReply, FastifyRequest, FastifyServerOptions } from "fastify";
 import websocketPlugin from "@fastify/websocket";
@@ -29,6 +32,7 @@ import { registerModelsRoutes } from "./routes/models.js";
 import { AgentService, ThreadTitleService } from "./agent/index.js";
 import { repairDanglingToolCalls } from "./agent/restart-repair.js";
 import { InvocationRepository } from "./agent/invocation-repository.js";
+import { TerminalCliRuntime } from "./agent/terminal-cli-runtime.js";
 import { InvocationWorker } from "./agent/invocation-worker.js";
 import { ServiceInvocationExecutor } from "./agent/invocation-executor.js";
 import { acquireInvocationMode, readInvocationSettings, verifyAutomationProposalSchema, verifyBootstrapProposalSchema } from "./invocation-startup.js";
@@ -175,6 +179,8 @@ export async function buildServer(): Promise<FastifyInstance> {
 
   const agentLogger = server.log.child({ component: "agent" });
   const browserBroker = new BrowserBroker();
+  const browserExecutor = new BrowserCellExecutor(browserBroker);
+  let unregisterCliBrowser: (() => void) | undefined;
   const browserMediaUrl = new URL("/ws/browser-media",config.betterAuthUrl);
   browserMediaUrl.protocol = browserMediaUrl.protocol === "https:" ? "wss:" : "ws:";
   const browserMedia = new BrowserMedia(browserBroker.control,browserMediaUrl.toString());
@@ -188,16 +194,14 @@ export async function buildServer(): Promise<FastifyInstance> {
     config.agentDebug,
     config.agentOpenaiDebug,
     invocations,
-    invocationSettings.appKeysEnabled,
-    invocationSettings.automationProposalsEnabled,
-    invocationSettings.bootstrapProposalsEnabled,
-    new BrowserToolExecutor(browserBroker),
   );
   const invocationWorker = invocations ? new InvocationWorker(
     new ServiceInvocationExecutor(agentService, undefined, undefined, undefined,
       threadId => terminalSessionManager.rejectPendingRequestsForThread(threadId, "invocation_interrupted")), invocations,
     code => server.log.error({ code, component: "invocation_worker" }, "Invocation worker error"),
   ) : undefined;
+  const cliRuntime = invocationWorker ? new TerminalCliRuntime(invocationWorker.workerId,
+    () => server.log.warn({ component: "terminal_cli" }, "Terminal CLI worker or notification failure")) : undefined;
   const invocationPublisher = invocationEvents(agentRuntime, (error) => {
     agentRuntime.invalidateReplay();
     server.log.warn({ code: "invocation_publication_failed", err: error }, "Invocation state recovery required");
@@ -206,6 +210,7 @@ export async function buildServer(): Promise<FastifyInstance> {
     invocationWorker?.wake();
     invocationPublisher.changed(ids);
   };
+  const unsubscribeInterrupt = registerCliInterrupt(db, id => agentService.cancelThread(id, { interruptCommands: true }));
   const unsubscribeInvocationChanges = subscribeInvocationChanges(db, committedInvocations);
   const unsubscribeBrowserInvocations = subscribeInvocationChanges(pool, committedInvocations);
   const automationWorker = invocationSettings.automationsEnabled ? new AutomationWorker(undefined,
@@ -257,6 +262,8 @@ export async function buildServer(): Promise<FastifyInstance> {
     await pool.query("select id, control_epoch, control_state, revision, private_content, desired_state, lifecycle_request_id from browser_resource limit 0");
     await pool.query("select id, session_id, invocation_id, call_id, status from browser_handoff limit 0");
     await browserBroker.control.repository.recover();
+    await cliRuntime?.start();
+    if (cliRuntime) unregisterCliBrowser = registerCliBrowser(browserExecutor);
     invocationWorker?.start();
     browserBroker.start(() => server.log.warn({component:"browser",code:"cleanup_failed"},"Browser cleanup failed"));
     server.log.info({ admission_mode: invocationSettings.mode,
@@ -282,14 +289,17 @@ export async function buildServer(): Promise<FastifyInstance> {
   let grpcDataGateway: Awaited<ReturnType<typeof startGrpcDataGateway>>;
   let stopPersonalData = async () => {};
   server.addHook("preClose", async () => {
+    unregisterCliBrowser?.();
     browserMedia.stop();
     await browserBroker.stop();
+    await cliRuntime?.stop();
     await automationWorker?.stop();
     await invocationWorker?.stop();
   });
   server.addHook("onClose", async () => {
     await automationWorker?.stop();
     await invocationWorker?.stop();
+    await cliRuntime?.stop();
     clearInterval(retrievalCleanupTimer);
     await retrievalCleanup;
     await stopPersonalData();
@@ -299,6 +309,7 @@ export async function buildServer(): Promise<FastifyInstance> {
     await stopGuestUsageFlush();
     terminalSessionManager.stopIdleChecks();
     unsubscribeTiming();
+    unsubscribeInterrupt();
     unsubscribeInvocationChanges();
     unsubscribeBrowserInvocations();
     await invocationPublisher.flush();
@@ -332,6 +343,7 @@ export async function buildServer(): Promise<FastifyInstance> {
   }));
   await registerBudRoutes(server, terminalSessionManager);
   await registerBudContentRoutes(server);
+  registerMirrorRoutes(server);
   await registerMachineRoutes(server, terminalSessionManager);
   await registerProxyRoutes(server);
   await registerFileRoutes(server);

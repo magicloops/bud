@@ -8,6 +8,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import Fastify from "fastify";
 import { config } from "../config.js";
 import * as schema from "../db/schema.js";
+import { GoogleAgentExecutor } from "./agent-executor.js";
 import { GoogleConnections } from "./connections.js";
 import { googleFetch, googleJson } from "./http.js";
 import { GoogleOAuth } from "./oauth.js";
@@ -734,6 +735,84 @@ test("owned Google grants: callback binding, expiry, replay, partial consent, re
   // A second service instance: its own process state, the same database.
   const instance = (oauthFetch: typeof fetch, api: typeof fetch = fixture.fetcher) =>
     new GoogleConnections(fixture.config, database, () => key, new GoogleOAuth(fixture.config, oauthFetch), api);
+
+  await t.test("Google executor withholds in-flight results after revoke, disconnect, regrant or narrower scopes", async () => {
+    for (const change of ["revoke", "disconnect", "regrant", "scopes", "confirmed write"] as const) {
+      const owner = "late-" + change.replace(" ", "-");
+      await pool.query("insert into fixture_user values ($1)", [owner]);
+      const { connection_id: id } = await grantWith(manager, owner, [
+        { service: "calendar", access: "read_write" }, { service: "gmail", access: "read_only" },
+      ]);
+      const provider = gate();
+      let sent = 0;
+      const slow = instance(fixture.fetcher, async () => {
+        sent++;
+        provider.enter();
+        await provider.held;
+        return Response.json({ id: "private-provider-response" });
+      });
+      const executor = new GoogleAgentExecutor(slow, async () => "bud");
+      const confirmed = change === "confirmed write";
+      const pending = executor.execute("thread", { type: "tool_call", tool: "google_call", callId: "late", args: {
+        connection_id: id, tool_name: confirmed ? "calendar_delete_event" : "calendar_list_calendars",
+        arguments_json: confirmed ? JSON.stringify({ calendar_id: "primary", event_id: "private-event", expected_etag: '"v1"' }) : "{}",
+      } }, owner, signal, { googleEnabled: true, invocation: { id: "turn", fence: 1, workerId: "worker" },
+        async checkpoint() {}, async beforeTool() {}, async afterTool() {} });
+      await Promise.race([provider.entered, pending.then(() => assert.fail("fetch was never sent"))]);
+      try {
+        if (change === "disconnect") await manager.disconnect(owner, id);
+        else if (change === "scopes") {
+          // A token refresh can drop Calendar without changing the grant epoch.
+          await pool.query("update google_connection set granted_scopes=$1 where id=$2", [serviceScopes("gmail", "read_only"), id]);
+        } else {
+          await manager.revokeService(owner, id, "calendar");
+          if (change === "regrant") await grantWith(manager, owner);
+        }
+      } finally { provider.open(); }
+      const result = await pending;
+      assert.equal(sent, 1);
+      assert.equal(result.result.ok, confirmed);
+      assert.equal(result.payload.retryable, false);
+      assert.equal(result.payload.details_withheld, true);
+      assert.equal(result.payload.effect_confirmed, confirmed || undefined);
+      if (!confirmed) assert.equal(result.result.error, "google_connection_changed");
+      assert.doesNotMatch(JSON.stringify(result.payload), /private-|@example|connection_id|connect_request/);
+    }
+  });
+
+  await t.test("publication shares the grant lock with readers and excludes a concurrent credential edit", async () => {
+    const owner = "publication";
+    await pool.query("insert into fixture_user values ($1)", [owner]);
+    const { connection_id: id } = await grantWith(manager, owner);
+    const inventory = await manager.agentInventory(owner);
+    const reader = new GoogleAgentExecutor(factory(), async () => "bud");
+    const execution = await reader.execute("thread", { type: "tool_call", tool: "google_call", callId: "read",
+      args: { connection_id: id, tool_name: "calendar_list_calendars", arguments_json: "{}" } }, owner, signal,
+      { googleEnabled: true, invocation: { id: "turn", fence: 1, workerId: "worker" },
+        async checkpoint() {}, async beforeTool() {}, async afterTool() {} });
+    const check = execution.publication!.check;
+    const replica = new Pool({ connectionString: config.databaseUrl, options: `-c search_path=${namespace}`, max: 1 });
+    try {
+      await database.transaction(async tx => {
+        assert.equal(await check(tx), true);
+        await assert.rejects(replica.query("select id from google_connection where id=$1 for update nowait", [id]),
+          { code: "55P03" });
+      });
+      await replica.query("begin");
+      await replica.query("select id from google_connection where id=$1 for update nowait", [id]);
+      try {
+        await database.transaction(async tx => {
+          assert.equal(await check(tx), false);
+          assert.equal(await inventory.check(tx), false);
+        });
+      } finally { await replica.query("rollback"); }
+      await manager.disconnect(owner, id);
+      await database.transaction(async tx => {
+        assert.equal(await check(tx), false);
+        assert.equal(await inventory.check(tx), false);
+      });
+    } finally { await replica.end(); }
+  });
 
   await t.test("Drive accounts on two service instances contend on the canonical shared file and can edit other files", async () => {
     const owner = "drive-collaboration", primary = "drive-primary", secondary = "drive-secondary";

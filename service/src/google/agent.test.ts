@@ -26,18 +26,20 @@ const hooks: AgentExecutionHooks = {
 const call: GoogleToolCallDirective = { type: "tool_call", tool: "google_call", callId: "call",
   args: { connection_id: "connection", tool_name: "calendar_create_event", arguments_json: JSON.stringify({ calendar_id: "primary", event: { summary: "Test", start: { date_time: "2030-11-13T15:00:00-08:00" }, end: { date_time: "2030-11-13T15:15:00-08:00" } } }) } };
 
-function fixtureExecutor() {
+const emptyInventory = async () => ({ accounts: [], check: async () => true });
+
+function fixtureExecutor(allowPublication = true) {
   const fixture = googleFixture();
   let owns = true;
   let onDispatch = () => {};
-  const connections: Pick<GoogleConnections, "list" | "call"> = {
-    list: async owner => owner === "alice" ? [{ connection_id: "connection", email: "alice@example.com",
+  const connections: Pick<GoogleConnections, "agentInventory" | "call"> = {
+    agentInventory: async owner => ({ check: async () => true, accounts: owner === "alice" ? [{ connection_id: "connection", email: "alice@example.com",
       status: "connected", calendar_access: true, gmail_access: false, drive_access: false,
       calendar_write_access: true, gmail_write_access: false, drive_write_access: false,
-      access: { calendar: "read_write", gmail: "none", drive: "none" }, updated_at: new Date().toISOString() }] : [],
+      access: { calendar: "read_write", gmail: "none", drive: "none" }, updated_at: new Date().toISOString() }] : [] }),
     call: async (owner, id, request, signal, beforeDispatch, _service, authorization) => {
       assert.equal(owner, "alice"); assert.equal(id, "connection");
-      await beforeDispatch("dispatch", { connection_id: "connection", email: "alice@example.com" });
+      await beforeDispatch("dispatch", { connection_id: "connection", email: "alice@example.com" }, async tx => !tx || allowPublication);
       authorization?.onDispatchChange?.(true);
       const reply = await googleJson(googleFetch(fixture.fetcher, signal),
         `https://www.googleapis.com/calendar/v3${request.path}`, owner, { method: request.method,
@@ -101,8 +103,8 @@ test("oversized Gmail threads retain newest messages as valid bounded JSON with 
     payload: { mimeType: "text/plain", headers: [{ name: "Subject", value: "Conversation" }],
       body: { data: Buffer.from(`reply ${index}: ` + '最新🌱\n"'.repeat(4000)).toString("base64url") } } }));
   let requests = 0;
-  const executor = new GoogleAgentExecutor({ list: async () => [], call: async (_owner, _id, request, _signal, before) => {
-    await before("dispatch", { connection_id: "connection", email: "alice@example.com" }); requests++;
+  const executor = new GoogleAgentExecutor({ agentInventory: emptyInventory, call: async (_owner, _id, request, _signal, before) => {
+    await before("dispatch", { connection_id: "connection", email: "alice@example.com" }, async () => true); requests++;
     return request.path === "/threads/conversation" ? { id: "conversation", messages } : messages.find(message => request.path === `/messages/${message.id}`)!;
   } }, async () => "bud");
   const invoke = (tool_name: string, args: unknown) => executor.execute("thread", { ...call, args: { connection_id: "connection", tool_name,
@@ -128,7 +130,7 @@ test("oversized Gmail threads retain newest messages as valid bounded JSON with 
 
 test("transient Google refresh failure remains retryable without an OAuth card or automatic retry", async () => {
   let attempts = 0;
-  const executor = new GoogleAgentExecutor({ list: async () => [], call: async () => {
+  const executor = new GoogleAgentExecutor({ agentInventory: emptyInventory, call: async () => {
     attempts++;
     throw new GoogleError("google_refresh_unavailable", true);
   } }, async () => "bud");
@@ -142,8 +144,8 @@ test("transient Google refresh failure remains retryable without an OAuth card o
 });
 
 test("oversized non-Gmail fallback is a valid JSON preview within the existing result cap", async () => {
-  const executor = new GoogleAgentExecutor({ list: async () => [], call: async (_owner, _id, _request, _signal, before) => {
-    await before("dispatch", { connection_id: "connection", email: "alice@example.com" }); return { id: "event", description: '🌱"\\'.repeat(12000) };
+  const executor = new GoogleAgentExecutor({ agentInventory: emptyInventory, call: async (_owner, _id, _request, _signal, before) => {
+    await before("dispatch", { connection_id: "connection", email: "alice@example.com" }, async () => true); return { id: "event", description: '🌱"\\'.repeat(12000) };
   } }, async () => "bud");
   const result = await executor.execute("thread", { ...call, args: { connection_id: "connection", tool_name: "calendar_get_event",
     arguments_json: JSON.stringify({ calendar_id: "primary", event_id: "event" }) } }, "alice", new AbortController().signal, hooks);
@@ -158,10 +160,10 @@ test("task discovery requests only its exact access level and skips consent for 
   for (const service of ["calendar", "gmail", "drive"] as const) {
     for (const granted of ["none", "read_only", "read_write"] as const) {
       for (const requested of ["read_only", "read_write"] as const) {
-        const executor = new GoogleAgentExecutor({ list: async () => [{ connection_id: "connection", email: "alice@example.com",
+        const executor = new GoogleAgentExecutor({ agentInventory: async () => ({ check: async () => true, accounts: [{ connection_id: "connection", email: "alice@example.com",
           status: "connected", calendar_access: true, gmail_access: true, drive_access: true,
           calendar_write_access: true, gmail_write_access: true, drive_write_access: true,
-          access: { calendar: "none", gmail: "none", drive: "none", [service]: granted }, updated_at: "now" }],
+          access: { calendar: "none", gmail: "none", drive: "none", [service]: granted }, updated_at: "now" }] }),
           call: async () => { throw new Error("Discovery must not dispatch"); } }, async () => "bud");
         const result = await executor.execute("thread", { ...call, tool: "google_search_tools", args: { service, query: "", access: requested } },
           "alice", new AbortController().signal, hooks);
@@ -169,6 +171,7 @@ test("task discovery requests only its exact access level and skips consent for 
         assert.deepEqual(result.payload.connect_request, sufficient ? undefined : { provider: `google_${service}`, thread_id: "thread", access: requested,
           ...(granted !== "none" ? { connection_id: "connection" } : {}) });
         assert.equal((result.payload.tools as unknown[]).length > 0, sufficient);
+        if (granted === "read_only") assert.ok((result.payload.tools as { access: string }[]).every(t => t.access === "read"));
       }
     }
   }
@@ -180,9 +183,9 @@ test("Gmail, Calendar and Drive discovery require a choice and scope tools and u
     { connection_id: "work", email: "me@work.example", access: { gmail: "read_write", calendar: "read_only", drive: "read_only" } },
   ] as const;
   const executor = new GoogleAgentExecutor({
-    list: async () => connections.map(row => ({ ...row, status: "connected", updated_at: "now",
+    agentInventory: async () => ({ check: async () => true, accounts: connections.map(row => ({ ...row, status: "connected", updated_at: "now",
       calendar_access: true, gmail_access: true, drive_access: true, gmail_write_access: row.access.gmail === "read_write",
-      calendar_write_access: row.access.calendar === "read_write", drive_write_access: row.access.drive === "read_write" })),
+      calendar_write_access: row.access.calendar === "read_write", drive_write_access: row.access.drive === "read_write" })) }),
     call: async () => { throw new Error("Discovery must not dispatch"); },
   }, async () => "bud");
   for (const service of ["gmail", "calendar", "drive"] as const) {
@@ -211,6 +214,20 @@ test("Gmail, Calendar and Drive discovery require a choice and scope tools and u
   }
 });
 
+test("discovery withholds all account identities and access cards when an observed grant changes", async () => {
+  const executor = new GoogleAgentExecutor({
+    agentInventory: async () => ({ accounts: [{ connection_id: "removed", email: "removed@example.com",
+      status: "connected", access: { calendar: "none", gmail: "read_only", drive: "none" },
+      calendar_access: false, calendar_write_access: false, gmail_access: true, gmail_write_access: false,
+      drive_access: false, drive_write_access: false, updated_at: "now" }], check: async () => false }),
+    call: async () => assert.fail("discovery must not dispatch"),
+  }, async () => "bud");
+  const result = await executor.execute("thread", { ...call, tool: "google_search_tools",
+    args: { query: "", service: "calendar" } }, "alice", new AbortController().signal, hooks);
+  assert.equal(result.result.error, "google_connection_changed");
+  assert.doesNotMatch(JSON.stringify(result.payload), /removed|connect_request|connections/);
+});
+
 test("a request to add a Google account opens the chooser even with an existing eligible account", async () => {
   const { executor, fixture } = fixtureExecutor();
   const run = (extra: Record<string, unknown>) => executor.execute("thread", { ...call, tool: "google_search_tools",
@@ -232,7 +249,7 @@ test("strict OpenAI discovery can ask for the default service and access", async
     assert.ok(strict.parameters.properties[field].type.includes("null"));
     assert.ok(strict.parameters.properties[field].enum.includes(null));
   }
-  const executor = new GoogleAgentExecutor({ list: async () => [], call: async () => assert.fail() }, async () => "bud");
+  const executor = new GoogleAgentExecutor({ agentInventory: emptyInventory, call: async () => assert.fail() }, async () => "bud");
   for (const field of ["connection_id", "add_account"]) {
     assert.ok(strict.parameters.required.includes(field));
     assert.ok(strict.parameters.properties[field].type.includes("null"));
@@ -262,8 +279,8 @@ test("validation reports actionable fields and malformed JSON before dispatch", 
 
 test("transient reads are retryable while ambiguous writes require review", async () => {
   const invoke = (status: number, write: boolean) => {
-    const executor = new GoogleAgentExecutor({ list: async () => [], call: async (_o, _id, _r, _s, before, _svc, auth) => {
-      await before("dispatch", { connection_id: "connection", email: "alice@example.com" });
+    const executor = new GoogleAgentExecutor({ agentInventory: emptyInventory, call: async (_o, _id, _r, _s, before, _svc, auth) => {
+      await before("dispatch", { connection_id: "connection", email: "alice@example.com" }, async () => true);
       if (write) auth?.onDispatchChange?.(true);
       throw new GoogleHttpError(status);
     } }, async () => "bud");
@@ -279,8 +296,8 @@ test("transient reads are retryable while ambiguous writes require review", asyn
 
 test("cancellation after the write checkpoint but before fetch keeps the cancellation reason", async () => {
   const controller = new AbortController();
-  const executor = new GoogleAgentExecutor({ list: async () => [], call: async (_o, _id, _r, signal, before) => {
-    await before("dispatch", { connection_id: "connection", email: "alice@example.com" });
+  const executor = new GoogleAgentExecutor({ agentInventory: emptyInventory, call: async (_o, _id, _r, signal, before) => {
+    await before("dispatch", { connection_id: "connection", email: "alice@example.com" }, async () => true);
     controller.abort(new Error("canceled before fetch"));
     signal.throwIfAborted();
     assert.fail("a canceled write should never reach fetch");
@@ -289,7 +306,7 @@ test("cancellation after the write checkpoint but before fetch keeps the cancell
 });
 
 test("actual tool access controls upgrade cards including read-only POST free/busy", async () => {
-  const executor = new GoogleAgentExecutor({ list: async () => [], call: async (_owner, _id, _request, _signal, _before, _service, options) => {
+  const executor = new GoogleAgentExecutor({ agentInventory: emptyInventory, call: async (_owner, _id, _request, _signal, _before, _service, options) => {
     throw new GoogleError(options?.access === "write" ? "google_calendar_write_permissions_required" : "google_calendar_permissions_required");
   } }, async () => "bud");
   for (const directive of [call, { ...call, args: { connection_id: "connection", tool_name: "calendar_free_busy",
@@ -302,8 +319,8 @@ test("actual tool access controls upgrade cards including read-only POST free/bu
 
 test("disabled Calendar API gives setup guidance and remains a definite write rejection", async () => {
   let requests = 0;
-  const executor = new GoogleAgentExecutor({ list: async () => [], call: async (_owner, _id, request, signal, beforeDispatch, _service, authorization) => {
-    await beforeDispatch("dispatch", { connection_id: "connection", email: "alice@example.com" });
+  const executor = new GoogleAgentExecutor({ agentInventory: emptyInventory, call: async (_owner, _id, request, signal, beforeDispatch, _service, authorization) => {
+    await beforeDispatch("dispatch", { connection_id: "connection", email: "alice@example.com" }, async () => true);
       authorization?.onDispatchChange?.(true);
     return googleJson(googleFetch(async () => {
       requests++;
@@ -321,7 +338,7 @@ test("disabled Calendar API gives setup guidance and remains a definite write re
 
 test("missing or revoked Calendar access offers in-chat consent only to the owning human", async () => {
   let failure = "google_reconnect_required";
-  const executor = new GoogleAgentExecutor({ list: async () => [], call: async () => { throw new GoogleError(failure); } },
+  const executor = new GoogleAgentExecutor({ agentInventory: emptyInventory, call: async () => { throw new GoogleError(failure); } },
     async owner => owner === "alice" ? "bud" : undefined);
   const signal = new AbortController().signal;
   const discovery = { ...call, tool: "google_search_tools" as const, args: { query: "calendar" } };
@@ -339,24 +356,32 @@ test("missing or revoked Calendar access offers in-chat consent only to the owni
   assert.ok((await executor.execute("thread", call, "alice", signal, hooks)).payload.connect_request);
   failure = "google_not_found";
   assert.equal((await executor.execute("thread", call, "alice", signal, hooks)).payload.connect_request, undefined);
-  const rejected = new GoogleAgentExecutor({ list: async () => [], call: async (_owner, _id, _request, _signal, before) => {
-    await before("dispatch", { connection_id: "connection", email: "alice@example.com" }); throw new GoogleHttpError(401);
+  const rejected = new GoogleAgentExecutor({ agentInventory: emptyInventory, call: async (_owner, _id, _request, _signal, before) => {
+    await before("dispatch", { connection_id: "connection", email: "alice@example.com" }, async () => true); throw new GoogleHttpError(401);
   } }, async () => "bud");
   assert.ok((await rejected.execute("thread", call, "alice", signal, hooks)).payload.connect_request);
   const { executor: connected } = fixtureExecutor();
   assert.equal((await connected.execute("thread", discovery, "alice", signal, hooks)).payload.connect_request, undefined);
 });
 
-for (const lostResponse of [false, true]) test(`agent loop ${lostResponse ? "leaves unknown write intent unresolved" : "delivers Google evidence with owner attribution"}`, async t => {
+for (const outcome of ["published", "revoked before commit", "lost response"]) test(`agent loop Google write: ${outcome}`, async t => {
+  const lostResponse = outcome === "lost response";
+  const revoked = outcome === "revoked before commit";
   t.after(() => mock.restoreAll());
-  mock.method(db, "insert", () => ({ values: () => ({}) }) as never);
+  const stored: Record<string, unknown>[] = [], events: unknown[] = [];
+  mock.method(db, "execute", async () => []);
+  mock.method(db, "insert", () => ({ values(row: Record<string, unknown>) {
+    if (row.role === "tool" || row.kind === "tool_result") stored.push(row);
+    return { returning: () => [{ ...row, messageId: "message", createdAt: new Date() }] };
+  } }) as never);
   mock.method(db, "transaction", async (fn: (tx: unknown) => Promise<unknown>) => fn({ insert: db.insert.bind(db) }));
-  const runtime = { markThinking() {}, setEnvironment() {}, finishTurn() {}, setLastError() {}, emit() { return "cursor"; } };
+  const runtime = { markThinking() {}, setEnvironment() {}, finishTurn() {}, setLastError() {}, setPendingTool() {},
+    emit(_thread: string, event: { event: string }) { if (event.event === "agent.tool_result") events.push(event); return "cursor"; } };
   const service = new AgentService({} as never, runtime as never, logger as never, false, false);
   Reflect.set(service, "getEnvironmentForThread", async () => offline);
   Reflect.set(service, "compactConversationIfNeeded", async () => null);
   Reflect.set(service, "conversationLoader", { loadWithDiagnostics: async () => ({ messages: [], reconstruction: { mode: "canonical_only" } }) });
-  const { executor, fixture } = fixtureExecutor();
+  const { executor, fixture } = fixtureExecutor(!revoked);
   if (lostResponse) fixture.loseReply();
   Reflect.set(service, "googleToolExecutor", executor);
   let invocations = 0;
@@ -373,29 +398,35 @@ for (const lostResponse of [false, true]) test(`agent loop ${lostResponse ? "lea
     delivered = messages;
     return { response, assistantClientId: null, reasoningSegments: [], assistantTiming: null };
   });
-  let recorded = false, completed = false, intentCount = 0;
-  Reflect.set(service, "transcriptWriter", {
-    emitToolCall: () => ({ clientArgs: call.args }),
-    recordToolResult: async (args: { execution: { payload: Record<string, unknown> }; ownerUserId: string }) => {
-      assert.equal(args.ownerUserId, "alice"); recorded = true;
-      return { payload: args.execution.payload, message: { message_id: "message" } };
-    }, recordFinalAssistant: async () => { assert.ok(recorded); },
-  });
+  let completed = false, intentCount = 0;
+  // Keep the real transcript writer for the tool insert and live event.
+  Reflect.set(Reflect.get(service, "transcriptWriter"), "recordFinalAssistant", async () => {});
   const run = Reflect.get(service, "runAgentFlow").bind(service);
   const result = run({ threadId: "thread", turnId: "turn", sessionId: null, model: "fixture",
     modelReasoning: { providerModel: "fixture", reasoningLevel: "low" },
     modelSelection: { model: "fixture", reasoningEffort: "low", source: "explicit_request" },
     environment: offline, ownerUserId: "alice", controller: new AbortController(), executionHooks: {
       ...hooks, beforeTool: async () => { assert.equal(fixture.calls.length, 0); intentCount++; },
-      afterTool: async () => { assert.ok(recorded); completed = true; },
+      afterTool: async (_directive: unknown, execution: { payload: Record<string, unknown> }) => {
+        assert.equal(execution.payload.details_withheld, revoked || undefined);
+        completed = true;
+      },
     } });
   if (lostResponse) {
     await assert.rejects(result, /google_outcome_unknown/);
-    assert.equal(invocations, 1); assert.equal(recorded, false); assert.equal(completed, false);
+    assert.equal(invocations, 1); assert.equal(stored.length, 0); assert.equal(completed, false);
   } else {
     await result;
     assert.equal(invocations, 2); assert.ok(completed);
-    assert.match(JSON.stringify(delivered), /event for alice/);
+    assert.equal(stored.length, 2);
+    assert.ok(stored.every(row => row.createdByUserId === "alice"));
+    assert.equal(events.length, 1);
+    for (const sink of [...stored, ...events, delivered]) {
+      if (revoked) {
+        assert.doesNotMatch(JSON.stringify(sink), /event for alice|alice@example/);
+        assert.match(JSON.stringify(sink), /effect_confirmed/);
+      } else assert.match(JSON.stringify(sink), /event for alice/);
+    }
   }
   assert.equal(intentCount, 1); assert.equal(fixture.calls.length, 1);
 });

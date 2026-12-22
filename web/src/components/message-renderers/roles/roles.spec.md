@@ -102,3 +102,10 @@ Pure helper seam for the Markdown renderer's file-open affordances.
 ### `proxy-link.tsx`, `proxy-link-resolution.ts`
 
 Markdown HTTP(S) link clicks reserve a browser tab, resolve the clicked hostname through the authenticated API, and mint a viewer grant for the exact encoded path/query/fragment when owned. No dependency on the current Bud or attachment; old aliases remain usable. Only a resolver 404 falls back to the original external link; other errors display inline. The resolver sends only the hostname; it does not send external page paths. `proxy-link-resolution.test.ts` covers old links, path preservation, external fallback and grant failures. Context-menu copy/open uses the original clean URL and requires an existing viewer cookie when opened outside Bud.
+
+## Bud file paths
+
+`markdown-file-actions.ts` recognizes current and commit-specific mirror
+paths in links and inline code. `markdown-content.tsx` routes them to Bud
+content before machine file actions. `markdown-file-actions.test.ts`
+covers path matching and encoding.

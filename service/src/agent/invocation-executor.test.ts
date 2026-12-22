@@ -1,3 +1,4 @@
+import { operations, CLI_VERSION } from "./cli-version.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ServiceInvocationExecutor } from "./invocation-executor.js";
@@ -5,6 +6,7 @@ import type { Invocation } from "./invocation-repository.js";
 import { buildAgentEnvironmentSnapshot } from "./environment.js";
 import type { AgentExecutionHooks } from "./execution-lifecycle.js";
 
+const cli = { version: CLI_VERSION, operations: ["context", "receipt", ...operations] };
 const invocation = { id: "inv", turnId: "turn", threadId: "thread", budId: "bud", createdByUserId: "owner",
   origin: "automation", model: "gpt-5.6-sol", reasoningEffort: "low" } as Invocation;
 const environment = (online: boolean) => buildAgentEnvironmentSnapshot({ budId: "bud",
@@ -12,8 +14,8 @@ const environment = (online: boolean) => buildAgentEnvironmentSnapshot({ budId: 
 /** The Bud as preflight loads it: its default machine, plus any further granted machines. */
 const owned = (capabilities: Record<string, unknown> = {},
   others: Array<{ machineId: string; capabilities: Record<string, unknown>; isDefault: boolean }> = []) =>
-  async () => ({ machines: [{ machineId: "machine", capabilities, isDefault: true }, ...others] });
-const localCapabilities = { llm: { servers: [{ id: "local", provider: "bud_local", healthy: true,
+  async () => ({ machines: [{ machineId: "machine", capabilities: { cli, ...capabilities }, isDefault: true }, ...others] });
+const localCapabilities = { cli, llm: { servers: [{ id: "local", provider: "bud_local", healthy: true,
   request_mode: "openai_chat_completions", generation_path: "/v1/chat/completions",
   compatibility: ["openai_chat_completions"], models: [{ id: "fixture-local", validated: false }] }] } };
 
@@ -26,13 +28,14 @@ test("automation waits for its machine while manual cloud chat remains available
   await assert.rejects(absent.preflight(invocation), /invocation_authority_lost/);
 });
 
-test("an automation runs on a Bud with no machine and waits only while all its machines are offline", async () => {
+test("automations wait for a granted online CLI even without data scopes", async () => {
+  const machines: { machineId: string; capabilities: Record<string, unknown>; isDefault: boolean }[] = [];
   let env = buildAgentEnvironmentSnapshot({ budId: "bud", machines: [] });
   const executor = new ServiceInvocationExecutor({ getEnvironmentForBud: async () => env } as never,
-    async () => ({ machines: [] }), () => true, false, undefined, async () => "ready");
-  // No machine: nothing to wait for. The turn gets the "no machine" environment.
+    async () => ({ machines }), () => true, false, undefined, async () => "ready");
   assert.equal(env.mode, "no_machine");
-  assert.equal(await executor.preflight(invocation), "ready");
+  assert.equal(await executor.preflight(invocation), "waiting_for_machine");
+  assert.equal(await executor.preflight({ ...invocation, origin: "human" }), "ready");
   // A machine-local model whose machine is not granted keeps an automation waiting for the model...
   assert.equal(await executor.preflight({ ...invocation, model: "machine-local:gone:fixture-local" } as Invocation), "waiting_for_model");
   // ...and is an error for a person, who chose it for this turn.
@@ -46,6 +49,10 @@ test("an automation runs on a Bud with no machine and waits only while all its m
   env = two(false, false);
   assert.equal(await executor.preflight(invocation), "waiting_for_machine");
   env = two(false, true);
+  assert.equal(await executor.preflight(invocation), "waiting_for_machine");
+  machines.push({ machineId: "second", capabilities: {}, isDefault: false });
+  assert.equal(await executor.preflight(invocation), "waiting_for_machine");
+  machines[0].capabilities = { cli };
   assert.equal(await executor.preflight(invocation), "ready");
 });
 
@@ -81,7 +88,7 @@ test("executor preserves invocation identity and fences tools if availability ch
     checkpoint: async () => {}, beforeTool: async () => { dispatched++; }, afterTool: async () => {},
   }), { status: "succeeded" });
   online = false;
-  await assert.rejects(guarded.beforeTool({ type: "tool_call", tool: "contacts_search", callId: "call", args: {} }), /selected_execution_unavailable/);
+  await assert.rejects(guarded.beforeTool({ type: "tool_call", tool: "skill_load", callId: "call", args: {} }), /selected_execution_unavailable/);
   assert.equal(dispatched, 0);
 });
 
@@ -169,7 +176,7 @@ test("automation policy defers paused work and rejects revoked authority before 
     checkpoint: async () => {}, beforeTool: async () => { dispatched = true; }, afterTool: async () => {},
   });
   revoked = true;
-  await assert.rejects(guarded.beforeTool({ type: "tool_call", tool: "contacts_search", callId: "revoked", args: {} }), /data_permission_changed/);
+  await assert.rejects(guarded.beforeTool({ type: "tool_call", tool: "skill_load", callId: "revoked", args: {} }), /data_permission_changed/);
   assert.equal(dispatched, false);
 });
 

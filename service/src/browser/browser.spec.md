@@ -1,6 +1,6 @@
 # Browser broker
 
-Production bridge from `BrowserToolExecutor` to the selected Bud's authenticated
+Production bridge from `BrowserCellExecutor` to the default machine's authenticated
 control connection. It launches no service-local Chrome and imports no spike code.
 
 ## Files
@@ -260,9 +260,9 @@ carrier/media loss and daemon boot changes remain independently detected. Tool
 results and durable no-replay receipts are unchanged. See the
 [viewer reconnect investigation](../../../debug/browser-action-viewer-reconnect.md).
 
-## Durable return-control waits (Phase 3e)
+## Historical return-control waits (Phase 3e)
 
-With a capable handoff carrier and durable execution hook, private-session admission
+Earlier direct calls used a durable execution hook. Their private-session admission
 atomically parks the original invocation/action and creates a `return_control`
 handoff before any daemon command. Lock order starts at Bud/browser resource before thread → invocation → action →
 workspace; acknowledged return locks all affected pending invocations before workspaces. Return
@@ -323,13 +323,11 @@ moving a running invocation into waiting_for_user. The later worker notification
 is not the timing boundary. Continuation tests verify this path and ordinary
 agent/user handoffs exclude private wait time and accumulate on resume.
 
-## Read-only catalog availability
+## Availability
 
-Broker availability checks live carrier capabilities and handoff state without
-requiring an active invocation. AgentService gates catalog eligibility separately
-and forwards actual invocation context during execution. Executor owner checks
-still precede availability reads; dispatch still requires the repository's real
-invocation lease/fence and action receipt. Idle accounting cannot execute a tool.
+The terminal CLI checks the current carrier for REPL support after owner
+authorization. Dispatch requires an active worker lease and a matching CLI
+receipt. Provider catalog selection and idle accounting never probe the broker.
 
 ## Agent viewer continuity (Phase 3j)
 
@@ -427,10 +425,9 @@ No schema change is needed.
 
 ## Confirmed low-severity defects (Phase 3u)
 
-P3: a timer heartbeat blocked on the invocation row during the durable park
-transaction fails after the park commits; the worker now ignores that lease
-loss once `browserWaitParked` has run instead of aborting the controller (a
-pre-commit renew hook would wait on the transaction's own row lock).
+The worker suspends the heartbeat timer and drains pending renewals before
+the CLI park transaction changes the lease fence. It resumes the timer only
+if the invocation remains active.
 P4: `repository.prepare` tracks whether its transaction is open, so the
 committed `browser_interrupted_reopen_required` path issues no stray rollback,
 and the `browser_dispatched` receipt is stamped only after that decision.
@@ -473,25 +470,15 @@ No new route, table, viewer identity or permission path is introduced.
 
 ## Internal browser REPL — Phase 1
 
-`BrowserBroker.executeCell(context, code)` uses existing authorized admission,
-ensure and dispatch; Phase 2 exposes it through the development catalog, without
-a new public route. Callers
-record a `browser_exec` action intent through the existing invocation repository.
-It requires matching service/daemon/helper builds and `browser.repl:true`;
-unsupported peers reject before cell dispatch.
+`BrowserBroker.executeCell(context, code)` requires a REPL-capable carrier.
+The CLI uses a service-issued dispatch ID and source hash, bound to the same
+transport. Admission and output delivery both check control. A private browser
+rejects a new CLI cell without issuing a help request. After a failure or
+an uncertain dispatch, inspect the browser before repeating an action.
 
-`repository.ts` atomically stamps `evidence.browser_cell` with a SHA-256 code hash
-and full dispatch identity (excluding source). It stores the first bounded result
-immutably, even after takeover fences delivery. `completeAction` preserves this
-receipt when settling the action. Same-call retries, including while the daemon is offline, return the saved result after
-current ownership/lease checks and evidence authorization; missing results return
-unknown, never another dispatch. Reusing the call ID with different source rejects.
-Expired invocations retain existing needs-review recovery; no cell stack is resumed.
-
-Cells preserve existing Chrome health regardless of local success/failure. Their
-worker lifetime is independent of the browser. Private admission parks through the
-existing durable Return/Cancel flow; normal Return and confirmed restart produce
-not-executed continuation results with fresh-observation guidance, never code replay.
+Older invocation actions store immutable `evidence.browser_cell` receipts.
+Their continuations preserve call pairing and never replay queued code.
+The CLI uses the [terminal action receipt](#terminal-browser-cells) instead.
 `continuation.test.ts` includes REPL Return, cancel, restart and provider-ledger /
 canonical transcript pairing. Owner/tenant stamps inherit the existing invocation.
 
@@ -505,7 +492,7 @@ No DB migration, new route, viewer identity, or web/mobile change.
 
 ## REPL observation experiment — Phase 2
 
-`broker.ts` admits `browser_exec` through the same invocation, wait and receipt
+`broker.ts` admits `bud browser exec` through the authorized CLI receipt
 path, including creation/recovery of an owned workspace. Availability requires the
 REPL capability in every environment. For vision
 models it issues two single-use agent-capture tickets in service-owned
@@ -519,8 +506,7 @@ no browser route. `image-references.ts` selects the newest eight cell images,
 including authorized images emitted before a later
 cell exception. Hydration rechecks owner/thread/call and vision/evidence authority.
 Context accounting counts selected images, not tool-result blocks.
-No new table, migration or client contract; deploy the matching prepared add-on
-and daemon together with the REPL-only service catalog. No comparison-mode flag.
+Deploy the matching prepared add-on, daemon and [v13 CLI](../../../docs/proto.md#terminal-cli-v13) together.
 
 
 ## REPL standard output — Phase 5
@@ -636,20 +622,18 @@ Update daemon before service/web, refresh viewers, then rebuild native; see
 ## Explicit native return from chat
 
 Bearer-only POST `/api/browser/sessions/:id/return-from-chat` accepts strict
-`{handoff_id,revision}` (1 KiB) and returns `{ok:true}` only after acknowledged
-return. Scoped visit cookies are rejected, even with a bearer; supplied Origin
+`{handoff_id,revision}` (1 KiB) and returns `{ok:true}` after retiring
+the active override. Scoped visit cookies are rejected, even with a bearer; supplied Origin
 must be trusted. Owner-scoped workspace and pending handoff lookup precedes
 resource serialization and dispatch; foreign owners remain 404, stale decisions
 409. No rows are added; existing return stamps `returned_by_user_id` from owner.
 
-The coordinator resolves the controlling workspace across threads, fences prior
-controllers and uses pause/acquire with a server-only temporary controller before
-existing hide/prepare_return/finish_return. No client gains private media/input
-access. This supports dismissed/expired leases and service restart without a
-viewer or daemon protocol change. Uncertain failures retain private intent;
-completed handoffs cannot return a later takeover. Durable acknowledgement wakes
-eligible waits and never replays blocked actions. Runtime mismatch rejects rather
-than pretending private work was returned. Deploy service before mobile rebuild.
+The coordinator requires a live override. An explicit agent request must
+match the controller's workspace and the override associated at takeover.
+Resource-wide implicit waits still refer to the shared controller. Normal
+viewer releases must match the controlling session, viewer and override.
+The existing end acknowledgement clears private state and wakes eligible
+waits. Neither chat nor terminal requests can acquire control implicitly.
 
 ## Experimental private binary stream
 
@@ -811,3 +795,33 @@ See [the phase 2 plan](/Users/adam/bud/plan/bud-agent-architecture/phase-2-machi
 deployed constraint names, applies the browser migrations and then `0072`, so the
 PostgreSQL browser tests run against the schema the migration actually produces.
 It covers 0072's browser statements only.
+
+## Terminal browser cells
+
+The browser skill routes new scripts through `bud browser exec`.
+Only the originating control transport is eligible.
+`repository.ts` validates the CLI receipt, source hash, thread, default
+grant, terminal binding, execution generation and live worker during both
+workspace recovery and cell admission. The dispatch transaction consumes
+the worker's ready permit and stores the browser session and control epochs
+for the final delivery check. CLI cells use `terminal_cli_action` for
+deduplication. Existing direct calls retain their historical receipts. Private
+control rejects CLI calls without requesting a handoff.
+
+`image-references.ts` selects historical provider and current CLI captures under the same
+eight-image limit for accounting and replay. `image-artifacts.ts` resolves
+the CLI artifact against the owning user, thread and service-generated
+`cli_<request_id>` call and rechecks the source machine grant. Only the
+top-level service field `browser_cli_images` on terminal results can
+reference CLI captures. Terminal output text has no effect.
+
+### CLI help requests
+
+The [invocation worker](../agent/agent.spec.md#durable-cli-browser-handoff)
+creates an ordinary agent handoff in the same transaction as the CLI
+decision. The browser stays in agent control until explicit takeover.
+`control-repository.ts` associates the override with help on that session.
+`control.ts` checks the exact session for releases and explicit chat returns.
+`control.test.ts` and `continuation.test.ts` cover sibling sessions, revoked
+machines, simultaneous waits, terminal loss, redirect, restart and one
+continuation after cleanup. See [validation](../../../debug/browser-cli-handoff.md).

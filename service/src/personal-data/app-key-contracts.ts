@@ -42,14 +42,16 @@ export const appKeyRequestSchema = z.object({
   purpose: z.string().trim().min(1).max(2000),
   data_access: appDataPolicySchema,
   destination: z.object({
-    proxied_site_id: z.string().min(1).max(128),
+    proxied_site_id: z.string().min(1).max(128).optional(),
+    installation: z.string().regex(/^[A-Za-z0-9_-]{1,80}$/).optional(),
     public_key: publicKeySchema,
-  }).strict(),
+  }).strict().refine(d => !!d.proxied_site_id || !!d.installation),
 }).strict();
 export type AppKeyRequestDefinition = z.infer<typeof appKeyRequestSchema>;
 
 export const appKeyDecisionSchema = z.object({
   decision: z.enum(["approve", "decline"]),
+  review_hash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   expected_version: z.number().int().nonnegative().safe(),
   idempotency_key: z.string().min(1).max(256),
 }).strict();

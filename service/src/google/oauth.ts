@@ -18,12 +18,12 @@ export class GoogleOAuth {
     return client;
   }
 
-  async authorize(state: string, selections: GoogleSelection[] = [{ service: "calendar", access: "read_write" }], loginHint?: string) {
+  async authorize(state: string, selections: GoogleSelection[] = [{ service: "calendar", access: "read_write" }], loginHint?: string, agentScopes?: string[]) {
     const client = this.client(), pkce = await client.generateCodeVerifierAsync();
     return { verifier: pkce.codeVerifier, url: client.generateAuthUrl({
-      scope: [...new Set(selections.flatMap(selection => serviceScopes(selection.service, selection.access)))],
+      scope: agentScopes ?? [...new Set(selections.flatMap(selection => serviceScopes(selection.service, selection.access)))],
       state, access_type: "offline", prompt: loginHint ? "consent" : "select_account consent",
-      include_granted_scopes: true, ...(loginHint ? { login_hint: loginHint } : {}),
+      include_granted_scopes: !agentScopes, ...(loginHint ? { login_hint: loginHint } : {}),
       code_challenge: pkce.codeChallenge, code_challenge_method: CodeChallengeMethod.S256,
     }) };
   }

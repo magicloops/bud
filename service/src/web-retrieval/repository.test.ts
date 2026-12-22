@@ -27,14 +27,18 @@ test("PostgreSQL ownership, durable budgets, replay, pagination, cancellation an
     const threads = [randomUUID(), randomUUID(), randomUUID()];
     await pool.query("insert into thread (thread_id,bud_id,created_by_user_id) values ($1,'a','alice'),($2,'a','alice'),($3,'b','bob')", threads);
     const context: RetrievalContext = { owner: "alice", threadId: threads[0], turnId: "turn", callId: "search" };
-    const repository = new RetrievalRepository(drizzle(pool, { schema }));
+    let active = true;
+    const check = async () => active ? "fixture" : null;
+    const database = drizzle(pool, { schema });
+    const repository = new RetrievalRepository(database, check);
+    await assert.rejects(new RetrievalRepository(database).authorize(context), { code: "execution_changed" });
     let reads = 0, searches = 0;
     const backend = { name: "fixture", search: async () => { searches++; return [{ url: "https://docs.firecrawl.dev/", title: "Docs", snippet: "Evidence" }]; },
       read: async (): Promise<Page> => { reads++; return { url: "https://docs.firecrawl.dev/", title: "Docs", text: "a🙂bc", fetched_at: new Date().toISOString(), freshness: "origin_requested", truncated: false }; } };
     const retrieval = new WebRetrieval({ search: backend, read: backend }, repository);
     const search = await retrieval.execute("web_search", { query: "docs" }, context);
     assert.equal(searches, 1);
-    assert.deepEqual(await new WebRetrieval({ search: backend, read: backend }, new RetrievalRepository(drizzle(pool, { schema })))
+    assert.deepEqual(await new WebRetrieval({ search: backend, read: backend }, new RetrievalRepository(database, check))
       .execute("web_search", { query: "docs" }, context), search);
     assert.equal(searches, 1);
     const resultRef = (search.results as { reference_id: string }[])[0].reference_id;
@@ -54,13 +58,9 @@ test("PostgreSQL ownership, durable budgets, replay, pagination, cancellation an
     await repository.cleanup();
     assert.equal((await pool.query("select count(*)::int as n from web_retrieval_artifact")).rows[0].n, 0);
     assert.equal((await pool.query("select count(*)::int as n from web_retrieval_request")).rows[0].n, 10);
-    // Durable authorization requires a live intent with the current fence.
     const durable = { ...context, turnId: "durable", callId: "call" };
-    await pool.query("insert into agent_invocation (id,turn_id,thread_id,bud_id,input_message_id,origin,idempotency_key,model,reasoning_effort,status,worker_id,lease_expires_at,created_by_user_id,fence) values ('iv','durable',$1,'a',$2,'human','fixture','model','low','running','worker',now()+interval '1 minute','alice',1)", [threads[0], randomUUID()]);
-    await assert.rejects(repository.authorize(durable), { code: "execution_changed" });
-    await pool.query("insert into agent_invocation_action (id,invocation_id,call_id,fence,kind,created_by_user_id) values ('action','iv','call',1,'web_search','alice')");
     const reserved = await repository.reserve(durable, "durable", "fixture");
-    await pool.query("update agent_invocation set cancel_requested_at=now() where id='iv'");
+    active = false;
     await assert.rejects(repository.complete(durable, reserved.id, reserved.authority, "search", "fixture", { results: [] }), { code: "execution_changed" });
     assert.equal((await pool.query("select count(*)::int as n from web_retrieval_artifact")).rows[0].n, 0);
   } finally {

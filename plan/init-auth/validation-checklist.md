@@ -987,10 +987,10 @@ machine only through its Bud's grant.
 
 ## Agent web view previews
 
-- [x] Filter `web_view_list` by a port hidden behind 50 newer rows. Include
+- [x] Filter `bud web-view list` by a port hidden behind 50 newer rows. Include
   saved aliases, disabled and expired views. Exclude another owner and a
   second machine. A mismatched owner or removed grant returns no inventory.
-  Automated in `service/src/agent/web-view-tool-executor.test.ts`.
+  Automated in `service/src/agent/web-view-cli.test.ts`.
 - [x] Check that the filtered result exposes no link secrets and preserves
   the current attachment even if its port differs. Verify unavailable
   transport and all three listener states in the same test.
@@ -1000,3 +1000,162 @@ machine only through its Bud's grant.
 - [ ] Open the agent's selected-page link from a second signed-in client,
   then a different owner. Only the first can obtain a viewer grant. Check
   for stale links after an attachment failure and secrets in replies.
+
+## Terminal CLI identity
+
+- [x] With two Buds on one machine and identical handles, use the live
+  attachment to select a terminal and stamp its thread, tenant and owner.
+  Reject a supplied acting identity, wrong machine, mismatched owner, lost
+  terminal, duplicate request and removed grant. See
+  [database tests](../../service/src/agent/terminal-cli.test.ts).
+- [x] A copied socket hint, detached session or stale binding cannot read
+  the terminal identity on macOS. See [PTY tests](../../bud/tests/terminal_stem.rs).
+- [x] Validate both terminals against the automation ceiling, revoke the
+  data grant, change the lease fence and park without reserving the thread.
+  No stale result or idle fallback may bypass the new state.
+- [x] Recover a receipt after reconnect. Reject a different thread on
+  the same machine, including one using the same terminal handle. Verify
+  that the receipt contains no protected input or previous result.
+- [ ] Repeat the process identity checks on Linux and exercise credentials
+  and turn policy separately before enabling protected command families.
+
+## Terminal web views
+
+- [x] Check the default machine at admission, execution and reply. Exclude
+  foreign sites and deny disable on another machine. Verify another owner
+  and a superseded selection cannot resolve a presentation request. See
+  [the database tests](../../service/src/agent/web-view-cli.test.ts).
+- [ ] Connect two authenticated browsers as different owners. Verify only
+  the authorized thread receives `web_view.changed`. Revoke the grant
+  before delivery and verify no stale preview or URL reaches the viewer.
+
+## Terminal browser execution
+
+- [x] Reject idle cells, caller-supplied identity, changed script, default
+  grant loss, expired authority and second dispatch. Withhold the result
+  on private takeover even if the daemon has completed. See
+  [terminal-cli.test.ts](../../service/src/agent/terminal-cli.test.ts).
+- [x] Deny another owner and a stale invocation fence access to pending
+  image references. Verify a redirected cell produces one authorized
+  provider image. Ignore image-like text in terminal output.
+
+## CLI browser handoffs
+
+- [x] Reject forged viewer, session and approval fields. Only the active
+  human turn on the granted default machine may park for browser help.
+- [x] Check stale control epochs, a different viewer, a sibling session,
+  another owner's pending-state lookup and a deleted machine. A terminal
+  result cannot authorize return. See the [browser tests](../../service/src/browser/continuation.test.ts).
+- [ ] With two signed-in accounts confirm only the owning thread reveals
+  its handoff and only the controlling viewer can return via the pane.
+
+## Bud repository mirror
+
+- [x] Exercise valid and invalid ticket reads in `routes/bud-content.test.ts`.
+  Check a different owner's Bud, another commit, an unlisted digest, expiry,
+  tampering, stale status, acknowledgement and removal of the grant.
+- [ ] As a different signed-in user open current and pinned Bud paths from
+  chat and confirm the owner's content API returns 404. Confirm the Bud
+  inventory exposes only mirror state and commit, never a ticket or sync key.
+
+## Personal data · Phase 6a
+
+- [ ] With two owners, verify anonymous requests to `/api/data/bud-access`
+  return 401 and a foreign Bud lookup or decision returns 404. Confirm list,
+  source request, share counts, automations, changes and log entries belong
+  to the signed-in owner on web and phone.
+- [ ] Submit another owner's grant or a stale review in a batch. Verify no
+  decision changes. Verify the successful decision stamps the acting owner
+  and Bud tenant. Remove and recreate the grant and confirm no inherited access.
+- [ ] Verify a phone response alone cannot grant permission and a delegated
+  read resolves the destination Bud. Check that the owner can still browse
+  after disabling a source.
+
+## Contacts CLI v6
+
+- [ ] With two owners and two Buds sharing one owner's machine, approve
+  Contacts for just one Bud. Verify the other Bud and a machine removed and
+  regranted to the approved Bud cannot read. Try the other owner's contact,
+  revision and cursor. Verify no record, count or event from that owner leaks.
+- [ ] Confirm receipts on another thread cannot recover records. Revoke while
+  a page is pending and inspect the owner's activity. Confirm an existing
+  app key and a web view link retain only their own authority.
+
+## Location and places CLI v7
+
+- [x] Enforce both machine selections on contact context. Check visibility,
+  old detections, revocation, foreign visits and visit history limits.
+- [x] Require separate save permission, deny automation writes and roll back
+  the insert on log failure. Check duplicate delivery and receipt recovery.
+- [x] Verify rounded app results, per-attempt processor activity and suppression
+  of late responses after Location is disabled.
+- [ ] With two owners on paired machines, verify that only the approving owner
+  can edit the saved place and see the corresponding activity.
+
+## Health CLI v8
+
+- [x] Deny unreviewed or unselected machines. Check workout-only, sleep-only
+  and combined grants. Revoke a type or switch off the source during the
+  read and check the access event and withheld response on both carriers.
+- [x] Verify workout-trigger scope, optional Location, both thread modes,
+  a parked and resumed run, and deletion after admission.
+- [x] Check that a piped comparison leaves raw samples out of receipts,
+  activity and terminal output. Confirm transcript persistence of summary only.
+- [ ] Repeat on paired devices with two owners and verify that app keys
+  retain only their original types.
+
+## CLI v9 permission requests and activity
+
+- [ ] With two signed-in owners, try each other's installation detail,
+  decision, revocation, filtered history and pending reviews after reconnect.
+  Expect 404 on foreign IDs, empty foreign filters and 401 when signed out.
+- [ ] Try approving after a link changes or the machine grant disappears.
+  Check alias suspension, source selection, restored bindings and permanent
+  revocation. Confirm that neither app nor guest credentials authorize review.
+
+## CLI v10 integrations
+
+- [x] Search and continue saved pages over the two carriers. Reject a missing invocation, deleted thread, foreign owner and same-owner sibling thread. Recheck the grant after a held request.
+- [x] Exercise staged Google account and task reads and decisions with synthetic owners. Reject wrong session, subject, untrusted Origin, foreign decisions and duplicate choices. Only the selected account appears on the granted machine. Verify no raw input in receipts or opaque state in owner review.
+- [ ] Before enabling the agent client test signed-out 401, foreign 404, browser Back, regrant, revoked grants, stale reviews, a lost Google response and account removal across all supported clients. Verify independent cleanup and absence of provider details in diagnostics.
+
+## CLI v11 automations
+
+- [x] Check human invocation, owner, grant, execution generation, duplicate
+  requests, stale versions and cancellation for rule management. Assert
+  foreign approvals fail and that a hidden contact field cannot match.
+- [ ] Open Automations as two owners and verify only the owner sees the
+  machine warning, including after a draft retargets an active rule.
+  Reconnect while each review is pending and verify one card per request.
+
+## CLI v12 delegation
+
+- [ ] In two owners' live terminals check inventory, cross-owner send,
+  fork, wait and stop refusals, including uppercase UUIDs. Check a new
+  Bud cannot receive a machine outside the creating Bud's grants.
+- [ ] Confirm idle, automated, canceled and superseded turns cannot
+  delegate. Check the originating thread, Bud and invocation on received
+  messages and the target IDs in the audit records.
+
+## CLI v13 Bud content
+
+- [x] A terminal reads only its thread's Bud. Reject forged identity
+  fields, an unrelated revision, changed ownership and a replaced grant.
+  A valid automation may read and cannot publish in either terminal.
+- [x] Race owner edits, owner restore and two granted machines. Confirm one
+  publication per parent and atomic rollback on audit failure. Revoke,
+  replace the worker and cancel during pack preparation. Verify that the
+  action and audit omit file contents and the scoped receipt returns state.
+  See [8c.1 validation](../../debug/phase-8c1-cli.md).
+- [ ] During checkout rollout verify the same account with two Buds and
+  two owners on separate machines. Check denial of another thread's draft,
+  offline recovery and a changed execution generation before publication.
+
+## Phase 9 context inspection
+
+- [x] In the invocation repository tests, resolve the reserving origin,
+  model and reasoning for the owning thread. A different viewer or
+  unreserved thread returns no selection.
+- [ ] With two signed-in viewers, verify foreign model-context, budget
+  and agent state requests return 404. Remove a secondary grant during
+  a turn and check both clients drop its name and availability on refresh.

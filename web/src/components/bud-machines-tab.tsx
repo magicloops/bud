@@ -4,7 +4,7 @@ import { MutationStatus } from '@/components/ui/mutation-status'
 import { ConfirmDialog } from '@/components/ui/dialog'
 import { ACTION_BUTTON, FIELD_INPUT, PRIMARY_BUTTON } from '@/components/ui/dialog-styles'
 import { useBudStatus } from '@/contexts/bud-status-context'
-import { describeApiError, grantMachine, listMachines, removeGrant } from '@/lib/buds-api'
+import { describeApiError, grantMachine, listBuds, listMachines, removeGrant } from '@/lib/buds-api'
 import { machineStatus } from '@/lib/bud-machine'
 import type { ApiBud, ApiBudMachine, ApiMachineInventoryEntry } from '@/lib/api-types'
 
@@ -34,6 +34,25 @@ export function BudMachinesTab({ bud, onBudUpdated, onAddMachine }: BudMachinesT
     return () => controller.abort()
     // Reload when the Bud's machines change: a machine newly in the account can then be offered.
   }, [bud.bud_id, bud.machines.length])
+
+  // Pick up commits and reconnects while this pane is visible.
+  const [mirrors, setMirrors] = useState<Map<string, ApiBudMachine['mirror']>>(new Map())
+  useEffect(() => {
+    const controller = new AbortController()
+    let fetching = false
+    const refresh = async () => {
+      if (fetching || document.hidden) return
+      fetching = true
+      try {
+        const row = (await listBuds({ signal: controller.signal })).find(item => item.bud_id === bud.bud_id)
+        if (!controller.signal.aborted) setMirrors(new Map(row?.machines.map(m => [m.machine_id, m.mirror])))
+      } catch { /* Keep the last reported state on transient failures. */ }
+      finally { fetching = false }
+    }
+    setMirrors(new Map())
+    const timer = setInterval(refresh, 5000)
+    return () => { controller.abort(); clearInterval(timer) }
+  }, [bud.bud_id, bud.machines])
 
   const available = (inventory ?? []).filter(
     (machine) => !bud.machines.some((granted) => granted.machine_id === machine.machine_id),
@@ -72,6 +91,7 @@ export function BudMachinesTab({ bud, onBudUpdated, onAddMachine }: BudMachinesT
       ) : (
         <ul className="space-y-2">
           {bud.machines.map((machine) => {
+            const mirror = mirrors.get(machine.machine_id) ?? machine.mirror
             const online = machineStatus(machine, machineStatuses) === 'online'
             return (
               <li
@@ -88,6 +108,11 @@ export function BudMachinesTab({ bud, onBudUpdated, onAddMachine }: BudMachinesT
                   </p>
                   <p className="font-mono text-[11px] uppercase text-muted-foreground">
                     {online ? 'Online' : 'Offline'} · {[machine.os, machine.arch].filter(Boolean).join(' / ') || 'unknown platform'}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    Skills · {mirror ? <>{!online && 'last reported '}{mirror.state}
+                      {mirror.commit && <code title={mirror.commit}> · {mirror.commit.slice(0, 10)}</code>}</>
+                      : machine.capabilities?.bud_mirror ? 'waiting for sync' : 'mirror unavailable'}
                   </p>
                 </div>
                 <div className="flex gap-2">

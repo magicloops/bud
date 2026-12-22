@@ -11,10 +11,11 @@ const TIME_ZONE_LOOKBACK_MS = 30 * 86_400_000;
  * received up to then (iOS adds it to every envelope). Null when none was reported in the last
  * 30 days or it isn't a known zone.
  */
-export async function phoneTimeZone(tx: Pick<Database, "select">, owner: string, at: Date): Promise<string | null> {
+export async function phoneTimeZone(tx: Pick<Database, "select">, owner: string, at: Date, since?: Date): Promise<string | null> {
+  const earliest = new Date(Math.max(at.getTime() - TIME_ZONE_LOOKBACK_MS, since?.getTime() ?? -Infinity));
   const zone = sql<string | null>`${rawEvents.rawEnvelope}->'context'->>'time_zone'`;
   const [row] = await tx.select({ zone }).from(rawEvents).where(and(eq(rawEvents.createdByUserId, owner),
-    lte(rawEvents.receivedAt, at), gte(rawEvents.receivedAt, new Date(at.getTime() - TIME_ZONE_LOOKBACK_MS)),
+    lte(rawEvents.receivedAt, at), gte(rawEvents.receivedAt, earliest),
     sql`${zone} is not null`)).orderBy(desc(rawEvents.receivedAt)).limit(1);
   return row?.zone && isTimeZone(row.zone) ? row.zone : null;
 }

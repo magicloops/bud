@@ -69,7 +69,7 @@ test("geofences and visits share one presence state: one arrival, settled depart
   for (const table of ["data_owner_state", "data_installation", "data_collection_epoch", "data_event", "data_processing_job",
     "location_observation", "location_visit", "location_visit_name", "place", "place_presence", "place_presence_event",
     "health_workout", "data_domain_event", "automation", "automation_revision", "automation_delivery", "automation_bootstrap",
-    "automation_bootstrap_member", "automation_bootstrap_group", "agent_invocation", "agent_invocation_action", "agent_data_grant", "agent_data_grant_history", "data_access_log",
+    "automation_bootstrap_member", "automation_bootstrap_group", "agent_invocation", "agent_invocation_action", "data_source_setting", "bud_data_grant", "agent_data_grant", "agent_data_grant_history", "data_access_log",
     "machine", "bud", "bud_machine", "thread", "message", "browser_handoff"])
     await admin.query(`create table "${namespace}"."${table}" (like public."${table}" including all)`);
 
@@ -525,6 +525,10 @@ test("geofences and visits share one presence state: one arrival, settled depart
   await db.insert(s.budTable).values({ budId: "bud", name: "Fixture", createdByUserId: owner });
   await db.insert(s.budMachineTable).values({ budId: "bud", machineId: "machine", isDefault: true, createdByUserId: owner });
   await db.insert(s.threadTable).values({ threadId: randomUUID(), budId: "bud", createdByUserId: owner, modelId: "gpt-6-astra", reasoningEffort: "medium" });
+  await db.insert(s.budDataGrantTable).values(["location"].map(source => ({
+      budId: "bud", createdByUserId: owner, version: 1, allowed: true, source,
+    })));
+  await db.insert(s.dataSourceSettingTable).values({ createdByUserId: owner, source: "location", enabled: true, changedBy: "web" });
   await db.insert(s.agentDataGrantTable).values({ createdByUserId: owner, updatedByUserId: owner, version: 1, scopes: ["location.read"], historyDays: 90 });
   const definition = { name: "Welcome", instruction: "Say hi.", bud_id: "bud", model_mode: "inherit", model: "", reasoning_effort: "none",
     target: { mode: "new_thread" }, latest_start_seconds: 3600, max_invocations_per_day: 10, event_type: "place.arrived",

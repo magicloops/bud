@@ -16,13 +16,9 @@ function createLoader(checkpoint: AgentContextCheckpoint | null = null): AgentCo
 
 test("system prompt scopes ask_user_questions usage policy", () => {
   assert.match(AGENT_SYSTEM_PROMPT, /Ask all currently needed user questions in one ask_user_questions call/);
-  assert.match(AGENT_SYSTEM_PROMPT, /Do not ask multiple questions as a markdown list/);
-  assert.match(AGENT_SYSTEM_PROMPT, /Never spill extra questions into markdown/);
-  assert.match(AGENT_SYSTEM_PROMPT, /A normal markdown question is only for exactly one simple freeform answer/);
-  assert.match(AGENT_SYSTEM_PROMPT, /convert it into ask_user_questions/);
-  assert.match(AGENT_SYSTEM_PROMPT, /One-question prompts are fine for binary, choice, or constrained numeric decisions/);
-  assert.match(AGENT_SYSTEM_PROMPT, /Never request passwords, API keys, tokens, private keys, or other secrets through ask_user_questions/);
-  assert.match(AGENT_SYSTEM_PROMPT, /Every question is skippable, even when importance is "required"/);
+  assert.match(AGENT_SYSTEM_PROMPT, /Reserve plain text for one simple freeform question/);
+  assert.match(AGENT_SYSTEM_PROMPT, /Every question is skippable.*skip cannot authorize/);
+  assert.match(AGENT_SYSTEM_PROMPT, /Never request passwords, tokens or other secrets/);
 });
 
 test("load normalizes persisted tool rows and preserves preferred cwd context", async (t) => {
@@ -144,6 +140,20 @@ test("load normalizes persisted tool rows and preserves preferred cwd context", 
     ),
     false,
   );
+});
+
+test("retired content rows preserve original calls and results for replay", async t => {
+  const stored = [
+    { tool: "bud_read", call_id: "read", args: { path: "BUD.md" }, content: "old" },
+    { tool: "bud_apply_patch", call_id: "patch", args: { summary: "Updated", patch: "old patch" }, commit: "saved" },
+  ];
+  const rows = stored.map(payload => ({ role: "tool", content: JSON.stringify(payload), metadata: null }));
+  t.mock.method(db, "select", () => ({ from: () => ({ where: () => ({ orderBy: async () => rows }) }) }));
+  const messages = await createLoader().load("thread-1");
+  assert.deepEqual(messages.slice(-4), stored.flatMap(({ tool, call_id, args }, i) => [
+    { role: "assistant", content: [{ type: "tool_use", id: call_id, name: tool, input: args }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: call_id, content: rows[i]!.content }] },
+  ]));
 });
 
 test("replay keeps a web view port check distinct from an unfiltered list", async (t) => {

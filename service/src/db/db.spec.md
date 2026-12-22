@@ -797,8 +797,8 @@ and `answered_at`. A trigger publishes pending-request hints for the thread.
   `../bud-content/bud-content.spec.md`.
 - `thread.bud_commit` and `agent_context_checkpoint.bud_commit` (text,
   nullable; phase 4b): the Bud content commit a thread's prompt uses. The
-  thread's is set at creation (the Bud's current commit, or the source's
-  revision for a fork); the checkpoint's is the Bud's commit when the
+  thread's is set at creation (the Bud's current published commit,
+  including for forks); the checkpoint's is the Bud's commit when the
   checkpoint was recorded. A thread uses its own latest completed checkpoint's
   value, or else its own. Null means no Bud content.
 
@@ -810,7 +810,7 @@ and `answered_at`. A trigger publishes pending-request hints for the thread.
   `created_at`: a wait with no invocation named resolves to the latest one a
   thread admitted on the target).
 - `thread_wait`: replaced in migrations `0084`/`0085`; see "Delegated waits" below.
-- `thread.fork_call_id`: the `thread_start` call that made an agent's fork.
+- `thread.fork_call_id`: the historical `thread_start` model call. CLI forks leave this null.
   `thread.cancel_with_creator`: whether Stop on the creating thread stops this
   one.
 
@@ -870,3 +870,122 @@ and `answered_at`. A trigger publishes pending-request hints for the thread.
 ## Web view listener availability
 
 `web_view_listener` stores observations by owner, machine, target host and port. A composite machine/owner foreign key cascades on deletion. Rows include tenant, watch ID, state, receipt and transition times, last listening time and confirmed stopped milliseconds. Live state always requires a current control connection. The composite primary key has the explicit name `web_view_listener_pk` to fit the PostgreSQL identifier limit. Migration [0090](../../drizzle/migrations/0090_web_view_listener.sql) follows 0089.
+
+## Terminal CLI authorization and recovery
+
+Migration 0091 adds `terminal_cli_epoch` (one execution generation per thread),
+`terminal_cli_binding` (current authenticated transport, shell and session)
+and `terminal_cli_action` (machine and request ID, immutable scope, lease,
+fingerprint, deadline, state and safe reference). The binding depends on
+the terminal, transport, thread and machine grant. The action survives
+binding retirement for authorized receipt lookup and duplicate prevention.
+`audit_event` records identifiers and outcome, never command text, output
+or credentials. PostgreSQL triggers rotate generations on invocation and
+delegated wait changes and retire stale bindings. Local pushes must use
+`pnpm db:push` to install those triggers. See [migration details](../../drizzle/migrations/migrations.spec.md#0091_terminal_clisql).
+
+[0092](../../drizzle/migrations/0092_terminal_web_views.sql) extends
+`terminal_cli_action` with web view operations. Only queued web view
+commands carry `web_view_input`, which contains validated arguments and
+the intended target and attachment. Settlement, cancellation and expiry
+clear the input. The outcome reference holds identifiers, revision and
+result flags or an error code. Receipts never return saved paths.
+
+[0093](../../drizzle/migrations/0093_terminal_browser_exec.sql) adds
+`browser.exec`, its worker-authorized `ready` state and nullable
+`browser_images` on `terminal_cli_action`. Browser cells require a live
+invocation. The queue contains a fingerprint, never script source or
+browser output. A committed dispatch is uncertain until settled. The
+temporary outcome reference binds it to the browser command and epochs.
+Up to two image IDs from a completed or partially failed cell are consumed
+atomically with the terminal result.
+
+[0094](../../drizzle/migrations/0094_terminal_browser_handoff.sql) adds
+`browser.handoff` with a transient `handoff_input` reason and workspace
+snapshot. A park writes the handoff ID to `outcome_ref`, clears the snapshot
+and links the invocation action to the CLI request in one transaction.
+Subsequent receipt reads derive completion or cancellation from the
+owner-scoped browser handoff. The original acknowledgement stays pending.
+
+## Machine mirror storage
+
+Migration 0095 adds `bud_machine.mirror` (JSONB report scoped to one grant,
+including a private key only while syncing) and `bud_commit_hold` keyed by
+thread and commit. A composite foreign key binds the thread, Bud and
+creator. Holds inherit tenant and owner from the thread. The Bud and
+last-use index supports retention queries. Browser data projects only
+state and current commit.
+
+## Bud data access · 0096
+
+`bud_machine.grant_id` identifies a particular grant. `bud_data_grant` stores the
+versioned decision per Bud, owner and source. `bud_data_machine` cascades on removal
+of the grant or policy. Reads also compare the grant UUID. `bud_data_decision` records
+the acting owner and selected grants. Decision and selection rows copy the Bud tenant.
+`data_access_log` adds nullable request, channel, Bud, machine, invocation, terminal
+and automation attribution. Historical entries keep unknown values.
+
+## Contacts CLI actions · 0097
+
+`terminal_cli_action` supports queued and worker-approved Contacts reads.
+Only completed reads set `read_rows` and `read_bytes`. Sum them using the
+invocation index under the owner lock to enforce shared limits. The stored
+fingerprint binds effective permission. No contact IDs, filters, cursor or
+response data are needed in the action. See [migration 0097](../../drizzle/migrations/0097_cli_contacts.sql).
+
+Migration [0098](../../drizzle/migrations/0098_cli_location_places.sql)
+extends the CLI operation and read accounting constraints to Location and
+Places. The existing machine and request key identifies a save. The place,
+access event, action outcome and place ID reference commit together.
+`bud_data_grant` and `bud_data_decision` add `can_save_places`, default false
+and constrained to reviewed, allowed Location decisions.
+
+Migration [0099](../../drizzle/migrations/0099_cli_health.sql) applies the
+same live invocation, queue and completion counter constraints to Health.
+Neither the date filters nor the resulting records go into CLI action rows.
+
+## Installation review and CLI v9
+
+Migration 0100 makes the app request site nullable for explicitly named
+jobs and checks the stored destination. The existing site foreign key and
+required machine remain. Source reviews carry machine, expiry and answering
+viewer. Older reviews can have nulls. The CLI operation constraint requires
+permission_input only on queued app.request or source.request actions.
+
+## CLI v10 and staged Google accounts
+
+0101 adds the web and Google operation checks on terminal_cli_action.
+google_agent_account stores separately encrypted agent credentials and
+short-lived PKCE state, with owner/subject uniqueness. google_agent_grant
+ties a Bud and account to the same owner, account epoch, service, ceiling
+and selected grant UUIDs. google_agent_task holds a five-minute encrypted
+proposal, session and invocation binding and one-use owner decision.
+Disconnect cascades to the staged permissions and tasks. No existing
+credential or transcript rows migrate. See [agent accounts](../google/google.spec.md#staged-agent-accounts).
+
+## CLI v11 automation commands
+
+Migration [0102](../../drizzle/migrations/0102_cli_automations.sql) extends
+the operation and state checks on terminal_cli_action. Six management
+operations can enter ready under a running invocation. Two owner review
+operations keep permission_input only while queued. Their outcome_ref
+identifies the existing activation or bootstrap proposal. No new tables.
+
+## CLI v12 delegation
+
+[0103](../../drizzle/migrations/0103_cli_delegation.sql) extends both
+`terminal_cli_action` checks with five invocation-bound thread operations.
+A completed wait records the registered wait ID in `outcome_ref`. An immediate
+wait leaves it null. Use the indexed invocation and fence to end the current
+step. `thread_wait.call_id` is the CLI request ID and `tool_client_id` is a
+service-generated UUID. Start, send and stop reference their target thread.
+The action ledger holds no delegation payloads.
+
+## CLI v13 content publication
+
+[0104](../../drizzle/migrations/0104_cli_content.sql) extends the action
+checks for two worker-released commands. The gateway holds the source.
+Successful publication updates `bud.content_commit`, records the commit
+in `terminal_cli_action.outcome_ref` and writes a metadata-only audit event
+in one transaction. Checkout listings reuse `bud_commit_hold` for the
+selected revision. Scoped receipts return state only.

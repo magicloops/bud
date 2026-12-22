@@ -156,7 +156,7 @@ return { messagePage, agentState, thread }
    - Applies `thread.title` patches into the Bud-level thread-summary state so the thread list and workspace top bar update live
    - Shared auth-expiry detection before reconnecting, including reconnect-loop aborts after redirect
    - Relies on `useAgentStream(...)` bootstrap recovery to close native EventSource stale-cursor loops, refetch `/open` and reconcile loaded older message IDs, and reconnect from the refreshed stream cursor
-   - Tracks `/agent/state.environment` so sends to a Bud whose machine is offline (or that has none) remain successful UI submissions while the composer shows machine tools are unavailable. The terminal connection is applied to the environment through `applyTerminalMachinePresence` only when the terminal on screen runs on the Bud's default machine
+   - Tracks the authorized `/agent/state.environment`. Reconcile on grant or default changes, owner feed readiness, presence, foreground return and manual refresh. Only apply the latest response for this visit. Terminal presence updates a known grant without redirecting local work.
    - Tracks `/agent/state.last_error` on loader bootstrap, normal state refresh, and stream resync so non-cancel runtime failures render in the composer error slot even if the live failed final event was missed
    - Passes the route-owned cancel action into the shared composer so the send button becomes a context-budget-aware stop button during dispatching/streaming agent turns
    - Preserves the local dispatching state if the immediate post-send `/agent/state` refresh races ahead of backend active-turn visibility, so the stop affordance remains available before the first stream token/tool event
@@ -226,8 +226,7 @@ return { messagePage, agentState, thread }
    - When terminal recovery transitions back to connected, the route triggers a
      guarded Web view refresh only if an active Web view has an unavailable HTTP
      transport snapshot
-   - Agent `web_view.*` tool-result rows switch the right pane to Web view and
-     refresh proxied-site/thread attachment state
+   - Live `web_view.changed` events refresh the owned attachment. An open reveals Web only when its revision still matches and the user has not switched panes during refresh. Detach clears the attachment. Historical tool rows remain readable.
 
 10. **Ask User Questions**
    - Pending `ask_user_questions` rows render the `QuestionRequestCard` inside the timeline
@@ -392,8 +391,10 @@ New-thread sends include model/effort only after a deliberate picker change.
 Existing-thread sends otherwise omit those fields and let the service resolve
 the saved preference. Picker changes still PATCH preferences and may accompany
 send while persistence is in flight. Bootstrap/default/fallback display does not
-become an explicit preference write. Server `model_warning` appears in the chat
-and clears after a supported deliberate replacement.
+become an explicit preference write. A missing local selection stays selected
+across catalog changes. The composer offers recovery using live availability.
+Other server warnings clear on deliberate replacement. A rejected model
+selection restores the unsent draft. Accepted messages are never resubmitted.
 
 ## Web streaming parity (September 13, 2026)
 
@@ -426,7 +427,7 @@ or terminal states still clear it; no cosmetic timer masks the transition.
 `useBrowserPane` owns one event-driven inventory reader and visit-local reveal identities.
 Its thread-scoped `stateFeed` is passed to BrowserViewer and shared with lifecycle
 controls, avoiding separate subscriptions or healthy metadata polls.
-Canonical successful browser_open results and committed handoff tool events reveal
+Only new committed handoffs reveal
 Browser once. Existing history and first inventory are baselines; repeated events
 never override dismissal. Explicit inline links use the same open context. The
 shared viewer uses the right split pane (narrow layouts: a peer view); its identity
@@ -512,7 +513,8 @@ that thread, and links to other threads go through their own loaders.
 
 - **Started list**: `useStartedThreads(threadId, liveTurnId !== null)` feeds
   `StartedThreads`, a collapsed strip at the top of the chat pane. The route
-  calls `refresh()` when a thread tool result (`isThreadToolName`) arrives.
+  calls `refresh()` for historical thread tool results. While a turn is live,
+  the hook polls for CLI starts in the visible tab even with no prior child.
 - **Markers**: `useStartedBySource(initialThread)` gives the "Started by"
   marker (`startedByMarker`), above the fork marker; a thread can have both.
 - **Links**: the route provides `ThreadLinksContext`: `openThread` navigates
@@ -533,3 +535,9 @@ that thread, and links to other threads go through their own loaders.
 ## Web view listener availability
 
 `$threadId.tsx` passes Web pane visibility into `useWebView` to limit site inventory polling to the active pane.
+
+## Content links
+
+`content.tsx` accepts optional `path` and `commit` search parameters.
+The content screen opens the selected file at the current or historical
+revision through the normal owner-scoped Bud content API.

@@ -15,7 +15,7 @@ import { TerminalSessionStore } from "../runtime/terminal/session-store.js";
 import { AgentConversationLoader } from "./conversation-loader.js";
 import { getCompletedContextCheckpoint, getCurrentContextCheckpointBoundary, getLatestCompletedContextCheckpoint, recordCompletedContextCheckpoint } from "./context-checkpoint-repository.js";
 import { forkPointNote, getForkLink } from "./fork-context.js";
-import { applyRuntimeInstructionsWithSources, buildAgentEnvironmentSnapshot } from "./environment.js";
+import { applyRuntimeInstructions, applyRuntimeInstructionsWithSources, buildAgentEnvironmentSnapshot } from "./environment.js";
 import { estimateCanonicalMessagesBreakdown } from "./context-budget.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -373,43 +373,83 @@ test("fork and clone: read-through, boundaries, compaction, ownership", { skip: 
   assert.ok(first.text!.endsWith("\n\nUse pnpm."), "BUD.md follows the fixed framing, trimmed");
   assert.equal(first.loaded.sources[0]!.kind, "system_prompt");
 
-  // The Bud changes. The running thread's prompt does not; a new thread's does.
+  // The source's provider history stays fixed while its Bud publishes new revisions.
+  const same = await fork(one.threadId);
+  const samePrompt = await prompt(same.threadId);
+  assert.deepEqual(samePrompt.loaded.messages.slice(0, first.loaded.messages.length), first.loaded.messages);
+  const compact = async (threadId: string, summary: string) => recordCompletedContextCheckpoint({
+    threadId, trigger: "manual", reason: "user_requested", phase: "standalone_turn", sourceProvider: "openai",
+    sourceModel: "gpt-fixture", summary, replacementHistory: [{ role: "system", content: "stale system" }, { role: "user", content: summary }],
+    boundaries: await getCurrentContextCheckpointBoundary(threadId), ownerUserId: owner,
+  });
+  const checkpointA = await compact(same.threadId, "SUMMARY A");
+  assert.equal(checkpointA.budCommit, headOne);
+  await say(same.threadId, "user", "after A");
+  await step(same.threadId, "after-A");
+
   const headTwo = await content.commit(bud, { expectedParent: headOne, summary: "Tests rule", attribution: by,
-    changes: [{ path: "BUD.md", content: "Use pnpm.\nRun the tests first.\n" }] });
-  assert.deepEqual((await prompt(one.threadId)).loaded.messages.slice(0, 2), first.loaded.messages.slice(0, 2));
+    changes: [{ path: "BUD.md", content: "Use pnpm.\nRun the tests first.\n" },
+      { path: "skills/check/SKILL.md", content: "---\nname: check\ndescription: Check a build.\n---\nRun tests." }] });
   const two = await fresh();
-  assert.equal(two.budCommit, headTwo);
-  assert.match((await prompt(two.threadId)).text!, /Run the tests first\.$/);
+  const forkOfOne = await fork(one.threadId, "published-B");
+  const inherited = await fork(same.threadId);
+  assert.equal(inherited.forkSourceCheckpointId, checkpointA.checkpointId);
+  for (const child of [two, forkOfOne, inherited]) assert.equal(child.budCommit, headTwo);
 
-  // A fork takes its source's revision, so its prefix repeats the source's.
-  const forkOfOne = await fork(one.threadId);
-  assert.equal(forkOfOne.budCommit, headOne, "not the Bud's current commit");
-  const forkPrompt = await prompt(forkOfOne.threadId);
-  assert.deepEqual(forkPrompt.loaded.messages.slice(0, first.loaded.messages.length), first.loaded.messages);
-
-  // Compaction is when a thread reloads: the checkpoint records the Bud's commit of that moment.
-  const reloaded = await recordCompletedContextCheckpoint({ threadId: one.threadId, trigger: "manual", reason: "user_requested",
-    phase: "standalone_turn", sourceProvider: "openai", sourceModel: "gpt-fixture", summary: "ONE SUMMARY",
-    replacementHistory: [{ role: "user", content: "ONE SUMMARY" }],
-    boundaries: await getCurrentContextCheckpointBoundary(one.threadId), ownerUserId: owner });
-  assert.equal(reloaded.budCommit, headTwo);
-  const afterCompaction = await prompt(one.threadId);
-  assert.deepEqual(afterCompaction.source, { kind: "bud_content", bud_id: bud, commit: headTwo });
-  assert.match(afterCompaction.text!, /Run the tests first\.$/);
-  assert.equal(afterCompaction.loaded.messages.filter(message => message.role === "system").length, 2, "one base prompt, one Bud content");
-  // The fork made before that compaction keeps the revision it was given.
-  assert.equal((await prompt(forkOfOne.threadId)).source && (await prompt(forkOfOne.threadId)).text, first.text);
-  // A fork made after it starts from the checkpoint's revision, even though the Bud has moved on again.
+  // Advance again before any first model request. A retry must keep the original snapshot.
   const headThree = await content.commit(bud, { expectedParent: headTwo, summary: "Third", attribution: by,
-    changes: [{ path: "BUD.md", content: "Third version.\n" }] });
-  const lateForkOfOne = await fork(one.threadId);
-  assert.equal(lateForkOfOne.budCommit, headTwo);
-  assert.equal((await prompt(lateForkOfOne.threadId)).text, afterCompaction.text);
-  assert.match((await prompt((await fresh()).threadId)).text!, /Third version\.$/);
+    changes: [{ path: "BUD.md", content: "Third version.\n" }, { path: "skills/check/SKILL.md", content: null }] });
+  const retried = await fork(one.threadId, "published-B");
+  assert.equal(retried.threadId, forkOfOne.threadId);
+  assert.equal(retried.budCommit, headTwo);
+  assert.deepEqual((await prompt(one.threadId)).loaded.messages, first.loaded.messages);
+  const forkPrompt = await prompt(forkOfOne.threadId);
+  assert.deepEqual(forkPrompt.loaded.messages[0], first.loaded.messages[0]);
+  assert.deepEqual(forkPrompt.loaded.messages.slice(2, -1), first.loaded.messages.slice(2));
+  assert.equal(forkPrompt.text, (await prompt(two.threadId)).text);
+  assert.match(forkPrompt.text!, /Run the tests first\.[\s\S]*- check: Check a build\./);
+  const costA = estimateCanonicalMessagesBreakdown(first.loaded.messages).bud_content;
+  const costB = estimateCanonicalMessagesBreakdown(forkPrompt.loaded.messages).bud_content;
+  assert.ok(costB > costA);
+  t.diagnostic(`Content tokens A=${costA}, B=${costB}. Shared messages unchanged=${first.loaded.messages.length}, changed=1.`);
+
+  const oldHistory = await prompt(inherited.threadId);
+  assert.deepEqual(oldHistory.source, { kind: "bud_content", bud_id: bud, commit: headTwo });
+  assert.equal(oldHistory.text, forkPrompt.text);
+  assert.equal(oldHistory.loaded.sources.filter(entry => entry.kind === "bud_content").length, 1);
+  const replay = oldHistory.loaded.messages.map(textOf).join("\n");
+  assert.match(replay, /SUMMARY A[\s\S]*after A[\s\S]*after-A/);
+  assert.doesNotMatch(replay, /stale system|Third version/);
+  const nested = await fork(inherited.threadId);
+  const nestedPrompt = await prompt(nested.threadId);
+  assert.equal(nested.budCommit, headThree);
+  assert.equal(nestedPrompt.text, (await prompt((await fresh()).threadId)).text);
+  assert.match(nestedPrompt.text!, /Third version\.$/);
+  assert.doesNotMatch(nestedPrompt.text!, /Check a build/);
+  assert.deepEqual(nestedPrompt.loaded.messages.slice(2, -1), oldHistory.loaded.messages.slice(2));
+  assert.equal((await prompt(same.threadId)).text, first.text);
+
+  // Only an own completed checkpoint refreshes the running thread's instructions.
+  const reloaded = await compact(inherited.threadId, "OWN SUMMARY");
+  assert.equal(reloaded.budCommit, headThree);
+  const afterCompaction = await prompt(inherited.threadId);
+  assert.deepEqual(afterCompaction.source, { kind: "bud_content", bud_id: bud, commit: headThree });
+  assert.equal(afterCompaction.text, nestedPrompt.text);
+  assert.equal(afterCompaction.loaded.messages.filter(message => message.role === "system").length, 2);
+  assert.doesNotMatch(afterCompaction.loaded.messages.map(textOf).join("\n"), /SUMMARY A|stale system/);
+  assert.equal((await prompt(forkOfOne.threadId)).text, forkPrompt.text);
+  assert.equal((await prompt(one.threadId)).text, first.text);
 
   // Machine and tool notes go straight after the base prompt, before the Bud's content.
-  const withRuntime = applyRuntimeInstructionsWithSources(afterCompaction.loaded.messages, afterCompaction.loaded.sources,
-    buildAgentEnvironmentSnapshot({ budId: bud, machines: [] }));
+  const offline = buildAgentEnvironmentSnapshot({ budId: bud, machines: [] });
+  for (const { loaded } of [first, samePrompt, forkPrompt, oldHistory, nestedPrompt, afterCompaction]) {
+    const inspected = applyRuntimeInstructionsWithSources(loaded.messages, loaded.sources, offline);
+    const sent = applyRuntimeInstructions(loaded.messages, offline);
+    assert.deepEqual(inspected.messages, sent);
+    assert.equal(inspected.sources.length, sent.length);
+    assert.equal(inspected.sources.filter(source => source.kind === "bud_content").length, 1);
+  }
+  const withRuntime = applyRuntimeInstructionsWithSources(afterCompaction.loaded.messages, afterCompaction.loaded.sources, offline);
   const leading = withRuntime.sources.map(entry => entry.kind).filter((kind, i, all) => all.indexOf(kind) === i).slice(0, 3);
   assert.deepEqual(leading, ["system_prompt", "runtime_instruction", "bud_content"]);
   assert.ok(estimateCanonicalMessagesBreakdown(afterCompaction.loaded.messages).bud_content > 0, "the budget meter counts Bud content on its own");
@@ -424,7 +464,7 @@ test("fork and clone: read-through, boundaries, compaction, ownership", { skip: 
   const withBuiltIns = await load(plainBud.threadId);
   const catalogAt = withBuiltIns.sources.findIndex(entry => entry.kind === "bud_content");
   assert.deepEqual(withBuiltIns.sources[catalogAt], { kind: "bud_content", bud_id: otherBud, commit: null });
-  assert.match(textOf(withBuiltIns.messages[catalogAt]!), /^# Skills\n[\s\S]*\n- browser: [^\n]+\n- frontend: [^\n]+$/);
+  assert.match(textOf(withBuiltIns.messages[catalogAt]!), /^# Skills\n[\s\S]*\n- app-data: [^\n]+\n- automations: [^\n]+\n- browser: [^\n]+\n- contacts: [^\n]+\n- content: [^\n]+\n- delegation: [^\n]+\n- frontend: [^\n]+\n- health: [^\n]+\n- location: [^\n]+\n- places: [^\n]+\n- research: [^\n]+\n- web-view: [^\n]+$/);
   assert.deepEqual(withBuiltIns.messages.filter((_, i) => i !== catalogAt), barePrompt.loaded.messages);
   assert.ok(estimateCanonicalMessagesBreakdown(withBuiltIns.messages).bud_content > 0);
   assert.equal(estimateCanonicalMessagesBreakdown(barePrompt.loaded.messages).bud_content, 0);
@@ -439,6 +479,10 @@ test("fork and clone: read-through, boundaries, compaction, ownership", { skip: 
 
   // Stored content that cannot be read fails the load. It is never treated as empty.
   await content.commit(otherBud, { expectedParent: null, summary: "Other", attribution: by, changes: [{ path: "BUD.md", content: "Other rule.\n" }] });
+  const offlineFork = (await creation.createWithoutMessage({ owner, bud: { kind: "existing", budId: otherBud },
+    context: { kind: "fork", sourceThreadId: bareFork.threadId } })).thread!;
+  assert.match((await prompt(offlineFork.threadId)).text!, /Other rule/);
+  assert.equal((await prompt(bareFork.threadId)).text, null);
   const orphan = await fresh(otherBud);
   await new LocalBlobStore(blobDir).delete(packKey(orphan.budCommit!));
   const cold = new AgentConversationLoader({ getLatestCompletedCheckpoint: getLatestCompletedContextCheckpoint,

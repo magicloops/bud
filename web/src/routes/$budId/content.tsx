@@ -6,7 +6,8 @@ const VERSION_ID = /^[0-9a-f]{40}$/
 
 export const Route = createFileRoute('/$budId/content')({
   // `?commit=<id>` opens the history at one change (the link on a `bud_apply_patch` tool row).
-  validateSearch: (search: Record<string, unknown>): { commit?: string } => ({
+  validateSearch: (search: Record<string, unknown>): { commit?: string; path?: string } => ({
+    path: typeof search.path === 'string' && /^(BUD\.md|skills\/[^/]+\/.+)$/.test(search.path) ? search.path : undefined,
     commit: typeof search.commit === 'string' && VERSION_ID.test(search.commit) ? search.commit : undefined,
   }),
   component: BudContentRoute,
@@ -15,12 +16,13 @@ export const Route = createFileRoute('/$budId/content')({
 /** The active Bud's own instructions, skills and their history. The Bud layout has already resolved the Bud for the viewer. */
 function BudContentRoute() {
   const { budId } = Route.useParams()
-  const { commit } = Route.useSearch()
+  const { commit, path } = Route.useSearch()
   const navigate = useNavigate()
   const { budLabel } = useBudRouteContext()
   return (
     <BudContentScreen
-      key={budId}
+      key={JSON.stringify([budId, path, commit])}
+      initialPath={path}
       budId={budId}
       budName={budLabel ?? 'This Bud'}
       initialCommit={commit ?? null}

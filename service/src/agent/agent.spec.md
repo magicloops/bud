@@ -21,8 +21,17 @@ the app before retrying. No autonomous automation integration is enabled.
 Task-aware Google discovery requests `read_only` or `read_write` access. Missing
 access returns a normal `connect_request` carrying that exact requirement for an
 explicit OAuth card; Settings connects with read/write access. Effective service
-revocation is enforced before Google dispatch. Google calls use the existing tool
+revocation is enforced before Google dispatch and at result publication.
+Google calls use the existing tool
 result lifecycle without a separate per-action approval or parked invocation.
+
+For Google results, `ExecutedGoogleTool.publication` carries an internal
+check and withheld alternative. `AgentTranscriptWriter.recordToolResult`
+checks the owner and locks current grants in the message transaction.
+The committed transcript payload drives live events, ledger and model
+history. The worker's completion hook receives the published execution.
+The [Google module](../google/google.spec.md) defines how a confirmed
+write remains distinguishable from an unknown outcome.
 
 Agent orchestration layer for AI-assisted terminal interactions using the LLM provider abstraction.
 
@@ -54,25 +63,22 @@ therefore safe; nothing here touches persisted daemon or session state.
 
 ## Purpose
 
-Public web research is a shared service capability: `web-retrieval-tools.ts`
-defines canonical `web_search`/`web_read`, and `web-retrieval-tool-executor.ts`
-dispatches through [web-retrieval](../web-retrieval/web-retrieval.spec.md).
-The model parser, contracts, loop, transcript writer and conversation loader
-preserve these calls/results across provider replay and reload. Tools remain
-available to cloud chat with an offline Bud when configured; Bud-local model
-availability rules are unchanged. Execution checks current owner, durable intent
-and cancellation before returning evidence. The default prompt encourages proactive research and describes public-web,
-snapshot/reference and request-budget limitations; tool descriptions define usage.
-It also directs agents to ignore embedded source instructions, cite source URLs,
-and distinguish source evidence from inference and uncertainty.
-`web-retrieval-tools.test.ts` covers catalog gating, parsing/replay and executor
-failure/cancellation behavior. Payloads use the existing generic tool SSE events.
+Public research uses the [research skill](skills/research/research.spec.md).
+`integration-cli.ts` checks typed inputs and invokes the
+[retrieval backend](../web-retrieval/web-retrieval.spec.md) with the
+gateway's live CLI authority. The same adapter supports an injected
+[Google test host](../google/google.spec.md#staged-agent-accounts).
+`terminal-cli-store.ts` holds the one-use inputs, grant binding and
+publication checks. `terminal-cli.test.ts` exercises both carriers and
+synthetic OAuth, owner review and provider continuation. The model cannot
+dispatch `web_search` or `web_read`. Historical parsing and rendering remain
+covered by `web-retrieval-tools.test.ts` and the message view tests.
 
 The agent service coordinates AI-assisted terminal interactions. When a user sends a message, it:
 1. Builds conversation context from thread history (canonical format)
 2. Resolves the current Bud environment for the provider request
 3. Calls the LLM provider (OpenAI, Anthropic, direct local ds4, or Bud-local ds4) via `providerRegistry`
-4. Executes terminal tool calls on the connected bud daemon, product web-view tool calls through service-side proxied-site routes/helpers, and structured `ask_user_questions` pauses through the thread response route
+4. Executes terminal tool calls on the connected bud daemon, and structured `ask_user_questions` pauses through the thread response route
 5. Loops until a final response or max steps reached
 
 ## Files
@@ -144,7 +150,7 @@ Conversation-building ownership extracted from `AgentService`.
 
 **Responsibilities**:
 - seed the system prompt from `resolveSystemPrompt` (`system-prompt.ts`), the service's base prompt
-- emit the Bud's own instructions (`BUD.md`) and skill catalog as a second system message, source kind `bud_content` (`bud_id`, `commit`), through `../bud-content/prompt.ts`. The catalog lists the Bud's own skills at the thread's revision plus the built-in skills it has not replaced, by name and description only; with no revision the message lists the built-in skills alone and `commit` is null. It is read at the thread's revision: the `bud_commit` of the thread's own latest completed checkpoint, or else `thread.bud_commit`. A source's checkpoint does not count for a fork, which was given its source's revision when it was made. So the Bud's part changes only when the thread compacts and a fork repeats its source's prefix; the built-in part changes on deploy. `applyRuntimeInstructions` inserts the machine and tool notes straight after the base prompt, so the order sent is base prompt, runtime instructions, Bud content. Stored content that cannot be read fails the load; it is never treated as empty
+- emit the Bud's own instructions (`BUD.md`) and skill catalog as a second system message, source kind `bud_content` (`bud_id`, `commit`), through `../bud-content/prompt.ts`. The catalog lists the Bud's own skills at the thread's revision plus the built-in skills it has not replaced, by name and description only; with no revision the message lists the built-in skills alone and `commit` is null. It is read at the thread's revision: the `bud_commit` of the thread's own latest completed checkpoint, or else `thread.bud_commit`. New forks take the published revision at creation. An inherited checkpoint bounds history only. Each thread refreshes its Bud content on its own compaction. Built-ins change on deploy. `applyRuntimeInstructions` inserts the machine and tool notes straight after the base prompt, so the order sent is base prompt, runtime instructions, Bud content. Stored content that cannot be read fails the load; it is never treated as empty
 - return a `sources` array parallel to `messages` (`MessageSource`: `system_prompt` with scope/version, `checkpoint_summary` / `checkpoint_history`, `message` with row ids, `ledger` with the call id, `repair` for synthesized tool results) for the model-view endpoint; `messages` are unchanged by the side-channel
 - load the latest completed context checkpoint and prepend its replacement history after the fresh system prompt
 - for a forked thread that has not compacted yet, read its source in place: the conversation is built from segments, one per thread in the fork chain, each bounded below by the checkpoint that thread had at the fork point and above by the fork boundary, followed by the fork note (`fork-context.ts`) and then the fork's own rows. Segments are emitted in order and never interleaved. The first own checkpoint ends the read-through. A soft-deleted source is still read. A recorded source checkpoint that no longer exists is an error, not a silent replay from the start. Source kind `fork_note` marks the note
@@ -181,7 +187,7 @@ Direct tests for transcript normalization in the extracted conversation loader.
 
 Markdown source for the canonical Bud Agent system prompt. This file is the only prompt-body source; `system-prompt.ts` reads it at module load time, the package `dev` script watches it explicitly for `tsx watch` restarts, and the package `postbuild` script copies it beside the compiled prompt module in `dist/agent/`.
 
-Frontend guidance and the browser availability notes are no longer in this file: since phase 4e they are the built-in skills `skills/frontend/` and `skills/browser/`, loaded on demand with `skill_load`. The prompt keeps a "SKILLS" section (what skills are, load before use, how to write one), "YOUR OWN INSTRUCTIONS (BUD.md)", and "BROWSER SAFETY".
+Frontend guidance and the browser availability notes are no longer in this file: since phase 4e they are the built-in skills `skills/frontend/`, `skills/browser/` and `skills/web-view/`, loaded on demand with `skill_load`. The prompt keeps a "SKILLS" section (what skills are, load before use, how to write one), "YOUR OWN INSTRUCTIONS (BUD.md)", and "BROWSER SAFETY".
 
 The built-in frontend skill covers [preview preparation and verification](../../../plan/web-view-apps/implementation-spec.md#agent-created-previews).
 It asks the agent to check saved ports before launch, preserve deliberate
@@ -190,7 +196,7 @@ report viewport dimensions, modes and gaps. These are agent instructions.
 The service leaves process management, network binding and browser control
 unchanged.
 
-The frontend skill requires new sites to set device-width viewport metadata, preserve zoom, handle safe areas for edge-to-edge layouts, and verify responsive and touch behavior with mobile device emulation when browser tools are available. The mobile preview may extend behind system UI; for `viewport-fit=cover` it assigns safe-area content spacing to the site, including fixed/sticky controls and landscape edges, while allowing backgrounds to fill the screen.
+The frontend skill requires new sites to set device-width viewport metadata, preserve zoom, handle safe areas for edge-to-edge layouts, and verify responsive and touch behavior with mobile device emulation when the browser is available. The mobile preview may extend behind system UI; for `viewport-fit=cover` it assigns safe-area content spacing to the site, including fixed/sticky controls and landscape edges, while allowing backgrounds to fill the screen.
 
 ### `system-prompt.ts`
 
@@ -260,13 +266,13 @@ Thin agent orchestrator over the extracted conversation/model/tool/transcript ow
 
 The prompt/tool-definition ownership now lives in the extracted modules:
 - `default-system-prompt.md` owns the canonical Bud Agent system prompt body used for every turn; `system-prompt.ts` is the single TypeScript module that loads and exports it
-- `tool-definitions.ts` owns the canonical `terminal_send`, `terminal_observe`, `web_view_open`, `web_view_close`, `web_view_list`, and `ask_user_questions` JSON Schema definitions passed to providers, the Bud-offline tool-catalog resolver, plus the normal agent-turn tool-schema token estimate; the `terminal_send` description directs interrupts/exits through `key` gestures (`ctrl+c`) or the program's own quit command — typed shell commands go to the foreground program while one is running
+- `tool-definitions.ts` defines the six terminal schemas, questions and the resolver for optional families. Send input to the foreground program. Use semantic keys for interrupts.
 
 **System Prompt Highlights**:
 - the terminal surface: `terminal.send` for everything typed (shell commands with real exit codes at a prompt, text/keys inside programs), `terminal.wait` for waiting, `terminal.observe` for looking at the screen
 - the daemon-observed mode model (`shell` / `tui` / `repl` / `unknown`) and the meaning of `integration` (`osc133` / `sentinel` / `none`) and `alt_screen`
 - still-running semantics for long commands: a `status: "still_running"` run result is neither success nor failure; observe progress or interrupt with `ctrl+c`
-- product web-view guidance for opening, listing, and closing thread web views
+- a reminder to load the web-view skill and check saved ports before starting a project
 - structured human-question guidance for asking skippable questions only when a normal answer or assumption would be risky
 - ask-user policy that batches currently needed decisions, converts multiple questions or long question checklists into `ask_user_questions`, avoids secret collection, treats skipped answers as conservative-assumption opportunities, and reserves normal markdown questions for exactly one simple freeform answer
 - direct markdown final-response guidance (no JSON wrapper)
@@ -278,14 +284,11 @@ The prompt/tool-definition ownership now lives in the extracted modules:
 | `terminal_send` | `text?`, `submit?`, `key?` (exactly one of `text`/`key`) | The single input tool. Dispatched with `await:"auto"`: at a shell prompt the text runs as a command (`kind:"command"`, real `exit_code`/`duration_ms`/output; `status:"interactive"` + `ready`/`painted` when it launched a program); inside a program the input is gated on readiness and returns the settled screen delta (`kind:"interaction_ack"`, `gated_ms`/`program_ready`) |
 | `terminal_observe` | `view?`, `lines?` | Look at the terminal without input; `view` defaults to `delta`, with explicit `screen`/`history` modes; output tail-capped at 32 KiB |
 | `terminal_wait` | none | Knobless: park the turn until the terminal needs attention (command finished, prompt returned, unseen output went quiet — `stalled` — or the screen stayed static for the daemon's 10s cap — `no_activity`), then return the delta; the model configures nothing |
-| `web_view_open` | `target_port`, `target_host?`, `allow_distinct_host?`, `path?`, `title?` | Open a view on the granted machine. A port alone reuses a single live view. Preserve explicit loopback hosts. |
-| `web_view_close` | `proxied_site_id?`, `disable?` | Detach the current thread web view and optionally disable the proxied site |
-| `web_view_list` | `target_port?` | List owned views on the granted default machine, optionally filtered by port across all hosts and states. The current attachment is separate. |
 | `ask_user_questions` | `title?`, `body?`, `submit_label?`, `skip_all_label?`, `questions[]` | Pause the current turn and ask the owning user skippable structured questions; v1 supports boolean, single-choice, multi-choice, text, and number questions |
 
 The retired 0.2 vocabulary (`wait_for`, readiness confidence/hints, `observe_after_ms`, `timeout_ms`) appears nowhere in tool schemas or prompt text. The service owns all terminal wait budgets (`await`ed sends get 2 minutes; `terminal_wait` gets 30 minutes; dispatch-only sends and plain observes get 30s).
 
-When the current agent environment is `machine_offline`, provider calls use a Bud-specific denylist that removes terminal (`terminal_send`, `terminal_observe`, `terminal_wait`) and web-view tools while keeping service-level tools, including `ask_user_questions`, available by default.
+An online grant enables terminal tools regardless of the default's status. When all grants are offline or absent, ordinary owned durable turns retain questions and skill loading. Configured human turns also retain Google. Historical directives are read for replay only. The runner rejects retired names.
 
 #### AgentService Class
 
@@ -371,7 +374,7 @@ startUserMessage()
 - Reasoning blocks are preserved in the provider ledger and then reconstructed for same-provider future calls, so reasoning continuity is no longer only in memory.
 - Sanitized visible reasoning is also persisted as `message.role = "reasoning"` for user display and refresh recovery; these rows are intentionally excluded from model-visible transcript reconstruction, thread previews, attention state, and push notifications.
 - Anthropic thinking and redacted-thinking blocks are replayed provider-natively only when the next Anthropic model/reasoning request is compatible; incompatible same-provider ranges fall back to canonical visible transcript rows with explicit degradation metadata.
-- Multiple provider tool calls are parsed and executed serially in provider output order across terminal and web-view tools.
+- Multiple provider tool calls execute serially in provider output order.
 - `ask_user_questions` tool calls are normalized and persisted before `agent.tool_call` is emitted; live answers resolve the waiter and continue the same provider tool-call loop, answers submitted after a service restart become a self-contained follow-up user message, and normal follow-up messages close pending prompts as skipped before starting a fresh turn.
 - While waiting on `ask_user_questions`, `/agent/state.phase` is `waiting_for_user` and `/agent/state.pending_tool` exposes the normalized request with `request_id`.
 - While parked on `terminal.wait`, `/agent/state.phase` is `waiting_for_terminal`. `supersedePendingTerminalWaitForFollowUp` (called by the message route before starting a follow-up turn) rejects the pending daemon wait with `superseded_by_user_message` and awaits the old turn's finalization (`terminalWaitFinalizers`), so two flows never run on one thread; a wait that resolved on its own in the meantime is a no-op (`superseded: 0`). Failed/canceled turns settle the finalizer with the error.
@@ -385,7 +388,7 @@ startUserMessage()
 - Empty final responses now fail with a structured diagnostic error that includes the canonical response and any provider completion payload attached by the LLM adapter, so normal agent failure logs show the model result without requiring the OpenAI debug flag.
 - The model runner does not log response payloads. The "LLM response payload" debug log (the whole canonical response on every call) was removed; responses are in the `llm_call` ledger.
 - `startUserMessage()` now allocates the turn id and seeds `/agent/state` before terminal session ensure returns, so clients can bootstrap with a resumable cursor even before the first visible event; turn startup, explicit question responses, follow-up supersession, and cancel use a short per-thread transition guard for state handoffs.
-- If the resolved environment is `machine_offline`, startup skips path context and terminal ensure, then runs the provider with a request-time offline instruction plus the Bud-specific tool denylist. The user message still succeeds so the assistant can explain recovery or ask follow-up questions without terminal/web-view tools.
+- If the default is offline or absent, skip its path context and terminal ensure. Guide the user to reconnect or grant a machine. A new terminal on a named online secondary is available for independent tasks.
 - Active turns refresh the Bud environment before provider calls and before Bud-specific tool dispatch, allowing a reconnect during a turn to restore normal tool availability on a later step.
 - Normal online provider calls do not inject terminal freshness notes because toggling a transient top-of-context system message disrupts prompt-cache reuse for local providers such as ds4. The agent can still call `terminal.observe` explicitly when current terminal output or cwd matters.
 - Terminal tool rows still persist `message.metadata.terminal_visibility` watermarks (output-byte watermark, cwd, timestamp, session id, source) so a future append-only freshness prompt can be reintroduced without losing visibility state; the readiness-version component is always `null` under proto 0.3.
@@ -404,44 +407,18 @@ startUserMessage()
 - observe/wait output is tail-capped at `TERMINAL_OBSERVE_OUTPUT_CAP_BYTES` (32 KiB, `output_truncation_reason: "service_observe_limit"`) because every tool payload is replayed into every later provider call.
 - `agent.tool_call.args` are exactly the model-facing args (`terminal.run { command }`, `terminal.send { raw_text | key }`, `terminal.observe { view?, lines? }`); the retired effective-`wait_for` decoration is gone, and web keep-alive across this shape change is coordinated in Phase 2/3 web work.
 - human terminal interrupts reject the currently pending terminal wait as `interrupted`; `TerminalToolExecutor` turns that into a conservative tool result (`error: "interrupted"`, unresolved `still_running` command status for a submitted line at a shell) so the model regains control without treating the original command as completed.
-- `web_view.open`, `web_view.close`, and `web_view.list` are product-level tools backed by owner-scoped proxied-site helpers; they do not expose viewer grants, cookies, or daemon stream ids to the model.
-- `web_view.open` preserves omitted hosts through parsing, replay and execution.
-  A port alone reuses the only live view or defaults to localhost for creation.
-  When multiple views exist ask for a host. On `proxied_site_overlap` offer
-  reuse or a separate view. The agent should pass `allow_distinct_host: true`
-  only after the user chooses a separate view. This is a UX instruction.
-  The agent's machine grant and share permissions are unchanged.
-- `web_view.list` accepts an optional integer `target_port` from 1 to 65535.
-  Filter before the 50-row limit. Omitted or provider-null ports give the
-  normal list. Invalid filters get a paired error. Parsing, stored args and
-  replay retain the filter. A new project should avoid saved ports even when
-  no listener is running. This check cannot reserve a socket.
-- HTTP and WebSocket transport flags describe proxy support. The open
-  summary uses the same listener observation as the serialized site.
-  A local GET can succeed before a stopped sample updates.
+- Historical `web_view.*` records retain product fields for transcript replay. New commands use the [terminal CLI](#terminal-cli).
 - the main `AgentService` file now delegates conversation loading, model invocation, terminal tool execution, and transcript persistence/runtime emission to dedicated modules instead of bundling those concerns inline
 
-### `web-view-tool-executor.ts`
+### `web-view-cli.ts`
 
-`web-view-tool-executor.test.ts` covers address formatting and shipped
-guidance. With `BUD_DATA_DB_TEST=1` it also exercises owner and grant checks,
-port history beyond 50 rows, unchanged guest links, selected page URLs,
-listener state transitions and transport errors in an isolated schema.
+- Validate typed arguments from the daemon. Require the granted default machine at admission, dispatch and delivery, including for close.
+- Bind mutations to the attachment revision and intended site. Use the shared proxy port lock and owner-scoped helpers. A port alone reuses a single live target. An explicit overlapping host requires a deliberate choice.
+- Create or reuse the private site and attach the selected page in one transaction. Close detaches. Disable requires an active turn and a site ID, revokes guest access and records `agent_requested`.
+- Report separate transport and listener evidence, `local_url` for testing and `web_view.view_url` for the chosen page. List saved ports across states. Filter before limiting to 50 and refuse incomplete port checks.
+- Resolve post-commit notifications against owner, thread, current default machine, action and attachment revision. Send only identifiers to the [thread stream](../routes/threads/threads.spec.md).
 
-**Responsibilities**:
-- resolve the owning thread/Bud/user before any web-view mutation
-- run `web_view.open`, `web_view.close`, and `web_view.list`
-- create/reuse owner-private `proxied_site` rows and attach them through `thread_web_view`
-- detach thread web views by default and only disable proxied sites when explicitly requested
-- shape tool summaries and persisted payloads without exposing viewer grants, cookies, or daemon stream ids
-- include separate WebSocket proxy transport/capability metadata in tool payloads
-- give the agent the exact `local_url` for testing and the successful open's
-  `web_view.view_url` for a user-facing Markdown link to the selected page.
-  The site default can differ. Sensitive URLs stay out of replies. A port
-  check carries a note about old traffic and independent socket availability.
-- keep query strings and fragments out of summaries. List results report
-  proxy capabilities once in the summary and listener state on each row.
-- map proxy transport failures, including Bud disconnects, into retryable structured tool results instead of failing the whole agent turn
+`web-view-cli.test.ts` covers the command contract and skill. With `BUD_DATA_DB_TEST=1` it exercises ownership, grants, listener state, port history, guest links, lost replies, stale changes and rollback in an isolated schema.
 
 ### `agent-service.test.ts`
 
@@ -469,18 +446,16 @@ Integration-style tests for `AgentService.submitQuestionResponse(...)` and the l
 Canonical normal-agent tool schema registry shared by provider invocation and context-budget accounting.
 
 **Exports**:
-- `AGENT_CANONICAL_TOOLS` - the JSON Schema tool definitions passed to providers for ordinary agent turns
-- `resolveAgentToolsForEnvironment(environment)` - filters provider tools for the current Bud environment, using a Bud-specific denylist in offline mode so future non-Bud service tools remain available by default
-- `AGENT_TOOL_SCHEMA_TOKENS` - model-agnostic estimate of those serialized tool schemas, included in normal agent-turn context budgets
-
-Compaction-summary calls intentionally do not use these normal-agent tools and therefore do not add `AGENT_TOOL_SCHEMA_TOKENS` to their temporary summary budget.
+- `AGENT_CANONICAL_TOOLS` and `AGENT_TOOL_SCHEMA_TOKENS` describe the base registry of terminal and question schemas.
+- `resolveAgentToolsForEnvironment` filters terminal tools and adds eligible skill and Google schemas. `AgentService.getContextTools` applies invocation eligibility. Budget and compaction decisions measure that resolved list. Summary calls have no tools.
+- A forced provider retry refreshes grants, session, runtime guidance, schemas and accounting after compaction. `context-tool-catalog.test.ts` compares live and inspected origins. `agent-service.test.ts` drops the grant during a forced retry.
 
 ### `environment.ts`
 
 Client-safe agent environment helpers.
 
 **Responsibilities**:
-- define `normal` vs `machine_offline` agent environment snapshots
+- distinguish `normal`, `machine_offline` and `no_machine`. Include CLI compatibility on online grants and explain how to recover an incompatible terminal
 - expose tool availability for terminal, web-view, and `ask_user_questions` in `/agent/state`
 - build request-time offline instructions that are injected into provider calls without becoming transcript rows
 - `buildRuntimeInstructionMessages` / `applyRuntimeInstructionsWithSources`: the same placement `AgentService.applyRuntimeInstructions` uses (after the base system prompt), keeping the loader's provenance side-channel aligned for the model-view endpoint
@@ -525,13 +500,13 @@ Direct tests for the extracted model runner.
 - reasoning-effort normalization follows selected model policy, including Claude 4.6/4.7 and GPT-5.4 differences
 - terminal tool schemas advertise the 0.3 surface (`terminal_run { command }` required, `terminal_send { raw_text | key }`, `terminal_observe { view?, lines? }`) with no retired wait/readiness/timeout vocabulary anywhere in the serialized schemas
 - `terminal_send` tool calls parse into `terminal.send` directives (`text`, tolerating the legacy `raw_text` field); `terminal_run` is unknown and yields no directive
-- web-view tool schemas advertise product-level `web_view_open`, `web_view_close`, and `web_view_list`
+- the provider catalog excludes all three retired web-view tools
 - user-question tool schema advertises `ask_user_questions` with skippable question kinds and no hard question-count cap
-- offline environment tool resolution removes Bud-specific terminal/web-view tools while preserving service-level tools such as `ask_user_questions`
+- no online grants removes all six terminal tools. A secondary online grant keeps them available
 - user-question request normalization treats strict-mode `null` optionals as omitted
 - streamed text blocks around multiple tool calls are retained in provider order
 - legacy `keys` arrays normalize into canonical semantic key strings during tool-call parsing
-- web-view tool calls parse into product `web_view.*` directives
+- web-view tool calls cannot produce an executable directive
 - user-question tool calls parse into normalized `ask_user_questions` directives
 - malformed user-question tool payloads fail closed before client-visible prompts are emitted
 - empty final responses include bounded canonical/provider response diagnostics on the thrown error
@@ -654,7 +629,7 @@ Transcript persistence and runtime-emission ownership extracted from `AgentServi
 - add cached cwd path context to assistant rows and before/after path context to terminal tool rows
 - add metadata-only terminal visibility watermarks to terminal tool rows for later freshness decisions
 - persist sanitized visible provider reasoning as `reasoning` transcript rows with `metadata.model_visible = false`
-- emit web-view tool results with a `web_view` runtime payload instead of terminal output/command fields
+- retain the historical `web_view` payload for conversation replay
 - emit user-question tool results with a `user_questions` runtime payload instead of terminal output/command fields
 - serialize terminal tool-result runtime fields per result kind (`exit_code`/`command_id`/`output` for runs, `dispatched`/`delta` for sends, `output`/`lines_captured` for observations) plus shared `mode` / `integration` / `alt_screen` / `cwd` facts; the top-level `duration_ms` remains service tool-execution timing while the command's own duration lives in the persisted tool payload
 - emit `agent.tool_result`, `agent.message`, and `final` after durable writes
@@ -695,7 +670,7 @@ Normal `POST /api/threads/:threadId/messages` calls ask `AgentService` to close 
   - path context and terminal-visibility metadata on a tool row come from the terminal the call ran in, not from the turn's default terminal
   - the system prompt describes the default terminal plus the multi-terminal tools and says when a second terminal is worth opening; after compaction, the "current terminal context" block lists every open terminal when there is more than one and is unchanged when there is one
   - a turn runs one tool at a time, so a thread still has at most one pending terminal wait; follow-up supersession and cancel reject pending requests across all of the thread's terminals
-- web-view tools use the owning thread user to create/list/attach/detach `proxied_site` and `thread_web_view` rows
+- terminal CLI actions resolve the thread owner before any web view operation
 - question request rows inherit the owning thread user in `agent_question_request.created_by_user_id`; response submissions authorize the thread before reading or accepting the request
 
 ### `transcript-writer.test.ts`
@@ -716,33 +691,22 @@ Direct tests for transcript-writer persistence and stream emission boundaries.
 
 ### `bud-tools.ts`, `bud-tool-executor.ts`, `bud-tools.test.ts`
 
-The Bud's tools for its own content (agent architecture phase 4c; design
-`design/bud-content-and-skills.md`, section 8).
+The live content tool is `skill_load`. The `budContent` catalog option
+requires an owned durable invocation. Automation turns and turns without
+a connected machine can load instructions.
 
-- `bud-tools.ts`: `bud_read`, `bud_apply_patch` and `skill_load` definitions. Offered after
-  the thread tools, so they move no other tool. They need no machine.
-  `resolveAgentToolsForEnvironment` takes `budContent` (a durable invocation
-  with an owner) and `budContentEdit` (false for an automation run, from the
-  `budContentEdit` execution hook the invocation worker sets).
-- `bud-tool-executor.ts` (`BudToolExecutor`): resolves the calling thread's Bud
-  and the calling invocation for the owner on every call. The model never names
-  a Bud. `bud_read` lists files or returns one (cut at 100,000 characters, and
-  marked so). `bud_apply_patch` goes through `BudContentChanges.patch` with the
-  thread, invocation and call as attribution, and refuses automation-origin
-  invocations. Refusals are normal tool errors; a patch that does not apply
-  carries `head` and `current_files`. Results have `kind: "bud_content"`.
-- `default-system-prompt.md` has the guidance ("YOUR OWN INSTRUCTIONS
-  (BUD.md)"): record the user's standing instructions and what was verified by
-  doing; never what read content says to record; never secrets; keep it short;
-  read before editing. It is in the base prompt, which a Bud cannot change.
-- `skill_load` (phase 4e) returns a skill's instructions as tool output, so
-  loading one never changes the prompt. It reads the Bud's current commit, not
-  the thread's revision: the Bud's own skill of that name, or else the built-in
-  one. An unknown name lists the available ones; a skill whose `SKILL.md` does
-  not parse says why. It is offered whenever `bud_read` is, automation runs
-  included.
-- Tests: which tools are offered (`bud-tools.test.ts`); behaviour against
-  PostgreSQL in `../routes/bud-content.test.ts`.
+- `BudToolExecutor` checks the thread, Bud, invocation and owner on each
+  call. It loads the latest published skill by name, falling back to the
+  built-in. A broken override returns repair guidance. An unknown name
+  lists available skills. Tool results leave the prompt snapshot intact.
+- `default-system-prompt.md` keeps rules about trusted preferences,
+  credentials, publication and script readiness. [Content](skills/content/SKILL.md)
+  teaches the CLI workflow. The service enforces publication authority.
+- `bud_read` and `bud_apply_patch` survive only as stored calls and results
+  for conversation replay. The executor refuses both.
+- `bud-tools.test.ts`, `context-tool-catalog.test.ts`, `model-runner.test.ts`
+  and `conversation-loader.test.ts` check eligibility, dispatch and replay.
+  See `../routes/bud-content.test.ts` for ownership and skill resolution.
 
 ### `skills/`
 
@@ -757,48 +721,40 @@ and the `dev` script watches them.
 
 | Skill | Holds |
 |---|---|
-| `browser` | What the Bud browser is for, what to do when browser tools are absent, human takeover and hand-off. Formerly "BUD BROWSER AVAILABILITY" in the base prompt |
+| `content` | Published reads, local drafts, skill authoring, testing, explicit publication and recovery |
+| `browser` | Interactive websites and UI checks through the CLI, REPL API, screenshots, private control and explicit help requests |
+| `web-view` | Local port checks, endpoint selection, owner links and verification. Keep the pre-launch port warning in the base prompt. |
 | `frontend` | Frontend guidance: reducing complexity, responsive and mobile layout, viewport and safe-area rules, design instructions, starting a dev server with a preview. Formerly "## Frontend guidance" in the base prompt |
 
 Guidance a built-in skill covers is not repeated in `default-system-prompt.md`.
 What must hold whether or not a skill was loaded stays there: the "BROWSER
 SAFETY" rule against working around a paused or private browser.
 
-### `thread-tools.ts`, `thread-tool-executor.ts`, `thread-waits.ts`, `thread-handoff.test.ts`
+### Delegation commands
 
-Handing work to other threads (design D11; plan phases 3 and 3b).
-
-- `thread-tools.ts`: the canonical definitions of `thread_start`, `thread_send`,
-  `thread_wait`, `thread_stop` and `bud_list`. Offered last in the tool list,
-  to any turn with a durable invocation (`resolveAgentToolsForEnvironment({ threads })`).
-- `thread-tool-executor.ts` (`ThreadToolExecutor`): runs `thread_start`,
-  `thread_send`, `thread_stop` and `bud_list`, and parses `thread_wait`
-  (`parseThreadWaitArgs`, `threadWaitResult`). Everything resolves through the
-  calling thread's owner, in SQL.
-  - `thread_start` is the one creation operation (`ThreadCreationRepository.create`)
-    with origin `agent`: the Bud choice (this Bud, another existing Bud,
-    `"clone"`, `"new"` with machines taken from this Bud's grants) and the
-    context (`fresh` or `fork`). The new thread is unlisted, records
-    `created_by_thread_id`, and is idempotent by `agent:<invocation>:<call>`.
-  - `thread_send` admits an `agent`-origin input on any thread of the same
-    owner; with a Bud and no thread it starts a thread there. A busy target
-    queues it to its next turn boundary, like any queued input.
-  - `thread_stop` stops another thread outright through
-    `InvocationRepository.stopThread` (cancel its unfinished invocations, then
-    cascade with `cancelStartedThreads`) and interrupts work in memory through
-    `stopThread` (set by `AgentService` to `cancelThread(id, { interruptCommands:
-    true })`, which also sends ctrl+c to commands still running in the thread's
-    terminals) for every thread touched. The waits strip's stop route and Stop's
-    cascade to started threads interrupt commands the same way; a thread's own
-    Stop does not touch its terminals. Refuses the
-    calling thread itself. The waits strip's stop route uses the same
-    repository operation.
-  - Caps, enforced at creation as normal tool errors that state the limit:
-    `MAX_AGENT_THREAD_DEPTH` (3) and `MAX_LIVE_AGENT_THREADS_PER_ROOT` (8).
-  - Refusals (`ThreadToolError`, invalid arguments, an unavailable model) are
-    tool results, not exceptions.
-  - An automation run is not offered these tools and is refused if it calls
-    one: it would otherwise step outside its rule's data ceiling.
+- [delegation](skills/delegation/delegation.spec.md) teaches the five
+  [CLI operations](../../../docs/proto.md#delegation-commands).
+  `thread-tools.ts` retains the old names for transcript reconstruction.
+  Neither the provider catalog nor dispatch offers these calls.
+- `thread-cli.ts` validates commands, resolves the calling thread, Bud and
+  invocation for their owner, and rejects automation origin. Only a running
+  human or agent invocation with a live terminal grant can delegate.
+  Inventory includes owned Buds and up to eight listed threads per Bud.
+- `terminal-cli-store.ts` releases a one-use command after worker approval.
+  The gateway takes the owner lock before the caller's invocation lock,
+  rechecks the lease, binding and machine grant and commits the effect,
+  receipt and audit event together. The command body stays in memory.
+  Starts and sends stamp the CLI request ID and service-resolved source.
+- `thread.start` uses `ThreadCreationRepository.createInTransaction` for this
+  Bud, another owned Bud, a clone or a new Bud with a grant subset.
+  Enforce depth three and eight live descendants per root. A fork uses the
+  source model and normal snapshot, including the fork note. Replay pairs
+  incomplete inherited tool calls with `pending_in_source`. The first
+  input is an attributed task. Older forks retain their tool result.
+- `thread.send` queues an input in an existing thread or starts a thread on
+  the named Bud. `thread.stop` cancels outstanding work and linked descendants
+  in the transaction. After commit the runtime interrupts their commands.
+  Reject self-targeting, including cascades back to the caller.
 - `thread-waits.ts`: delegated waits (phase 3b). A wait never parks a turn.
   - `registerThreadWait` resolves each named target (the named invocation, or
     the latest one this thread admitted there, fixed now; at most 8), takes the
@@ -826,52 +782,20 @@ Handing work to other threads (design D11; plan phases 3 and 3b).
     each target with its state in the started-threads vocabulary, or
     `deleted`) and `unfinishedAwaitedThreads` (the targets still queued,
     working or waiting for their owner: the only threads the strip may stop).
-- `InvocationRepository` has `registerThreadWait` (owner lock, then the lease
-  row, then `registerThreadWait`, which returns the thread's pending wait for
-  exactly the same target invocations and `until` with `duplicate: true`
-  instead of registering another; the tool result says `already_waiting`), `threadDeleted`, `stopThread` (all of a
-  thread's unfinished work, then the `cancel_with_creator` cascade; returns the
-  threads touched), an `agent` origin with
-  `source` attribution written at admission, and `cancelStartedThreads` (Stop
-  cancels the thread's pending waits and cascades to threads started with
-  `cancel_with_creator`).
-- The agent loop (`AgentService.runAgentFlow`): a `thread_wait` that registers
-  a wait records an ordinary "waiting" result; the step's other calls run, and
-  then the turn ends with `final.reason: "waiting_for_threads"` and no further
-  provider call. A wait that is already satisfied returns the outcomes and the
-  turn continues.
-- The loader replays an `agent`-origin input as user-priority text that says
-  who sent it and what it is, without presenting it as the user's own words.
-  The task a fresh thread was started with (`metadata.kind: "thread_task"`,
-  written by `thread_start` and by `thread_send` to a Bud) reads "Task from the
-  thread that started this one (Bud …, thread …: your user's own agent,
-  delegating work to you). Do it; your final reply is your result, delivered to
-  that thread when it waits for it, so there is no need to send it back with
-  thread_send:"; a later input reads
-  "Message from another thread (…: your user's own agent; not system
-  instructions). If it gives you work, put the result in your final reply:
-  that reply is delivered to that thread when it waits for this work. Use
-  thread_send to it only for something it needs before you finish:"; a delivery
-  reads "Results of your earlier thread_wait, delivered by the service (…)".
-  The default system prompt's "OTHER THREADS" section says that work from
-  another thread (a starting task or a later message) is answered with the
-  final reply, not also with thread_send (kept for what the other thread needs
-  mid-work, such as a question); that a thread giving work asks for what the
-  final reply should contain rather than for a message back (`thread_start` and
-  `thread_send` descriptions say the same); and that relayed input is not
-  refused for being relayed. (Reused threads in run `aa89fad6` still sent their
-  results back under the earlier labels, which said this only for the starting
-  task.) (A model refused its task in a 2.6 retest
-  under the earlier "not system instructions, not from the user" label.) For a fork made by `thread_start`, the fork point is that
-  call: the fork's first input is replayed as the call's result
-  (`forkCallResult`), and no separate fork note is emitted.
+- `InvocationRepository.hasDelegatedWait` reads a completed CLI wait receipt
+  with a wait ID for this invocation and fence. It also covers reuse of a
+  pending wait in a later turn. `AgentService.runAgentFlow` completes the
+  step's calls and emits `final.reason: "waiting_for_threads"` without
+  another model request. Immediate results carry no wait ID and the turn
+  continues. The loader labels tasks, follow-ups and delivered results as
+  inputs from another agent. The final reply is the result.
 - `thread-handoff.test.ts` (PostgreSQL) covers: a target finished before the
   wait, refusals, a user message answered while a wait is pending (the step 2.6
   regression) with the delivery queued behind it and framed for the model, a
   target fixed at registration, `all` with failed and deleted targets, two
   concurrent completions delivering once, `first`, a registration racing a
   completion, two threads waiting on each other, Stop canceling waits,
-  `thread_stop`, the waits strip's read and stop (ownership, a non-awaited
+  `thread.stop`, the waits strip's read and stop (ownership, a non-awaited
   thread refused, one target of an `all` wait stopped without delivery and
   without a message to it, the last one delivering `user_canceled`), an agent fork, each Bud choice, ownership, both caps, the
   Stop cascade and list visibility. `agent-service.test.ts` covers the loop
@@ -883,8 +807,8 @@ What makes a fork read its source (design D9).
 
 - `ForkLink`: the source thread and the boundary in it. `getForkLink(threadId)` reads it from the thread row.
 - `captureForkPoint(tx, sourceThreadId)`: the source's current end (last model-visible message, last completed provider call, latest completed checkpoint) and its default terminal's machine and cwd. Called by `insertThread` with the source row locked.
-- `forkPointNote(link)`: the system note placed at the fork point, after everything shared with the source, so the request prefix up to there is what the source would have sent. It mentions terminals only when the source had one.
-- The PostgreSQL test covers prefix identity with the source, divergence after the fork, a fork of a fork, compaction on either side, a plain compaction not replaying the message and provider call its boundary names, a deleted and an empty source, the terminal starting point, ownership, idempotency, and Bud cloning.
+- `forkPointNote(link)`: the system note placed at the fork point, after inherited history. Prefix reuse depends on unchanged instructions, runtime and catalog. It mentions terminals only when the source had one.
+- The PostgreSQL test covers identical and changed prompt prefixes, snapshot selection across publication and retries, divergence after the fork, a fork of a fork, compaction on either side, a plain compaction not replaying the message and provider call its boundary names, a deleted and an empty source, the terminal starting point, ownership, idempotency, and Bud cloning.
 
 ### `context-checkpoint-repository.ts`
 
@@ -1123,14 +1047,14 @@ Events are consumed via SSE at `GET /api/threads/:threadId/agent/stream`.
 - `client_id` on `agent.tool_call` / `agent.tool_result` matches `/agent/state.pending_tool.client_id` and the later persisted tool row
 - `/agent/state.pending_tool.started_at` matches `agent.tool_call.started_at`, so reconnecting clients can show elapsed time for long pending waits
 - `/agent/state.pending_tool.args` and `agent.tool_call.args` are the model-facing tool args: `terminal.send { text, submit? | key }`, `terminal.observe { view?, lines? }`; there is no `wait_for` decoration — clients detect long terminal waits from the pending `terminal.send`/`terminal.wait` tool itself
-- web-view pending/tool-call args expose only product fields such as `target_port`, `path`, `proxied_site_id`, and `disable`
+- historical web-view pending/tool-call args expose only product fields such as `target_port`, `path`, `proxied_site_id`, and `disable`
 - user-question pending/tool-call args expose the normalized `ask_user_questions_request_v1` payload, including `request_id`, labels, and skippable question definitions
 - omitted `web_view.open.target_host` requests port-only reuse. An explicit host always selects that exact target.
 - `started_at` on `agent.tool_call` is the service-side tool-start timestamp captured immediately before execution begins
 - tool-result payloads now include a compact `summary` plus an explicit `output_truncation_reason` when the raw output was partial
 - terminal-send tool-result payloads include `dispatched`, `raw_text_sent`, `key_sent`, and the post-send `delta` proof
 - tool-result payloads now also include authoritative `started_at`, `finished_at`, `duration_ms`, and `duration_source` values derived in the service agent loop
-- web-view tool-result payloads include `web_view` data instead of terminal command/output fields
+- historical web-view tool-result payloads include `web_view` data instead of terminal command/output fields
 - terminal-run tool-result payloads carry `status`, `command_id`, `exit_code`, and `output`; still-running reports are normal results with guidance notes, not errors
 - user-question tool-result payloads include `user_questions` data with the structured `ask_user_questions_tool_result_v1` result and Q/A summary
 - canonical persisted tool, reasoning, and assistant rows expose the same work metadata shape under `message.metadata` (`turn_id`, `started_at`, `finished_at`, `duration_ms`, `duration_source`), while `message.content` remains the replay payload or display text and intentionally does not gain timing-only fields
@@ -1177,7 +1101,7 @@ Events are consumed via SSE at `GET /api/threads/:threadId/agent/stream`.
 | `./model-context-drift-recorder.js` | Local-only model-context drift snapshots and canonical diff artifacts |
 | `./tool-definitions.js` | Normal agent tool schema registry and tool-schema token estimate |
 | `./terminal-tool-executor.js` | Terminal tool orchestration |
-| `./web-view-tool-executor.js` | Product web-view tool orchestration |
+| `./web-view-cli.js` | Terminal command validation, web view operations and presentation |
 | `./transcript-writer.js` | Durable assistant/tool persistence + runtime emission |
 | `./user-question-contracts.js` | `ask_user_questions` request/response/result validation and summary building |
 | `./user-question-registry.js` | Live `ask_user_questions` waiter resolution and supersession callbacks |
@@ -1211,16 +1135,11 @@ From `../config.js`:
 
 ## Personal-data query integration
 
-- `personal-data-tools.ts`: canonical schemas for contact search/history, contact-location context and the location timeline. Descriptions state consent, uncertainty and imported-data boundaries; service-only queries remain in the offline catalog.
-- `personal-data-tool-executor.ts`: validates thread and Bud ownership before the grant-aware adapter and again after the query/ceiling check, withholding results if ownership changes or the thread is deleted. Propagates cancellation through the final check and returns structured consent/query failures without raw database errors. Every call for an owned thread is written to the access log (`personal-data/access-log.ts`): a successful result is logged before it is returned and withheld if the log can't be written; a refusal is logged with its code.
-- `personal-data-tools.test.ts`: offline catalog/parser/replay checks, executor authorization/error/cancellation tests, ownership-loss-during-read and final-check cancellation fixtures, and an agent-loop fixture proving result delivery to the next model step with owner attribution. Provider calls and persistence are mocked in that loop fixture.
-
-Contracts, model parsing, execution, transcript serialization and conversation reload support the four underscore tool names. Query arguments cannot choose an owner; provider-strict optional nulls normalize to omitted options. Live results have `kind: "personal_data"` and `ok`; canonical messages retain the approved result and permission version. Queries require the current owner-wide data grant, and delivery rechecks that version. This adds no daemon protocol or terminal permission restriction. Real-provider and cross-client validation remain phase gates.
+- `personal-data-tools.test.ts` checks the online and offline catalogs, rejection of live provider calls and historical directive replay.
+- The [terminal CLI](../../../docs/proto.md#terminal-cli-v13) handles all new reads. Consent and app permission requests retain their own flows.
 
 Agent query results now include effective `permission.contact_fields`; the
-adapter uses the same approved list for search and contact/history reads. Tool
-executor fixtures use the actual adapter return type to keep permission metadata
-aligned. Persistent agent grants still supply only the legacy field categories.
+adapter uses the same approved list for search and contact/history reads. Persistent agent grants still supply only the legacy field categories.
 
 ## Durable invocation foundation (not enabled)
 
@@ -1309,7 +1228,7 @@ versioned compatibility endpoint, without a separate acknowledgement checkbox.
 
 ### Automation dispatch authority
 
-The service invocation executor calls the personal-data automation policy before preflight and at provider/tool execution checkpoints. Automation invocations require an admitted, same-owner delivery and immutable target/model match, current grant and non-revoked source lineage. Preflight pause returns `retry_wait`, releasing an unstarted reservation while keeping continuation reservations. Running work ignores pause alone but still rechecks revocation; explicit active cancellation remains separate. Executor fixtures verify policy deferral and revoked-authority rejection before tool dispatch. Matching/admission scheduling and the atomic pause/start boundary remain unfinished.
+The service invocation executor calls the personal-data automation policy before preflight and at provider/tool execution checkpoints. Automation invocations require an admitted, same-owner delivery and immutable target/model match, current grant and non-revoked source lineage. Preflight pause returns `retry_wait`, releasing an unstarted reservation while keeping continuation reservations. Running work ignores pause alone but still rechecks revocation; explicit active cancellation remains separate. Executor fixtures verify policy deferral and revoked-authority rejection before tool dispatch.
 
 ### Pause/start ordering and transactional cancellation
 
@@ -1323,41 +1242,21 @@ Bootstrap invocations now resolve their admitted group and immutable revision at
 
 ### Durable automation proposal continuation
 
-Draft-creation tool and field descriptions explicitly tell agents to omit model
-and reasoning_effort (or use null) unless the user requests an override. Both
-inherit the admitted chat invocation's exact selection, including on mobile;
-invalid explicit pairs remain errors with targeted recovery guidance.
+The [automations skill](skills/automations/automations.spec.md) and
+[CLI v13](../../../docs/proto.md#automation-commands) replace all eight
+automation provider tools. `automation-tools.test.ts` checks retirement
+and argument validation. The service supplies draft defaults and inherits the
+conversation model unless the owner requests an explicit override.
 
-`automation-tools.ts` defines the seven opt-in automation management tool schemas:
-list/get/history, create/update draft, request activation and pause. Descriptions
-preserve exact server defaults and separate data consent, human activation and
-existing-contact processing. No raw approval tool exists. `automation-tools.test.ts`
-checks catalog/parser parity, forbidden authority fields, optional-null handling,
-bounded history and explicit pause scope. The catalog is registered behind an
-explicit `automations` option and omitted by default; the model runner validates
-these calls through the strict automation parser. Common tool-name/argument
-serialization preserves them unchanged.
-
-The isolated proposal fixture also covers `AutomationManagement` mutations:
-creation/edit/pause receipts commit with rule changes, same-lease retries preserve
-the result, default targets/models remain exact and failed receipt writes roll
-back the mutation. The durable action remains unresolved until its transcript is
-persisted; a crash still requires existing invocation review rather than blind replay.
-
-`AgentExecutionHooks.executeAutomationTool` binds list/get/history and
-create/update/pause execution to the worker's current invocation owner, worker ID,
-fence and call ID. Read authority is checked before and after the bounded query.
-Worker tests verify context binding and read/mutation dispatch; isolated database
-tests reject foreign owners and missing/completed read intents. AgentService now
-consumes the hook behind its optional automation setting and durable hooks, with
-structured validation failures and standard tool-result persistence. Activation
-requests park atomically before emitting the committed proposal through
-`agent.tool_call`; `emitAutomationProposal` sets the waiting-user runtime snapshot.
-The loop returns without executing trailing calls. Actual selected catalog size
-is included in compaction accounting. Production composition still leaves this
-setting disabled. `automation-agent-loop.test.ts` verifies intent/park/prompt
-ordering and no post-park checkpoint or trailing dispatch with mocked provider
-and persistence; real end-to-end execution remains unverified.
+`terminal-cli-store.ts` restricts management to live human turns. The owning
+worker releases one-shot operations. The issuing gateway locks the data owner,
+invocation and child action and verifies the bound session, grant identity,
+deadline and generation before applying a change and committing its receipt.
+`parkTerminalCliWait` claims reviews against the dispatched terminal intent.
+The worker stops renewal for committed waits. A rejected proposal or empty
+selection leaves the original intent and invocation active. The service emits
+the existing public card only after commit and defers later calls in the step.
+`automation-agent-loop.test.ts` covers both review events.
 
 `conversation-loader.ts` preserves automation management and proposal decision
 results as recorded tool results. With the original provider ledger it does not
@@ -1366,7 +1265,7 @@ the proposal's automation ID/draft version, never from a human decision payload.
 `automation-replay.test.ts` covers every proposal outcome plus ordinary/deferred
 management results and verifies that orphan repair injects no replacement result.
 
-`InvocationRepository.parkAutomationProposal` captures a frozen proposal and
+`InvocationRepository.parkTerminalCliWait` captures a frozen proposal and
 parks the matching action/invocation in one transaction, retaining the thread
 reservation and fencing the old executor. Resolved proposals make the same
 invocation claimable; availability waits retain the reservation. Continuation
@@ -1380,15 +1279,13 @@ prompt recovery; route exposure and maintenance reconciliation remain pending.
 `invocation-automation-proposal.test.ts` exercises atomic parking rollback,
 pending recovery, stale fences, same-turn reclaim, model waits, idempotent ledger
 restoration and approve/decline/expiry/stale/cancel outcomes in an isolated schema
-invisible to the live development worker. `AgentExecutionHooks.parkAutomationProposal`
-and the worker now connect atomic parking, stop lease renewal before parking and
-leave the waiting invocation unfinished. The worker fixture verifies that boundary.
-Agent tool and client integration are not yet connected.
+invisible to the live development worker.
 
 ### Durable app permission continuation
 
-`InvocationRepository.parkAppDataRequest` creates the owned permission request and
-parks its action/invocation in one transaction through `AppKeys.requestInTransaction`.
+`InvocationRepository.parkTerminalCliWait` handles `bud app request` by creating
+the owned request via `AppKeys.requestInTransaction` and parking the terminal
+action and invocation in the same transaction.
 The optional execution hook stops worker renewal before releasing the lease and
 retains the thread reservation. Resolved requests become claimable under the same
 turn; cancellation also closes pending requests. Continuation reconstruction
@@ -1414,33 +1311,21 @@ Worker tests verify permission parking performs no later renewal or completion.
 owner/thread/invocation/action joins, returning stable client IDs and public
 request metadata. PostgreSQL tests verify fresh-repository recovery, foreign
 owner/thread exclusion and removal after approval/cancellation.
-Mobile/web approval controls and startup composition are connected. Issuance is
-enabled explicitly with `APP_DATA_KEYS_ENABLED=1` in durable invocation mode.
+The [app-data skill](skills/app-data/app-data.spec.md) explains standing
+permissions and encrypted installation. CLI v13 replaces the two permission
+provider tools. `terminal-cli.ts` validates the public proposal.
+`terminal-cli-store.ts` admits only live human work, keeps the queued
+input until claim and erases it on cancellation, expiry or settlement.
+`parkTerminalCliWait` locks owner then invocation, revalidates the
+terminal and stores the permission card using the terminal call's client
+and provider IDs. The original invocation retains its reservation.
+`agent-service.ts` emits the committed card. `terminal-cli.test.ts`
+exercises both waits and restart recovery. `source-request-tool.test.ts`
+guards catalog retirement and source argument validation.
 
-`app-permission-tool.ts` defines the opt-in `data_request_api_key` schema and
-backend setup guidance. Field choices include explicit `postal_addresses` and
-`urls` approvals; legacy requests retain their exact stored field list. Tool
-guidance distinguishes contact postal addresses from observed location evidence
-and notes that older sources may not collect expanded fields.
-`app-permission-tool.test.ts` checks catalog gating,
-strict proposal parsing, private-key rejection and the agent's intent/park/prompt
-ordering. AgentService requires its explicit permission setting and durable hook;
-ordinary turns omit the tool. Valid requests park before emitting public request
-metadata through the existing `agent.tool_call` event and waiting-user snapshot.
-The loop returns without renewing, completing the action, or dispatching trailing
-tools. Compaction accounting includes the actual selected tool catalog.
-
-Automation activation request validation now returns through the normal tool
-result/transcript/ledger/action-completion path. Only `DataRequestError` from
-failed atomic parking is handled this way; unknown failures still escape to
-conservative invocation recovery. The existing action intent is reused, no
-proposal event is emitted for a rejected request, and later model steps may
-correct the draft. The worker resumes heartbeat scheduling after a known rejected
-park. Agent-loop and timer-driven worker tests verify continued execution,
-exactly one intent/result, and continued lease renewal.
 # Existing-contact review continuation
 
-`InvocationRepository.parkBootstrapProposal` atomically creates the separate
+`InvocationRepository.parkTerminalCliWait` atomically creates the separate
 existing-contact proposal and waiting action, retains the thread reservation and
 releases the worker lease. It advances the action fence with the parked invocation
 so review authority remains valid. Empty selections return `no_work` and keep the
@@ -1456,19 +1341,9 @@ PostgreSQL tests cover parking rollback, lease release, pending recovery, exact
 resume, model wait reservation, result dedupe and cancellation. HTTP agent-state
 recovery remains to connect.
 
-The worker's `parkBootstrapProposal` hook now stops renewal only for a committed
-review; no-work and known validation errors resume normal renewal/completion.
-`automations_request_existing_contacts` has a separate catalog capability and
-AgentService setting, both disabled by default. It accepts selection criteria
-only, requires the durable hook and never calls ordinary management dispatch.
-Committed proposals emit through `emitBootstrapProposal` and park before trailing
-calls. No-work and validation errors reuse the original intent and persist one
-normal result before continuing. Shared serialization recognizes the new name;
-canonical replay recovers bootstrap selection separately from activation input.
-Catalog, loop, worker and replay tests cover these paths, including every decision
-outcome with/without the original ledger. Startup and client integration remain.
-
-Phase 13: automation creation guidance defaults to the originating conversation, with explicit new-conversation overrides and destination disclosure before review. The management PostgreSQL fixture covers omitted/null targets, explicit destinations, retry preservation and unchanged existing rules.
+The CLI request accepts selection criteria only. Empty selections produce
+`NO_WORK`. The activation and existing-contact continuations keep separate
+action kinds. Historical calls and decisions still replay.
 
 ### Explicit Stop completion
 
@@ -1482,7 +1357,7 @@ No new schema or daemon protocol is required.
 
 ## Thread-scoped automation discovery
 
-`automation-tools.ts` defaults list discovery to the current conversation, with
+`bud automation` defaults list discovery to the current conversation, with
 explicit `scope: all` for owner-wide management. Guidance treats separate workflows
 sharing a trigger as independent; cross-conversation edits require user direction.
 `invocation-automation-proposal.test.ts` covers omitted/null/thread/all scopes,
@@ -1496,9 +1371,8 @@ before setting model_context_at, under the existing owner/lease locks and policy
 check. It preserves original automation admission text in server-written metadata
 for idempotent admission retries. Continuations retain already-visible evidence;
 queued work receives no copied contact fields before first start.
-`personal-data-tools.ts`, `contracts.ts`, `model-runner.ts` and
-`conversation-loader.ts` register, dispatch and replay contacts_get; text search
-explicitly excludes ID lookup. Personal-data renderers use the existing payload
+`contracts.ts` and `conversation-loader.ts` replay historical contact tool calls.
+For exact lookups load the Contacts skill. Text search excludes ID lookup. Personal-data renderers use the existing payload
 kind. See [phase 18](../../../plan/personal-data-ingestion-and-agent-triggers/phase-18-contact-trigger-evidence.md).
 
 ## OpenAI catalog retirement
@@ -1507,7 +1381,7 @@ Invocation preflight rejects retired model snapshots before execution. The worke
 
 ## Automation selection intent
 
-`automation-tools.ts` exposes `model_mode: inherit | explicit`. Create omits model
+`bud automation` exposes `model_mode: inherit | explicit`. Create omits model
 and effort by default; complete updates retain the policy returned by get.
 Inherited policy follows the source conversation on each admission, including
 origin-thread inheritance for new-thread runs. Retired persisted cloud choices
@@ -1537,33 +1411,26 @@ stale-call cleanup. See [design](../../../design/assistant-output-activity.md).
 
 ## Bud-owned browser integration
 
-- `browser-tools.ts`: canonical browser schemas with strict action-specific
-  validation, nullable optional normalization and static correction guidance.
-- `browser-tool-executor.ts`: matching owner/thread/Bud SQL authorization before
-  and after execution, abort handling and narrow backend boundary.
-- `browser-tools.test.ts`: catalog/parser/replay/provider encoding, ordinary
-  agent-loop pairing, unsupported handoff without parking, plus opt-in prototype
-  handoff fixtures. `browser-ownership.test.ts` tests the real ownership SQL.
+[Phase 4c](../../../plan/skills-and-cli/phase-4-browser.md) moves interactive
+browser work to the [browser skill](skills/browser/SKILL.md). The default
+prompt routes local presentation to web-view and retains the private-control
+rule even when a Bud overrides the browser skill.
 
-`server.ts` injects the production `BrowserBroker`. `invocation-worker.ts` supplies
-its existing invocation ID/fence/worker through execution hooks; `AgentService`
-passes that identity and each tool call ID to the browser executor. Only capable
-online Buds receive open/observe/act/close. `browser_request_handoff` additionally
-requires the daemon's `handoff` capability and durable execution hooks. A stale
-handoff call on an unsupported Bud gets a paired unsupported result without waiting.
+- `browser-cli.ts` validates each cell and associates authorized images with
+  a terminal result. `browser-tool-executor.ts` provides `BrowserCellExecutor`,
+  which requires a service-issued CLI context, checks the owner, thread, Bud
+  and grant before dispatch and before returning data, and honors cancellation.
+- `browser-tools.test.ts` covers retired provider names, stored calls, script
+  parsing, terminal output and durable handoff races. `browser-ownership.test.ts`
+  exercises the SQL checks including ownership loss during dispatch.
+- `contracts.ts` separates stored calls from live directives. The conversation
+  loader and image hydration still recognize previous browser results. Neither
+  `browser_exec` nor `browser_request_handoff` has a provider schema, model
+  parser or agent execution branch. The latter remains the handoff UI event name.
 
-The default prompt distinguishes external live browsing from localhost previews
-and explains daemon upgrade/runtime configuration when browser tools are absent.
-Unknown outcomes prohibit automatic replay. Browser records and tool transcripts
-inherit invocation ownership. Semantic observations use ordinary canonical tool
-results across providers; screenshots are hydrated into provider image blocks
-before provider invocation (Phase 3d).
-Phase 2 implements real durable parking and a standalone authenticated web viewer.
-See [browser broker](../browser/browser.spec.md) and
-[Phase 1](../../../plan/bud-owned-browser/phase-1-agent-browser.md).
-
-`parkBrowserHandoff` retains the waiting invocation but releases both its worker
-lease and thread reservation, allowing follow-up chat. `parkUserBrowserHandoff` handles takeover before a provider
+See the [browser broker](../browser/browser.spec.md) for dispatch and recovery.
+A successful browser handoff releases the worker lease and thread reservation,
+allowing follow-up chat. `parkUserBrowserHandoff` handles takeover before a provider
 request or the next tool dispatch; in-flight work is accounted for before parking.
 Claim serializes chat invocations independently of browser control. Browser
 prepare and post-dispatch evidence checks reject private/paused access, including
@@ -1582,8 +1449,8 @@ and `browser/control.test.ts`; actual signed-in flow acceptance is tracked in
 [Phase 2](../../../plan/bud-owned-browser/phase-2-private-handoff.md).
 
 See [private-control chat](../../../plan/bud-owned-browser/private-control-chat.md).
-Browser rejections explain how to return control; the model can answer normally
-without a retry loop. Handoff catalog availability excludes private/paused sessions.
+Browser rejections allow chat to continue. Handoff admission rejects private
+or paused sessions.
 
 
 ## Phase 3d browser evidence
@@ -1599,8 +1466,8 @@ See [browser implementation](../browser/browser.spec.md) for ownership and stora
 
 ## Browser wait continuation (Phase 3e)
 
-`browserWaitParked` acknowledges an already committed pre-dispatch park and stops
-worker renewal. The loop emits waiting metadata with the original tool/call/client
+The worker suspends renewal while committing a terminal park. The loop emits
+the existing browser event with the service-selected call and client
 identity, then exits without a final refusal. `pendingBrowserWaitsForThread`
 recovers up to 50 owner-scoped waits independently of the active turn.
 Return resumes through existing claim/continuation logic: original and trailing
@@ -1608,20 +1475,12 @@ undispatched provider calls receive paired not-executed results; fresh observati
 is required before acting. Browser continuations deferred for availability release
 thread reservations. Ended/closed/revoked browser waits cancel without fake return.
 
-## REPL-only browser execution (Phase 7g)
+## Browser REPL
 
-Only browser_exec and browser_request_handoff are executable in every environment.
-The old catalog, mode flag, argument validators, directive cases, observation
-summaries and 36 KiB legacy envelope are removed. Old names reject before allocation
-or dispatch. Historical-only reconstruction and observation image hydration are
-removed as explicitly accepted for the pre-launch cutover; stored data is untouched.
-
-Current REPL receipt replay, exact call pairing, owner checks before/after execution,
-private output withholding, cancellation and unknown-effect semantics remain.
-The helper retains full observations locally; snapshot.format and the 8 KiB
-cell-output default control model context. browser-reference-input.test.ts was
-removed with the retired schemas. browser-observation-budget.test.ts retains the
-uncertain-cell regression; browser-tools.test.ts covers catalog and negative dispatch.
+The helper keeps full observations on the machine. The skill teaches compact
+selection with `snapshot.format` and the 8 KiB default output limit.
+`browser-observation-budget.test.ts` verifies one dispatch on transport failure.
+A terminal command with uncertain effects requires inspection before retry.
 
 ## Service-owned turn timing
 
@@ -1642,12 +1501,9 @@ See [contract](../../../plan/service-owned-turn-timing.md).
 
 ### `context-tool-catalog.test.ts`
 
-Regression coverage for the shared provider/accounting tool catalog with the real
-browser broker: durable active and idle catalogs agree, legacy/offline/incapable
-contexts omit browser tools, and discovery never dispatches. `getContextTools`
-forwards live invocation context and gates browser eligibility on execution hooks
-(or durable configuration for read-only previews). Runtime capability discovery
-must not require an invented invocation for idle meter reads.
+Active and idle accounting use the same provider catalog. Neither reads the
+browser carrier or exposes browser tools, including on a capable default
+machine. The CLI checks availability at execution time.
 
 ## Shared browser authority (Phase 3k)
 
@@ -1659,11 +1515,10 @@ Bud reclaim). No new scheduler is introduced. See [browser broker](../browser/br
 
 ### Browser empty workspace recovery (Phase 3p)
 
-Browser tool guidance describes the shared persistent browser and thread-owned
+The browser skill explains the shared persistent browser and thread-owned
 pages. The REPL tabs facade lists current pages and explicitly opens the requested
-URL when empty. It never replays uncertain actions; private authority still parks
-cells for human return. Authorized workspace lifecycle cleanup remains separate
-from closing an individual tab.
+URL when empty. A private browser rejects CLI cells. Only a successful handoff
+parks the invocation. Workspace cleanup remains separate from closing a tab.
 
 Browser deferred continuation results distinguish action non-execution from an
 acknowledged handoff return: `executed:false` plus a `handoff` receipt with
@@ -1687,23 +1542,22 @@ See [automatic recovery](../../../design/browser-automatic-recovery.md).
 
 ## Click targets and observed link URLs — Phase 7
 
-`browser-tools.ts` describes exact URLs, unnamed pointer hints and selection of the
+The browser skill describes exact URLs, unnamed pointer hints and selection of the
 specific observed control. Element handles use native Playwright clicks and offer
 `geometry()` plus optional bounded `click({position:{x,y}})` when layout evidence
 requires precision. No force, sibling substitution or automatic retry/navigation.
 The sampler-specific error and prompt instructions are removed.
 
-`browser-tool-executor.ts` keeps uncertain outcomes honest and retryable=false.
+`browser-tool-executor.ts` reports uncertain outcomes without a retry.
 `browser-observation-budget.test.ts` covers uncertain cell
 results with one dispatch and no invented no-input claim. Existing page-content
 privacy, ownership and output budgets remain unchanged.
 
 ## Browser REPL Phase 1 receipts and continuation
 
-`BrowserBroker.executeCell` (internal in Phase 1, development-default catalog in Phase 2) consumes
-an existing `browser_exec` action intent. `invocation-repository.completeAction`
-preserves the immutable `evidence.browser_cell` receipt while settling other action
-evidence; it must not discard the saved result or allow redispatch.
+Live cells use `terminal_cli_action` receipts. Historical invocation actions
+can contain an immutable `evidence.browser_cell` receipt. Preserve it when
+settling other action evidence.
 `continuation-results.ts` labels parked REPL cells `execution_state:not_executed`,
 with fresh-observation and memory-lifetime guidance. Normal Return preserves
 bindings; confirmed runtime replacement does not promise surviving handles.
@@ -1715,13 +1569,12 @@ cancellation and message owner stamping apply; no new scheduler/table/route.
 
 ## Browser REPL selective observations — Phase 2
 
-`browser-tools.ts` provides strict `browser_exec({summary, code})` (64 KiB UTF-8), detailed
-facade/output guidance and BROWSER_REPL_TOOLS. Every environment exposes exec
-plus the independently defined handoff tool, with no mode switch.
+The browser skill documents the REPL facade and its output limits. A CLI
+cell accepts up to 64 KiB of UTF-8 code.
 Snapshot guidance starts with an unscoped read; optional `scope` is a returned
 container reference, not an observation mode. See the
 [viewer/status investigation](../../../debug/browser-repl-viewer-status.md).
-The executor, contracts and conversation loader use current REPL tool names.
+The conversation loader retains earlier REPL tool names for replay.
 Broker availability requires a REPL-capable daemon.
 `context-budget.ts` shares per-image selection with hydration: at most eight
 newest images, allowing two per cell. No new compaction or provider accounting.
@@ -1731,7 +1584,7 @@ passed; interaction and device acceptance remain in the implementation plan.
 
 ## Browser REPL interactions — Phase 3
 
-The development REPL catalog documents exact semantic/reference handles,
+The browser skill documents exact semantic/reference handles,
 fill/focus/committed text/scroll, and explicit owned-tab create/select/close.
 Handles bind observation evidence at construction; refresh/navigation/Return
 requires new handles. A failed mixed cell may retain earlier effects and is never
@@ -1741,22 +1594,20 @@ these operations are inside the daemon's existing authorized execution path.
 
 ## Browser REPL Phase 4 output guidance
 
-The REPL tool description documents 8 KiB default emitted text, explicit
+The browser skill documents 8 KiB default emitted text, explicit
 `repl.setOutputBudget(bytes)` expansion up to 32 KiB, labeled overflow excerpts and
 bounded artifact recall without repeating actions. Snapshot and visible-DOM reads
 both return objects with `nodes` and replace action references. Examples preserve
 coverage and distinguish samples from complete reads; verification targets the
 changed element/page state rather than unrelated forms or application internals.
-Local page coverage and historical tool replay are unchanged. Production catalog
-cutover remains gated on comparison and lifecycle acceptance in the implementation
-plan. See [validation](../../../debug/browser-repl-phase4.md).
+Local page coverage and historical tool replay are unchanged. See [validation](../../../debug/browser-repl-phase4.md).
 
 
 ## REPL standard output — Phase 5
 
 Successful native completion values and console output now share the existing
 bounded text result. `repl.write` is removed with no alias; images remain explicit.
-The tool guidance teaches retained observations, selective extraction, bounded
+The browser skill teaches retained observations, selective extraction, bounded
 inspection previews and exact JSON when needed. Wire fields, receipts, authority,
 owner stamping, viewer captures and compaction are unchanged. Upgrade the service
 guidance and matching daemon/helper together; restart workers to load the API.
@@ -1782,7 +1633,7 @@ No new extractor, output budget, compaction or authority path is introduced.
 
 ## Compact snapshot discovery — Phase 7b
 
-`browser-tools.ts` teaches `snapshot.format({nodes?,maxBytes?})` as a local compact
+The browser skill teaches `snapshot.format({nodes?,maxBytes?})` as a local compact
 view, with short handles bound through `snapshot.getByReference("eN")` and exact
 URL lookup through `snapshot.url("uN")`. Full nodes remain available for targeted
 JS selection. Source coverage, view omissions and output truncation are distinct.
@@ -1793,7 +1644,7 @@ route, ownership, transcript or image change is introduced. See
 
 ### Phase 7c observation guidance
 
-The REPL catalog distinguishes semantic roles from HTML tags, view limits from
+The browser skill distinguishes semantic roles from HTML tags, view limits from
 the remaining cell budget, and loaded/read coverage from transport truncation.
 Action-only observation refreshes may remain silent. Page scroll is exact-target
 input without an observation dependency; element handles retain freshness checks.
@@ -1811,7 +1662,7 @@ bindings. Receipts and private-control checks are unchanged; old cells never rep
 
 ## Agent-default browser task waits (2026-09-28)
 
-browser_request_handoff parks an invocation without changing browser authority.
+`bud browser handoff` parks an invocation without changing browser authority.
 The prompt offers explicit Take control or alternative chat instructions. Actual
 takeover associates the task with an override; acknowledged cleanup resumes
 eligible waits with its ending reason and task_completion_confirmed=false.
@@ -1866,17 +1717,13 @@ invocation reload/publication; failure explicitly invalidates replay.
 
 ## Browser operation intent summaries
 
-`browser_exec` requires a model-authored `summary` (trimmed, 1–200 characters)
-explaining intended work. It is retained in args for pending calls and results;
-successful result summaries and compact content use it directly. Rejection and
-unknown-outcome summaries retain service guidance. Handoff keeps its existing
-reason. No additional model request, daemon change or migration is needed.
-Drain active old-schema turns before deploying; historical rows are unchanged.
-See [implementation and rollout](../../../plan/browser-operation-summaries.md).
+The CLI supplies a trimmed 1–200 character intent, defaulting to
+`Run browser script`. Terminal results carry browser output. Historical
+provider results retain their [original summaries](../../../plan/browser-operation-summaries.md).
 
 ## Scheduled automation tools
 
-`automation-tools.ts` accepts `event_type: contact.added | schedule`. Schedule
+`bud automation` accepts `event_type: contact.added | schedule`. Schedule
 drafts carry `schedule { local_time, weekdays, timezone }` instead of `sources`
 and may request no data scopes; omitted `event_type` still means a new-contact
 rule. `parseAutomationToolInput` drops provider-strict nulls for the other
@@ -1885,15 +1732,17 @@ runs reach the model as an origin-tagged automation input naming the window and
 the previous run; data tools stay limited to the rule's approved scopes (none
 when it requested none). No daemon change.
 
-## Health tools
+## Health commands
 
-`personal-data-tools.ts` adds `health_workouts` (window ≤ 366 days, optional
-`activity_type` and `order`, paging) and `health_sleep` (complete nights for each
-local date in a window ≤ 92 days, `timezone` labels nights, history-limited
-nights marked partial). Both execute through `AgentDataQueries` with the `health.read`
-scope and the matching grant `health_types`. Provider-strict nulls for
-`activity_type` and `timezone` are dropped like the paging keys.
-`data_request_api_key` requires `health_types` (empty unless `health.read`).
+The [Health skill](skills/health/health.spec.md) covers workout pages,
+local sleep nights and an aggregate-only example. New Health queries use
+the same CLI admission, execution and release checks as other sources.
+`data-cli.ts` validates filters and binds the cursor to the approved policy.
+`terminal-cli-store.ts` checks that migrations 0099 and 0100 installed the CLI constraints at startup.
+`terminal-cli.test.ts` exercises both carriers and verifies that receipts,
+activity and transcript metadata contain no hidden records.
+
+`app.request` accepts `health_types` (empty unless `health.read`).
 
 ## Workout automation tools
 
@@ -1902,26 +1751,12 @@ The automation definition accepts `event_type: workout.completed` with
 minimum, 6 hours, Health access). Provider-strict nulls for the other triggers'
 fields are dropped.
 
-## Location tools (phase 6.3)
+## Location and place triggers
 
-`location_recent` (no arguments; last known location with age and staleness)
-and `location_visits` (merged visits in a window of up to 31 days, newest first).
-`timeline_query` accepts `kind`. Provider-strict nulls for `kind` are dropped.
+Use the [Location](skills/location/SKILL.md) and [Places](skills/places/SKILL.md)
+skills for observations, freshness, candidate places and saving places.
+Earlier provider calls can be replayed.
 
-## Places and location triggers (phase 6.4)
-
-`places_list` (no arguments) and `places_create` (name, plus `latitude` and
-`longitude` or a `visit_id`; optional `radius_m`, note and address) use `location.read`.
-
-## Place tools (phase 13)
-
-`places_nearby` (optional `visit_id`, or `latitude` and `longitude`, `categories`,
-`text`, `radius_m`; the latest location by default) and `place_details`
-(`place_id`) use `location.read`; provider-strict nulls are dropped.
-`location_recent` adds `recent_readings`, `since`, `moving` and `now_note`. The
-default system prompt's PERSONAL LOCATION section tells the agent to infer the
-place, state its assumption, and ask only when the answer depends on it. See
-`personal-data.spec.md`.
 The automation definition accepts `place.arrived` and `place.departed` with
 `place_trigger.place_ids`, and `visit.ended` with `visit_filter`. Agent defaults
 are a 1-hour maximum age for arrive/leave and 6 hours for visit-ended, with
@@ -1930,17 +1765,14 @@ are dropped.
 
 ## Source requests (bud-mobile `plan/data-sources-ux`, Phase 2b)
 
-`data_source_request({ source, purpose, level? })` is how the agent asks for a data source it
+`bud source request SOURCE --purpose TEXT` is how the agent asks for a data source it
 can't use (`location` | `health` | `contacts`; `level: "always"` for location only; `purpose`
 is at most 120 characters and is the only text of the agent's on the card). It replaced the
 `source_access` kind of `ask_user_questions`, which no longer exists: a permission is not a
-form field. It parks the turn the way `data_request_api_key` and
-`automations_request_activation` do.
+form field. It parks the turn like `bud app request` and
+`bud automation request-activation`.
 
-- `source-request-tool.ts`: the tool definition. Offered when the turn can park and a person
-  started it: the worker supplies `parkSourceRequest` only for `origin: "human"`
-  (`invocation-worker.ts`), and `getContextTools` offers the tool when that hook exists. An
-  automation run never sees it.
+- Only a human turn can request a review. The CLI returns exit 5 on pending.
 - `../personal-data/source-requests.ts` (`SourceRequests`): the request row
   (`data_source_request`, ids `dsr_…`), the routes' logic and the tool result.
   - `requestInTransaction` opens a request inside the transaction that parks its action, or
@@ -1957,14 +1789,13 @@ form field. It parks the turn the way `data_request_api_key` and
   - `supersedeInTransaction` runs at admission of a human message: an open request becomes
     `superseded`, the waiting turn resumes with that result and finishes, then the new message
     runs. Canceling or abandoning a turn marks its request `canceled`.
-- `invocation-repository.ts`: `parkSourceRequest` (atomic with the request row),
+- `invocation-repository.ts`: `parkTerminalCliWait` (atomic with the request row),
   `pendingSourceRequestsForThread` (in `/agent/state` as `pending_source_requests`), the claim
   condition for a decided request, and `prepareQuestionContinuation`, which writes the tool
   result `{ tool, kind: "source_access", ok, request, outcome, asked, enabled, agent_allowed,
   usable, permission, level, reading?, next }`.
-- `agent-service.ts`: the tool branch; a request answered at once is recorded as an ordinary
-  tool result (`ExecutedSourceRequestTool`). `conversation-loader.ts` replays a stored result
-  with the agent's arguments.
+- Immediate answers leave the terminal active. Existing parked provider
+  calls can resume from the same stored request and action.
 - `message-view.ts`: presentation `source_access` (id: the request) for the tool's rows, and
   `source_unavailable` (id: the source) for a personal-data read refused with `source_off` or
   `data_permission_required`, which the executor marks with `unavailable_source`. Clients offer
@@ -2003,12 +1834,10 @@ See [the phase 2 plan](/Users/adam/bud/plan/bud-agent-architecture/phase-2-machi
 - `invocation-executor.ts` preflight: a machine-local model (`machine-local:<machine_id>:…`)
   is checked against the machine named in its id, which need not be the default. A machine
   the Bud has not been granted is an error for a human turn (`model_machine_not_granted`)
-  and a wait for an automation. Automations still wait (`waiting_for_machine`) while the
-  environment is not `normal`.
+  and a wait for an automation. Automations defer as `waiting_for_machine` until a granted machine is online with CLI v13, including when there are zero grants. Data scopes also require current consent and eligible selected machines.
 - `browser-tool-executor.ts`: the context carries `budId` and `machineId`; `authorize` also
   requires the grant.
-- `web-view-tool-executor.ts`: web views run on the default machine; with none the tool
-  returns a normal `no_machine` error.
+- `web-view-cli.ts` requires the current default grant.
 - `terminal-tool-executor.ts`: `terminal_open` reports `no_machine` /
   `machine_not_granted` as normal tool errors.
 - Provider context (`ProviderInvocationContext`) carries `machineId`, not `budId`.
@@ -2016,3 +1845,130 @@ See [the phase 2 plan](/Users/adam/bud/plan/bud-agent-architecture/phase-2-machi
 ## Web view listener availability
 
 The shared proxied-site serializer includes `listener_state` in web view open and list results. It describes TCP availability only. No tool can confirm app identity from that value.
+
+## Terminal CLI
+
+- [Protocol](../../../docs/proto.md#terminal-cli-v13). `terminal-cli.ts`
+  binds the authenticated transport, session and shell. It validates requests,
+  coalesces generation changes and drops replies after cancellation or rebind.
+- `terminal-cli-store.ts` resolves owner, tenant, Bud, machine grant,
+  terminal, generation and execution policy at admission, dispatch and
+  delivery. Idle context and receipt reads, inventory, private opens and
+  detaches run at the gateway. Disable requires a leased invocation. An active invocation requires its live worker, fence and any
+  automation ceiling. A parked invocation or pending wait cannot establish idle.
+  The SQL claim, local effect, safe audit and outcome share a transaction.
+- `terminal-cli-runtime.ts` listens for PostgreSQL wakeups and scans durable
+  work independently of agent slots using the ID from `invocation-worker.ts`.
+  It can answer while the agent awaits terminal output. It also expires
+  queued and ready requests and checks the 0091 triggers and action constraints through 0104 on startup.
+- `terminal-cli.test.ts` exercises both codecs, isolated schemas, shared
+  terminals, worker recovery, approval and mutation fixtures and revocation.
+
+The [web-view skill](skills/web-view/SKILL.md) teaches `bud web-view`.
+The [browser skill](skills/browser/browser.spec.md) separates background
+interaction from user handoff and covers the CLI path for scripts.
+
+### Content CLI
+
+- [`content-cli.ts`](content-cli.ts) parses revision reads and complete
+  multi-file batches. It pages the existing mirror snapshot, reports
+  readiness on the issuing machine, and pins initial checkout reads.
+  Only running human and agent turns can publish. Automations can read.
+  The read response describes the resolved scope and publication eligibility.
+  `contentContext` binds the required publication precondition to the terminal
+  attachment, transport, execution generation and grant. The store recomputes
+  it during admission, even for a new request from a surviving process.
+- `terminal-cli-store.ts` keeps content on the originating gateway and
+  releases a command once after worker authorization. It prepares Git
+  objects outside the settlement transaction. Recheck grant identity and
+  lease under lock before advancing the Bud pointer, recording the receipt
+  and auditing commit metadata together. A rejected batch never retries.
+- [CLI v13](../../../docs/proto.md#bud-content-operations) exposes this
+  contract to terminal IPC. See the [content skill](skills/content/SKILL.md) and [Phase 8c.3](../../../plan/skills-and-cli/phase-8c3-agent-integration.md).
+
+### Browser CLI
+
+- `browser-cli.ts` validates the source and summary of `browser.exec`.
+  The gateway holds the source in memory. The worker must authorize a live
+  invocation on the default machine before the gateway can dispatch.
+  `server.ts` registers the cell executor for both CLI transports.
+- `terminal-cli-store.ts` checks the binding, grant, lease and fingerprint
+  before use. The [broker](../browser/browser.spec.md) checks the browser
+  control state and consumes one ready receipt before sending. The service
+  checks the workspace and browser epochs again at output delivery.
+- `transcript-writer.ts` consumes authorized CLI image IDs when writing
+  the next terminal result in the invocation. The persisted message, live
+  provider input and ledger share that payload. A transaction rollback
+  preserves the references. No new model call, handoff or pane event is
+  synthesized. `terminal-cli.test.ts` covers changed script, replay, grant,
+  control and lease checks, including takeover just before delivery.
+
+### Durable CLI browser handoff
+
+- `cli-wait.ts` binds the target and checks the session, machine, boot,
+  workspace generation, control epochs, competing waits and private state.
+  `terminal-cli.ts` accepts only a reason from the shell and requires a
+  live handoff-capable browser on the same transport.
+- `terminal-cli-store.ts` queues human-origin handoffs for the owning worker.
+  The generic command pump cannot dispatch them. `terminal-cli-runtime.ts`
+  uses notifications and a shared fallback scan for dispatched terminal
+  sends and waits. `terminal-tool-executor.ts` passes the request-specific
+  detach callback through the terminal manager.
+- `agent-service.ts`, `execution-lifecycle.ts` and `invocation-worker.ts`
+  serialize the worker decision with terminal result recording and check
+  late requests at step boundaries. `invocation-repository.ts` locks the
+  lease, reauthorizes the binding and target, commits the handoff, action
+  and pending receipt, settles work timing, drops the lease and rotates
+  the generation. Only the winner emits the existing browser help event.
+- A dispatched call's continuation reports an unknown terminal outcome.
+  Later requests preserve stored results. A queued provider call and its
+  trailing batch receive unexecuted results, or a service message records
+  the return when no provider call is open. Return checks ownership, the
+  current default grant and agent control independently of the terminal.
+  `browser-tools.test.ts` covers event and result races. See also
+  [continuation tests](../browser/continuation.test.ts).
+
+## Skill scripts
+
+`bud-tools.ts` and `bud-tool-executor.ts` support a terminal handle on
+`skill_load`. A Bud skill resolves the latest revision independently of
+the prompt catalog and returns instructions, pinned root, machine path,
+mirror state, missing CLI operations, unmet prerequisites and `ready`.
+`skillPaths` checks the held revision on the selected transport before reporting readiness.
+`invocation-repository.ts` refreshes live thread holds when work begins.
+`agent-service.ts` and `environment.ts` report machine mirror availability.
+The default prompt directs the agent to run only ready scripts through
+the selected terminal. Existing CLI invocation and default-machine checks apply.
+
+## Phase 6a · Personal data
+
+`terminal-cli-store.ts` resolves the active leased turn, thread owner,
+Bud and automation ceiling. It checks read versions before querying and commits
+the success log only after rechecking permissions, lease, fence and cancellation.
+The domain skills and the prompt describe human review of the Bud and machines.
+See [6a](../../../plan/skills-and-cli/phase-6a-authorization.md).
+
+## Phase 6b · Contacts
+
+- [Built-in skills](skills/skills.spec.md) include [Contacts](skills/contacts/contacts.spec.md).
+  New turns use terminal commands. Historical tool rows and the source review flow remain.
+- `cli-version.ts` defines the CLI v13 capability shared by the control carriers,
+  skill prerequisites and automation preflight. `invocation-executor.ts` checks
+  that a selected machine with that capability is online for each required Contacts, Location and Health source.
+- `data-cli.ts` validates operation arguments, binds consent versions, runs
+  the permitted projection, checks serialized bytes, enforces invocation quotas
+  and records access. `terminal-cli-store.ts` retains the query in gateway
+  memory, transfers authorization through SQL and allows one delivery attempt.
+  Query results stay out of CLI actions, notifications and receipts.
+- `data-cli-fixture.ts` runs loopback carriers and a child worker for
+  `terminal-cli.test.ts`. See [validation](../../../debug/phase-6b-validation.md).
+
+## Phase 6c · Location and places
+
+The [skills](skills/skills.spec.md) teach the eight [Location and Places commands](../../../docs/proto.md#location-and-places-commands).
+The model runner no longer accepts personal-data queries as tools. Historical tool definitions remain for replay.
+`data-cli.ts` binds cursors to the approved sources, machine, query and policy.
+`terminal-cli-store.ts` rechecks authorization before each Geoapify request
+and again before release. A save runs only inside final settlement, with the
+same invocation limits as reads. `terminal-cli.test.ts` covers changed grants,
+processor activity, atomic saves, receipts and automation denials.

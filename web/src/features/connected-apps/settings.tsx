@@ -1,3 +1,4 @@
+import { AgentReviews } from './agent-reviews'
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { useAuthSession } from '@/contexts/auth-session-context'
@@ -91,6 +92,7 @@ function Settings() {
   return <section className="rounded-xl border-2 border-border bg-card p-6 shadow-[2px_2px_0px_var(--border)]">
     <h2 className="font-mono text-xs uppercase tracking-[0.2em] text-muted-foreground">Connected apps</h2>
     <p className="mt-3 text-sm text-muted-foreground">Connecting a service here requests full access for the Google account you choose.</p>
+    {inventory?.agent_reviews && <AgentReviews />}
     {callbackNotice && <p role="status" className="mt-3 text-sm">{callbackNotice}</p>}
     {!inventory && !error && <p className="mt-4 text-sm" role="status">Loading connected apps…</p>}
     {inventory && services.map(service => {

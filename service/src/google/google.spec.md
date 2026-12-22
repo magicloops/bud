@@ -94,6 +94,27 @@ Direct Google OAuth and Calendar/Gmail/Drive tools for owner-scoped human chats.
   callback status. Successful callbacks and duplicate Add attempts that need more
   access return the verified, owner-scoped connection ID. Invalid state falls back to Settings.
 
+## Current authorization boundaries
+
+The [Phase 7a review](../../../plan/skills-and-cli/phase-7a-review.md)
+describes proposed changes. The current direct REST flow uses the same
+OAuth client settings as sign-in. An eligible human-origin chat can use
+the owner's connections without a machine. No Bud-specific grant,
+independent owner mailbox sync or agent MCP client exists in this path.
+Discovery excludes writes when the selected service has read-only access.
+Dispatch enforces the effective grant independently.
+
+The executor checks the original grant again after its last invocation
+checkpoint. It gives the transcript writer an internal publication check
+and a safe replacement result. A read or inventory that loses authorization
+returns `google_connection_changed`. A write already confirmed by Google
+retains a non-retryable success with `effect_confirmed` and no returned
+details. Both omit arguments, identity, response content and consent cards
+from the result. Uncertain writes still stop for review. Disconnect does
+not purge previously committed messages.
+
+See the [reproduction and verification](../../../debug/phase-7a-google.md#fix-and-verification).
+
 ## Chat contract
 
 Canonical Google evidence can carry `connect_request` with provider
@@ -143,6 +164,14 @@ together, up to four per owner per process.
   the epoch and rechecks Google's latest granted scopes. A refresh that narrows
   access while a write is waiting prevents dispatch. An epoch change returns a
   missing-access error or retryable `google_connection_changed`.
+- `connections.ts` supplies an owner-scoped release check. Calls require
+  the same connection and grant epoch plus sufficient current scopes.
+  Discovery checks all identities it presents, including their scope sets.
+  `agentInventory` keeps this check separate from public list results.
+  At publication the transcript transaction uses `FOR SHARE SKIP LOCKED`.
+  A missing, changed or busy row withholds the details. A reader that
+  takes the lock first holds it through the message insert. A concurrent
+  credential edit then retries normally. No lock spans provider work.
 - Calls on the same connection and grant epoch share a refresh in one process.
   A new grant starts a separate attempt. Across instances, the one that sets
   `refresh_lease_until` (30 s on the database's clock, longer than a refresh can
@@ -195,3 +224,53 @@ assessment is separate from test-user setup.
 See [setup/limits](../../../docs/google-services.md),
 [Calendar setup](../../../docs/google-calendar.md), and
 [task-access plan](../../../plan/google-task-access.md).
+
+## Staged agent accounts
+
+The normal service has **no Google CLI provider configured**. Build an
+isolated test host with AgentAccounts and GoogleMcp using synthetic
+transports. Inject the same GoogleTasks into registerGoogleRoutes and
+TerminalCliStore. The [integration fixture](../agent/terminal-cli.test.ts)
+demonstrates wiring. Never pass existing Google tokens or a sign-in client.
+There is no environment flag to bypass the [release gate](../../../plan/skills-and-cli/phase-7b-google-reads.md#release-gate).
+
+- `mcp-accounts.ts` uses the SDK in `oauth.ts` with explicit agent scopes,
+  PKCE, verified subject and session, a separate client and refresh lease.
+  A same-owner subject can reuse its logical account ID. Credentials, OAuth
+  verifier and reviews use purpose-bound encryption from `credentials.ts`.
+  A fresh grant invalidates old Bud decisions. Scope loss fails closed.
+- `mcp-routes.ts` exposes owner inventory, Bud and machine selection, task
+  review and agent OAuth only to the staged signed-in browser. The shared
+  viewer enforces trusted Origin on cookie mutations. Foreign resources
+  return 404. No terminal approval route exists. Use a distinct client
+  redirecting to `/api/google/agent/callback`.
+- `mcp-commands.ts` strictly validates ten read workflows, new Gmail drafts
+  and one-message star changes. Use `drive.file` for selected metadata.
+  Private folder creation is held until a verifiable destination exists.
+  Project approved fields, omit bodies from draft lists and bound large
+  returns. `mcp.ts` calls only fixed Google servers, with the
+  [stateless form protocol](https://developers.google.com/workspace/guides/mcp-elicitation),
+  bounded JSON or SSE replies and explicit support for approval choices.
+  Unexpected challenges stop the request. `mcp.test.ts` covers the catalog,
+  projections, malformed responses and size limits.
+- `mcp-tasks.ts` uses a five-minute task bound to the human invocation,
+  generation, attachment, grant UUID, owner, service and policy version.
+  CLI exit 5 ends the command. The owner chooses in Settings. A fresh
+  `resume` using the original ID can consume the decision **only while
+  the same turn and binding are live**. It never reruns shell text or
+  starts a new turn. Google confirmation and continuation pages reuse
+  the frozen inputs. Network calls run outside transactions. Lost write
+  replies stay unknown. Erase proposals on consumption, decline or expiry.
+  Worker cleanup removes stale tasks after one day. Durable CLI receipts
+  carry no provider payload. Revocation and reconnect erase affected tasks.
+- `retention.ts` counts owner-scoped historical evidence, unattributed
+  results, linked ledger rows, potentially affected forks and checkpoints,
+  and pending proposals. It returns no payloads. Aggregate evidence cannot
+  attribute derived text, model caches, backups or arbitrary machine files.
+  No automatic historical purge. See [open retention work](../../../plan/skills-and-cli/phase-7a-review.md#retention-and-cutover).
+
+Migration 0101 creates independent empty tables. Keep real CLI output
+disabled until account verification, retention, off-device deletion,
+approval delivery and live provider checks are complete. No new owner
+calendar or inbox feature. The existing human-chat REST tools stay active
+until a coordinated cutover or earlier shutdown.

@@ -131,12 +131,11 @@ edit against a commit that is no longer current is `409` `stale_commit`.
 Changelog entries name the thread that made a change only when it still exists
 and belongs to the viewer.
 
-The PostgreSQL test drives the Bud's tools and these routes against a real
-repository: reads, patches, refusals, attribution, an automation run, two
-threads patching at once, skills (loading a built-in and an own skill,
-replacing a built-in, the catalog a thread sees, every invalid-skill refusal,
-the catalog limit), edits, conflicts, the changelog, diffs, restore, and
-another user's Bud on every route.
+The PostgreSQL test exercises skill loading without a machine, deleted
+and overridden skills, retired tool rejection, malformed skills, catalog
+limits, attribution, owner edits and conflicts, changelog, diffs, restore
+and another user's Bud on every route. CLI publication and automation
+permissions are tested in `../agent/terminal-cli.test.ts`.
 
 ### `buds.test.ts` / `machines.test.ts`
 
@@ -905,3 +904,14 @@ finish it after commit. `device-auth.ts` no longer creates a Bud on claim: `appr
 ## Web view listener availability
 
 The machine site list accepts `thread_id` for workbench refreshes. It checks the viewer, machine ownership, thread ownership and current grant. Guest HTTP and WebSocket opens on a known stopped endpoint return generic unavailability before reserving streams or contacting the daemon.
+
+## Bud machine mirrors
+
+`buds.ts` projects mirror state and commit for the viewer's granted machines.
+`bud-content.test.ts` exercises pinned loads, prerequisite failures and the
+daemon download authorization lifecycle. Browser content reads retain the
+existing viewer and Bud checks, including for paths opened from chat.
+
+`bud-content.test.ts` checks that the Contacts skill appears in the merged
+skill catalog, system prompt and owner-visible built-in list. No additional
+browser routes are needed for the terminal commands.

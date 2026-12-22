@@ -5,6 +5,7 @@ import { Pool } from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { config } from "../config.js";
 import * as schema from "../db/schema.js";
+import { TerminalCliStore } from "../agent/terminal-cli-store.js";
 import { InvocationRepository } from "../agent/invocation-repository.js";
 import { BrowserRepository } from "./repository.js";
 import { BrowserToolWait } from "../agent/browser-tool-executor.js";
@@ -12,7 +13,6 @@ import { BrowserResourceRepository } from "./resource-repository.js";
 import { AgentConversationLoader } from "../agent/conversation-loader.js";
 import type { CanonicalMessage } from "../llm/types.js";
 import { BrowserControl } from "./control.js";
-import type { BrowserCarrier } from "./transport.js";
 import { BrowserControlRepository } from "./control-repository.js";
 
 test(
@@ -62,6 +62,7 @@ test(
       budId: "bud", machineId: "machine", isDefault: true, createdByUserId: "alice",
     });
     for (const provider of [
+      "cli", "cli-late", "cli-deferred", "cli-cancel", "cli-revoke",
       "redirect",
       "openai",
       "anthropic",
@@ -73,12 +74,14 @@ test(
       "repl", "repl-cancel", "repl-restart",
       "stop-browser",
     ]) {
+      const cli = provider.startsWith("cli");
       const repl = provider.startsWith("repl");
       const restarting = provider === "restart" || provider === "repl-restart";
-      const canceling = provider === "cancel" || provider === "repl-cancel";
+      const canceling = provider === "cancel" || provider === "repl-cancel" || provider === "cli-cancel";
       const returnControl = repl || provider === "return-control" || provider === "user-tool";
       const userTakeover = returnControl;
-      const idle = false;
+      const idle = provider === "cli-late";
+      const deferred = provider === "cli-deferred";
       const thread = randomUUID();
       await database
         .insert(schema.threadTable)
@@ -100,8 +103,8 @@ test(
         clientId = randomUUID(),
         llmId = randomUUID(),
         sessionId = `browser_${randomUUID()}`;
-      if (!userTakeover)
-        await repo.recordAction(lease, callId, "browser_request_handoff");
+      if (!userTakeover && !deferred)
+        await repo.recordAction(lease, callId, cli ? "terminal.send" : "browser_request_handoff");
       const resources = new BrowserResourceRepository(pool);
       const resource = await resources.ensure("alice", "machine");
       await database.insert(schema.browserSessionTable).values({
@@ -112,7 +115,7 @@ test(
         machineId: "machine",
         createdByUserId: "alice",
         generation: "generation",
-        bootId: "boot",
+        bootId: "boot", state: cli ? "ready" : "opening",
       });
 
       await database.insert(schema.llmCallTable).values({
@@ -130,10 +133,10 @@ test(
           [
             {
               id: callId,
-              name: repl ? "browser_exec" : userTakeover
+              name: cli ? "terminal_send" : repl ? "browser_exec" : userTakeover
                 ? "browser_exec"
                 : "browser_request_handoff",
-              input: userTakeover ? {code:"saved++"} : { reason: "Sign in" },
+              input: cli ? {text:"script"} : userTakeover ? {code:"saved++"} : { reason: "Sign in" },
             },
             {
               id: `later-${callId}`,
@@ -160,7 +163,61 @@ test(
           callId,waitClientId:clientId,signal:new AbortController().signal},"boot",{action:"exec",code:"saved++"}),BrowserToolWait);
         assert.equal((await pool.query("select evidence->>'browser_dispatched' as dispatched from agent_invocation_action where invocation_id=$1",[lease.id])).rows[0].dispatched,"false");
       }
-      const handoff = returnControl ? null : await controls.requestAgent({
+      if (cli) {
+        const store = new TerminalCliStore(database);
+        const source = { machineId: "machine", sessionId: randomUUID(), bindingId: randomUUID(),
+          shellGeneration: "a".repeat(64), transportId: randomUUID() };
+        await database.insert(schema.transportSessionTable).values({ machineId: "machine",
+          transportSessionId: source.transportId, transportKind: "websocket" });
+        await database.insert(schema.terminalSessionTable).values({ machineId: "machine", threadId: thread,
+          sessionId: source.sessionId, createdByUserId: "alice", handle: "t1", state: "active" });
+        const epoch = await store.bind(source);
+        assert.ok(epoch);
+        const input = () => ({ ...source, generation: epoch.generation, requestId: randomUUID(),
+          deadline: new Date(Date.now() + 10_000), targetRequestId: null, operation: "browser.handoff" as const,
+          handoff: { reason: "Sign in", boot: "boot" } });
+        const stale = await store.admit(input(), () => true);
+        assert.ok(typeof stale !== "string");
+        await pool.query("update browser_session set control_epoch=control_epoch+1 where id=$1",[sessionId]);
+        assert.equal(await repo.parkUserBrowserHandoff(lease), null);
+        assert.equal(await store.outcome(stale), "denied");
+        const requests = await Promise.all([store.admit(input(), () => true), store.admit(input(), () => true)]);
+        if (deferred) {
+          assert.ok(await repo.parkUserBrowserHandoff(lease, {callId, tool: "terminal.send"}));
+        } else if (idle) {
+          await repo.completeAction(lease, callId, { message_id: "already-recorded" });
+          const parked = await repo.parkUserBrowserHandoff(lease);
+          assert.ok(parked);
+          assert.notEqual(parked.call_id, callId);
+          assert.equal((await pool.query("select evidence->>'message_id' as message from agent_invocation_action where call_id=$1",
+            [callId])).rows[0].message, "already-recorded");
+        } else {
+          const boundary = { clientId, callId, tool: "terminal.send" };
+          const attempts = await Promise.allSettled([repo.parkTerminalCliWait(lease,boundary),repo.parkTerminalCliWait(lease,boundary)]);
+          assert.equal(attempts.filter(x => x.status === "fulfilled" && x.value).length, 1);
+          await assert.rejects(repo.completeAction(lease,callId,{exit_code:0}),/lease_lost/);
+        }
+        const states = await Promise.all(requests.map(async request => {
+          assert.ok(typeof request !== "string");
+          await store.cancel(request);
+          return store.outcome(request);
+        }));
+        assert.deepEqual(states.sort(), ["canceled","pending"]);
+        assert.equal(await store.admit(input(), () => true), "denied");
+        await pool.query("delete from terminal_session where session_id=$1",[source.sessionId]);
+        const wait = await repo.pendingBrowserHandoffForThread("alice", thread);
+        assert.equal(wait?.pending_tool.name, "browser_request_handoff");
+        assert.equal(wait?.pending_tool.args.reason, "Sign in");
+        assert.equal(wait?.pending_tool.args.session_id, sessionId);
+        if (provider === "cli-revoke") {
+          await pool.query("update machine set deleted_at=now() where machine_id='machine'");
+          await repo.recoverExpired("alice");
+          assert.equal((await repo.findForThread("alice",thread,lease.id))?.status, "canceled");
+          await pool.query("update machine set deleted_at=null where machine_id='machine'");
+          continue;
+        }
+      }
+      const handoff = cli || returnControl ? null : await controls.requestAgent({
             ownerUserId: "alice",
             threadId: thread,
             budId: "bud",
@@ -180,7 +237,7 @@ test(
             },
             clientId,
           });
-      if (returnControl) { /* Already atomically parked at admission. */ }
+      if (cli || returnControl) { /* Already atomically parked at admission. */ }
       else if (userTakeover)
         assert.ok(
           await repo.parkUserBrowserHandoff(
@@ -218,7 +275,7 @@ test(
         database,
       ).pendingBrowserHandoffForThread("alice", thread);
       assert.ok(recovered?.pending_tool.client_id);
-      if (!userTakeover)
+      if (!userTakeover && !idle && !deferred)
         assert.equal(recovered?.pending_tool.client_id, clientId);
       assert.equal(
         await repo.pendingBrowserHandoffForThread("bob", thread),
@@ -241,6 +298,11 @@ test(
         assert.equal((await repo.pendingBrowserWaitsForThread("alice",thread)).length,1);
       }
       await controls.grantOverride("alice",sessionId,paused.session.revision,"override-"+provider,"viewer","carrier",Date.now()+6000);
+      if (cli) {
+        assert.equal(await controls.pending("alice",sessionId,"wrong-override"),null);
+        await assert.rejects(new BrowserControl(controls).returnToAgent("alice",sessionId,"wrong-viewer",
+          paused.session.revision,"override-"+provider),/expired/);
+      }
       // Private browser work must not reserve the entire conversation. A newer
       // chat can execute, while the original handoff remains durably parked.
       const chattingThread = returnControl ? thread : randomUUID();
@@ -299,7 +361,7 @@ test(
         assert.match(results[0].content, /Observe the current page/);
       }
       if (!idle) {
-        if (userTakeover)
+        if (userTakeover || deferred)
           assert.match(
             results[0].content,
             /not_executed_due_to_browser_handoff/,
@@ -307,10 +369,17 @@ test(
         else {
           assert.equal(results[0].clientId, clientId);
           assert.equal(JSON.parse(results[0].content).ok, provider !== "restart");
+          if (cli) {
+            const result = JSON.parse(results[0].content);
+            assert.equal(result.tool, "terminal.send");
+            assert.equal(result.task_completion_confirmed, false);
+            assert.equal(result.terminal_outcome, "unknown");
+            assert.equal(result.exit_code, undefined);
+          }
           if(restarting) assert.equal(JSON.parse(results[0].content).error,"browser_handoff_interrupted");
         }
         assert.match(results[1].content, /not_executed_due_to_browser_handoff/);
-        for (const result of userTakeover ? results : results.slice(1)) {
+        for (const result of userTakeover || deferred ? results : results.slice(1)) {
           const payload = JSON.parse(result.content);
           assert.equal(payload.ok, false, "return must not claim the queued action ran");
           assert.equal(payload.executed, false);

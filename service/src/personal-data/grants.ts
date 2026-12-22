@@ -12,6 +12,12 @@ const CONTACT_FIELDS = [...LEGACY_FIELDS, "postal_addresses", "urls"];
 export type AgentDataGrant = { scopes: string[]; version: number; history_days: number; updated_at: Date | null;
   consumer: string; fields: string[]; supported_contact_fields?: string[]; location_precision: string;
   health_types: string[]; supported_health_types?: string[] };
+type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
+export async function lockDataOwner(tx: Tx, owner: string): Promise<void> {
+  await tx.insert(owners).values({ createdByUserId: owner }).onConflictDoNothing();
+  await tx.select().from(owners).where(eq(owners.createdByUserId, owner)).for("update");
+}
+
 export class DataGrants {
   constructor(private readonly database: Omit<Database, "$client"> = db) {}
   /** Verify the deployed field-permission migration without reading personal data. */
@@ -39,8 +45,7 @@ export class DataGrants {
       || new Set(value.health_types).size !== value.health_types.length))
       throw new DataRequestError(400, "invalid_grant", "Provide unique supported health types");
     await this.database.transaction(async tx => {
-      await tx.insert(owners).values({ createdByUserId: owner }).onConflictDoNothing();
-      await tx.select().from(owners).where(eq(owners.createdByUserId, owner)).for("update");
+      await lockDataOwner(tx, owner);
       const [prior] = await tx.select().from(grants).where(eq(grants.createdByUserId, owner));
       if ((prior?.version ?? 0) !== value.version) throw new DataRequestError(409, "grant_conflict", "Permissions changed; reload before saving");
       const next = { scopes: value.scopes as string[], version: Number(value.version) + 1, historyDays: Number(value.history_days),

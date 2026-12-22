@@ -2,7 +2,17 @@ pub mod app;
 pub mod browser;
 pub mod browser_cli;
 pub mod claim;
+pub mod cli;
+pub mod cli_app;
+pub mod cli_browser;
+pub mod cli_contacts;
+pub mod cli_content;
+pub mod cli_data;
+pub mod cli_integrations;
+pub mod cli_web_view;
 pub mod config;
+mod content_client;
+mod content_workspace;
 pub mod doctor;
 pub mod files;
 pub mod grpc_control;
@@ -11,6 +21,7 @@ pub mod identity;
 pub mod instance;
 pub mod lifecycle;
 pub mod local_llm;
+mod mirror;
 pub mod proto_wire;
 pub mod protocol;
 pub mod proxy;
@@ -51,6 +62,29 @@ pub async fn run(args: BudArgs) -> anyhow::Result<()> {
     };
 
     match args.command.clone() {
+        Some(
+            command @ (BudCommand::Context { .. }
+            | BudCommand::Receipt { .. }
+            | BudCommand::WebView { .. }
+            | BudCommand::Web { .. }
+            | BudCommand::Content { .. }
+            | BudCommand::Thread { .. }
+            | BudCommand::Automation { .. }
+            | BudCommand::Google { .. }
+            | BudCommand::Health { .. }
+            | BudCommand::Source { .. }
+            | BudCommand::App { .. }
+            | BudCommand::Contacts { .. }
+            | BudCommand::Location { .. }
+            | BudCommand::Places { .. }
+            | BudCommand::Browser(BrowserCommand::Exec(_) | BrowserCommand::Handoff(_))),
+        ) => {
+            let code = cli::run(command).await;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
         Some(BudCommand::Doctor(doctor_args)) => doctor::run_doctor(&args, &doctor_args).await,
         Some(BudCommand::Claim) => app::BudApp::new(args).await.claim_only().await,
         Some(BudCommand::Run) | None => app::BudApp::new(args).await.run().await,
@@ -81,6 +115,9 @@ pub async fn run(args: BudArgs) -> anyhow::Result<()> {
             .await
         }
         Some(BudCommand::Browser(browser_cmd)) => match browser_cmd {
+            BrowserCommand::Exec(_) | BrowserCommand::Handoff(_) => {
+                unreachable!("handled as a terminal command")
+            }
             BrowserCommand::Prepare(prepare) => browser_cli::prepare(&args, &prepare).await,
             BrowserCommand::Status(status) => browser_cli::status(&args, &status).await,
             BrowserCommand::Remove(remove) => browser_cli::remove(&args, &remove),

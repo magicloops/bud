@@ -1,3 +1,6 @@
+import { startMirror, receiveMirror, stopMirror } from "../bud-content/mirror.js";
+import { TerminalCli } from "../agent/terminal-cli.js";
+import { supportsTerminalCli } from "../agent/cli-version.js";
 import { startListeners, stopListeners, receiveListeners } from "../proxy/listener-watch.js";
 import { Buffer } from "node:buffer";
 import { receiveBrowserResult } from "../browser/transport.js";
@@ -184,6 +187,17 @@ export class BudConnection {
     }
 
     switch (envelope.data.type) {
+      case "cli_request":
+      case "cli_cancel": {
+        const channel = this.cliChannel();
+        if (channel) void this.cli.receive(channel, parsed).catch(() => {});
+        break;
+      }
+      case "bud_mirror_status": {
+        const tracker = this.getCurrentTracker();
+        if (tracker) void receiveMirror(tracker, parsed)?.catch(() => {});
+        break;
+      }
       case "listener_status": {
         const tracker = this.getCurrentTracker();
         // Keep the control channel responsive while retirement waits for a
@@ -277,9 +291,13 @@ export class BudConnection {
       return;
     }
 
+    const channel = this.cliChannel();
     await this.terminalSessionManager.handleTerminalStatus(this.state.machineId, result.data.session_id, {
       state: result.data.state,
       info: result.data.info
+    });
+    if (channel) await this.cli.status(channel, result.data).catch(() => {
+      this.server.log.warn({ component: "terminal_cli" }, "Could not bind terminal CLI");
     });
   }
 
@@ -979,6 +997,7 @@ export class BudConnection {
   }
 
   private async handleClose() {
+    this.cli.close();
     if (this.state.kind === "connected") {
       const deleted = deleteSessionTrackerIfCurrent(sessions, this.tracker);
       if (!deleted) {
@@ -1001,9 +1020,27 @@ export class BudConnection {
     this.state = { kind: "closed" };
   }
 
+  private readonly cli = new TerminalCli();
+
+  private cliChannel() {
+    const tracker = this.getCurrentTracker();
+    if (!tracker || !config.terminalEnabled || this.state.kind !== "connected") return null;
+    const cli = this.state.hello.capabilities.cli;
+    if (!supportsTerminalCli(cli) || !tracker.transportSessionId) return null;
+    return {
+      transportId: tracker.transportSessionId,
+      machineId: tracker.machineId,
+      current: () => this.getCurrentTracker() === tracker,
+      send: (type: string, body: Record<string, unknown>) => this.sendFrame(type, body),
+    };
+  }
+
   private startListenerWatch(): void {
     const tracker = this.getCurrentTracker();
     if (!tracker || this.state.kind !== "connected") return;
+    if (this.state.hello.capabilities.bud_mirror?.version === 1) {
+      startMirror(tracker, () => this.getCurrentTracker() === tracker, body => this.sendFrame("bud_mirror_set", body));
+    }
     startListeners(tracker, this.state.hello.capabilities.listeners === true,
       () => this.getCurrentTracker() === tracker, (body) => this.sendFrame("listener_watch", body),
       (err) => this.server.log.warn({ err, machineId: tracker.machineId }, "Listener watch failed"));
@@ -1046,6 +1083,7 @@ export class BudConnection {
     if (!tracker) {
       return;
     }
+    stopMirror(tracker);
     stopListeners(tracker);
     await finalizeDataPlaneSessionsForControlTracker({
       tracker,

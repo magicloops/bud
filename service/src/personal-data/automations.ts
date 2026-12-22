@@ -37,23 +37,28 @@ function nextRunAt(row: Rule, active: unknown) {
 export class Automations {
   constructor(private readonly database: Database = db) {}
 
-  async list(owner: string, filter: { bud_id?: BudId; thread_id?: string; state?: string } = {}) {
+  async list(owner: string, filter: { bud_id?: BudId; thread_id?: string; state?: string } = {}, reader: Pick<Database, "select"> = this.database) {
     if (filter.thread_id && !filter.bud_id) throw new DataRequestError(400, "invalid_automation_query", "Bud is required with conversation");
     if (filter.state && !["enabled", "paused", "draft"].includes(filter.state)) throw new DataRequestError(400, "invalid_automation_query", "Invalid state");
     if (filter.bud_id) {
-      const [bud] = await this.database.select({ id: buds.budId }).from(buds)
+      const [bud] = await reader.select({ id: buds.budId }).from(buds)
         .where(and(eq(buds.createdByUserId, owner), eq(buds.budId, filter.bud_id), isNull(buds.deletedAt))).limit(1);
       if (!bud) throw new DataRequestError(404, "automation_target_not_found", "Bud not found");
     }
     if (filter.thread_id) {
-      const [thread] = await this.database.select({ id: threads.threadId }).from(threads).where(and(
+      const [thread] = await reader.select({ id: threads.threadId }).from(threads).where(and(
         eq(threads.createdByUserId, owner), eq(threads.threadId, filter.thread_id),
         eq(threads.budId, filter.bud_id!), isNull(threads.deletedAt))).limit(1);
       if (!thread) throw new DataRequestError(404, "automation_target_not_found", "Conversation not found");
     }
     // Enabled/paused rules use their saved execution revision, never a changed draft.
     const definition = sql`case when ${rules.activeRevision} is not null then ${revisions.definition} else ${rules.draft} end`;
-    const rows = await this.database.select({ rule: rules, revision: revisions }).from(rules)
+    // Use the executing revision even when an unsaved replacement targets another Bud.
+    const machineRequired = sql<boolean>`not exists (
+      select 1 from bud_machine g join machine m on m.machine_id = g.machine_id
+      where g.bud_id = (${definition})->>'bud_id' and g.created_by_user_id = ${owner}
+        and m.created_by_user_id = ${owner} and m.deleted_at is null)`;
+    const rows = await reader.select({ rule: rules, revision: revisions, machineRequired }).from(rules)
       .leftJoin(revisions, and(eq(revisions.automationId, rules.id), eq(revisions.revision, rules.activeRevision), eq(revisions.createdByUserId, owner)))
       .where(and(eq(rules.createdByUserId, owner), ne(rules.state, "deleted"),
         filter.state ? eq(rules.state, filter.state) : undefined,
@@ -61,21 +66,21 @@ export class Automations {
         filter.thread_id ? sql`${definition}->'target'->>'mode' = 'existing_thread' and ${definition}->'target'->>'thread_id' = ${filter.thread_id}` : undefined))
       .orderBy(desc(rules.id)).limit(AUTOMATION_LIMITS.rules_per_owner);
     const definitions = rows.flatMap(({ rule, revision }) => [rule.draft, ...(revision ? [revision.definition] : [])]).map(d => parseAutomationInput(automationDefinitionSchema, d));
-    const resolve = await automationModelResolver(this.database, owner, definitions);
+    const resolve = await automationModelResolver(reader, owner, definitions);
     const project = (d: unknown) => { try { return resolve(parseAutomationInput(automationDefinitionSchema, d)); } catch { return null; } };
-    return { context_filter: true, items: rows.map(({ rule, revision }) => ({ ...serializeAutomation(rule), model_resolution: project(revision?.definition ?? rule.draft), draft_model_resolution: project(rule.draft),
+    return { context_filter: true, items: rows.map(({ rule, revision, machineRequired }) => ({ ...serializeAutomation(rule), machine_required: machineRequired, model_resolution: project(revision?.definition ?? rule.draft), draft_model_resolution: project(rule.draft),
       next_run_at: nextRunAt(rule, revision?.definition),
       active: revision ? { revision: revision.revision, definition: revision.definition } : null })) };
   }
 
-  async get(owner: string, id: string) {
+  async get(owner: string, id: string, reader: Pick<Database, "select"> = this.database) {
     // One statement gives a consistent draft/active-revision snapshot.
-    const [row] = await this.database.select({ rule: rules, revision: revisions }).from(rules)
+    const [row] = await reader.select({ rule: rules, revision: revisions }).from(rules)
       .leftJoin(revisions, and(eq(revisions.automationId, rules.id),
         eq(revisions.revision, rules.activeRevision), eq(revisions.createdByUserId, owner)))
       .where(and(eq(rules.id, id), eq(rules.createdByUserId, owner))).limit(1);
     if (!row) throw new DataRequestError(404, "automation_not_found", "Automation not found");
-    const resolve = await automationModelResolver(this.database, owner, [row.rule.draft, ...(row.revision ? [row.revision.definition] : [])].map(d => parseAutomationInput(automationDefinitionSchema, d)));
+    const resolve = await automationModelResolver(reader, owner, [row.rule.draft, ...(row.revision ? [row.revision.definition] : [])].map(d => parseAutomationInput(automationDefinitionSchema, d)));
     const project = (d: unknown) => { try { return resolve(parseAutomationInput(automationDefinitionSchema, d)); } catch { return null; } };
     return { ...serializeAutomation(row.rule), model_resolution: project(row.revision?.definition ?? row.rule.draft), draft_model_resolution: project(row.rule.draft),
       next_run_at: nextRunAt(row.rule, row.revision?.definition), active: row.revision ? {
@@ -84,8 +89,8 @@ export class Automations {
     } : null };
   }
 
-  async history(owner: string, id: string, query: { limit?: number; cursor?: string } = {}) {
-    await this.get(owner, id);
+  async history(owner: string, id: string, query: { limit?: number; cursor?: string } = {}, reader: Pick<Database, "select"> = this.database) {
+    await this.get(owner, id, reader);
     const limit = query.limit ?? 50;
     if (!Number.isInteger(limit) || limit < 1 || limit > 100)
       throw new DataRequestError(400, "invalid_automation_query", "Limit must be between 1 and 100");
@@ -99,12 +104,12 @@ export class Automations {
         before = cursor.before;
       } catch { throw new DataRequestError(400, "invalid_automation_cursor", "Invalid delivery cursor"); }
     }
-    const rows = await this.database.select().from(deliveries).where(and(
+    const rows = await reader.select().from(deliveries).where(and(
       eq(deliveries.createdByUserId, owner), eq(deliveries.automationId, id),
       before ? lt(deliveries.id, before) : undefined)).orderBy(desc(deliveries.id)).limit(limit + 1);
     const page = rows.slice(0, limit);
     const invocationIds = page.flatMap(row => row.invocationId ? [row.invocationId] : []);
-    const runs = invocationIds.length ? await this.database.select({ id: invocations.id,
+    const runs = invocationIds.length ? await reader.select({ id: invocations.id,
       thread_id: invocations.threadId, bud_id: invocations.budId, status: invocations.status,
       outcome_code: invocations.outcomeCode, model: invocations.model, reasoning_effort: invocations.reasoningEffort, model_resolution: sql`${messages.metadata}->'model_resolution'` }).from(invocations)
       .leftJoin(messages, and(eq(messages.messageId, invocations.inputMessageId), eq(messages.createdByUserId, owner)))

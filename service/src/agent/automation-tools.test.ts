@@ -1,21 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AUTOMATION_CANONICAL_TOOLS, EXISTING_CONTACTS_REVIEW_TOOL } from "./automation-tools.js";
 import { AUTOMATION_TOOL_NAMES, isAutomationToolName, parseAutomationToolInput } from "../personal-data/automation-tool-contracts.js";
 import { AgentModelRunner } from "./model-runner.js";
-import { buildToolArgs, toolNameForConversation } from "./contracts.js";
 import { resolveAgentToolsForEnvironment } from "./tool-definitions.js";
 import { buildAgentEnvironmentSnapshot } from "./environment.js";
 
-test("automation tools expose bounded management without any agent approval primitive", () => {
-  assert.deepEqual([...AUTOMATION_CANONICAL_TOOLS, EXISTING_CONTACTS_REVIEW_TOOL].map(tool => tool.name), AUTOMATION_TOOL_NAMES);
+test("automation schemas allow management without any agent approval primitive", () => {
   assert.equal(isAutomationToolName("automations_request_activation"), true);
   for (const name of ["automations_activate", "automations_approve", "constructor", "toString", "__proto__"]) assert.equal(isAutomationToolName(name), false);
-  for (const tool of [...AUTOMATION_CANONICAL_TOOLS, EXISTING_CONTACTS_REVIEW_TOOL]) {
-    assert.equal(tool.parameters.additionalProperties, false);
-    for (const key of ["owner", "created_by_user_id", "invocation_id", "grant_version", "acknowledge_standing_work", "decision"])
-      assert.equal(Object.hasOwn(tool.parameters.properties ?? {}, key), false);
-  }
+  for (const name of AUTOMATION_TOOL_NAMES)
+    assert.throws(() => parseAutomationToolInput(name, { decision: "approve" }));
 });
 
 test("draft defaults remain omitted for server resolution and provider nulls cannot supply authority", () => {
@@ -40,13 +34,9 @@ test("management requests preserve exact versions and explicit cancellation scop
   assert.deepEqual(parseAutomationToolInput("automations_history", { automation_id: "rule", limit: null, cursor: null }), { automation_id: "rule" });
 });
 
-test("model parsing preserves automation arguments and catalog exposure is opt-in", () => {
+test("automation names are historical only and cannot be dispatched", () => {
   const environment = buildAgentEnvironmentSnapshot({ budId: "bud", machines: [{ machineId: "machine", name: "Fixture", os: "test", online: false, isDefault: true }] });
   assert.equal(resolveAgentToolsForEnvironment(environment).some(tool => isAutomationToolName(tool.name)), false);
-  const tools = resolveAgentToolsForEnvironment(environment, { automations: true });
-  assert.deepEqual(tools.filter(tool => isAutomationToolName(tool.name)).map(tool => tool.name), AUTOMATION_CANONICAL_TOOLS.map(tool => tool.name));
-  assert.equal(resolveAgentToolsForEnvironment(environment, { existingContactReviews: true }).some(tool => tool.name === EXISTING_CONTACTS_REVIEW_TOOL.name), false);
-  assert.deepEqual(resolveAgentToolsForEnvironment(environment, { automations: true, existingContactReviews: true }).filter(tool => isAutomationToolName(tool.name)).map(tool => tool.name), AUTOMATION_TOOL_NAMES);
   const runner = new AgentModelRunner({} as never, { info() {}, warn() {}, error() {} } as never, false, false);
   for (const [name, input] of [
     ["automations_request_existing_contacts", { automation_id: "rule", expected_version: 2, sources: { source_ids: [] }, search: "", max_contacts: 50, mode: "batched", exclude_previously_delivered: true }],
@@ -55,12 +45,10 @@ test("model parsing preserves automation arguments and catalog exposure is opt-i
     ["automations_request_activation", { automation_id: "rule", expected_version: 2 }],
     ["automations_pause", { automation_id: "rule", expected_version: 2, cancel_pending: true, cancel_active: false }],
   ] as const) {
-    const [directive] = runner.extractToolCalls({ id: "response", content: [], stopReason: "tool_use", toolCalls: [{ id: "call", name, input }] });
-    assert.equal(toolNameForConversation(directive.tool), name);
-    assert.deepEqual(buildToolArgs(directive), input);
+    assert.deepEqual(runner.extractToolCalls({ id: "response", content: [], stopReason: "tool_use", toolCalls: [{ id: "call", name, input }] }), []);
   }
-  assert.throws(() => runner.extractToolCalls({ id: "response", content: [], stopReason: "tool_use", toolCalls: [{ id: "call",
-    name: "automations_request_activation", input: { automation_id: "rule", expected_version: 0, decision: "approve" } }] }));
+  assert.deepEqual(runner.extractToolCalls({ id: "response", content: [], stopReason: "tool_use", toolCalls: [{ id: "call",
+    name: "automations_request_activation", input: { automation_id: "rule", expected_version: 0, decision: "approve" } }] }), []);
 });
 
 test("schedule drafts and replacements accept provider nulls for the other trigger's fields", () => {
@@ -77,9 +65,6 @@ test("schedule drafts and replacements accept provider nulls for the other trigg
   assert.equal(Object.hasOwn(parsed.definition, "sources"), false);
   assert.throws(() => parseAutomationToolInput("automations_update_draft", { automation_id: "rule", expected_version: 1,
     definition: { ...definition, schedule: null } }), "a schedule replacement still requires its schedule");
-  const create = AUTOMATION_CANONICAL_TOOLS.find(tool => tool.name === "automations_create_draft")!;
-  assert.deepEqual((create.parameters.properties!.event_type as { enum: string[] }).enum, ["contact.added", "schedule", "workout.completed",
-    "place.arrived", "place.departed", "visit.ended"]);
 });
 
 test("workout drafts accept provider nulls for other triggers and expose their own settings", () => {
@@ -88,9 +73,6 @@ test("workout drafts accept provider nulls for other triggers and expose their o
     max_event_age_seconds: null, schedule: null, sources: null });
   assert.deepEqual(parsed, { name: "After runs", instruction: "Log the run", event_type: "workout.completed",
     workout_filter: { activity_types: ["running"], min_duration_minutes: 15 } });
-  const create = AUTOMATION_CANONICAL_TOOLS.find(tool => tool.name === "automations_create_draft")!;
-  assert.ok((create.parameters.properties!.event_type as { enum: string[] }).enum.includes("workout.completed"));
-  assert.ok(create.parameters.properties!.workout_filter);
 });
 
 test("place drafts require place IDs and accept provider nulls for other triggers", () => {
@@ -101,6 +83,4 @@ test("place drafts require place IDs and accept provider nulls for other trigger
   const ended = parseAutomationToolInput("automations_create_draft", { name: "Visits", instruction: "Log it", event_type: "visit.ended",
     visit_filter: { place_ids: [], min_duration_minutes: 30 }, place_trigger: null });
   assert.equal(ended.event_type, "visit.ended");
-  const create = AUTOMATION_CANONICAL_TOOLS.find(tool => tool.name === "automations_create_draft")!;
-  assert.ok(create.parameters.properties!.place_trigger && create.parameters.properties!.visit_filter);
 });

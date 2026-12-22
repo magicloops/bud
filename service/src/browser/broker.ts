@@ -1,5 +1,4 @@
 import { BrowserLifecycle } from "./lifecycle.js";
-import { BrowserResourceRepository } from "./resource-repository.js";
 import { beginAgentCapture } from "./agent-capture.js";
 import { providerRegistry } from "../llm/index.js";
 import type {
@@ -7,12 +6,10 @@ import type {
   BrowserAgentContext,
   BrowserBackendResult,
 } from "../agent/browser-tool-executor.js";
-import type { BrowserToolName } from "../agent/browser-tools.js";
 import { BrowserRepository, BrowserError, BrowserReplay } from "./repository.js";
 import { browserCarrier, dispatchBrowser } from "./transport.js";
 import { BrowserControl } from "./control.js";
 import { BrowserToolWait } from "../agent/browser-tool-executor.js";
-import type { BrowserHandoffContext } from "../agent/browser-tool-executor.js";
 
 export class BrowserBroker implements BrowserAgentBackend {
   private timer?: ReturnType<typeof setInterval>;
@@ -23,28 +20,10 @@ export class BrowserBroker implements BrowserAgentBackend {
     private readonly repository = new BrowserRepository(),
     readonly control = new BrowserControl(),
   ) {}
-  async handoffAvailable(context: BrowserAgentContext): Promise<boolean> {
-    if (!context.machineId || !browserCarrier(context.machineId)?.handoff) return false;
-    const resource = await new BrowserResourceRepository().get(context.ownerUserId,context.machineId);
-    return !resource || resource.desired_state === "open" && resource.control_state === "agent" && !resource.private_content;
-  }
-  async park(context: BrowserHandoffContext) {
-    return this.control.park(context);
-  }
   async available(context: BrowserAgentContext): Promise<boolean> {
-    // Catalog discovery also runs outside a turn; dispatch validates the real lease.
     const carrier = context.machineId ? browserCarrier(context.machineId) : null;
     return Boolean(carrier?.repl);
   }
-  async execute(
-    context: BrowserAgentContext,
-    tool: Exclude<BrowserToolName, "browser_request_handoff">,
-    args: Record<string, unknown>,
-  ): Promise<BrowserBackendResult> {
-    if (tool !== "browser_exec") return { ok: false, outcome: "rejected", error: "unsupported_tool" };
-    return this.executeCell(context, args.code as string);
-  }
-  /** Durable cell receipt path shared by the catalog and integration fixtures. */
   async executeCell(context: BrowserAgentContext, code: string): Promise<BrowserBackendResult> {
     const result = await this.executeInternal(context, code);
     return { ...result, data: { ...result.data,
@@ -64,6 +43,8 @@ export class BrowserBroker implements BrowserAgentBackend {
       }
       return { ok: false, outcome: "rejected", error: "browser_unavailable" };
     }
+    if (context.cli && carrier.tracker.transportSessionId !== context.cli.transportId)
+      return { ok: false, outcome: "rejected", error: "browser_unavailable" };
     if (!carrier.repl)
       return { ok:false, outcome:"rejected", error:"browser_repl_unsupported" };
     const command = { action: "exec", code };
@@ -95,7 +76,7 @@ export class BrowserBroker implements BrowserAgentBackend {
       result = await dispatchBrowser(carrier, { ...request,
         repl_images: cellTransfers.map(t => ({ endpoint: t.command.endpoint, ticket: t.command.ticket })) }, context.signal);
     } finally { for (const t of cellTransfers) t.dispose(); }
-    await this.repository.complete(request, result);
+    await this.repository.complete(request, result, !!context.cli);
     return this.deliver(request, result);
   }
   private async deliver(request: Parameters<BrowserRepository["complete"]>[0], result: BrowserBackendResult) {

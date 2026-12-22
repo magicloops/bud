@@ -1,3 +1,4 @@
+import { triggerAllowed } from "./bud-access.js";
 import { and, asc, eq, isNull, ne, sql } from "drizzle-orm";
 import { ulid } from "ulid";
 import { db, type Database } from "../db/client.js";
@@ -33,10 +34,20 @@ export class AutomationMatcher {
         .orderBy(asc(events.publicationSequence), asc(events.id)).limit(1).for("update");
       if (!event) return false;
       if (event.publicationSequence !== null) {
-        if (event.eventType === "contact.added") await this.matchContact(tx, event);
-        else if (event.eventType === "workout.completed") await this.matchWorkout(tx, event);
-        else if (event.eventType === "place.arrived" || event.eventType === "place.departed") await this.matchPlace(tx, event);
-        else if (event.eventType === "visit.ended") await this.matchVisitEnded(tx, event);
+        const allowed = [];
+        const access = new Map<string, boolean>();
+        for (const item of await this.applicable(tx, event)) {
+          // One event type per pass, with the owner lock held throughout.
+          const bud = item.definition.bud_id;
+          if (!access.has(bud)) access.set(bud, await triggerAllowed(tx, candidate.owner, item.definition));
+          if (access.get(bud)) allowed.push(item);
+          else await this.insertDelivery(tx, event, item.revision, item.definition,
+            { status: "suppressed", outcomeCode: "data_permission_changed" });
+        }
+        if (event.eventType === "contact.added") await this.matchContact(tx, event, allowed);
+        else if (event.eventType === "workout.completed") await this.matchWorkout(tx, event, allowed);
+        else if (event.eventType === "place.arrived" || event.eventType === "place.departed") await this.matchPlace(tx, event, allowed);
+        else if (event.eventType === "visit.ended") await this.matchVisitEnded(tx, event, allowed);
       }
       await tx.update(events).set({ status: "matched" }).where(and(eq(events.id, event.id), eq(events.createdByUserId, event.createdByUserId)));
       return true;
@@ -73,12 +84,13 @@ export class AutomationMatcher {
     }).onConflictDoNothing();
   }
 
-  private async matchContact(tx: Transaction, event: DomainEvent) {
+  private async matchContact(tx: Transaction, event: DomainEvent, allowed: { revision: Revision; definition: AutomationDefinition }[]) {
+    if (!allowed.length) return;
     const [contact] = await tx.select({ id: contacts.id, sourceId: contacts.sourceId }).from(contactRevisions)
       .innerJoin(contacts, and(eq(contacts.id, contactRevisions.contactId), eq(contacts.createdByUserId, event.createdByUserId)))
       .where(and(eq(contactRevisions.id, event.revisionId!), eq(contactRevisions.createdByUserId, event.createdByUserId))).limit(1);
     if (!contact) throw new Error("contact_event_evidence_missing");
-    for (const { revision, definition } of await this.applicable(tx, event)) {
+    for (const { revision, definition } of allowed) {
       if (definition.event_type !== "contact.added") continue;
       const matches = !definition.sources.source_ids.length || definition.sources.source_ids.includes(contact.sourceId);
       const [captured] = await tx.select({ id: bootstraps.id }).from(bootstraps)
@@ -103,7 +115,8 @@ export class AutomationMatcher {
 
   /** Rules list the places they react to. Age runs from the presence change (geofence or
    * visit), and the maximum age also bounds the first start. A deleted place stops matching. */
-  private async matchPlace(tx: Transaction, event: DomainEvent) {
+  private async matchPlace(tx: Transaction, event: DomainEvent, allowed: { revision: Revision; definition: AutomationDefinition }[]) {
+    if (!allowed.length) return;
     const [change] = await tx.select({ at: presenceEvents.occurredAt,
       age: sql<number>`extract(epoch from clock_timestamp() - ${presenceEvents.occurredAt})`.mapWith(Number) }).from(presenceEvents)
       .where(and(eq(presenceEvents.id, event.presenceEventId!), eq(presenceEvents.createdByUserId, event.createdByUserId))).limit(1);
@@ -111,7 +124,7 @@ export class AutomationMatcher {
     const [place] = await tx.select({ deletedAt: places.deletedAt }).from(places)
       .where(and(eq(places.id, event.placeId!), eq(places.createdByUserId, event.createdByUserId))).limit(1);
     const { at, age } = change;
-    for (const { revision, definition } of await this.applicable(tx, event)) {
+    for (const { revision, definition } of allowed) {
       if (definition.event_type !== "place.arrived" && definition.event_type !== "place.departed") continue;
       if (!definition.place_trigger.place_ids.includes(event.placeId!)) continue;
       await this.insertDelivery(tx, event, revision, definition,
@@ -123,10 +136,11 @@ export class AutomationMatcher {
   }
 
   /** Optional place and minimum-duration filters; age runs from departure. */
-  private async matchVisitEnded(tx: Transaction, event: DomainEvent) {
+  private async matchVisitEnded(tx: Transaction, event: DomainEvent, allowed: { revision: Revision; definition: AutomationDefinition }[]) {
+    if (!allowed.length) return;
     const { visit, departureAge } = await this.visitWithAge(tx, event);
     const durationMinutes = visit.arrivalAt && visit.departureAt ? (visit.departureAt.getTime() - visit.arrivalAt.getTime()) / 60_000 : null;
-    for (const { revision, definition } of await this.applicable(tx, event)) {
+    for (const { revision, definition } of allowed) {
       if (definition.event_type !== "visit.ended") continue;
       const filter = definition.visit_filter;
       let atPlace = !filter.place_ids.length;
@@ -146,7 +160,8 @@ export class AutomationMatcher {
 
   /** Filters on activity and duration; suppresses deleted or stale workouts (age
    * measured from the workout's end, against the database clock). */
-  private async matchWorkout(tx: Transaction, event: DomainEvent) {
+  private async matchWorkout(tx: Transaction, event: DomainEvent, allowed: { revision: Revision; definition: AutomationDefinition }[]) {
+    if (!allowed.length) return;
     const [workout] = await tx.select({ hkUuid: workouts.hkUuid, activityType: workouts.activityType, durationS: workouts.durationS,
       endAt: workouts.endAt,
       stale: sql<number>`extract(epoch from clock_timestamp() - ${workouts.endAt})`.mapWith(Number) }).from(workouts)
@@ -156,7 +171,7 @@ export class AutomationMatcher {
     const [deletion] = await tx.select({ id: healthDeletions.id }).from(healthDeletions).where(and(
       eq(healthDeletions.createdByUserId, event.createdByUserId), eq(healthDeletions.hkUuid, workout.hkUuid))).limit(1);
     const deleted = Boolean(deletion);
-    for (const { revision, definition } of await this.applicable(tx, event)) {
+    for (const { revision, definition } of allowed) {
       if (definition.event_type !== "workout.completed") continue;
       const filter = definition.workout_filter;
       const matches = (!filter.activity_types.length || filter.activity_types.includes(workout.activityType))

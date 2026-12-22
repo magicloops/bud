@@ -7,6 +7,17 @@ flow passes the PostgreSQL integration fixture; live private-preview and opposit
 demonstrations remain open. Use the service's supported
 Node.js version (20.19+ or 22.12+).
 
+## CLI setup
+
+The [app-data skill](../../service/src/agent/skills/app-data/SKILL.md)
+has the command examples. Use `bud app request --installation NAME`
+with `--site SITE_ID` or explicitly choose `--script` for a job with
+no web view. Then use `bud app install` with the public setup metadata
+on stdin. Both use the embedded copy of the helper below. A backend can
+open that state with `await BudAppData.installed(NAME)`. Standalone reads
+never select a Bud terminal or infer an installation from a port. If more
+than one key file exists, pass `--key-id` explicitly.
+
 ## Install public helper code
 
 Download `GET /api/app-data/backend-helper.mjs` from the configured Bud main API

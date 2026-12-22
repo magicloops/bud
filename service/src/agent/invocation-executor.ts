@@ -3,6 +3,7 @@ import { db } from "../db/client.js";
 import { budTable, threadTable, type MachineId } from "../db/schema.js";
 import { listGrantedMachines, type GrantedMachine } from "../machines/grants.js";
 import { checkAutomationPolicy } from "../personal-data/automation-policy.js";
+import { supportsTerminalCli } from "./cli-version.js";
 import { config } from "../config.js";
 import { providerRegistry, resolveEffectiveModelSelection } from "../llm/index.js";
 import { hasHealthyBudLocalDs4Capability, isDs4ProductModel, listBudLocalGenericModels,
@@ -37,10 +38,11 @@ export class ServiceInvocationExecutor implements InvocationExecutor {
   async preflight(invocation: Invocation, checkPause = true): Promise<InvocationPreflight> {
     const bud = await this.ownedBud(invocation);
     if (!bud) throw new InvocationError("invocation_authority_lost");
-    const policy = await this.automationPolicy(invocation, checkPause);
-    if (policy !== "ready") return policy;
     const environment = await this.agent.getEnvironmentForBud(invocation.budId);
     const online = (machineId: MachineId) => environment.machines.some(machine => machine.machine_id === machineId && machine.status === "online");
+    const policy = await this.automationPolicy(invocation, checkPause, undefined, id =>
+      online(id) && bud.machines.some(m => m.machineId === id && supportsTerminalCli(m.capabilities.cli)));
+    if (policy !== "ready") return policy;
     // A machine-local model is served by the machine named in its id, which
     // need not be the Bud's default. Checked first: it does not depend on the
     // default machine being online.
@@ -56,14 +58,10 @@ export class ServiceInvocationExecutor implements InvocationExecutor {
       }
       registerBudLocalModelsFromCapabilities(machine.machineId, machine.capabilities);
     }
-    // An automation on a Bud with no machine runs: there is nothing to wait
-    // for, and the turn gets the same "no machine" environment as a chat. On a
-    // Bud that has machines it waits while none of them is online.
-    // Known gap: an automation that only needs service-side data could run
-    // with its machines offline, but whether a turn uses the terminal is
-    // decided while it responds, so preflight cannot tell. It waits.
-    if (invocation.origin === "automation" && environment.machines.length > 0 &&
-      !environment.machines.some(machine => machine.status === "online")) return "waiting_for_machine";
+    // Even schedules without data scopes need a live CLI. Human turns
+    // remain available to help the owner reconnect a machine.
+    if (invocation.origin === "automation" && !bud.machines.some(machine =>
+      online(machine.machineId) && supportsTerminalCli(machine.capabilities.cli))) return "waiting_for_machine";
     const fallback = bud.machines.find(machine => machine.isDefault) ?? null;
     if (isDs4ProductModel(invocation.model) && !this.directDs4 &&
       (environment.mode !== "normal" || !fallback || !hasHealthyBudLocalDs4Capability(fallback.capabilities))) return "waiting_for_model";

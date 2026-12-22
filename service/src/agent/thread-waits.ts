@@ -78,9 +78,9 @@ async function targetOutcome(tx: Transaction, row: TargetRow, maxChars = MAX_FIN
   const summary = target.status === "succeeded" ? "The other thread finished this work."
     : target.status === "needs_review" ? "The other thread stopped and needs its owner to review it. It will not continue on its own."
     // A thread that did not finish keeps its history and terminal: retrying there is usually better than starting another.
-    : target.status === "canceled" ? "The other thread's work was stopped before it finished. To try again in the same thread, thread_send to it and then thread_wait on it."
-    : target.status === "expired" ? "The other thread's work expired before it started. To try again in the same thread, thread_send to it and then thread_wait on it."
-    : "The other thread's work failed. To try again in the same thread, thread_send to it and then thread_wait on it.";
+    : target.status === "canceled" ? "The other thread's work was stopped before it finished. To try again in the same thread, use bud thread send and then bud thread wait."
+    : target.status === "expired" ? "The other thread's work expired before it started. To try again in the same thread, use bud thread send and then bud thread wait."
+    : "The other thread's work failed. To try again in the same thread, use bud thread send and then bud thread wait.";
   return { ...base, status: target.status,
     final_message: text && text.length > maxChars
       ? `${text.slice(0, maxChars)}\n[truncated: ${text.length - maxChars} more characters in the other thread]` : text,
@@ -144,7 +144,7 @@ export async function registerThreadWait(tx: Transaction, input: {
   const resolved: Array<{ threadId: string; invocationId: string }> = [];
   for (const target of input.targets) {
     if (!UUID.test(target.threadId)) throw new ThreadWaitError("thread_not_found", `No such thread: ${target.threadId}.`);
-    if (target.threadId === input.waiting.threadId) throw new ThreadWaitError("self_wait", "A thread cannot wait on itself.");
+    if (target.threadId.toLowerCase() === input.waiting.threadId) throw new ThreadWaitError("self_wait", "A thread cannot wait on itself.");
     const [thread] = await tx.select({ threadId: threadTable.threadId }).from(threadTable)
       .where(and(eq(threadTable.threadId, target.threadId), eq(threadTable.createdByUserId, input.owner))).limit(1);
     if (!thread) throw new ThreadWaitError("thread_not_found", `No such thread: ${target.threadId}.`);
@@ -159,7 +159,7 @@ export async function registerThreadWait(tx: Transaction, input: {
       throw target.invocationId
         ? new ThreadWaitError("invocation_not_found", `No such invocation on thread ${target.threadId}.`)
         : new ThreadWaitError("nothing_to_wait_for",
-          `This thread has not sent thread ${target.threadId} any work. Use thread_start or thread_send first, or name an invocation.`);
+          `This thread has not sent thread ${target.threadId} any work. Use bud thread start or bud thread send first, or name an invocation.`);
     }
     if (!resolved.some(entry => entry.invocationId === located.id)) resolved.push({ threadId: thread.threadId, invocationId: located.id });
   }
@@ -188,7 +188,8 @@ export async function registerThreadWait(tx: Transaction, input: {
       invocation: row?.invocation ?? null, deletedAt: row?.deletedAt ?? null, title: row?.title ?? null,
       budId: row?.budId ?? null, budName: row?.budName ?? null });
   }
-  const outcomes = await Promise.all(rows.map(row => targetOutcome(tx, row)));
+  const cap = Math.min(MAX_FINAL_MESSAGE_CHARS, Math.floor(MAX_DELIVERY_FINAL_CHARS / rows.length));
+  const outcomes = await Promise.all(rows.map(row => targetOutcome(tx, row, cap)));
   const met = input.until === "all" ? rows.every(targetDone) : rows.some(targetDone);
   if (met) return { kind: "settled", until: input.until, outcomes };
 
@@ -306,7 +307,7 @@ export function deliveryText(wait: Pick<ThreadWait, "callId" | "until">, outcome
     const name = outcome.title ? `"${outcome.title}" (${outcome.thread_id})` : outcome.thread_id;
     const lines = [`## Thread ${name}: ${outcome.status}${outcome.reason && outcome.status !== "running" ? ` (${outcome.reason})` : ""}`,
       `invocation ${outcome.invocation_id}. ${outcome.summary}`];
-    if (outcome.status === "running") lines.push("It keeps running; wait for it again or stop it with thread_stop if it is no longer needed.");
+    if (outcome.status === "running") lines.push("It keeps running; wait for it again or stop it with bud thread stop if it is no longer needed.");
     else if (outcome.final_message) lines.push("", outcome.final_message);
     return lines.join("\n");
   });

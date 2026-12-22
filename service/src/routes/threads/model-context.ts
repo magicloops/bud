@@ -1,3 +1,4 @@
+import { activeTurnContextBudget, loadInspectionContext } from "./state-loader.js";
 import type { FastifyInstance } from "fastify";
 import { config } from "../../config.js";
 import type { AgentService } from "../../agent/agent-service.js";
@@ -164,7 +165,7 @@ export async function registerThreadModelContextRoutes(
     if (!access) {
       return;
     }
-    const { thread } = access;
+    const { thread, environment, tools } = await loadInspectionContext(access.viewer.userId, access.thread, agentService);
 
     const selection = resolveEffectiveModelSelection({
       threadModel: thread.modelId ?? null,
@@ -185,15 +186,11 @@ export async function registerThreadModelContextRoutes(
           }
         : undefined,
     );
-    const environment = await agentService.getEnvironmentForBud(thread.budId);
-    const tools = await agentService.getContextTools(environment, thread.threadId, access.viewer.userId);
     const withRuntime = applyRuntimeInstructionsWithSources(loaded.messages, loaded.sources, environment);
 
     const runtimeSnapshot = agentRuntime.getSnapshot(thread.threadId);
     const contextBudget =
-      runtimeSnapshot.active && runtimeSnapshot.context_budget
-        ? runtimeSnapshot.context_budget
-        : await getThreadContextBudgetSnapshot({ thread, runtimeSnapshot, environment, tools });
+      activeTurnContextBudget(runtimeSnapshot) ?? await getThreadContextBudgetSnapshot({ thread, runtimeSnapshot, environment, tools });
 
     reply.send(
       buildModelContextDocument({

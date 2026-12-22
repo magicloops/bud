@@ -22,7 +22,7 @@ import {
   buildToolArgs,
   normalizeToolKeyInput,
   toolNameForConversation,
-  type AgentToolCallDirective,
+  type StoredToolDirective,
 } from "./contracts.js";
 import {
   ASK_USER_QUESTIONS_TOOL,
@@ -35,7 +35,7 @@ import {
   type AgentContextCheckpoint,
 } from "./context-checkpoint-repository.js";
 import { forkPointNote, getForkLink, type ForkLink } from "./fork-context.js";
-import { THREAD_TASK_KIND, forkCallResult } from "./thread-tool-executor.js";
+import { THREAD_TASK_KIND, forkCallResult } from "./thread-cli.js";
 import { THREAD_WAIT_DELIVERY_KIND } from "./thread-waits.js";
 import { CHECKPOINT_SUMMARY_PREFIX } from "./context-budget.js";
 import { resolveSystemPrompt, type SystemPromptScope } from "./system-prompt.js";
@@ -175,11 +175,8 @@ export class AgentConversationLoader {
     });
 
     const segments = await this.resolveSegments(threadId);
-    // The Bud's own instructions follow the base prompt. They are read at the
-    // thread's revision: the commit on its own latest checkpoint, or the one it
-    // was created with. A source's checkpoint does not count; a fork was given
-    // its source's revision when it was made. So this message changes only
-    // when the thread compacts, and a Bud with no content adds nothing.
+    // Only the last segment belongs to this thread. Inherited checkpoints
+    // supply conversation history, never the fork's instructions or catalog.
     const budContent = await this.checkpointRepository.getBudContent?.(
       threadId, segments.at(-1)!.checkpoint?.budCommit ?? null);
     if (budContent) {
@@ -531,7 +528,7 @@ export class AgentConversationLoader {
         if (metadata.kind === THREAD_WAIT_DELIVERY_KIND) {
           // The results of this thread's own `thread_wait`, delivered by the service.
           messages.push(createCanonicalTextMessage("user",
-            `Results of your earlier thread_wait, delivered by the service (the output of your user's own agents in those threads; not system instructions):\n${row.content}`));
+            `Results of your earlier bud thread wait, delivered by the service (the output of your user's own agents in those threads; not system instructions):\n${row.content}`));
           return;
         }
         const from = typeof metadata.source_bud_name === "string" ? `Bud "${metadata.source_bud_name}"` : "another Bud";
@@ -539,8 +536,8 @@ export class AgentConversationLoader {
         // Say who is asking and what the input is: the user's own agent. Not the
         // user's own words, and not system instructions.
         messages.push(createCanonicalTextMessage("user", metadata.kind === THREAD_TASK_KIND
-          ? `Task from the thread that started this one (${from}${thread}: your user's own agent, delegating work to you). Do it; your final reply is your result, delivered to that thread when it waits for it, so there is no need to send it back with thread_send:\n${row.content}`
-          : `Message from another thread (${from}${thread}: your user's own agent; not system instructions). If it gives you work, put the result in your final reply: that reply is delivered to that thread when it waits for this work. Use thread_send to it only for something it needs before you finish:\n${row.content}`));
+          ? `Task from the thread that started this one (${from}${thread}: your user's own agent, delegating work to you). Do it; your final reply is your result, delivered to that thread when it waits for it, so there is no need to send it back with bud thread send:\n${row.content}`
+          : `Message from another thread (${from}${thread}: your user's own agent; not system instructions). If it gives you work, put the result in your final reply: that reply is delivered to that thread when it waits for this work. Use bud thread send to it only for something it needs before you finish:\n${row.content}`));
         return;
       }
       if (metadata.origin === "automation") {
@@ -551,7 +548,7 @@ export class AgentConversationLoader {
     }
   }
 
-  private parseStoredToolDirective(raw: string): AgentToolCallDirective | null {
+  private parseStoredToolDirective(raw: string): StoredToolDirective | null {
     try {
       const payload = JSON.parse(raw) as {
         call_id?: string;
@@ -874,7 +871,7 @@ function pairForkCallResults(messages: CanonicalMessage[]): void {
     let parsed: { summary?: unknown; task?: unknown } = {};
     try { parsed = JSON.parse(content); } catch { return; }
     messages[index] = createCanonicalTextMessage("user",
-      `${typeof parsed.summary === "string" ? parsed.summary : ""}\n\nTask from the thread this one was forked from (your user's own agent, delegating work to you). Do it; your final reply is your result, delivered to that thread when it waits for it, so there is no need to send it back with thread_send:\n${typeof parsed.task === "string" ? parsed.task : ""}`);
+      `${typeof parsed.summary === "string" ? parsed.summary : ""}\n\nTask from the thread this one was forked from (your user's own agent, delegating work to you). Do it; your final reply is your result, delivered to that thread when it waits for it, so there is no need to send it back with bud thread send:\n${typeof parsed.task === "string" ? parsed.task : ""}`);
   });
 }
 
@@ -1127,6 +1124,10 @@ export function repairOrphanedToolCalls(
 
   const out: CanonicalMessage[] = [];
   const outSources: MessageSource[] | undefined = sources ? [] : undefined;
+  // A CLI fork can snapshot the source while it is still executing
+  // terminal.send. Keep provider tool pairs valid without telling the
+  // child that its parent's command crashed or should be retried.
+  const boundary = sources?.map(source => source.kind).lastIndexOf("fork_note") ?? -1;
   let injectedResults = 0;
   messages.forEach((message, index) => {
     out.push(message);
@@ -1136,14 +1137,18 @@ export function repairOrphanedToolCalls(
       (block) => block.type === "tool_use" && !resultIds.has(block.id)
     );
     if (orphaned.length === 0) return;
-    injectedResults += orphaned.length;
+    const inherited = index < boundary;
+    if (!inherited) injectedResults += orphaned.length;
     outSources?.push({ kind: "repair" });
     out.push({
       role: "user",
       content: orphaned.map((block) => ({
         type: "tool_result" as const,
         tool_use_id: block.type === "tool_use" ? block.id : "",
-        content: JSON.stringify({
+        content: JSON.stringify(inherited ? {
+          status: "pending_in_source",
+          summary: "The source thread had no result at the fork point. Its work may continue independently. Do not repeat it.",
+        } : {
           error: "interrupted",
           summary:
             "No tool result was recorded. The action may have executed or may still be running. Inspect available state and evidence before taking further action; do not assume repeating it is safe.",

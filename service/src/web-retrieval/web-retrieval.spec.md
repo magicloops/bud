@@ -16,9 +16,9 @@ the service owns authorization, references, quotas and evidence persistence.
   scrape, response streaming byte ceiling, deadlines and cancellation. No retries,
   browser cookies, custom headers, actions, PDF parsing or local network fetches.
 - `repository.ts`: owner/thread-scoped durable request receipts and artifacts.
-  Thread advisory locks serialize quotas. Current invocation/action lease/fence
-  is checked before dispatch and publication. Legacy manual runs use thread
-  ownership plus the agent's cancellation controller. Expired/deleted-thread
+  Thread advisory locks serialize quotas. Each call needs an explicit
+  gateway check against the CLI child and current lease. Missing checks
+  always fail, including on saved pages. Expired/deleted-thread
   artifacts are removed in batches; request receipts preserve consumed budgets.
 - `retrieval.ts`: search references, immutable page pagination, operation routing,
   replay dedupe and canonical bounded results.
@@ -36,7 +36,7 @@ References require both owner and thread. No browser routes were added; visible
 evidence inherits existing authorized transcript/SSE reads and owner stamps.
 External receipts are unique per thread/turn/call; a started/failed call is never
 automatically repeated. This does not promise remote exactly-once execution.
-Ten external calls per turn, 10 MiB live evidence per thread, seven-day artifact
+Ten external calls per turn across all terminals, 10 MiB live evidence per thread, seven-day artifact
 TTL, 2 MiB provider response cap, 256 KiB text snapshot cap (less if JSON escaping
 requires it), 24,000-byte evidence output budget leaves room within 32 KiB for
 tool metadata/arguments. Pagination offsets count Unicode code points.

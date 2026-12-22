@@ -20,7 +20,7 @@ export const useBrowserWaitActions = () => useContext(BrowserWaitActionsContext)
 export type BrowserHandoffs = Record<string, { id: string; reason: string | null }>
 type Inventory = { session_id: string; state: string; handoff: { id: string; reason?: string | null } | null }
 
-export function useBrowserPane(threadId: string, initialMessages: ApiMessage[], initialState: ApiAgentState, reveal: () => void) {
+export function useBrowserPane(threadId: string, initialMessages: ApiMessage[], initialState: ApiAgentState, reveal: () => void, viewRevision?: { readonly current: number }) {
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [handoffs, setHandoffs] = useState<BrowserHandoffs>({})
   const stateFeed = useMemo(() => new BrowserStateFeed(`/api/threads/${encodeURIComponent(threadId)}/browser-state`), [threadId])
@@ -49,7 +49,6 @@ export function useBrowserPane(threadId: string, initialMessages: ApiMessage[], 
   const notice = useCallback((payload: Record<string, unknown>) => {
     const found = browserReveal(payload)
     if (found && tracker.current!.accept(found.key)) {
-      tracker.current!.seed(`open:${found.id}`)
       open(found.id)
     }
   }, [open])
@@ -61,6 +60,7 @@ export function useBrowserPane(threadId: string, initialMessages: ApiMessage[], 
       if (signal.aborted || stopped || isAuthRedirectPending()) return
       try {
         const revision = activity.current
+        const selection = viewRevision?.current
         const result = await apiFetchJson<{ sessions: Inventory[] }>(`/api/threads/${encodeURIComponent(threadId)}/browser-sessions`, { signal: signal })
         if (signal.aborted) return
         const sessions = result.sessions.filter(s => s.state !== 'closing' && browserSessionId(s.session_id))
@@ -68,13 +68,10 @@ export function useBrowserPane(threadId: string, initialMessages: ApiMessage[], 
         for (const session of sessions) if (session.handoff) pendingHandoffs[session.session_id] = { id: session.handoff.id, reason: session.handoff.reason ?? null }
         setHandoffs(current => JSON.stringify(current) === JSON.stringify(pendingHandoffs) ? current : pendingHandoffs)
         for (const session of sessions) {
-          const keys = [`open:${session.session_id}`, ...(session.handoff ? [`handoff:${session.handoff.id}`] : [])]
-          let shouldOpen = false
-          for (const key of keys) {
-            if (baseline) tracker.current!.seed(key)
-            else if (tracker.current!.accept(key)) shouldOpen = true
-          }
-          if (shouldOpen) open(session.session_id)
+          if (!session.handoff) continue
+          const key = `handoff:${session.handoff.id}`
+          if (baseline || revision !== activity.current || selection !== viewRevision?.current) tracker.current!.seed(key)
+          else if (tracker.current!.accept(key)) open(session.session_id)
         }
         if (revision === activity.current) setSessionId(current => sessions.some(s => s.session_id === current) ? current : sessions[0]?.session_id ?? null)
         baseline = false
@@ -96,6 +93,6 @@ export function useBrowserPane(threadId: string, initialMessages: ApiMessage[], 
     }
     const observer = observeBrowserState(stateFeed, poll, { revoked: () => setSessionId(null) })
     return () => { observer.stop(); diagnostics.finish('stopped') }
-  }, [threadId, open, stateFeed])
+  }, [threadId, open, stateFeed, viewRevision])
   return { sessionId, open, notice, stateFeed, handoffs }
 }

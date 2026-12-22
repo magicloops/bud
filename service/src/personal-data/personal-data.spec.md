@@ -36,21 +36,25 @@ grant-version checks continue to fence any subsequent permission expansion.
   persisted field choices, legacy defaults, old-client preservation, owner
   isolation, invalid categories, empty allowlists and stale versions.
 
-Agent existing-contact selection is now also registered in
-`automation-tool-contracts.ts` as `automations_request_existing_contacts`. It
-shares the strict bootstrap review schema, rejects human authority fields and
-remains separately gated from activation. Worker and agent-loop integration
-preserve the repository's proposal/no-work distinction; startup and client review
-enablement remain pending. See the agent bootstrap review plan for validation.
+The existing-contact CLI request uses the strict bootstrap schema,
+separate owner review and a snapshot matched only against permitted fields.
 
 ## Purpose
 
-App issuance is now wired through the startup-only `APP_DATA_KEYS_ENABLED=1`
-setting, which requires durable invocation mode. It controls the request tool,
-human approval endpoint and shared `features.app_keys` capability together.
-Default remains off; inventory, decline/revoke and installed-key queries remain
-available independently. Runtime schema readiness is checked before execution.
-Live end-to-end validation remains required.
+App requests use the [CLI v13 permission commands](../../../docs/proto.md#permission-commands).
+`app-key-contracts.ts` validates named installations and legacy site requests.
+`app-keys.ts` checks ownership, the original Bud and machine grant, and the
+original private site when present. The authenticated inventory includes
+binding status, disabled sources and a snapshot of links that would pause.
+`app-queries.ts` gates API and CLI reads identically and commits the source
+recheck, activity and last use under the owner lock. Only a verified key
+can be attributed, including blocked or revoked use. The standalone
+`app-key-backend.mjs` pins the service origin, supports signed setup retry
+and requires an explicit key ID if an installation has multiple keys.
+`source-requests.ts` records the requesting machine and verifies its
+selection at approval. `AppKeys.expireNext` also settles overdue source
+reviews. `access-log.ts` groups by request before pagination, preserves
+unattributed historical rows and filters outcomes in owner-scoped SQL.
 
 Main-service personal-data ingestion, Contacts/location projections and first-party queries. Raw events belong to the authenticated user independently of Buds/threads. Agent query integration, automation and app credentials remain in progress under the [implementation plan](../../../plan/personal-data-ingestion-and-agent-triggers/implementation-spec.md).
 
@@ -130,8 +134,8 @@ changes, with rollback of the surrounding decision transaction.
 - `automation-proposal-maintenance.test.ts`: explicit/idempotent start, shutdown draining, no subsequent batch work after stop and error reporting. Route tests additionally verify mounted inventory precedence and approval/capability agreement.
 - `automation-proposal-contracts.ts`: strict initial agent draft/default, activation proposal request and human decision/cancel schemas plus bounded expiry/inventory constants. Agent bodies cannot carry owner, approval, grant or bootstrap authority. Shape normalization preserves server-selected defaults; repository checks supply execution and decision authorization.
 - `automation-proposal-contracts.test.ts`: default preservation, explicit target selection, injected authority rejection, unsupported trigger/limit rejection and immutable decision body coverage.
-- `automation-tool-contracts.ts`: strict schemas and name guard for seven automation management operations. Optional top-level provider nulls normalize only for known optional fields; injected authority and unknown fields remain rejected. Full replacement draft edits and explicit pause cancellation scopes are required. Agent runtime execution remains pending.
-- `automation-management.ts`: fenced human-origin list/get/history and draft/create/update/pause execution. Reads require the matching live action intent and recheck invocation authority before returning. Owner and invocation locks precede writes; transaction-scoped rule mutations and frozen JSON action receipts commit together. Same-lease retries return the stored result without repeating writes and changed arguments fail. Omitted or provider-null create targets use the server-owned originating invocation thread; explicit targets and stored receipts remain unchanged. Defaults use the exact invocation Bud/model/reasoning and bounded requested data access without creating consent. Worker hooks supply server-owned context; agent-loop dispatch remains pending. Isolated invocation proposal tests cover read authority, receipt dedupe, defaults, origin/fence rejection and receipt-write rollback.
+- `automation-tool-contracts.ts` supplies eight strict schemas shared with the automation CLI. Historical provider names still identify saved cards and transcripts.
+- `automation-management.ts` implements six read and mutation operations in the transaction authorized by the [terminal CLI](../agent/agent.spec.md). The service binds the acting Bud, owner and thread and applies defaults, expected versions and explicit cancellation choices. Reviews remain separate.
 - `automation-proposal-storage.test.ts`: executes migration `0033` in a rolled-back isolated PostgreSQL schema; verifies owner/rule/thread/Bud/action associations, duplicate proposal and decision rejection, complete human attribution, expiry/version bounds and same-rule approved revision linkage. Runtime proposal lifecycle remains pending.
 
 - `automation-contracts.ts`: strict snake_case draft/revision, activation, pause and existing-contact processing schemas. Explicit target/model/grant settings, bounded work and separate standing-work/rerun acknowledgements; shape validation does not authorize targets or activate rules.
@@ -164,10 +168,10 @@ checks owned targets and exact model selection without publishing a revision.
 - `parser.ts`: bounded plain/gzip NDJSON decoding before persistence, fatal UTF-8 handling and per-line redacted rejections. Entire request is parsed before DB writes; corrupt gzip cannot ACK a subset.
 - `repository.ts`: Postgres transaction for owner-bound installation/epoch registration, quotas, immutable events and one processing job per event. Intra-batch or stored-payload identity conflicts are rejected. Status queries filter by owner in SQL, including a bounded contact-source inventory with installation/epoch labels, revoked status and truncation flag for rule authoring.
 - `access-log.ts`: the access log (bud-mobile `plan/data-sources-ux`, Phase 3). Row times are set by the service to the millisecond, the precision of the list's cursor. `AccessLog.record` appends one row per source read to `data_access_log`: who (`agent` by thread, `automation`, `app` by key, `processor` by name), the operation, the requested window, a record count taken from the result's shape (`countRecords`), the policy version and the outcome. Never content. Write sites: `PersonalDataToolExecutor` (every call for an owned thread, refused or not; an automation run is logged against its automation; `places_nearby` and `place_details` add a `processor` row for Geoapify), `AppDataQueries.execute` (every request by a valid key), `automationStartEvidence` and `automationWorkoutContext` (evidence copied into a run, in the start's transaction), `VisitNaming` (`reverse_geocode`, `nearby_search`) and place search when it is biased towards a coordinate. A successful agent or app read, and automation evidence, is logged before it is handed over, so a read that can't be logged is withheld; refusals and outbound lookups are logged best-effort (`recordQuietly`). `list` pages the owner's log newest first with filters and resolves names only from the owner's own threads, automations and app keys (a deleted thread keeps its row with `exists: false`). `recent` groups the last week per source and actor (an agent's reads by conversation) for `recent_access` in the sources document, with `while_shared_reads`: an app's reads made while its web view had a live share link (`while_shared` on the row, also in `list`); `appReads` adds `reads_last_week` to each app. `changes` merges the switch history, the agent permission history (`agent_data_grant_history`, appended by `DataGrants.update`; each version compared with the one before) and app keys approved or revoked. Routes: `GET /api/data/access`, `GET /api/data/sources/:source/changes`. Not logged: owner browsing, the `db:geoapify-visit-names` script, and Geoapify lookups whose agent call failed afterwards. No pruning yet (`TODO.md`).
-- `sources.ts`: data sources (bud-mobile `plan/data-sources-ux`, Phase 1). `SOURCES` maps each source (`location`, `health`, `contacts`) to one read scope and an event-type prefix. `DataSources` holds the account-level switch per source (`data_source_setting`, history appended on each real change; no row means off), each phone's reported iOS permission (`data_installation_source_state`, latest report wins, content-free) and the owner's status document (switch, stored counts and span, phones, agent grant, installed app keys, and an empty `recent_access` until the access log exists). `requireOn` is the shared read gate: `AgentDataQueries` and `AppDataQueries` call it before and after a query and fail with 403 `source_off` (with `source`), leaving the grant and app keys untouched. The ingest repository, when given the gate (the routes do; storage fixtures don't), rejects events of an off source in the ACK with `source_off` and stores nothing. Not yet checked at automation admission. Routes: `GET /api/data/sources`, `PUT /api/data/sources/:source` (`{enabled}`; the changing client is `ios` for a bearer, `web` for a cookie), `PUT /api/data/installations/:installationId/source-state` (answers with the switches).
+- `sources.ts`: data sources (bud-mobile `plan/data-sources-ux`, Phase 1). `SOURCES` maps each source (`location`, `health`, `contacts`) to one read scope and an event-type prefix. `DataSources` holds the account-level switch per source (`data_source_setting`, history appended on each real change; no row means off), each phone's reported iOS permission (`data_installation_source_state`, latest report wins, content-free) and the owner's status document (switch, stored counts and span, phones, agent grant, installed app keys, `allowed_buds` and recent access). `requireOn` is the shared read gate: `AgentDataQueries` and `AppDataQueries` call it before and after a query and fail with 403 `source_off` (with `source`), leaving the grant and app keys untouched. The ingest repository, when given the gate (the routes do; storage fixtures don't), rejects events of an off source in the ACK with `source_off` and stores nothing. The matcher, admissions, first start and resumed work also check the source and Bud. Routes: `GET /api/data/sources`, `PUT /api/data/sources/:source` (`{enabled}`; the changing client is `ios` for a bearer, `web` for a cookie), `PUT /api/data/installations/:installationId/source-state` (answers with the switches).
 - `sources.test.ts`: event-type and scope mapping; opt-in PostgreSQL test in an isolated schema for defaults, the read gate, ingest rejection, history, owner isolation and state reports.
 - Data sources Phase 2 (permission in chat), also in `sources.ts`: `collection` reads the most recently reporting phone's state per source (`no_phone_reporting`, `permission_not_asked`, `permission_denied`, `permission_restricted`, `reduced_accuracy`, `while_using_only`, or `ok`); `collectionNotes` turns the non-`ok` ones into notes that `AgentDataQueries` adds to a successful tool result as `collection`, so an empty result isn't read as "nothing happened". `access` (switch, agent scope, phone permission) and `readingArrived` (a location event stored and projected, with a bounded wait) settle the answer to a source request.
-- `source-requests.ts`: the agent's request for a data source (Phase 2b, replacing the `source_access` question kind). `SourceRequests` opens a request with the tool action that waits on it (or answers at once when nothing needs asking, or the source was declined earlier in the turn), serves the card (`GET /api/data/source-requests/:id`, which marks it seen), turns the source on and lets the agent read it in one transaction (`POST …/allow`), settles the user's answer from the service's own state (`POST …/response`) and enqueues the push. Owner only; the agent has no route. A request's outcome appears in the source's Changes (`AccessLog.changes`, kind `request`), never its purpose. See `../agent/agent.spec.md`.
+- `source-requests.ts`: the agent's request for a data source (Phase 2b, replacing the `source_access` question kind). `SourceRequests` opens a request with the tool action that waits on it (or answers at once when nothing needs asking, or the source was declined earlier in the turn), serves the card (`GET /api/data/source-requests/:id`, which marks it seen), turns the source on and saves the reviewed Bud and machine choices in one transaction (`POST …/allow`), settles the user's answer from the service's own state (`POST …/response`) and enqueues the push. Owner only; the agent has no route. A request's outcome appears in the source's Changes (`AccessLog.changes`, kind `request`), never its purpose. See `../agent/agent.spec.md`.
 - `contact-queries.ts`: owner-scoped contact list/search/detail/history with owner/filter/policy/field-bound cursors, literal wildcard handling, bounded page count/output bytes and optional server-supplied observation cutoff. Optional app field restrictions apply to both SQL matching and SQL current/history projections. First-party routes do not accept policy from requests and retain their full approved-field view.
 - `routes.ts`: encapsulated Fastify parser and authenticated `POST /v1/events/batches`, plus `GET /api/data/status`, contact list/detail/history, automation list/detail/delivery history, and processor lifecycle. Returns an idempotent async `stop` handle that the composition root awaits before pool shutdown; also drains at `preClose`. Explicit supplied bearer takes precedence over cookie identity. No standalone ingest development-user fallback. Normal composition verifies the field-permission schema before starting its processor or advertising expanded capture; status responses are no-store. Injected repository fixtures default to no expanded capability unless they supply a readiness check.
 - `parser.test.ts`: old/unknown envelope compatibility, deterministic hashes, partial rejection, ownership mismatches, invalid data/gzip and all byte/count limits.
@@ -284,9 +288,13 @@ selection despite draft edits. Full contract and rollout: [phase 15](../../../pl
 ## Thread-scoped agent authoring
 
 `automation-tool-contracts.ts` accepts optional `scope: thread | all` for listing;
-omission/provider-null defaults to thread. `AutomationManagement` resolves the
+omission/provider-null defaults to thread. `manageAutomation` resolves the
 Bud/thread from the live fenced human invocation and reuses `Automations.list`
-SQL owner/active-target filters. Explicit all remains owner-wide; reads recheck
+SQL owner/active-target filters. The owner inventory includes machine_required
+for each destination Bud without a live grant. This check uses the saved
+execution revision when one exists. The scheduler admits the original target
+and keeps the original deadline. Invocation preflight waits for an online
+CLI v13 machine even for schedules without personal data. Explicit all remains owner-wide; reads recheck
 invocation authority before returning. Results include scope/current_thread_id.
 New-thread-per-run rules are visible through all scope, not attached-thread scope.
 
@@ -306,7 +314,7 @@ See [plan](../../../plan/thread-scoped-automation-authoring.md).
   references from relational tables, intersects current fields/history with the
   approved automation scope, and serializes exact observed revisions as explicitly
   untrusted JSON. At most 25 contacts and 64 KiB of fields; oversized records keep
-  IDs/times with an explicit omission reason and contacts_get recovery guidance.
+  IDs/times with an explicit omission reason and `bud contacts get` recovery guidance.
 - `ContactQueries.getRevision` reads an exact owner/contact/revision association,
   including historical fields/visibility and source/observation information, with
   the existing SQL field projection and revision-time history bound.
@@ -426,7 +434,7 @@ Plan: [location and health agent data](../../../plan/location-and-health-agent-d
 - Both return coverage with `last_received_at` and `read_access: unknown`.
   `HealthQueries.status` adds last-received times to `/api/data/status`.
 - Agent grant: `health.read` scope plus `health_types` (`workouts`, `sleep`;
-  default both, migration 0052). Tools `health_workouts` / `health_sleep` need
+  default both, migration 0052). Commands `bud health workouts` and `bud health sleep` need
   the scope and the matching type, stay within approved history, and honor
   automation ceilings. Automation definitions may request `health.read`.
 - App policies add `health_types` (defaulting to `[]`, so stored policies parse
@@ -516,7 +524,7 @@ isolation. Plan: [location for agents](../../../plan/location-agent-data/README.
   which in a busy block crowd out the likely one (a school at 0 m; the cafe 30 m away
   wasn't listed). Unless `match` is `clear`, the single stored place is withheld:
   `place: null` (`likely_place: null` in visit-ended evidence) with a `next_step`
-  (`SEARCH_STEP`) to call `places_nearby` with the `visit_id` and categories that fit
+  (`SEARCH_STEP`) to run `bud places nearby` with the `visit_id` and categories that fit
   the question, the time and the duration. Visit-ended text adds "None of these is a
   clear match: …". The web and phone title such a visit by its street address with
   "Near A, B or C" under it. Stored names still serve the visit lists, trigger text and
@@ -565,7 +573,7 @@ isolation. Plan: [location for agents](../../../plan/location-agent-data/README.
   point, with age, `stale` after 2 hours, and a `notBefore` history limit.
 - **`list`** accepts `kind: visits | points | all`.
 - **Exposure:**
-  - agent tools `location_recent` and `location_visits` (`location.read`);
+  - CLI commands `bud location recent` and `bud location visits` (`location.read`);
   - routes `/api/data/location/{visits,recent}`;
   - app operations and routes with shared precision rules (`restrict` in
     `app-queries.ts`).
@@ -779,9 +787,9 @@ isolation. Plan: [location for agents](../../../plan/location-agent-data/README.
 - **Labels:** `visits` and `recent` add `places` (`id`, `name`) to each visit.
   App keys with `rounded_2_decimals` get an empty list.
 - **Exposure:** `/api/data/places` (GET, POST, PUT `/:id`, DELETE `/:id`), and
-  agent tools `places_list` and `places_create` (`location.read`). Agents may
-  save places at a coordinate or at a `visit_id` within approved history;
-  places are labels, not permissions.
+  the CLI commands `bud places list` and `bud places save`. Both require
+  Location. Saving also needs a separate owner decision and a human-origin
+  turn. It accepts coordinates or a visit within approved history.
 - **Place questions (Phase 9):** for an address, a business or a move, agents
   ask an `ask_user_questions` `place` question instead. The user places the pin
   on a map (search stays on the device or in the browser), and accepting the
@@ -881,6 +889,103 @@ accepts.
 An automation definition's `bud_id` is the agent Bud. The split migration rewrote it in
 `automation.draft`, `automation_revision.definition` and `automation_proposal.definition`
 and marked pending bootstrap proposals stale. A machine-local model in a definition is
-valid when its machine is granted to the definition's Bud. An app data request stores the
-site's `machine_id` and stays valid only while that machine is granted to the request's
-Bud (`AppKeys.siteMachine`), so removing a grant also stops the keys issued through it.
+valid when its machine is granted to the definition's Bud. App data requests record the approved
+`machine_id`. `AppKeys.bindings` checks that the Bud still has a grant on that
+machine. Web backends also require the original owner's enabled, unexpired
+private site on that machine. Standalone jobs have their own reviewed
+installation and key. Restoring a binding can unblock an installed key.
+Revocation is permanent.
+
+## Bud and machine consent
+
+- `bud-access.ts` resolves the owner's active Buds, source switches, account limits,
+  machine grants, live share counts, enabled rules and open source requests.
+  `GET /api/data/bud-access` accepts an optional `bud_id`. `PUT` accepts
+  `{ decisions: [{ bud_id, source, allowed, grant_ids, review }] }` as an atomic batch.
+  A positive decision needs at least one current grant. Removing access supplies none.
+  The viewer supplies ownership through authentication. Unknown Buds return 404.
+- Under the owner lock, resolve the Bud and grants again, check the review digest,
+  increment the Bud/source version and append the owner decision. Conflicts return 409.
+  Allow adds a missing account scope, preserving field, type and history limits.
+  Machine-only edits leave the account version unchanged. Settings leave collection
+  separate. The chat Allow route takes one matching decision and enables collection.
+  A phone response can settle the request but cannot grant access.
+- Migration 0096 gives existing Buds version zero only for the owner's existing scopes.
+  All three sources require a reviewed, positive version for agent and trigger reads. Terminal delivery
+  always requires a reviewed selection with the current grant UUID. Removing and
+  regranting a machine cannot restore the old selection. App keys have separate authority.
+- `triggerAllowed` checks event sources or the scopes requested by a schedule.
+  Data-free schedules keep running. A disabled required source stops new work with
+  `data_permission_changed`. Optional workout location is omitted. Agent contact
+  proposal matching, counts and review use the permitted field projection. Owner
+  browsing retains full fields.
+- `access-log.ts` uses one request ID across source rows. Trigger evidence records
+  actual counts and all contributing rules, including existing-contact groups, in the
+  start transaction. Log failure prevents release. Historical attribution can be null.
+  Bud changes include the number of selected machines. No query text or results belong
+  in the access log.
+- `bud-access.test.ts` exercises 0096 on populated tables, authenticated owner isolation,
+  competing saves, changed defaults, clone isolation, grant replacement and revocation.
+
+## Contacts CLI reads
+
+`agent-access.ts` shares source, scope, Bud version and event construction
+across [CLI reads](../agent/data-cli.ts).
+`agent-queries.ts` runs the same owner-scoped, field-filtered queries on
+the caller's transaction. `contact-queries.ts` bounds pages by serialized
+whole rows. CLI cursors authenticate the last returned ID with an HMAC over
+the owner, query, projection, grant, policy versions and automation context.
+History is evaluated again on every page.
+
+`sources.ts` and `bud-access.ts` require review for version-zero Contacts, Location and Health
+permissions even for trigger evidence and combined location context.
+`automation-policy.ts` checks the approved rules and evidence. Preflight
+waits for a selected machine with CLI v13. Missing consent or a removed
+selection requires owner review. New CLI reads commit their access event
+before release. [Rollout and limits](../../../plan/skills-and-cli/phase-6b-contacts.md).
+
+## Phase 6c · Location and places
+
+- `bud-access.ts` accepts the optional Location decision `can_save_places`
+  for owner settings. Chat approval grants reads only. Saving needs an
+  explicitly authorized machine and a human-origin invocation. The owner
+  can edit agent-created places through the usual Places routes.
+- `location.ts` bounds complete rows, checks the start of linked visits and
+  filters older observations and hidden contact detections. Combined queries
+  require both sources and record one access event per source with a shared
+  request ID. `app-queries.ts` independently selects the fields a rounded key
+  receives, including nested visit and recent evidence.
+- `agent-queries.ts` binds the CLI query to the caller's database and provider.
+  `geoapify.ts` shares the default per-process credit allowance. Guarded
+  calls check authority and log each outbound attempt before sending.
+  `visit-naming.ts` checks the owner's enabled Location setting and change
+  time before every call and before storing a result. The backfill uses the
+  same checks. A later retry requires a current enabled setting.
+- `automation-trigger-text.ts` limits the fallback phone time zone for
+  nearby and details results to the approved history window.
+- `automation-policy.ts` checks machine readiness per required CLI source.
+  Optional workout enrichment stays optional. See [Phase 6c](../../../plan/skills-and-cli/phase-6c-location.md).
+
+## Phase 6d · Health CLI
+
+- `bud-access.ts` checks the specific Health type in the owner grant for
+  every CLI authorization and before matching a workout. All source grants
+  now require a positive version. App keys keep their independent policy.
+- `agent-access.ts` intersects the Health type with the rule. A workout
+  trigger cannot authorize sleep. `agent-queries.ts` constructs HealthQueries
+  on the caller's connection. The same query projections serve the app API.
+- `health.ts` pages workouts by start and ID, and CLI sleep by calendar night.
+  Sleep intervals are clipped at local noon and the approved cutoff. The
+  interval sweep tracks overlapping stages without rescanning all samples.
+  Missing dates advance the cursor. `contracts.ts` shares whole-row byte
+  bounds with Location. The app sleep response stays unpaged.
+- `automation-policy.ts` requires an online approved Health CLI for required
+  Health access, and checks workout lineage, deletion, type and history on
+  resume. `automation-workout-context.ts` excludes earlier visits and
+  omits optional location evidence when permission is unavailable.
+- [Validation](../../../debug/phase-6d-validation.md) covers DST, missing
+  nights, restricted types, resumed automation runs and CLI release.
+
+The [delegation commands](../../../docs/proto.md#delegation-commands)
+deny automated invocations, including on shared existing-thread terminals.
+This keeps an automation from admitting a turn outside its data ceiling.

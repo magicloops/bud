@@ -38,9 +38,10 @@ test('mounted pane baselines history, reveals new handoff once, and drops old-th
   globalThis.fetch = (_url, init) => new Promise(resolve => requests.push({ signal: init?.signal, resolve }))
   let pane!: ReturnType<typeof useBrowserPane>
   const opened: string[] = []
+  const selection = { current: 0 }
   const reveal = () => opened.push('reveal')
   function Harness({ thread }: { thread: string }) {
-    pane = useBrowserPane(thread, messages, state, reveal)
+    pane = useBrowserPane(thread, messages, state, reveal, selection)
     return null
   }
   let view!: ReactTestRenderer
@@ -48,25 +49,32 @@ test('mounted pane baselines history, reveals new handoff once, and drops old-th
   const poll = async () => { await act(async () => { StateSocket.change(); const queued = [...callbacks.values()]; callbacks.clear(); queued.forEach(callback => callback()) }) }
   try {
     await act(async () => { view = create(createElement(Harness, { key: 'A', thread: 'A' })) })
-    await act(async () => requests[0].resolve(inventory('old')))
+    await act(async () => requests[0].resolve(Response.json({ sessions: [] })))
+    await poll()
+    await act(async () => requests[1].resolve(inventory(null)))
     assert.equal(pane.sessionId, id)
     assert.equal(opened.length, 0)
     await act(async () => pane.notice({ tool: 'browser_exec', ok: true, session_id: id }))
     assert.equal(opened.length, 0)
     await poll()
-    await act(async () => requests[1].resolve(inventory('new', 'human_private')))
+    await act(async () => requests[2].resolve(inventory('new', 'human_private')))
     assert.equal(opened.length, 1)
     // A dismissal is an external workbench choice; repeated evidence must not override it.
     await act(async () => pane.notice({ viewer_path: `/browser/${id}`, handoff_id: 'new' }))
     await poll()
-    await act(async () => requests[2].resolve(inventory('new', 'human_private', 'daemon_restarted')))
+    await act(async () => requests[3].resolve(inventory('new', 'human_private', 'daemon_restarted')))
     assert.equal(opened.length, 1)
     await act(async () => pane.open(id))
     assert.equal(opened.length, 2) // Explicit links always work.
     await poll()
+    selection.current++
+    await act(async () => requests[4].resolve(inventory('superseded')))
+    await act(async () => pane.notice({ viewer_path: `/browser/${id}`, handoff_id: 'superseded' }))
+    assert.equal(opened.length, 2)
+    await poll()
     await act(async () => view.update(createElement(Harness, { key: 'B', thread: 'B' })))
-    assert.equal(requests[3].signal?.aborted, true)
-    await act(async () => requests[3].resolve(inventory('late')))
+    assert.equal(requests[5].signal?.aborted, true)
+    await act(async () => requests[5].resolve(inventory('late')))
     assert.equal(pane.sessionId, null)
     assert.equal(opened.length, 2)
   } finally {

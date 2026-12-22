@@ -2,8 +2,6 @@ import { and, eq, isNull } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { budTable, threadTable, type BudId, type MachineId } from "../db/schema.js";
 import { threadMayUseMachine } from "../machines/grants.js";
-import type { AgentToolCallDirective, ExecutedBrowserTool } from "./contracts.js";
-import { BROWSER_ARGUMENT_GUIDANCE, parseBrowserInput, validBrowserInput, type BrowserToolName } from "./browser-tools.js";
 
 export type BrowserAgentContext = {
   threadId: string;
@@ -17,6 +15,8 @@ export type BrowserAgentContext = {
   invocation?: { id: string; fence: number; workerId: string };
   callId?: string;
   waitClientId?: string;
+  /** Service-created proof for a worker-authorized terminal call. Never parsed from script input. */
+  cli?: { requestId: string; fingerprint: string; dispatchId: string; transportId: string; codeHash: string };
 };
 /** Internal control flow: emitted only after an atomic, pre-dispatch durable park. */
 export class BrowserToolWait extends Error {
@@ -25,9 +25,8 @@ export class BrowserToolWait extends Error {
   }
 }
 export type BrowserHandoffContext = BrowserAgentContext & {
-  directive: Extract<AgentToolCallDirective, { tool: BrowserToolName }>;
+  directive: { type: "tool_call"; tool: "browser_request_handoff"; callId: string; args: { reason: string } };
   clientId: string;
-  parkDurably?: (callId: string, handoffId: string) => Promise<void>;
 };
 export type BrowserBackendResult = {
   ok: boolean;
@@ -36,16 +35,9 @@ export type BrowserBackendResult = {
   data?: Record<string, unknown>;
 };
 
-/** Explicit composition dependency; never supplied by model args or env URLs.
- * All host reads/actions must enforce epochs, including before returning data.
- * park persists the exact call plus trailing-call disposition without granting
- * human authority. Only explicit takeover fences agent browser execution.
- */
 export interface BrowserAgentBackend {
   available(context: BrowserAgentContext): Promise<boolean>;
-  handoffAvailable?(context: BrowserAgentContext): Promise<boolean>;
-  execute(context: BrowserAgentContext, tool: Exclude<BrowserToolName, "browser_request_handoff">, args: Record<string, unknown>): Promise<BrowserBackendResult>;
-  park?(context: BrowserHandoffContext): Promise<{ handoff_id: string; viewer_path: string }>;
+  executeCell(context: BrowserAgentContext, code: string): Promise<BrowserBackendResult>;
 }
 
 async function authorize(context: BrowserAgentContext): Promise<boolean> {
@@ -57,8 +49,7 @@ async function authorize(context: BrowserAgentContext): Promise<boolean> {
   return Boolean(owned && context.machineId && await threadMayUseMachine(context.threadId, context.machineId));
 }
 
-export class BrowserToolExecutor {
-  get handoffAvailable(): boolean { return Boolean(this.backend.park); }
+export class BrowserCellExecutor {
   constructor(private readonly backend: BrowserAgentBackend,
     private readonly authorized: (context: BrowserAgentContext) => Promise<boolean> = authorize) {}
 
@@ -73,49 +64,17 @@ export class BrowserToolExecutor {
     return this.backend.available(context);
   }
 
-  async canHandoff(context: BrowserAgentContext): Promise<boolean> {
+  async execute(context: BrowserAgentContext, code: string): Promise<BrowserBackendResult> {
     await this.check(context);
-    return Boolean(this.backend.park && (this.backend.handoffAvailable
-      ? await this.backend.handoffAvailable(context) : await this.backend.available(context)));
-  }
-
-  async execute(context: BrowserAgentContext, directive: Extract<AgentToolCallDirective, { tool: BrowserToolName }>): Promise<ExecutedBrowserTool> {
-    await this.check(context);
-    let args: Record<string, unknown> = {};
+    if (!context.cli?.requestId) throw new Error("browser_cli_required");
     let result: BrowserBackendResult;
-    if (!validBrowserInput(directive.tool, directive.args)) {
-      result = { ok: false, outcome: "rejected", error: "browser_invalid_arguments",
-        data: { guidance: BROWSER_ARGUMENT_GUIDANCE[directive.tool] } };
-    } else if (directive.tool === "browser_request_handoff") {
-      result = { ok: false, outcome: "rejected", error: "browser_handoff_unavailable" };
-    } else try {
-      args = parseBrowserInput(directive.tool, directive.args);
-      result = await this.backend.execute({ ...context, callId: directive.callId }, directive.tool, args);
-    } catch (error) {
-      if (error instanceof BrowserToolWait) throw error;
+    try {
+      result = await this.backend.executeCell({ ...context, callId: "cli_" + context.cli.requestId }, code);
+    } catch {
       context.signal.throwIfAborted();
-      // Dispatch may already have happened. Do not claim safe rejection/retry.
+      // Dispatch may already have happened. Never retry an ambiguous action.
       result = { ok: false, outcome: "unknown", error: "browser_outcome_unknown" };
     }
-    await this.check(context);
-    const summary = result.ok ? String(args.summary) : result.outcome === "unknown"
-      ? "Browser outcome is unknown. Inspect state before repeating an action."
-      : result.error === "browser_private_or_paused"
-        ? "Browser execution is temporarily unavailable during human control or its cleanup. Control returns automatically when the user leaves or the override expires. Continue chatting or using non-browser tools; do not bypass the execution fence through terminal or another browser."
-        : "Browser operation was rejected.";
-    const payload = { tool: directive.tool, call_id: directive.callId, args, kind: "browser", ...result, summary };
-    return { directive, args, summary: payload.summary, outputTruncationReason: null,
-      result: { kind: "browser", ok: result.ok, error: result.error, retryable: false },
-      payload };
-  }
-
-  async park(context: BrowserHandoffContext): Promise<{ handoff_id: string; viewer_path: string }> {
-    await this.check(context);
-    if (context.directive.tool !== "browser_request_handoff") throw new Error("browser_invalid_handoff");
-    parseBrowserInput(context.directive.tool, context.directive.args);
-    if (!this.backend.park) throw new Error("browser_handoff_unavailable");
-    if (!await this.canHandoff(context)) throw new Error("browser_handoff_unavailable");
-    const result = await this.backend.park(context);
     await this.check(context);
     return result;
   }

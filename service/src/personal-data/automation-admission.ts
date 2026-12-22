@@ -1,6 +1,7 @@
 import { invocationTimingTransaction } from "../agent/invocation-timing.js";
 import { DataRequestError } from "./contracts.js";
 import { automationModelResolver, type AutomationModelResolution } from "./automation-model.js";
+import { triggerAllowed } from "./bud-access.js";
 import { and, asc, desc, eq, inArray, isNull, lt, ne, sql } from "drizzle-orm";
 import { db, type Database } from "../db/client.js";
 import { InvocationRepository } from "../agent/invocation-repository.js";
@@ -175,7 +176,7 @@ export class AutomationAdmission {
     if (!policy || policy.rule.state === "deleted") return finish("failed", "automation_unavailable");
     const definition = parseAutomationInput(automationDefinitionSchema, policy.revision.definition);
     const [grant] = await tx.select().from(grants).where(eq(grants.createdByUserId, owner));
-    if (!grantCoversDefinition(grant, definition, policy.revision.grantVersion)) return finish("failed", "data_permission_changed");
+    if (!grantCoversDefinition(grant, definition, policy.revision.grantVersion) || !await triggerAllowed(tx, owner, definition)) return finish("failed", "data_permission_changed");
     const [bud] = await tx.select({ id: buds.budId }).from(buds)
       .where(and(eq(buds.budId, definition.bud_id), eq(buds.createdByUserId, owner), isNull(buds.deletedAt))).limit(1);
     if (!bud) return finish("failed", "automation_target_unavailable");
@@ -214,7 +215,7 @@ export class AutomationAdmission {
     const nearby = nearbyLine(row.name?.nearby, nearbyRadius(row.visit.horizontalAccuracyM));
     // November 10: the nearest named place was a school, the cafe 30 m away wasn't listed.
     const unclear = row.name?.nearby?.length && nearbyMatch(row.name.nearby, row.visit.horizontalAccuracyM) !== "clear"
-      ? "None of these is a clear match: before naming the place, search with places_nearby (this visit ID) for what fits the time and how long the visit was." : null;
+      ? "None of these is a clear match: before naming the place, use the places skill to search nearby (this visit ID) for what fits the time and how long the visit was." : null;
     const since = new Date(now.getTime() - historyDays * 86400_000);
     const earlier = await earlierVisits(tx, owner, { lat: row.visit.latitude, lon: row.visit.longitude }, row.visit.startedAt, since);
     const day = (at: Date) => at.toLocaleDateString("en-US", { timeZone: zone ?? "UTC", month: "short", day: "numeric" });
@@ -477,10 +478,11 @@ export class AutomationAdmission {
         .where(and(eq(events.id, delivery.domainEventId), eq(events.createdByUserId, owner),
           sql`not exists (select 1 from health_sample_deletion d where d.created_by_user_id = ${owner} and d.hk_uuid = ${workouts.hkUuid})`)).limit(1);
       if (!workout) return "workout_evidence_unavailable";
-      // The same approved-history bound the health tools apply (by workout start).
+      // The same approved-history bound Health queries apply (by workout start).
       if (!withinHistory(workout.startAt, workout.now, Math.min(grantHistoryDays, definition.data_access.history_days)))
         return "history_outside_grant";
-      const zone = await phoneTimeZone(tx, owner, workout.publishedAt);
+      const zone = await phoneTimeZone(tx, owner, workout.publishedAt,
+        new Date(workout.now.getTime() - Math.min(grantHistoryDays, definition.data_access.history_days) * 86400_000));
       return {
         at: workout.endAt,
         event: `Finished a ${Math.max(1, Math.round(workout.durationS / 60))}-minute ${workout.activityType.replaceAll("_", " ")} workout ${localTime(workout.endAt, zone, now)}.`,

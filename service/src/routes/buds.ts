@@ -17,7 +17,7 @@ import { ThreadCreationRepository, creationFingerprint } from "./threads/creatio
 
 type BudRow = typeof budTable.$inferSelect;
 type MachineRow = typeof machineTable.$inferSelect;
-type BudMachine = MachineRow & { isDefault: boolean };
+type BudMachine = MachineRow & { isDefault: boolean; mirror?: {state: string; current: string | null} };
 
 // A Bud's presentation. The accent must be an in-range `oklch(L C H)` string
 // (palette entries or the web's hue picker): the web derives muted/soft
@@ -70,7 +70,9 @@ function serializeBud(bud: BudRow, machines: BudMachine[]) {
     // False keeps the Bud out of lists and the feed.
     listed: bud.listed ?? true,
     default_machine_id: machines.find((machine) => machine.isDefault)?.machineId ?? null,
-    machines: machines.map((machine) => ({ ...serializeMachine(machine), is_default: machine.isDefault })),
+    machines: machines.map((machine) => ({ ...serializeMachine(machine), is_default: machine.isDefault,
+      ...(machine.mirror ? { mirror: { state: machine.mirror.state === "ready" && machine.mirror.current !== bud.contentCommit ? "syncing" : machine.mirror.state,
+        commit: machine.mirror.current } } : {}) })),
   };
 }
 
@@ -81,7 +83,7 @@ async function loadBudMachines(owner: string, budIds: BudRow["budId"][]): Promis
     return byBud;
   }
   const rows = await db
-    .select({ budId: budMachineTable.budId, isDefault: budMachineTable.isDefault, machine: machineTable })
+    .select({ budId: budMachineTable.budId, isDefault: budMachineTable.isDefault, mirror: budMachineTable.mirror, machine: machineTable })
     .from(budMachineTable)
     .innerJoin(machineTable, and(eq(machineTable.machineId, budMachineTable.machineId), eq(machineTable.createdByUserId, owner),
       isNull(machineTable.deletedAt)))
@@ -89,7 +91,8 @@ async function loadBudMachines(owner: string, budIds: BudRow["budId"][]): Promis
     .orderBy(asc(budMachineTable.createdAt), asc(budMachineTable.machineId));
   for (const row of rows) {
     const list = byBud.get(row.budId) ?? [];
-    list.push({ ...row.machine, isDefault: row.isDefault });
+    list.push({ ...row.machine, isDefault: row.isDefault,
+      ...(row.mirror ? { mirror: {state: row.mirror.state, current: row.mirror.current} } : {}) });
     byBud.set(row.budId, list);
   }
   for (const list of byBud.values()) {

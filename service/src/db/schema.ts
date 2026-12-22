@@ -179,11 +179,25 @@ export const budTable = pgTable(
 
 // A grant: this Bud's threads may use this machine. The composite foreign keys
 // make "grant owner = Bud owner = machine owner" a database invariant.
+export type MirrorReport = {
+  transport: string;
+  state: "syncing" | "ready" | "failed";
+  current: string | null;
+  held: string[];
+  unmet: Record<string, Record<string, string[]>>;
+  error?: string;
+  reported_at: string;
+};
+
 export const budMachineTable = pgTable(
   "bud_machine",
   {
     budId: text("bud_id").$type<BudId>().notNull(),
     machineId: text("machine_id").$type<MachineId>().notNull(),
+    // Stable for this grant only. Removing and re-adding a machine rotates it.
+    grantId: uuid("grant_id").notNull().defaultRandom(),
+    // Last authenticated report. Only valid for the transport that sent it.
+    mirror: jsonb("mirror").$type<MirrorReport>(),
     // The machine tools use when a call names none. At most one per Bud.
     isDefault: boolean("is_default").notNull().default(false),
     tenantId: text("tenant_id"),
@@ -394,6 +408,75 @@ export const userProfileTable = pgTable(
 );
 
 // Direct Google grants belong to the Bud user, independently of login sessions.
+// Agent OAuth lives separately from sign-in and the existing Workspace client.
+// A pending chooser has no subject. Reconnect always targets the original subject.
+export const googleAgentAccountTable = pgTable("google_agent_account", {
+  id: text("id").primaryKey(),
+  createdByUserId: text("created_by_user_id").notNull().references(() => authUserTable.id, { onDelete: "cascade" }),
+  tenantId: text("tenant_id"),
+  subject: text("subject"),
+  email: text("email"),
+  clientId: text("client_id").notNull(),
+  epoch: uuid("epoch").notNull().defaultRandom(),
+  scopes: text("scopes").array().notNull().default(sql`'{}'::text[]`),
+  credentials: text("credentials"),
+  refreshLease: timestamp("refresh_lease", { withTimezone: true }),
+  flow: text("flow"),
+  stateHash: text("state_hash").unique(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
+}, t => ({
+  identity: unique("google_agent_identity").on(t.createdByUserId, t.subject),
+  owned: unique("google_agent_owned").on(t.id, t.createdByUserId),
+}));
+
+export const googleAgentGrantTable = pgTable("google_agent_grant", {
+  accountId: text("account_id").notNull(),
+  budId: text("bud_id").$type<BudId>().notNull(),
+  createdByUserId: text("created_by_user_id").notNull(),
+  tenantId: text("tenant_id"),
+  service: text("service", { enum: ["calendar","gmail","drive"] }).notNull(),
+  write: boolean("can_write").notNull(),
+  grants: uuid("machine_grants").array().notNull(),
+  epoch: uuid("epoch").notNull(),
+  version: uuid("version").defaultRandom().notNull(),
+  decidedAt: timestamp("decided_at", { withTimezone: true }).defaultNow().notNull(),
+}, t => ({
+  pk: primaryKey({ columns: [t.accountId, t.budId, t.service] }),
+  account: foreignKey({ name: "google_grant_account_fk", columns: [t.accountId, t.createdByUserId], foreignColumns: [googleAgentAccountTable.id, googleAgentAccountTable.createdByUserId] }).onDelete("cascade"),
+  bud: foreignKey({ name: "google_grant_bud_fk", columns: [t.budId, t.createdByUserId], foreignColumns: [budTable.budId, budTable.createdByUserId] }).onDelete("cascade"),
+  valid: check("google_agent_grant_valid", sql`cardinality(${t.grants}) > 0 and ${t.service} in ('calendar','gmail','drive') and (not ${t.write} or ${t.service} = 'gmail')`),
+}));
+
+// Content is encrypted only while awaiting an owner or a bounded continuation.
+// The CLI receipt survives deletion and carries no account data.
+export const googleAgentTaskTable = pgTable("google_agent_task", {
+  id: text("id").primaryKey(),
+  createdByUserId: text("created_by_user_id").notNull(),
+  tenantId: text("tenant_id"),
+  accountId: text("account_id").notNull(),
+  budId: text("bud_id").$type<BudId>().notNull(),
+  grantId: uuid("grant_id").notNull(),
+  version: uuid("version").notNull(),
+  invocationId: text("invocation_id").notNull(),
+  sessionId: text("session_id").notNull(),
+  generation: uuid("generation").notNull(),
+  bindingId: text("binding_id").notNull(),
+  requestId: text("request_id").notNull(),
+  operation: text("operation").notNull(),
+  status: text("status", { enum: ["review","approved","dispatching","denied","completed","unknown"] }).notNull(),
+  proposal: text("proposal"),
+  revision: uuid("revision").defaultRandom().notNull(),
+  decidedBy: text("decided_by"),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+}, t => ({
+  account: foreignKey({ name: "google_task_account_fk", columns: [t.accountId, t.createdByUserId], foreignColumns: [googleAgentAccountTable.id, googleAgentAccountTable.createdByUserId] }).onDelete("cascade"),
+  owner: index("google_agent_review_idx").on(t.createdByUserId, t.status, t.expiresAt),
+  valid: check("google_agent_task_valid", sql`${t.status} in ('review','approved','dispatching','denied','completed','unknown')
+    and (${t.status} in ('review','approved')) = (${t.proposal} is not null)
+    and (${t.status} <> 'approved' or ${t.decidedBy} is not null)`),
+  actor: check("google_agent_actor", sql`${t.decidedBy} is null or ${t.decidedBy} = ${t.createdByUserId}`),
+}));
+
 export const googleConnectionTable = pgTable("google_connection", {
   id: text("id").primaryKey(),
   oauthClientId: text("oauth_client_id").notNull(),
@@ -553,8 +636,8 @@ export const threadTable = pgTable(
     // made this thread. The inherited history ends with that call, and this
     // thread's first input is replayed as the call's result.
     forkCallId: text("fork_call_id"),
-    // The Bud's content commit this thread started on: the Bud's current one
-    // for a new thread, the source's for a fork. The thread's prompt uses
+    // The published Bud commit at thread creation, including for forks.
+    // Each thread's prompt uses
     // BUD.md and skills at this commit until its first checkpoint, which then
     // carries the commit (`agent_context_checkpoint.bud_commit`). Null: no
     // Bud content.
@@ -576,6 +659,20 @@ export const threadTable = pgTable(
     createdByThreadIdx: index("thread_created_by_thread_idx").on(table.createdByThreadId),
   })
 );
+
+export const budCommitHoldTable = pgTable("bud_commit_hold", {
+  threadId: uuid("thread_id").notNull(),
+  commit: text("commit").notNull(),
+  budId: text("bud_id").$type<BudId>().notNull(),
+  createdByUserId: text("created_by_user_id").notNull(),
+  tenantId: text("tenant_id"),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }).notNull().defaultNow(),
+}, table => ({
+  pk: primaryKey({ columns: [table.threadId, table.commit] }),
+  owner: foreignKey({ name: "bud_hold_thread_owner_fk", columns: [table.threadId, table.budId, table.createdByUserId],
+    foreignColumns: [threadTable.threadId, threadTable.budId, threadTable.createdByUserId] }).onDelete("cascade"),
+  byBud: index("bud_commit_hold_bud_idx").on(table.budId, table.lastUsedAt),
+}));
 
 export const threadReadStateTable = pgTable(
   "thread_read_state",
@@ -2038,6 +2135,44 @@ export const agentDataGrantTable = pgTable("agent_data_grant", {
   updatedByUserId: text("updated_by_user_id").notNull().references(() => authUserTable.id),
 });
 
+// Version zero preserves a pre-6a service grant only until its family migrates.
+export const budDataGrantTable = pgTable("bud_data_grant", {
+  budId: text("bud_id").notNull(), source: text("source").notNull(),
+  createdByUserId: text("created_by_user_id").notNull(), tenantId: text("tenant_id"),
+  version: integer("version").notNull(), allowed: boolean("allowed").notNull(),
+  canSavePlaces: boolean("can_save_places").notNull().default(false),
+}, t => ({
+  pk: primaryKey({ name: "bud_data_grant_pk", columns: [t.budId, t.source, t.createdByUserId] }),
+  save: check("bud_data_grant_save", sql`not ${t.canSavePlaces} or (${t.allowed} and ${t.version} > 0 and ${t.source} = 'location')`),
+  bud: foreignKey({ name: "bud_data_grant_bud_fk", columns: [t.budId, t.createdByUserId],
+    foreignColumns: [budTable.budId, budTable.createdByUserId] }).onDelete("cascade"),
+  valid: check("bud_data_grant_valid", sql`${t.version} >= 0 and ${t.source} in ('contacts','location','health')`),
+}));
+
+export const budDataMachineTable = pgTable("bud_data_machine", {
+  budId: text("bud_id").notNull(), source: text("source").notNull(), machineId: text("machine_id").notNull(), grantId: uuid("grant_id").notNull(),
+  createdByUserId: text("created_by_user_id").notNull(), tenantId: text("tenant_id"),
+}, t => ({
+  pk: primaryKey({ name: "bud_data_machine_pk", columns: [t.budId, t.machineId, t.source] }),
+  policy: foreignKey({ name: "bud_data_machine_policy_fk", columns: [t.budId, t.source, t.createdByUserId],
+    foreignColumns: [budDataGrantTable.budId, budDataGrantTable.source, budDataGrantTable.createdByUserId] }).onDelete("cascade"),
+  grant: foreignKey({ name: "bud_data_machine_grant_fk", columns: [t.budId, t.machineId],
+    foreignColumns: [budMachineTable.budId, budMachineTable.machineId] }).onDelete("cascade"),
+}));
+
+export const budDataDecisionTable = pgTable("bud_data_decision", {
+  id: text("id").primaryKey(), budId: text("bud_id").notNull(), source: text("source").notNull(),
+  createdByUserId: text("created_by_user_id").notNull(), tenantId: text("tenant_id"),
+  decidedByUserId: text("decided_by_user_id").notNull(), decidedAt: timestamp("decided_at", { withTimezone: true }).notNull().defaultNow(),
+  version: integer("version").notNull(), allowed: boolean("allowed").notNull(),
+  canSavePlaces: boolean("can_save_places").notNull().default(false),
+  grantIds: jsonb("grant_ids").$type<string[]>().notNull(),
+}, t => ({
+  save: check("bud_data_decision_save", sql`not ${t.canSavePlaces} or (${t.allowed} and ${t.version} > 0 and ${t.source} = 'location')`),
+  actor: check("bud_data_decision_actor", sql`${t.decidedByUserId} = ${t.createdByUserId}`),
+  history: index("bud_data_decision_history").on(t.createdByUserId, t.source, t.decidedAt),
+}));
+
 // Data sources (bud-mobile `plan/data-sources-ux`). The account-level switch per source: off stops
 // collection on the owner's phones, rejects that source's events at ingest and blocks agent and
 // app reads; what was already stored is kept. No row means off.
@@ -2073,6 +2208,9 @@ export const dataAccessLogTable = pgTable("data_access_log", {
   at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
   // `agent`, `automation`, `app`, `processor` (a third party the service sends data to).
   actorKind: text("actor_kind").notNull(),
+  requestId: text("request_id"), channel: text("channel"), budId: text("bud_id"), machineId: text("machine_id"),
+  invocationId: text("invocation_id"), terminalSessionId: text("terminal_session_id"),
+  automationIds: jsonb("automation_ids").$type<string[]>(),
   // The thread for an agent, the automation, the app key, or the processor's name.
   actorRef: text("actor_ref").notNull(),
   // The conversation and turn the read happened in, when there is one (agent, automation runs,
@@ -2377,9 +2515,9 @@ export const automationBootstrapGroupTable = pgTable("automation_bootstrap_group
 export const dataAccessRequestTable = pgTable("data_access_request", {
   id: text("id").primaryKey(), invocationId: text("invocation_id").notNull(),
   threadId: uuid("thread_id").notNull(), budId: text("bud_id").$type<BudId>().notNull(), callId: text("call_id").notNull(),
-  // The machine the site runs on. `bud_id` is the asking thread's Bud.
+  // Approved installation destination. Only scripts omit the site. `bud_id` is the asking thread's Bud.
   machineId: text("machine_id").$type<MachineId>().notNull(),
-  proxiedSiteId: text("proxied_site_id").notNull(),
+  proxiedSiteId: text("proxied_site_id"),
   definition: jsonb("definition").$type<Record<string, unknown>>().notNull(),
   definitionHash: text("definition_hash").notNull(),
   status: text("status", { enum: ["pending", "approved", "declined", "canceled", "expired"] }).notNull().default("pending"),
@@ -2401,6 +2539,9 @@ export const dataAccessRequestTable = pgTable("data_access_request", {
   invocationFk: foreignKey({ name: "data_access_request_invocation_fk", columns: [t.invocationId, t.threadId, t.budId, t.createdByUserId], foreignColumns: [agentInvocationTable.id, agentInvocationTable.threadId, agentInvocationTable.budId, agentInvocationTable.createdByUserId] }),
   actionFk: foreignKey({ name: "data_access_request_action_fk", columns: [t.invocationId, t.callId], foreignColumns: [agentInvocationActionTable.invocationId, agentInvocationActionTable.callId] }),
   siteFk: foreignKey({ name: "data_access_request_site_fk", columns: [t.proxiedSiteId, t.machineId, t.createdByUserId], foreignColumns: [proxiedSiteTable.proxiedSiteId, proxiedSiteTable.machineId, proxiedSiteTable.createdByUserId] }),
+  destination: check("data_access_destination", sql`case when ${t.proxiedSiteId} is null then
+    coalesce(${t.definition}->'destination'->>'installation','') <> '' and not (${t.definition}->'destination' ? 'proxied_site_id')
+    else coalesce(${t.definition}->'destination'->>'proxied_site_id','') = ${t.proxiedSiteId} end`),
   stateCheck: check("data_access_request_state_check", sql`${t.status} in ('pending','approved','declined','canceled','expired') and ${t.version} >= 0`),
   decisionCheck: check("data_access_request_decision_check", sql`(${t.status} in ('approved','declined')) = (${t.decisionRequest} is not null and ${t.decisionIdempotencyKey} is not null and ${t.decidedByUserId} is not null and ${t.decidedAt} is not null)`),
   actorCheck: check("data_access_request_actor_check", sql`${t.decidedByUserId} is null or ${t.decidedByUserId} = ${t.createdByUserId}`),
@@ -2421,6 +2562,9 @@ export const dataSourceRequestTable = pgTable("data_source_request", {
   // What the service found when it settled the answer: the tool result's content.
   settled: jsonb("settled").$type<Record<string, unknown>>(),
   readingEventId: text("reading_event_id"),
+  machineId: text("machine_id").$type<MachineId>(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
+  answeredByUserId: text("answered_by_user_id").references(() => authUserTable.id),
   // Which client answered: `ios` or `web`.
   answeredFrom: text("answered_from"),
   answeredAt: timestamp("answered_at", { withTimezone: true }),
@@ -2748,4 +2892,102 @@ export const deviceDiagnosticEntryTable = pgTable("device_diagnostic_entry", {
   ownerAreaAt: index("device_diagnostic_entry_owner_area_at_idx").on(t.createdByUserId, t.area, t.at),
   fieldsIdx: index("device_diagnostic_entry_fields_idx").using("gin", t.fields.op("jsonb_path_ops")),
   levelCheck: check("device_diagnostic_entry_level_check", sql`${t.level} between 0 and 4`),
+}));
+
+// A generation survives idle periods and changes even when a gateway misses
+// an entire turn. Migration 0091 rotates it in the invocation transaction.
+export const terminalCliEpochTable = pgTable("terminal_cli_epoch", {
+  threadId: uuid("thread_id").primaryKey(),
+  generation: uuid("generation").defaultRandom().notNull(),
+  createdByUserId: text("created_by_user_id").notNull(),
+  tenantId: text("tenant_id"),
+}, t => ({
+  threadFk: foreignKey({ name: "cli_epoch_thread_fk", columns: [t.threadId],
+    foreignColumns: [threadTable.threadId] }).onDelete("cascade"),
+}));
+
+export const terminalCliBindingTable = pgTable("terminal_cli_binding", {
+  sessionId: text("session_id").primaryKey(),
+  bindingId: text("binding_id").notNull(),
+  shellGeneration: text("shell_generation").notNull(),
+  transportId: text("transport_id").notNull(),
+  threadId: uuid("thread_id").notNull(),
+  budId: text("bud_id").$type<BudId>().notNull(),
+  machineId: text("machine_id").$type<MachineId>().notNull(),
+  createdByUserId: text("created_by_user_id").notNull(),
+  tenantId: text("tenant_id"),
+}, t => ({
+  terminalFk: foreignKey({ name: "cli_binding_terminal_fk", columns: [t.sessionId],
+    foreignColumns: [terminalSessionTable.sessionId] }).onDelete("cascade"),
+  transportFk: foreignKey({ name: "cli_binding_transport_fk", columns: [t.transportId],
+    foreignColumns: [transportSessionTable.transportSessionId] }).onDelete("cascade"),
+  grantFk: foreignKey({ name: "cli_binding_grant_fk", columns: [t.budId, t.machineId],
+    foreignColumns: [budMachineTable.budId, budMachineTable.machineId] }).onDelete("cascade"),
+  threadFk: foreignKey({ name: "cli_binding_thread_fk", columns: [t.threadId,t.budId,t.createdByUserId],
+    foreignColumns: [threadTable.threadId,threadTable.budId,threadTable.createdByUserId] }).onDelete("cascade"),
+  connection: index("cli_binding_transport_idx").on(t.transportId),
+  thread: index("cli_binding_thread_idx").on(t.threadId),
+}));
+
+// Receipts outlive the attachment. Only safe references are retained.
+// An invocation can own many independent actions inside a single terminal send.
+export const terminalCliActionTable = pgTable("terminal_cli_action", {
+  machineId: text("machine_id").$type<MachineId>().notNull(),
+  requestId: text("request_id").notNull(),
+  sessionId: text("session_id").notNull(),
+  bindingId: text("binding_id").notNull(),
+  shellGeneration: text("shell_generation").notNull(),
+  transportId: text("transport_id").notNull(),
+  threadId: uuid("thread_id").notNull(),
+  budId: text("bud_id").$type<BudId>().notNull(),
+  generation: uuid("generation").notNull(),
+  invocationId: text("invocation_id"),
+  workerId: text("worker_id"),
+  fence: integer("fence"),
+  operation: text("operation", { enum: ["context", "receipt", "web_view.list", "web_view.open", "web_view.close", "web_view.disable", "browser.exec", "browser.handoff", "app.request", "source.request", "contacts.search", "contacts.get", "contacts.history", "location.timeline", "location.recent", "location.visits", "location.context", "places.list", "places.nearby", "places.details", "places.save", "health.workouts", "health.sleep", "web.search", "web.read", "google.accounts", "google.calendars", "google.events", "google.event", "google.threads", "google.thread", "google.message", "google.drafts", "google.draft", "google.labels", "google.file", "google.create-draft", "google.star", "google.resume", "automation.list", "automation.get", "automation.history", "automation.create-draft", "automation.update-draft", "automation.pause", "automation.request-activation", "automation.request-existing-contacts", "thread.list-buds", "thread.start", "thread.send", "thread.wait", "thread.stop", "content.read", "content.publish"] }).notNull(),
+  readRows: integer("read_rows"),
+  readBytes: integer("read_bytes"),
+  // Exact arguments and target snapshot live only while a web view request is queued.
+  webViewInput: jsonb("web_view_input").$type<Record<string, unknown>>(),
+  permissionInput: jsonb("permission_input").$type<Record<string, unknown>>(),
+  // Bound by the gateway, erased on settlement. Never supplied by the shell.
+  handoffInput: jsonb("handoff_input").$type<{ reason: string; boot: string; session: string; generation: string;
+    control: number; browser: string; epoch: number }>(),
+  // Consumed in the same transaction that persists the terminal tool result.
+  browserImages: jsonb("browser_images").$type<string[]>(),
+  targetRequestId: text("target_request_id"),
+  fingerprint: text("fingerprint").notNull(),
+  state: text("state", { enum: ["queued","ready","completed","denied","canceled","expired","pending","unknown"] }).notNull(),
+  outcomeRef: text("outcome_ref"),
+  deadline: timestamp("deadline", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  settledAt: timestamp("settled_at", { withTimezone: true }),
+  createdByUserId: text("created_by_user_id").notNull(),
+  tenantId: text("tenant_id"),
+}, t => ({
+  pk: primaryKey({ name: "cli_action_pk", columns: [t.machineId,t.requestId] }),
+  jobs: index("cli_worker_queue_idx").on(t.workerId, t.createdAt).where(sql`${t.state} = 'queued'`),
+  expiry: index("cli_expiry_idx").on(t.deadline).where(sql`${t.state} = 'queued'`),
+  invocation: index("cli_invocation_idx").on(t.invocationId, t.createdAt),
+  terminal: index("cli_terminal_idx").on(t.sessionId, t.createdAt),
+  machine: index("cli_machine_idx").on(t.machineId, t.createdAt),
+  lease: check("cli_action_lease", sql`num_nonnulls(${t.invocationId},${t.fence},${t.workerId}) in (0,3)`),
+  stateCheck: check("cli_action_state", sql`${t.state} in ('queued','ready','completed','denied','canceled','expired','pending','unknown')
+    and (${t.state} in ('queued','ready')) = (${t.settledAt} is null)
+    and (${t.state} <> 'ready' or ${t.operation} in ('browser.exec','web.search','web.read','google.accounts','google.calendars','google.events','google.event','google.threads','google.thread','google.message','google.drafts','google.draft','google.labels','google.file','google.create-draft','google.star','google.resume','automation.list','automation.get','automation.history','automation.create-draft','automation.update-draft','automation.pause','thread.list-buds','thread.start','thread.send','thread.wait','thread.stop','content.read','content.publish','contacts.search','contacts.get','contacts.history','location.timeline','location.recent','location.visits','location.context','places.list','places.nearby','places.details','places.save','health.workouts','health.sleep'))
+    and (${t.browserImages} is null or (${t.operation} = 'browser.exec' and ${t.state} in ('completed','unknown')
+      and jsonb_array_length(${t.browserImages}) between 1 and 2))`),
+  readBudget: check("cli_action_read_budget", sql`case when ${t.operation} in ('contacts.search','contacts.get','contacts.history','location.timeline','location.recent','location.visits','location.context','places.list','places.nearby','places.details','places.save','health.workouts','health.sleep')
+    and ${t.state} = 'completed' then ${t.readRows} is not null and ${t.readRows} >= 0 and ${t.readBytes} is not null and ${t.readBytes} > 0
+    else ${t.readRows} is null and ${t.readBytes} is null end`),
+  operationCheck: check("cli_action_operation", sql`case when ${t.operation} in ('source.request','app.request','automation.request-activation','automation.request-existing-contacts') then
+    ${t.invocationId} is not null and ${t.targetRequestId} is null and ${t.webViewInput} is null and ${t.handoffInput} is null
+    and (${t.state} = 'queued') = (${t.permissionInput} is not null)
+    else ${t.permissionInput} is null and ((${t.operation} = 'browser.handoff' and ${t.invocationId} is not null
+      and ${t.targetRequestId} is null and ${t.webViewInput} is null and (${t.state} = 'queued') = (${t.handoffInput} is not null))
+    or (${t.handoffInput} is null and ((${t.operation} = 'context' and ${t.targetRequestId} is null and ${t.webViewInput} is null)
+    or (${t.operation} = 'receipt' and ${t.targetRequestId} is not null and ${t.webViewInput} is null)
+    or (${t.operation} in ('browser.exec','web.search','web.read','google.accounts','google.calendars','google.events','google.event','google.threads','google.thread','google.message','google.drafts','google.draft','google.labels','google.file','google.create-draft','google.star','google.resume','automation.list','automation.get','automation.history','automation.create-draft','automation.update-draft','automation.pause','thread.list-buds','thread.start','thread.send','thread.wait','thread.stop','content.read','content.publish','contacts.search','contacts.get','contacts.history','location.timeline','location.recent','location.visits','location.context','places.list','places.nearby','places.details','places.save','health.workouts','health.sleep') and ${t.invocationId} is not null and ${t.targetRequestId} is null and ${t.webViewInput} is null)
+    or (${t.operation} in ('web_view.list','web_view.open','web_view.close','web_view.disable')
+      and ${t.targetRequestId} is null and (${t.state} = 'queued') = (${t.webViewInput} is not null))))) end`),
 }));

@@ -21,6 +21,9 @@ Route-scoped shared state for the `/$budId` workbench layout.
   budLabel: string | null           // active Bud's name
   defaultMachineId: string | null   // active Bud's default machine; null when it has none
   buds: ApiBud[]                    // loaded Buds with accents: the listed ones, plus the active Bud when it is unlisted
+  openMachineSettings: () => void   // machine grants for the active Bud
+  refreshMachines: () => void       // invalidate current environment and model catalog
+  machineRevision: number           // owner feed, foreground or manual refresh
   openAddMachine: () => void        // opens the add-machine flow with the active Bud preselected
   threads: ThreadSummary[]
   upsertThreadSummary: (thread) => void   // a row with `listed: false` is removed from the list instead

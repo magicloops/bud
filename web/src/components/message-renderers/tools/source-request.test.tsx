@@ -19,16 +19,26 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
 test('a request closed elsewhere loses its actions and is read again', async () => {
   const id = 'dsr_01M2KFXEFBTPXR71B57JFBW9Z1'
-  const request = { request_id: id, source: 'health', purpose: 'check your sleep', level: null, status: 'pending' }
-  const source = { id: 'health', label: 'Health', enabled: false, agent: { allowed: false }, installations: [] }
+  const request = { request_id: id, machine_id: 'laptop', source: 'health', purpose: 'check your sleep', level: null, status: 'pending' }
+  const source = { id: 'health', label: 'Health', enabled: false, agent: { allowed: false }, installations: [], apps: [] }
+  const access = { bud_id: 'bud', name: 'Alex', source: 'health', review: 'revision', version: 0, automations: [],
+    machines: [{ name: 'Laptop', machine_id: 'laptop', grant_id: 'grant', is_default: false, shares: 1 }] }
+  const grant = { history_days: 30, health_types: ['workouts'] }
   let reads = 0
   let status = 'pending'
   const original = globalThis.fetch
-  globalThis.fetch = (async () => { reads++; return Response.json({ request: { ...request, status }, source }) }) as typeof fetch
+  globalThis.fetch = (async () => { reads++; return Response.json({ request: { ...request, status }, source, access, grant }) }) as typeof fetch
   try {
     let tree!: ReturnType<typeof create>
     await act(async () => { tree = create(<SourceRequestContent payload={{ pending: true, request }} />) })
-    assert.ok(tree.root.findAllByType('button').some(button => button.children.join('') === 'Turn on Health'))
+    const allow = tree.root.findAllByType('button').find(button => button.children.join('') === 'Allow Alex and turn on Health')
+    assert.ok(allow)
+    assert.match(JSON.stringify(tree.toJSON()), /Requested from/)
+    assert.match(JSON.stringify(tree.toJSON()), /Laptop/)
+    assert.match(JSON.stringify(tree.toJSON()), /active share/)
+    assert.equal(allow.props.disabled, false)
+    await act(async () => tree.root.findByType('input').props.onChange({ target: { checked: false } }))
+    assert.equal(allow.props.disabled, true)
     assert.equal(reads, 1)
     // The stored answer is slower than the conversation: the card closes on the payload alone.
     await act(async () => { tree.update(<SourceRequestContent payload={{ pending: false, request_id: id, source: 'health', outcome: 'superseded' }} />) })

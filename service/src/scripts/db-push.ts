@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { readFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { Pool } from "pg";
 import { getMigrations } from "better-auth/db/migration";
@@ -50,7 +51,50 @@ async function runDrizzlePush() {
 
 async function main() {
   await ensureAuthFoundation();
-  await runDrizzlePush();
+  // Only the initial 6a upgrade can carry forward pre-existing service grants.
+  const setup = new Pool({ connectionString: databaseUrl, max: 1 });
+  try {
+    const [prior] = (await setup.query("select to_regclass('bud_data_grant') as policies")).rows;
+    await runDrizzlePush();
+    if (!prior.policies && (await setup.query("select to_regclass('bud_data_grant') as policies")).rows[0].policies) {
+      const access = await readFile(new URL("../../drizzle/migrations/0096_bud_data_access.sql", import.meta.url), "utf8");
+      const seed = access.indexOf("INSERT INTO bud_data_grant");
+      if (seed < 0) throw new Error("Missing service grant backfill in 0096");
+      await setup.query(access.slice(seed));
+    }
+  } finally {
+    await setup.end();
+  }
+  // Drizzle push creates tables but cannot express the PostgreSQL triggers
+  // that invalidate CLI authority. Keep a single source with deploys.
+  const migration = await readFile(new URL("../../drizzle/migrations/0091_terminal_cli.sql", import.meta.url), "utf8");
+  const marker = "-- Terminal CLI triggers.";
+  const start = migration.indexOf(marker);
+  if (start < 0) throw new Error("Missing CLI generation triggers in 0091");
+  const pool = new Pool({ connectionString: databaseUrl, max: 1 });
+  try {
+    if ((await pool.query("select to_regclass('terminal_cli_epoch') as installed")).rows[0].installed) {
+      await pool.query(migration.slice(start));
+      // Drizzle push creates checks on fresh tables but can miss changed
+      // expressions on an existing table. Reuse the checked-in upgrade.
+      const installed = await pool.query(`
+        select count(*)::int as old_checks from pg_constraint
+        where conrelid = 'terminal_cli_action'::regclass
+          and to_regclass('google_agent_task') is not null
+          and conname in ('cli_action_state','cli_action_operation')
+          and pg_get_constraintdef(oid) not like '%content.publish%'`);
+      if (installed.rows[0].old_checks > 0) {
+        const upgrade = await readFile(new URL("../../drizzle/migrations/0104_cli_content.sql", import.meta.url), "utf8");
+        const statements = upgrade.split("--> statement-breakpoint")
+          .filter(part => part.trim().startsWith('ALTER TABLE "terminal_cli_action"'));
+        if (statements.length !== 4) throw new Error("Missing CLI content checks in 0104");
+        // One simple query with multiple statements runs atomically in PostgreSQL.
+        await pool.query(statements.join("\n"));
+      }
+    }
+  } finally {
+    await pool.end();
+  }
 }
 
 main().catch((err) => {

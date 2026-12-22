@@ -48,6 +48,7 @@ use crate::transport::{send_transport_frame, send_transport_message, TransportSe
 use crate::util::{compute_hmac, default_shell, new_message_id, now_millis};
 
 pub struct BudApp {
+    mirror: crate::mirror::Mirror,
     args: BudArgs,
     /// Resolved display name (explicit BUD_DEVICE_NAME or the machine's
     /// short hostname) — sent as `hello.name` / claim metadata; the service
@@ -224,12 +225,14 @@ impl BudApp {
             identity_path.clone(),
             installation_id_path.clone(),
         ];
+        let mirror = crate::mirror::Mirror::new(resolved_paths.base_dir.clone());
         let browser_manager = crate::browser::BrowserManager::configured_for(
             resolved_paths.base_dir,
             args.server.clone(),
         )
         .await;
         Self {
+            mirror,
             args,
             device_name,
             identity_path,
@@ -251,6 +254,17 @@ impl BudApp {
     }
 
     pub async fn run(mut self) -> Result<()> {
+        let _cli = if self.args.terminal_enabled {
+            match crate::cli::Listener::start(self.terminal_manager.clone()).await {
+                Ok(listener) => Some(listener),
+                Err(error) => {
+                    warn!(%error, "Terminal CLI unavailable");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let result = tokio::select! {
             result = self.run_loop() => result,
             result = shutdown_signal() => result,
@@ -838,6 +852,7 @@ impl BudApp {
     }
 
     async fn cleanup_transport_bound_tasks(&self, reason: &str) {
+        self.mirror.stop().await;
         self.browser_manager.disconnect();
         let proxy_summary = self
             .proxy_manager
@@ -1184,6 +1199,14 @@ impl BudApp {
         let envelope: Envelope = serde_json::from_str(text)?;
         validate_inbound_envelope_proto(&envelope)?;
         match envelope.kind.as_str() {
+            "cli_bound" | "cli_result" => {
+                if text.len() <= crate::cli::MAX_RESPONSE {
+                    self.terminal_manager
+                        .handle_cli_frame(serde_json::from_str(text)?)
+                        .await;
+                }
+            }
+            "bud_mirror_set" => self.mirror.receive(text, sender.clone()).await,
             "listener_watch" => {
                 self.proxy_manager
                     .watch_listeners(text, sender.clone())
@@ -1665,6 +1688,7 @@ impl BudApp {
             // session list means nothing.
             "terminal_session_report": terminal_available,
             "listeners": true,
+            "bud_mirror": self.mirror.capability(),
             "bud_envelope": {
                 "version": 1,
                 "websocket_binary": true,
@@ -1688,6 +1712,9 @@ impl BudApp {
                 }
             },
         });
+        if self.terminal_manager.cli_enabled() {
+            capabilities["cli"] = json!({"version": crate::cli::VERSION, "operations": ["context","receipt","web_view.list","web_view.open","web_view.close","web_view.disable","browser.exec","browser.handoff","source.request","app.request","contacts.search","contacts.get","contacts.history","location.timeline","location.recent","location.visits","location.context","places.list","places.nearby","places.details","places.save","health.workouts","health.sleep","web.search","web.read","google.accounts","google.calendars","google.events","google.event","google.threads","google.thread","google.message","google.drafts","google.draft","google.labels","google.file","google.create-draft","google.star","google.resume","automation.list","automation.get","automation.history","automation.create-draft","automation.update-draft","automation.pause","automation.request-activation","automation.request-existing-contacts","thread.list-buds","thread.start","thread.send","thread.wait","thread.stop","content.read","content.publish"]});
+        }
         if stream_frames_supported {
             if let Some(llm) = self.local_llm_manager.capability() {
                 capabilities["llm"] = llm;

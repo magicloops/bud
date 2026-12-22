@@ -5,7 +5,7 @@ import { db, type Database } from "../db/client.js";
 import { healthWorkoutTable as workouts, healthSleepSegmentTable as segments,
   healthSampleDeletionTable as deletions, dataEventTable as events,
   dataOwnerStateTable as owners, dataDomainEventTable as domains } from "../db/schema.js";
-import { DataRequestError, isRecord } from "./contracts.js";
+import { boundedRows, DataRequestError, isRecord } from "./contracts.js";
 import { localTimeToInstant } from "./automation-schedule.js";
 
 export const HEALTH_TYPES = ["health.workout.v2", "health.sleep_segment.v2", "health.sample_deleted.v1"];
@@ -153,13 +153,21 @@ function unionMinutes(intervals: Interval[]) {
 /** Sweep over boundaries so every instant is counted once, under its winning sleep
  * stage. Time in bed is the union of in-bed samples, independent of sleep stages. */
 function summarizeIntervals(intervals: Interval[]) {
-  const points = [...new Set(intervals.flatMap(row => [row.start, row.end]))].sort((a, b) => a - b);
+  // Track active counts rather than rescanning up to 20,000 rows at
+  // every boundary. Equal timestamps contribute no duration.
+  const points = intervals.flatMap(row => [
+    { at: row.start, stage: row.stage, delta: 1 },
+    { at: row.end, stage: row.stage, delta: -1 },
+  ]).sort((a, b) => a.at - b.at);
+  const active = new Map<string, number>();
   const minutes: Record<string, number> = {};
   let sleepStart: number | null = null, sleepEnd: number | null = null;
   for (let index = 0; index + 1 < points.length; index++) {
-    const [from, to] = [points[index], points[index + 1]];
-    const active = intervals.filter(row => row.start <= from && row.end >= to).map(row => row.stage);
-    const stage = STAGE_PRECEDENCE.find(candidate => active.includes(candidate));
+    const { at: from, stage: changed, delta } = points[index];
+    active.set(changed, (active.get(changed) ?? 0) + delta);
+    const to = points[index + 1].at;
+    if (from === to) continue;
+    const stage = STAGE_PRECEDENCE.find(candidate => active.get(candidate));
     if (!stage) continue;
     minutes[stage] = (minutes[stage] ?? 0) + (to - from) / 60_000;
     if (ASLEEP.includes(stage)) { sleepStart ??= from; sleepEnd = to; }
@@ -178,13 +186,14 @@ const notDeleted = (table: typeof workouts | typeof segments) => sql`not exists 
 export class HealthQueries {
   constructor(private readonly database: Pick<Database, "select"> = db, private readonly now: () => Date = () => new Date()) {}
 
-  private async lastReceived(owner: string, table: typeof workouts | typeof segments) {
-    const [row] = await this.database.select({ at: max(table.receivedAt) }).from(table).where(eq(table.createdByUserId, owner));
+  private async lastReceived(owner: string, table: typeof workouts | typeof segments, since?: Date) {
+    const [row] = await this.database.select({ at: max(table.receivedAt) }).from(table).where(and(eq(table.createdByUserId, owner),
+      since ? gte(table.receivedAt, since) : undefined));
     return row?.at ?? null;
   }
 
   /** Bounded workout list by start time. Empty results are not evidence of no activity. */
-  async workouts(owner: string, query: WorkoutQuery, policy?: { cursorBinding: string }) {
+  async workouts(owner: string, query: WorkoutQuery, policy?: { cursorBinding: string; pageBytes?: number; observedSince?: Date }) {
     const { from, to } = healthWindow(query, 366);
     const limit = query.limit ?? 50;
     if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new DataRequestError(400, "invalid_limit", "Limit must be 1–200");
@@ -210,13 +219,13 @@ export class HealthQueries {
       cursor ? descending ? sql`(${workouts.startAt}, ${workouts.id}) < (${new Date(cursor.time)}, ${cursor.id})`
         : sql`(${workouts.startAt}, ${workouts.id}) > (${new Date(cursor.time)}, ${cursor.id})` : undefined))
       .orderBy(...descending ? [desc(workouts.startAt), desc(workouts.id)] : [asc(workouts.startAt), asc(workouts.id)]).limit(limit + 1);
-    const page = rows.slice(0, limit), last = page.at(-1);
-    return { items: page.map(row => ({ id: row.id, hk_uuid: row.hkUuid, start_at: row.startAt, end_at: row.endAt,
+    const items = boundedRows(rows.slice(0, limit).map(row => ({ id: row.id, hk_uuid: row.hkUuid, start_at: row.startAt, end_at: row.endAt,
         duration_s: row.durationS, activity_type: row.activityType, total_energy_kcal: row.totalEnergyKcal,
         total_distance_m: row.totalDistanceM, indoor: row.indoor, source: { name: row.sourceName, bundle_id: row.sourceBundleId },
-        device: row.deviceName || row.deviceModel ? { name: row.deviceName, model: row.deviceModel } : null, received_at: row.receivedAt })),
-      next_cursor: rows.length > limit && last ? Buffer.from(JSON.stringify({ binding, time: last.startAt.toISOString(), id: last.id })).toString("base64url") : null,
-      coverage: { from: from.toISOString(), to: to.toISOString(), last_received_at: await this.lastReceived(owner, workouts),
+        device: row.deviceName || row.deviceModel ? { name: row.deviceName, model: row.deviceModel } : null, received_at: row.receivedAt })), policy?.pageBytes);
+    const last = rows[items.length - 1];
+    return { items, next_cursor: rows.length > items.length && last ? Buffer.from(JSON.stringify({ binding, time: last.startAt.toISOString(), id: last.id })).toString("base64url") : null,
+      coverage: { from: from.toISOString(), to: to.toISOString(), last_received_at: await this.lastReceived(owner, workouts, policy?.observedSince),
         read_access: "unknown", note: "HealthKit hides read denial; no workouts can mean none recorded, no access or not yet synced." } };
   }
 
@@ -225,7 +234,7 @@ export class HealthQueries {
    * to it. A night is partial when the approved history (`notBefore`) cuts it, or when
    * it has not ended yet. Within one source, overlapping samples are merged. Several
    * sources for one night follow SLEEP_SELECTION_RULE, and every source's totals are listed. */
-  async sleep(owner: string, query: SleepQuery, limits: { notBefore?: Date } = {}) {
+  async sleep(owner: string, query: SleepQuery, limits: { notBefore?: Date; page?: { limit?: number; cursor?: string; pageBytes?: number } } = {}) {
     const { from, to } = healthWindow(query, 92);
     const timeZone = query.timezone ?? "UTC";
     try { localDate(0, timeZone); } catch { throw new DataRequestError(400, "invalid_timezone", "Provide an IANA timezone"); }
@@ -235,11 +244,24 @@ export class HealthQueries {
       const start = localNoon(first, timeZone, day), end = localNoon(first, timeZone, day + 1);
       nights.push({ date: localDate(start.getTime(), timeZone), start: start.getTime(), end: end.getTime() });
     }
+    // CLI pages advance by calendar night, including missing dates. The
+    // gateway authenticates the cursor against the window, zone and grant.
+    const page = limits.page;
+    let next: string | null = null;
+    if (page) {
+      const limit = page.limit ?? 14;
+      if (!Number.isInteger(limit) || limit < 1 || limit > 31) throw new DataRequestError(400, "invalid_limit", "Limit must be 1–31");
+      const index = page.cursor === undefined ? 0 : nights.findIndex(n => n.date === page.cursor);
+      if (index < 0) throw new DataRequestError(400, "invalid_cursor", "Invalid night");
+      nights.splice(0, index);
+      next = nights[limit]?.date ?? null;
+      nights.splice(limit);
+    }
     const notBefore = limits.notBefore?.getTime() ?? Number.NEGATIVE_INFINITY;
     const windowStart = Math.max(nights[0].start, notBefore), windowEnd = nights.at(-1)!.end;
-    // Segments longer than a day are not expected; the lower bound keeps the start-time index usable.
+    // Include any segment spanning the boundary, even on a 25-hour night.
     const rows = await this.database.select().from(segments).where(and(eq(segments.createdByUserId, owner),
-      gte(segments.startAt, new Date(windowStart - 86400_000)), lt(segments.startAt, new Date(windowEnd)),
+      lt(segments.startAt, new Date(windowEnd)),
       gt(segments.endAt, new Date(windowStart)), notDeleted(segments)))
       .orderBy(asc(segments.startAt), asc(segments.id)).limit(20_001);
     if (rows.length > 20_000) throw new DataRequestError(400, "invalid_time_window", "Too many sleep records; request a shorter window");
@@ -273,8 +295,15 @@ export class HealthQueries {
           .map(source => ({ name: source.name, bundle_id: source.bundle, asleep_minutes: Math.round(source.asleep),
           has_stages: source.hasStages, selected: source === chosen })) });
     }
-    return { items, nights_without_records: empty, timezone: timeZone, selection_rule: SLEEP_SELECTION_RULE,
-      coverage: { first_night: nights[0].date, last_night: nights.at(-1)!.date, last_received_at: await this.lastReceived(owner, segments),
+    const kept = boundedRows(items, page?.pageBytes);
+    if (kept.length < items.length) {
+      next = items[kept.length].night_of;
+      nights.splice(nights.findIndex(n => n.date === next));
+    }
+    const through = nights.at(-1)!.date;
+    return { items: kept, nights_without_records: empty.filter(date => date <= through), timezone: timeZone,
+      ...(page && { next_cursor: next }), selection_rule: SLEEP_SELECTION_RULE,
+      coverage: { first_night: nights[0].date, last_night: through, last_received_at: await this.lastReceived(owner, segments, limits.notBefore),
         read_access: "unknown", note: "Nights without records can mean no sleep tracked, no access or not yet synced." } };
   }
 

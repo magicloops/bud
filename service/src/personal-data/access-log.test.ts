@@ -37,7 +37,7 @@ test("the access log lists, groups and names reads per owner, and shows what cha
     finally { await admin.end(); }
   });
   await admin.query(`create schema "${namespace}"`);
-  for (const table of ["data_access_log", "agent_data_grant_history", "agent_data_grant", "data_owner_state", "data_source_setting",
+  for (const table of ["bud", "bud_data_decision", "bud_data_grant", "data_access_log", "agent_data_grant_history", "agent_data_grant", "data_owner_state", "data_source_setting",
     "data_source_setting_history", "data_installation_source_state", "data_installation", "data_app_key", "data_access_request", "data_source_request", "thread",
     "automation", "location_observation", "location_visit", "health_workout", "health_sleep_segment", "contact"])
     await admin.query(`create table "${namespace}"."${table}" (like public."${table}" including all)`);
@@ -49,8 +49,8 @@ test("the access log lists, groups and names reads per owner, and shows what cha
     { threadId: foreign, budId: "bud", title: "Bob's thread", createdByUserId: "bob" }]);
   await db.insert(s.automationTable).values({ id: "auto-1", draft: { name: "Evening summary" }, createdByUserId: "alice", updatedByUserId: "alice" });
   await db.insert(s.dataAccessRequestTable).values({ id: "req-1", invocationId: "inv", threadId: thread, budId: "bud", machineId: "machine", callId: "call",
-    proxiedSiteId: "site", definition: { app_label: "Week in review", data_access: { scopes: ["location.read"] } }, definitionHash: "hash",
-    status: "approved", decisionRequest: {}, decisionIdempotencyKey: "decision", decidedByUserId: "alice", decidedAt: new Date(), createdByUserId: "alice", expiresAt: new Date(Date.now() + 86400_000) });
+    proxiedSiteId: "site", definition: { destination: { proxied_site_id: "site" }, app_label: "Week in review", data_access: { scopes: ["location.read"] } }, definitionHash: "hash",
+    status: "approved", decisionRequest: {}, decisionIdempotencyKey: "decision", decidedByUserId: "alice", decidedAt: new Date("2026-11-10T08:00:00Z"), createdByUserId: "alice", expiresAt: new Date(Date.now() + 86400_000) });
   await db.insert(s.dataAppKeyTable).values({ id: "key-1", requestId: "req-1", verificationHash: "v", status: "installed", ciphertextDigest: "d",
     setupExpiresAt: new Date(), installedAt: new Date("2026-11-10T09:00:00Z"), createdByUserId: "alice" });
 
@@ -72,7 +72,10 @@ test("the access log lists, groups and names reads per owner, and shows what cha
 
   // The list: newest first, only the owner's, with names resolved from the owner's own rows.
   const all = await log.list("alice", {});
-  assert.equal(all.items.length, 9);
+  assert.equal(all.items.length, 8);
+  assert.deepEqual(all.items.find(row => row.operation === "location_context")?.sources.sort(), ["contacts", "location"]);
+  assert.deepEqual((await log.list("alice", { outcome: "failed" })).items.map(row => row.outcome), ["source_off"]);
+  assert.equal((await log.list("bob", { outcome: "source_off" })).items.length, 0);
   assert.equal(all.next_cursor, null);
   assert.ok(all.items.every((item, index) => index === 0 || all.items[index - 1].at >= item.at));
   const location = await log.list("alice", { source: "location" });
@@ -89,9 +92,9 @@ test("the access log lists, groups and names reads per owner, and shows what cha
   const windowed = (await log.list("alice", { source: "contacts" })).items;
   assert.deepEqual(windowed.map(item => item.window), [{ from: new Date("2026-11-01T00:00:00Z"), to: new Date("2026-11-02T00:00:00Z") }]);
   // Pages don't overlap or skip.
-  const first = await log.list("alice", { limit: "4" });
-  const second = await log.list("alice", { limit: "4", cursor: first.next_cursor! });
-  const third = await log.list("alice", { limit: "4", cursor: second.next_cursor! });
+  const first = await log.list("alice", { limit: "3" });
+  const second = await log.list("alice", { limit: "3", cursor: first.next_cursor! });
+  const third = await log.list("alice", { limit: "3", cursor: second.next_cursor! });
   assert.deepEqual([...first.items, ...second.items, ...third.items].map(item => item.id), all.items.map(item => item.id));
   assert.equal(third.next_cursor, null);
   // Another owner sees only their own, and never a name from someone else's thread.
@@ -102,8 +105,8 @@ test("the access log lists, groups and names reads per owner, and shows what cha
     await assert.rejects(log.list("alice", query), (error: unknown) => error instanceof DataRequestError && error.statusCode === 400);
   // No column holds content: only names of operations, counts and times.
   const raw = await pool.query(`select * from data_access_log where created_by_user_id = 'alice'`);
-  assert.deepEqual(Object.keys(raw.rows[0]).sort(), ["actor_kind", "actor_ref", "at", "created_by_user_id", "id", "operation", "outcome",
-    "policy_version", "record_count", "source", "tenant_id", "thread_id", "turn_id", "while_shared", "window_from", "window_to"]);
+  assert.deepEqual(Object.keys(raw.rows[0]).sort(), ["actor_kind", "actor_ref", "at", "automation_ids", "bud_id", "channel", "created_by_user_id", "id", "invocation_id", "machine_id", "operation", "outcome",
+    "policy_version", "record_count", "request_id", "source", "tenant_id", "terminal_session_id", "thread_id", "turn_id", "while_shared", "window_from", "window_to"]);
 
   // Recent access in the status document: grouped by actor, an agent's by conversation.
   const document = await sources.document("alice");
@@ -131,6 +134,7 @@ test("the access log lists, groups and names reads per owner, and shows what cha
   await sources.set("alice", "location", { enabled: false }, "web");
   await db.update(s.dataAppKeyTable).set({ status: "revoked", revokedAt: new Date() });
   const changes = (await log.changes("alice", "location")).changes;
+  assert.equal(changes.find(change => change.action === "approved")?.at.toISOString(), "2026-11-10T08:00:00.000Z");
   assert.ok(changes.every((change, index) => index === 0 || changes[index - 1].at >= change.at));
   assert.deepEqual(changes.map(change => change.kind === "switch" ? `switch ${change.enabled} ${change.by}` : change.kind === "agent" ? `agent ${change.allowed}`
     : change.kind === "agent_detail" ? `detail ${JSON.stringify(change.detail)}` : `app ${change.action} ${change.label}`).sort(), [

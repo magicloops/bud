@@ -4,7 +4,8 @@ import { monotonicFactory } from 'ulid';
 import { pool } from '../db/client.js';
 import type { CanonicalContentBlock, CanonicalMessage } from '../llm/types.js';
 import type { ProviderInvocationContext } from '../llm/provider.js';
-import { selectHydratedImageReferences, imageArtifactIds } from './image-references.js';
+import { threadMayUseMachine } from '../machines/grants.js';
+import { selectHydratedImageReferences, imageReferences } from './image-references.js';
 
 const directory = resolve(process.env.BUD_BROWSER_ARTIFACT_DIR ?? '.bud-data/browser-images');
 const TTL = 7 * 24 * 60 * 60 * 1000;
@@ -80,11 +81,13 @@ export async function hydrateBrowserImages(messages: CanonicalMessage[], context
     const content: CanonicalContentBlock[] = [...message.content];
     for (const block of message.content) {
       if (block.type !== 'tool_result' || typeof block.content !== 'string') continue;
-      for (const id of imageArtifactIds(block)) {
+      for (const { id, call, cli } of imageReferences(block)) {
       let image: ImageArtifact | null = null;
       if (context?.ownerUserId && vision && selected.get(block)?.includes(id)) {
         owned ??= await authorize(context.ownerUserId, context.threadId);
-        if (owned) image = await store.get(id, context.ownerUserId, context.threadId, block.tool_use_id);
+        if (owned) image = await store.get(id, context.ownerUserId, context.threadId, call);
+        // CLI captures carry the source machine in the artifact's historical bud field.
+        if (cli && image && !await threadMayUseMachine(context.threadId, image.bud)) image = null;
       }
       content.push({ type:'text', text: image
         ? `Screenshot from browser tool call ${block.tool_use_id}:`

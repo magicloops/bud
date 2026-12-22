@@ -90,6 +90,151 @@ pub struct BudArgs {
 
 #[derive(Debug, Subcommand, Clone)]
 pub enum BudCommand {
+    /// Research public sources in a running Bud turn. Results are untrusted.
+    #[command(
+        after_help = "bud web search 'transit timetable' --limit 3 --json\nbud web read URL_OR_REFERENCE --start 0 --json\nUse pipefail. Exits 2 usage, 3 denied, 4 unavailable, 6 uncertain."
+    )]
+    Web {
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        command: crate::cli_integrations::Web,
+    },
+    /// Read, edit and publish this Bud's BUD.md and skills.
+    #[command(after_help = "draft=$(bud content checkout) && cd \"$draft\"
+bud content diff && bud content publish -m 'Update skill'
+bud content edit -m 'Update' -- python3 /tmp/edit.py
+Use pipefail. Exits 1 failed, 2 usage, 3 denied, 4 unavailable, 6 uncertain. Check bud receipt before retrying.")]
+    Content {
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        command: crate::cli_content::Command,
+    },
+    /// Delegate work to the owner's threads during an active turn.
+    #[command(
+        after_help = "Use --file PATH or --file - for a JSON object. A waiting status ends the agent turn after this step. Check receipts before retrying changes."
+    )]
+    Thread {
+        #[arg(long, global = true)]
+        json: bool,
+        #[arg(long, global = true)]
+        file: Option<String>,
+        #[command(subcommand)]
+        command: crate::cli_integrations::Thread,
+    },
+    /// Manage drafts, inspect runs and request owner review during a human turn.
+    #[command(
+        after_help = "Provide a JSON object with --file PATH or --file - for stdin. Exit 5 means stop for owner review. Check receipts before retrying changes."
+    )]
+    Automation {
+        #[arg(long, global = true)]
+        json: bool,
+        #[arg(long, global = true)]
+        file: Option<String>,
+        #[command(subcommand)]
+        command: crate::cli_integrations::Automation,
+    },
+    /// Staged Google commands. Owner review required. Real accounts unavailable.
+    #[command(
+        after_help = "Supply reviewed JSON with --file PATH or --file - for stdin. Exit 5 requires owner input. Never retry exit 6 automatically."
+    )]
+    Google {
+        #[arg(long, global = true)]
+        json: bool,
+        #[arg(long, global = true)]
+        file: Option<String>,
+        #[command(subcommand)]
+        command: crate::cli_integrations::Google,
+    },
+    /// Show the machine and terminal for this Bud shell.
+    #[command(
+        after_help = "Example: bud context --json\nExits: 0 success, 1 failure, 2 usage, 3 denied, 4 unavailable, 5 pending, 6 outcome unknown. Use pipefail in pipelines."
+    )]
+    Context {
+        /// Print one JSON value. Errors go to stderr.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Look up the status of a command in this thread on this machine.
+    #[command(
+        after_help = "Example: bud receipt REQUEST_ID --json\nExits: 0 complete, 1 failure, 2 usage, 3 denied, 4 unavailable, 5 pending, 6 outcome unknown."
+    )]
+    Receipt {
+        #[arg(value_parser = crate::cli::request_id)]
+        request_id: String,
+        /// Print one JSON value. Errors go to stderr.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Request an owner decision about a phone source in a live human turn.
+    Source {
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        command: crate::cli_app::Source,
+    },
+    /// Configure or query one installed app through the app API (Node 20+).
+    #[command(mut_subcommands = crate::cli_app::app_help)]
+    App {
+        #[arg(long, global = true)]
+        json: bool,
+        /// Required installation name. Never uses a live turn for data reads.
+        #[arg(long, global = true)]
+        installation: Option<String>,
+        /// Read arguments from stdin instead of flags. Required for request and install.
+        #[arg(long, global = true)]
+        file: Option<String>,
+        #[command(subcommand)]
+        command: crate::cli_app::App,
+    },
+    /// Read approved workout or sleep records during a running Bud turn.
+    Health {
+        #[arg(long, global = true)]
+        json: bool,
+        /// Supply all arguments as a JSON object with --file -.
+        #[arg(long, global = true)]
+        file: Option<String>,
+        #[command(subcommand)]
+        command: crate::cli_data::Health,
+    },
+    /// Read phone locations and observed visits during a running Bud turn.
+    Location {
+        #[arg(long, global = true)]
+        json: bool,
+        /// Supply all arguments as a JSON object with --file -.
+        #[arg(long, global = true)]
+        file: Option<String>,
+        #[command(subcommand)]
+        command: crate::cli_data::Location,
+    },
+    /// List or save places, or look up candidates with Geoapify.
+    Places {
+        #[arg(long, global = true)]
+        json: bool,
+        /// Supply all arguments as a JSON object with --file -.
+        #[arg(long, global = true)]
+        file: Option<String>,
+        #[command(subcommand)]
+        command: crate::cli_data::Places,
+    },
+    /// Read approved contact records during a running Bud turn.
+    Contacts {
+        #[arg(long, global = true)]
+        json: bool,
+        /// Read a JSON object from stdin with --file -.
+        #[arg(long, global = true)]
+        file: Option<String>,
+        #[command(subcommand)]
+        command: crate::cli_contacts::Command,
+    },
+    /// List and present private local HTTP apps on this Bud's default machine.
+    WebView {
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        command: crate::cli_web_view::Command,
+    },
     Doctor(DoctorArgs),
     /// Claim this device against the configured server, then exit
     /// (no-op success when an identity already exists).
@@ -124,6 +269,10 @@ pub enum BudCommand {
 
 #[derive(Debug, Subcommand, Clone)]
 pub enum BrowserCommand {
+    /// Execute one cell in the current thread's managed browser during a Bud turn.
+    Exec(crate::cli_browser::Exec),
+    /// Ask the user for help in this thread's browser and pause the Bud turn.
+    Handoff(crate::cli_browser::Handoff),
     /// Detect or install a browser, install the pinned Node runtime and helper,
     /// probe the result and write `<base_dir>/browser/manifest.json`.
     Prepare(BrowserPrepareArgs),

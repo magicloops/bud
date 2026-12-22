@@ -64,7 +64,7 @@ export type ApiMachine = {
   created_at: string
 }
 
-export type ApiBudMachine = ApiMachine & { is_default: boolean }
+export type ApiBudMachine = ApiMachine & { is_default: boolean; mirror?: { state: string; commit: string | null } }
 
 /** `GET /api/machines`: the owner's inventory, with the Buds granted each machine. */
 export type ApiMachineInventoryEntry = ApiMachine & { bud_ids: string[] }
@@ -299,6 +299,7 @@ export type ApiAgentEnvironmentMode = 'normal' | 'machine_offline' | 'no_machine
 export type ApiAgentMachineStatus = 'online' | 'offline' | 'none'
 
 export type ApiAgentEnvironmentMachine = {
+  cli_available?: boolean
   machine_id: string
   name: string
   os: string

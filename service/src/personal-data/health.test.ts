@@ -153,6 +153,27 @@ test("health events project once per HealthKit UUID, honor deletions in any orde
   assert.deepEqual(during.items[0].partial_reasons, ["in_progress"]);
   assert.equal((await queries.sleep(owner, { ...window, timezone: "Asia/Tokyo" })).items[0].night_of, "2026-09-01");
   await assert.rejects(queries.sleep(owner, { ...window, timezone: "Mars/Base" }), { code: "invalid_timezone" });
+  // A single session crosses local noon after a clock change. The same
+  // segment contributes only its clipped portion to each calendar page.
+  const observed = new HealthQueries(db, () => new Date("2027-01-01T00:00:00Z"));
+  for (const [label, start, boundary, end, minutes] of [
+    ["spring", "2026-03-07T17:00:00Z", "2026-03-08T16:00:00Z", "2026-03-08T17:00:00Z", 23 * 60],
+    ["fall", "2026-10-31T16:00:00Z", "2026-11-01T17:00:00Z", "2026-11-01T18:00:00Z", 25 * 60],
+  ] as const) {
+    await upload(owner, [night(label, "asleep_core", start, end)]);
+    const query = { from: start, to: end, timezone: "America/New_York" };
+    const all = await observed.sleep(owner, query);
+    const one = await observed.sleep(owner, query, { page: { limit: 1 } });
+    const two = await observed.sleep(owner, query, { page: { limit: 1, cursor: one.next_cursor! } });
+    assert.equal(one.items[0].window.end.toISOString(), new Date(boundary).toISOString());
+    assert.deepEqual(one.items.concat(two.items), all.items);
+    assert.deepEqual(all.items.map(row => row.asleep_minutes), [minutes, 60]);
+    assert.equal(two.next_cursor, null);
+    const byBytes = await observed.sleep(owner, query, { page: { pageBytes: Buffer.byteLength(JSON.stringify(one.items[0])) + 1 } });
+    assert.deepEqual(byBytes.items, one.items);
+    assert.equal(byBytes.next_cursor, one.next_cursor);
+    await assert.rejects(observed.sleep(owner, query, { page: { pageBytes: 1 } }), { code: "projection_too_large" });
+  }
   const status = await queries.status(other);
   assert.ok(status.workouts_last_received_at);
   assert.equal(status.sleep_last_received_at, null);

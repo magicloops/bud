@@ -175,7 +175,7 @@ test("share links: one browser per use, revocable, paused by new app data, and e
     run(`insert into @data_access_request (id, invocation_id, thread_id, bud_id, machine_id, call_id, proxied_site_id, definition,
       definition_hash, status, version, decision_request, decision_idempotency_key, decided_by_user_id, decided_at, expires_at, created_by_user_id)
       values ($1, 'inv', $2, 'bud', 'm1', $1, $3, $4, 'h', 'approved', 1, '{}', $1, 'owner', now(), now() + interval '1 hour', 'owner')`,
-    [`dar_${n}`, randomUUID(), siteId, JSON.stringify({ app_label: "Workouts", data_access: { scopes: ["health.read"], contact_fields: [],
+    [`dar_${n}`, randomUUID(), siteId, JSON.stringify({ destination: { proxied_site_id: siteId }, app_label: "Workouts", data_access: { scopes: ["health.read"], contact_fields: [],
       health_types: ["workouts"], location_precision: "none", history_days: 90 } })]),
   ]).then(() => run(`insert into @data_app_key (id, request_id, verification_hash, status, version, ciphertext_digest, setup_expires_at, installed_at, created_by_user_id)
     values ($1, $2, 'v', 'installed', 1, 'd', now(), now(), 'owner')`, [`dak_${n}`, `dar_${n}`]));

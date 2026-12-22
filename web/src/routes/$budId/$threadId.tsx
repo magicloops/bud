@@ -75,6 +75,7 @@ import {
 import { toLoginRedirect } from '@/lib/route-auth'
 import {
   normalizeReasoningForModel,
+  isLocalModel,
   useAvailableModels,
   type ReasoningLevel,
 } from '@/lib/models'
@@ -91,6 +92,7 @@ import type {
   ApiThread,
 } from '@/lib/api-types'
 import type { OpenFileCandidate } from '@/lib/file-paths'
+import { WebViewEvents, type ViewChange } from '@/features/threads/web-view-events'
 import { getToolName } from '@/lib/agent-message-metadata'
 import type { TranscriptMode, ViewMode, WorkbenchStatus } from '@/components/workbench/workspace-top-bar'
 import { useBudRouteContext } from '@/contexts/bud-route-context'
@@ -129,7 +131,7 @@ function ThreadViewContent() {
     agentState: initialAgentState,
     thread: initialThread,
   } = Route.useLoaderData()
-  const { threads, buds, upsertThreadSummary: upsertListRow, patchThreadSummary, defaultMachineId, openAddMachine } = useBudRouteContext()
+  const { threads, buds, upsertThreadSummary: upsertListRow, patchThreadSummary, defaultMachineId, openAddMachine, openMachineSettings, machineRevision, refreshMachines } = useBudRouteContext()
   const navigate = useNavigate()
   const openThread = useCallback((targetBudId: string, targetThreadId: string) => {
     void navigate({ to: '/$budId/$threadId', params: { budId: targetBudId, threadId: targetThreadId } })
@@ -235,15 +237,20 @@ function ThreadViewContent() {
   useEffect(() => {
     setTranscriptMode('chat')
   }, [threadId])
-  const [viewMode, setViewMode] = useState<ViewMode>(() =>
+  const [viewMode, changeView] = useState<ViewMode>(() =>
     resolveInitialViewMode(
       typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches,
       readStoredWorkbenchView(typeof window !== 'undefined' ? window.localStorage : null),
     ),
   )
-  const revealBrowser = useCallback(() => setViewMode('browser'), [])
-  const browserPane = useBrowserPane(threadId, initialMessagePage.messages, initialAgentState, revealBrowser)
-  const browserNotice = browserPane.notice
+  const viewRevision = useRef(0)
+  const setViewMode = useCallback((view: ViewMode) => {
+    viewRevision.current++
+    changeView(view)
+  }, [])
+  const [webViewEvents] = useState(() => new WebViewEvents(initialMessagePage.messages))
+  const revealBrowser = useCallback(() => setViewMode('browser'), [setViewMode])
+  const browserPane = useBrowserPane(threadId, initialMessagePage.messages, initialAgentState, revealBrowser, viewRevision)
   const [browserControlError, setBrowserControlError] = useState<{sessionId: string; message: string} | null>(null)
   const [browserReturnAction, setBrowserReturnAction] = useState<BrowserReturnAction | null>(null)
   const handleViewChange = useCallback((view: ViewMode) => {
@@ -252,7 +259,7 @@ function ThreadViewContent() {
     const next = view === viewMode && view !== 'chat' ? (isMobile ? 'chat' : 'none') : view
     setViewMode(next)
     writeStoredWorkbenchView(typeof window !== 'undefined' ? window.localStorage : null, next)
-  }, [isMobile, viewMode])
+  }, [setViewMode, isMobile, viewMode])
   // Growing past md with 'chat' selected: chat is no longer a peer view.
   // Shrinking below md: land on the chat view (the desktop viewer selection
   // must not carry over), and 'none' has no mobile meaning either.
@@ -267,8 +274,12 @@ function ThreadViewContent() {
     } else if (isMobile && (!wasMobile || viewMode === 'none')) {
       setViewMode('chat')
     }
-  }, [isMobile, viewMode])
-  const { models, selectedModel, setSelectedModel, defaultReasoningEffort } = useAvailableModels(budId)
+  }, [setViewMode, isMobile, viewMode])
+  const grantKey = buds.find(bud => bud.bud_id === budId)?.machines
+    .map(machine => machine.machine_id + (machine.is_default ? '*' : '')).join(',')
+  const { models, selectedModel, setSelectedModel, defaultReasoningEffort } = useAvailableModels(
+    budId, `${machineRevision} ${grantKey}`, initialThread.effective_model)
+  const environmentRevision = useRef(0)
   const initializedModelSelectionThreadRef = useRef<string | null>(null)
   const persistModelSelectionSeqRef = useRef(0)
   const explicitSelectionThreadRef = useRef<string | null>(null)
@@ -372,7 +383,7 @@ function ThreadViewContent() {
       followToolTerminal(target)
       setViewMode('terminal')
     },
-    [followToolTerminal, isMobile],
+    [setViewMode, followToolTerminal, isMobile],
   )
   const {
     activeEntry: activeFileEntry,
@@ -422,8 +433,7 @@ function ThreadViewContent() {
 
     if (initializedModelSelectionThreadRef.current !== initialThread.thread_id) {
       const threadModel = initialThread.effective_model
-      if (threadModel && models.some((model) => model.id === threadModel)) {
-        setSelectedModel(threadModel)
+      if (threadModel && models.some((model) => model.id === threadModel) && explicitSelectionThreadRef.current !== threadId) {
         setReasoningEffort(
           normalizeReasoningForModel(
             models,
@@ -445,9 +455,9 @@ function ThreadViewContent() {
     initialThread.effective_model,
     initialThread.effective_reasoning_effort,
     initialThread.thread_id,
+    threadId,
     models,
     selectedModel,
-    setSelectedModel,
   ])
 
   useEffect(() => {
@@ -476,11 +486,27 @@ function ThreadViewContent() {
     )
   }, [initialThread, liveTitle, threadId, threads])
 
+  // Presence is a hint. Only the authorized state endpoint supplies grants and capabilities.
+  // Never replay the rest of a possibly older runtime snapshot for a machine event.
+  useEffect(() => {
+    const revision = ++environmentRevision.current
+    const scope = currentThreadRef.current
+    let stopped = false
+    void apiFetchJson<ApiAgentState>(`/api/threads/${threadId}/agent/state`).then(snapshot => {
+      if (stopped || revision !== environmentRevision.current || scope !== currentThreadRef.current) return
+      if (snapshot.environment?.bud_id === budId) setAgentEnvironment(snapshot.environment)
+    }).catch(() => {
+      if (!stopped && revision === environmentRevision.current) setAgentEnvironment(null)
+    })
+    return () => { stopped = true }
+  }, [budId, threadId, machineRevision, grantKey])
+
   const refreshAgentState = useCallback(async (targetThreadId: string) => {
     const scope = currentThreadRef.current
     const activityRevision = outputActivityRevision.current
     const sequence = ++refreshSequence.current
     void refreshContextBudget()
+    const revision = ++environmentRevision.current
     const nextAgentState = await apiFetchJson<ApiAgentState>(`/api/threads/${targetThreadId}/agent/state`)
 
     if (currentThreadRef.current !== scope || scope.threadId !== targetThreadId || isAuthRedirectPending()) return nextAgentState
@@ -488,7 +514,7 @@ function ThreadViewContent() {
     setDurableState(nextAgentState)
     applyAgentState(nextAgentState)
     setStatus(getStatusFromAgentState(nextAgentState))
-    setAgentEnvironment(nextAgentState.environment ?? null)
+    if (revision === environmentRevision.current) setAgentEnvironment(nextAgentState.environment ?? null)
     applyContextBudget(nextAgentState.context_budget)
     applyAgentStateError(nextAgentState)
     resetAssistantActivityGate(nextAgentState)
@@ -499,6 +525,7 @@ function ThreadViewContent() {
     const scope = currentThreadRef.current
     const activityRevision = outputActivityRevision.current
     const sequence = ++refreshSequence.current
+    const revision = ++environmentRevision.current
     const { agent_state: nextAgentState, transcript: nextPage } = await apiFetchJson<ApiThreadOpen>(
       `/api/threads/${targetThreadId}/open?limit=${THREAD_MESSAGE_PAGE_LIMIT}`,
     )
@@ -512,7 +539,7 @@ function ThreadViewContent() {
     void refreshContextBudget()
     agentStreamCursorSetterRef.current(nextAgentState.stream_cursor)
     setStatus(getStatusFromAgentState(nextAgentState))
-    setAgentEnvironment(nextAgentState.environment ?? null)
+    if (revision === environmentRevision.current) setAgentEnvironment(nextAgentState.environment ?? null)
     applyContextBudget(nextAgentState.context_budget)
     setLiveTurnId(invocationAllowsLiveActivity(nextAgentState) ? nextAgentState.turn_id : null)
     applyAgentStateError(nextAgentState)
@@ -628,12 +655,20 @@ function ThreadViewContent() {
     setError(null)
     setViewMode('file')
     void openFileCandidate(candidate)
-  }, [openFileCandidate])
+  }, [setViewMode, openFileCandidate])
 
   const handleCloseFileViewer = useCallback(() => {
     closeFileViewer()
     setViewMode('terminal')
-  }, [closeFileViewer])
+  }, [setViewMode, closeFileViewer])
+
+  const presentWebView = useCallback((change: ViewChange | null) => {
+    if (!change) return
+    const revision = viewRevision.current
+    void refreshThreadWebView(change).then(current => {
+      if (current && change.kind === 'open' && revision === viewRevision.current) setViewMode('web')
+    })
+  }, [refreshThreadWebView, setViewMode])
 
   const handleToolResultMessage = useCallback((message: Parameters<typeof applyToolResultMessage>[0]) => {
     const resultTool = getToolName(message)
@@ -649,19 +684,12 @@ function ThreadViewContent() {
       maybeAutoOpenTerminalForTool(resultTool, toolTerminalTarget(message.tool_payload))
     }
     applyToolResultMessage(message)
-    if (message.role === 'tool' && message.tool_payload) {
-      browserNotice(message.tool_payload)
-    }
     if (getToolName(message) === 'ask_user_questions') {
       setQuestionSubmitError(null)
       setStatus((current) => (current === 'dispatching' ? current : 'streaming'))
     }
-    const tool = getToolName(message)
-    if (tool?.startsWith('web_view.')) {
-      setViewMode('web')
-      void refreshThreadWebView()
-    }
-  }, [applyTerminalToolPayload, applyToolResultMessage, maybeAutoOpenTerminalForTool, refreshStartedThreads, refreshThreadWaits, refreshThreadWebView, browserNotice])
+    presentWebView(webViewEvents.accept(message))
+  }, [applyTerminalToolPayload, applyToolResultMessage, maybeAutoOpenTerminalForTool, refreshStartedThreads, refreshThreadWaits, presentWebView, webViewEvents])
 
   const handleAssistantMessageStart = applyAssistantMessageStart
   const handleAssistantMessageDelta = applyAssistantMessageDelta
@@ -768,6 +796,7 @@ function ThreadViewContent() {
     ensureConnected: ensureAgentStreamConnected,
     setStreamCursor: setAgentStreamCursor,
   } = useAgentStream({
+    onWebViewChanged: data => { if (threadId) presentWebView(webViewEvents.acceptNotice(threadId, data)) },
     onPendingRequestsChanged: refreshPendingRequests,
     onInvocationChanged: (invocation) => {
       const next = mergeInvocationEvent(durableStateRef.current, invocation)
@@ -1053,6 +1082,12 @@ function ThreadViewContent() {
       }
       if (!messageResp.ok) {
         const body = await messageResp.json().catch(() => ({}))
+        if (currentThreadRef.current !== sendScope) return
+        if (body.error === 'local_model_unavailable' || body.error === 'invalid_model') {
+          setMessageText(current => current || submittedMessage)
+          refreshMachines()
+          throw new Error('The selected model is unavailable. Reconnect its machine or choose another model.')
+        }
         throw new Error(body.error ?? `HTTP ${messageResp.status}`)
       }
 
@@ -1097,6 +1132,7 @@ function ThreadViewContent() {
     }
   }, [
     addOptimisticUserMessage,
+    refreshMachines,
     chatPaneWidth,
     budId,
     ensureAgentStreamConnected,
@@ -1178,7 +1214,7 @@ function ThreadViewContent() {
             onSetListed={threadListed.setListed}
           />
           <StartedThreads threads={startedThreads} onOpenThread={openThread} />
-          {initialThread.model_warning && explicitSelectionThreadRef.current !== threadId && <p role="status" className="px-4 py-2 text-sm text-amber-700">{initialThread.model_warning}</p>}
+          {initialThread.model_warning && !isLocalModel(initialThread.effective_model) && explicitSelectionThreadRef.current !== threadId && <p role="status" className="px-4 py-2 text-sm text-amber-700">{initialThread.model_warning}</p>}
           {reviewedInvocation && reviewPrompt && (
             <form onSubmit={abandonReviewedInvocation} className="space-y-3 border-b px-4 py-3 text-sm" aria-label="Review interrupted run">
               <p>{reviewPrompt.text}</p>
@@ -1346,6 +1382,8 @@ function ThreadViewContent() {
           reasoningEffort={reasoningEffort}
           onReasoningChange={handleReasoningChange}
           environment={agentEnvironment}
+          onMachineSettings={openMachineSettings}
+          onRefreshMachines={refreshMachines}
           contextBudget={contextBudget}
           onViewModelContext={() => setTranscriptMode('model')}
           alignToPaneRef={chatPaneRef}

@@ -54,6 +54,7 @@ where
 {
     args.into_iter()
         .skip(1)
+        .take_while(|arg| arg.as_ref() != "--")
         .any(|arg| matches!(arg.as_ref().to_str(), Some("--version") | Some("-V")))
 }
 
@@ -105,5 +106,13 @@ mod tests {
         assert!(args_request_version(["bud", "-V"]));
         assert!(args_request_version(["bud", "doctor", "--version"]));
         assert!(!args_request_version(["bud", "doctor"]));
+        assert!(!args_request_version([
+            "bud",
+            "content",
+            "edit",
+            "--",
+            "python3",
+            "--version"
+        ]));
     }
 }

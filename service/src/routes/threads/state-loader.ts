@@ -11,6 +11,20 @@ export function activeTurnContextBudget(runtimeSnapshot: AgentRuntimeSnapshot) {
     ? runtimeSnapshot.context_budget : undefined;
 }
 
+/** Inspect the reservation even when its worker runs in another process.
+ * An idle thread previews the next human turn. No CLI permissions derive from this. */
+export async function loadInspectionContext(owner: string, thread: AuthorizedThread, service: AgentService) {
+  const [environment, reservation] = await Promise.all([
+    service.getEnvironmentForBud(thread.budId),
+    service.durableInvocations?.reservedContext(owner, thread.threadId),
+  ]);
+  const tools = await service.getContextTools(environment, thread.threadId, owner, undefined, reservation?.origin);
+  const selected = reservation
+    ? { ...thread, modelId: reservation.model, reasoningEffort: reservation.reasoningEffort }
+    : thread;
+  return { environment, tools, thread: selected };
+}
+
 /** Runtime boundary is captured synchronously by the caller before any reads. */
 export async function loadThreadAgentState(owner: string, thread: AuthorizedThread,
   agentService: AgentService, runtimeSnapshot: AgentRuntimeSnapshot) {

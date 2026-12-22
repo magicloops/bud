@@ -416,7 +416,7 @@ Message input form with options.
   starting at the top and moving clockwise, and exposes the context tooltip on
   hover/focus
 - Keeps text entry, model/reasoning controls, and submit available during `waiting_for_user` and `waiting_for_terminal` (a follow-up message supersedes a pending terminal wait); `disabledReason` remains available for other caller-owned disable cases
-- Shows a compact notice when `/agent/state.environment` reports `machine_offline` ("This Bud's machine is offline.") or `no_machine` ("This Bud has no machine yet."); the composer remains usable because the agent can still respond without machine tools
+- Shows machine recovery with Machines and Refresh actions. Cloud chat remains available with no grant or disconnected machines. An unavailable selected local model keeps the draft editable and blocks both click and keyboard submission until recovery or a deliberate model change. Stop remains available. `command-composer.test.tsx` checks the controls and prevents automatic submission.
 - Shows sanitized runtime agent failures from `/agent/state.last_error` or failed `final` events in the existing composer error slot, not in the transcript
 - Consumes shared `ModelInfo[]` from `@/lib/models` rather than owning a route-local model type
 
@@ -914,3 +914,9 @@ list windows; empty-state copy is withheld until the first snapshot settles.
 ## Web view listener availability
 
 `web-view-pane.tsx` sorts running sites first, labels unknown sites and collapses stopped sites while retaining the selection. A stopped app offers Retry. The share dialog render tests also cover the selector, selection and explicit retry.
+
+## Sharing and personal data
+
+`share-web-view-dialog.tsx` warns that the server can pass data to guests,
+including data available during a Bud task even if the app has no data key.
+An active link does not establish which process used a terminal.

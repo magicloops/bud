@@ -8,16 +8,18 @@
  */
 import { sql } from "drizzle-orm";
 import { db, pool } from "../db/client.js";
-import { Geoapify, nearbyRadius } from "../personal-data/geoapify.js";
+import { nameWhileEnabled } from "../personal-data/visit-naming.js";
+import { Geoapify } from "../personal-data/geoapify.js";
 
 const rename = process.argv.includes("--rename"), deleteApple = process.argv.includes("--delete-apple");
 const limit = Number(process.argv.find(arg => arg.startsWith("--limit="))?.slice(8) ?? 1000);
 
 /** Apple-sourced names with the coordinate of their visit, or of their fix. */
-const appleNames = async (count: number) => (await db.execute<{ id: string; latitude: number; longitude: number; accuracy: number }>(sql`
-  select n.id, coalesce(v.latitude, o.latitude) as latitude, coalesce(v.longitude, o.longitude) as longitude,
+const appleNames = async (count: number) => (await db.execute<{ owner: string; version: string; id: string; latitude: number; longitude: number; accuracy: number }>(sql`
+  select n.id, s.changed_at::text as version, n.created_by_user_id as owner, coalesce(v.latitude, o.latitude) as latitude, coalesce(v.longitude, o.longitude) as longitude,
     coalesce(v.horizontal_accuracy_m, o.horizontal_accuracy_m) as accuracy
   from location_visit_name n
+  join data_source_setting s on s.created_by_user_id=n.created_by_user_id and s.source='location' and s.enabled
   left join location_visit v on v.created_by_user_id = n.created_by_user_id and v.visit_key = n.visit_key
   left join location_observation o on o.created_by_user_id = n.created_by_user_id and o.visit_key = n.visit_key and o.kind = 'fix'
   where n.source = 'apple' and coalesce(v.latitude, o.latitude) is not null
@@ -37,14 +39,14 @@ try {
     if (!geoapify.available) throw new Error("GEOAPIFY_API_KEY isn't set");
     let renamed = 0, failed = 0;
     for (const row of await appleNames(limit)) {
-      const address = await geoapify.reverse(Number(row.latitude), Number(row.longitude));
-      const nearby = await geoapify.nearbyPlaces(Number(row.latitude), Number(row.longitude), nearbyRadius(Number(row.accuracy)));
-      const place = nearby?.[0] ?? null;
-      if ((!address && !place) || nearby === undefined) { failed++; continue; }
-      await db.execute(sql`update location_visit_name set address = ${address ? JSON.stringify(address) : null}::jsonb, place = ${place ? JSON.stringify(place) : null}::jsonb,
-        nearby = ${JSON.stringify(nearby)}::jsonb,
-        source = 'geoapify', raw_event_id = null, named_at = clock_timestamp(), received_at = clock_timestamp() where id = ${row.id}`);
-      renamed++;
+      const saved = await nameWhileEnabled(db, geoapify, row, async (tx, { address, nearby }) => {
+        const place = nearby[0] ?? null;
+        await tx.execute(sql`update location_visit_name set address = ${address ? JSON.stringify(address) : null}::jsonb,
+          place = ${place ? JSON.stringify(place) : null}::jsonb, nearby = ${JSON.stringify(nearby)}::jsonb,
+          source = 'geoapify', raw_event_id = null, named_at = clock_timestamp(), received_at = clock_timestamp()
+          where id = ${row.id} and created_by_user_id = ${row.owner} and source = 'apple'`);
+      });
+      if (saved) renamed++; else failed++;
     }
     console.log(`Renamed ${renamed}; ${failed} found nothing or hit the credit limit (run again tomorrow).`);
   }

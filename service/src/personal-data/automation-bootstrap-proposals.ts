@@ -1,3 +1,4 @@
+import { budReadVersion, triggerAllowed } from "./bud-access.js";
 import { invocationTimingTransaction, recordInvocationChange } from "../agent/invocation-timing.js";
 import { and, asc, desc, eq, isNull, lt, lte } from "drizzle-orm";
 import { createHash } from "node:crypto";
@@ -75,7 +76,8 @@ export class AutomationBootstrapProposals {
     const [rule] = await tx.select().from(rules).where(and(eq(rules.id, row.automationId), eq(rules.createdByUserId, row.createdByUserId)));
     const [grant] = await tx.select().from(grants).where(eq(grants.createdByUserId, row.createdByUserId));
     if (!rule || rule.version !== frozen.selection.expected_version || rule.activeRevision !== row.revision ||
-      grant?.version !== frozen.grant_version) return this.finish(tx, row, "stale");
+      grant?.version !== frozen.grant_version || !await triggerAllowed(tx, row.createdByUserId, frozen.definition) ||
+      !await budReadVersion(tx, row.createdByUserId, invocation.budId, "contacts")) return this.finish(tx, row, "stale");
     return row;
   }
 
@@ -102,6 +104,8 @@ export class AutomationBootstrapProposals {
       if (!isDeepStrictEqual(frozenBootstrapReviewSchema.parse(existing.frozen).selection, selection)) throw conflict();
       return { kind: "proposal" as const, proposal: serializeBootstrapProposal(await this.reconcile(tx, existing)) };
     }
+    if (!await budReadVersion(tx, context.owner, invocation.budId, "contacts"))
+      throw new DataRequestError(403, "data_permission_changed", "Review this Bud's Contacts access");
     const frozen = await new AutomationBootstrap(this.database).freezeReviewInTransaction(tx, context.owner, selection);
     await new Automations(this.database).validateTargetsInTransaction(tx, context.owner, frozen.definition, true);
     if (!frozen.contact_revision_ids.length) return { kind: "no_work" as const, member_count: 0 as const, automation_id: selection.automation_id };

@@ -34,6 +34,7 @@ type Definition = {
 }
 type ModelResolution = { model: string; reasoning_effort: string; warning: string | null; source: string }
 type Rule = { model_resolution?: ModelResolution | null; draft_model_resolution?: ModelResolution | null; automation_id: string; version: number; state: string; draft: Definition; active_revision: number | null; next_run_at?: string | null }
+type InventoryRule = Rule & { machine_required: boolean; active: { definition: Definition } | null }
 type Detail = Rule & { active: { revision: number; definition: Definition } | null }
 type Bud = { bud_id: string; name: string }
 type Thread = { thread_id: string; title: string | null }
@@ -99,7 +100,7 @@ function AutomationsPage() {
 }
 
 function AutomationList() {
-  const [rules, setRules] = useState<Rule[]>([])
+  const [rules, setRules] = useState<InventoryRule[]>([])
   const { names: placeNames } = usePlaces()
   const search = Route.useSearch()
   const { rule: selected, proposal, bud_id, thread_id, state } = search
@@ -125,7 +126,7 @@ function AutomationList() {
     if (bud_id) params.set('bud_id', bud_id)
     if (thread_id) params.set('thread_id', thread_id)
     if (state) params.set('state', state)
-    apiFetchJson<{ items: Rule[]; context_filter?: boolean }>(`/api/automations?${params}`, { signal: controller.signal })
+    apiFetchJson<{ items: InventoryRule[]; context_filter?: boolean }>(`/api/automations?${params}`, { signal: controller.signal })
       .then(result => { if (params.size && !result.context_filter) throw new Error('Context unavailable'); if (!controller.signal.aborted) setRules(result.items) })
       .catch(() => { if (!controller.signal.aborted) setError('Could not load automations.') })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
@@ -147,9 +148,21 @@ function AutomationList() {
       <AutomationProposalReview key={proposal} id={proposal} onResolved={() => setRefresh(value => value + 1)} /></>
       : <AutomationReviews refresh={refresh} />}
     <div className="grid gap-6 md:grid-cols-[240px_1fr]"><nav aria-label="Automations">
-      {loading ? <p>Loading…</p> : error ? <p>Inventory unavailable.</p> : rules.length === 0 ? <p>No automations yet.</p> : rules.map(rule => <button className="block w-full border-b py-3 text-left" key={rule.automation_id} onClick={() => setSelected(rule.automation_id)}>
-        <span className="block font-semibold">{rule.draft.name}</span><span className="text-sm text-muted-foreground">{rule.state} · Version {rule.version}</span><span className="block text-xs text-muted-foreground">{describeTrigger(rule.draft, placeNames)}</span>{rule.next_run_at && <span className="block text-xs text-muted-foreground">Next run {new Date(rule.next_run_at).toLocaleString()}</span>}{rule.model_resolution && <span className="block text-xs text-muted-foreground">{rule.model_resolution.model}</span>}{rule.model_resolution?.warning && <span className="block text-xs text-amber-700">{rule.model_resolution.warning}</span>}
-      </button>)}
+      {loading ? <p>Loading…</p> : error ? <p>Inventory unavailable.</p> : rules.length === 0 ? <p>No automations yet.</p> : rules.map(rule => {
+        const definition = rule.active?.definition ?? rule.draft
+        const bud = buds.find(candidate => candidate.bud_id === definition.bud_id)
+        return <button className="block w-full border-b py-3 text-left" key={rule.automation_id} onClick={() => setSelected(rule.automation_id)}>
+          <span className="block font-semibold">{definition.name}</span>
+          <span className="text-sm text-muted-foreground">{rule.state} · Version {rule.version}</span>
+          <span className="block text-xs text-muted-foreground">{describeTrigger(definition, placeNames)}</span>
+          {rule.machine_required && <span className="block text-sm text-amber-700 dark:text-amber-400">
+            Grant {bud?.name ?? 'this Bud'} a machine to run this automation. Runs can expire while waiting.
+          </span>}
+          {rule.next_run_at && <span className="block text-xs text-muted-foreground">Next run {new Date(rule.next_run_at).toLocaleString()}</span>}
+          {rule.model_resolution && <span className="block text-xs text-muted-foreground">{rule.model_resolution.model}</span>}
+          {rule.model_resolution?.warning && <span className="block text-xs text-amber-700">{rule.model_resolution.warning}</span>}
+        </button>
+      })}
     </nav>{selected && <AutomationEditor key={selected} id={selected} onSaved={rule => { if (rule.state === 'deleted') { void navigate({ to: '/automations', search: {} }) } else { setSelected(rule.automation_id) }; setRefresh(value => value + 1) }} />}</div>
   </div></main>
 }

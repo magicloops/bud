@@ -1,6 +1,8 @@
 import type { FastifyInstance } from "fastify";
+import { subscribeWebViews } from "../../agent/terminal-cli-runtime.js";
+import { webViewNotice } from "../../agent/web-view-cli.js";
 import { AgentService, getThreadContextBudgetSnapshot } from "../../agent/index.js";
-import { activeTurnContextBudget, loadThreadAgentState } from "./state-loader.js";
+import { activeTurnContextBudget, loadInspectionContext, loadThreadAgentState } from "./state-loader.js";
 import { AgentQuestionRequestError } from "../../agent/user-question-repository.js";
 import { AskUserQuestionsContractError } from "../../agent/user-question-contracts.js";
 import type { AgentRuntimeStateManager } from "../../runtime/agent-runtime-state.js";
@@ -144,10 +146,10 @@ export async function registerThreadAgentRoutes(
     const access = await requireAuthorizedThreadAccess(request, reply, threadId);
     if (!access) return;
     const runtimeSnapshot = agentRuntime.getSnapshot(threadId);
-    const environment = await agentService.getEnvironmentForBud(access.thread.budId);
     const contextBudget = activeTurnContextBudget(runtimeSnapshot)
-      ?? await getThreadContextBudgetSnapshot({ thread: access.thread, runtimeSnapshot, environment,
-          tools: await agentService.getContextTools(environment, threadId, access.viewer.userId) });
+      ?? await getThreadContextBudgetSnapshot({
+        ...await loadInspectionContext(access.viewer.userId, access.thread, agentService), runtimeSnapshot,
+      });
     reply.header("Cache-Control", "no-store");
     return { context_budget: contextBudget };
   });
@@ -192,6 +194,13 @@ export async function registerThreadAgentRoutes(
       return;
     }
 
+    // Live only. Replaying an old presentation would override a dismissal.
+    let closed = false;
+    const unsubscribeViews = subscribeWebViews(params.threadId, requestId => {
+      void webViewNotice(params.threadId, access.viewer.userId, requestId).then(notice => {
+        if (!closed && notice) reply.sse({ event: "web_view.changed", data: JSON.stringify(notice) });
+      }).catch(() => { /* The attachment remains available through the authorized REST read. */ });
+    });
     const heartbeatMs = process.env.NODE_ENV === "production" ? 5000 : 1000;
     const heartbeatInterval = setInterval(() => {
       try {
@@ -203,6 +212,8 @@ export async function registerThreadAgentRoutes(
 
     reply.raw.on("close", () => {
       clearInterval(heartbeatInterval);
+      closed = true;
+      unsubscribeViews();
       attachment.detach();
     });
   });

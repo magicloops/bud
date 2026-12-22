@@ -4,7 +4,7 @@ import { RetrievalError, parseInput, publicUrl, type WebTool, type SearchInput, 
 import { RetrievalRepository, type Artifact } from "./repository.js";
 
 export class WebRetrieval {
-  constructor(private readonly backends: RetrievalBackends, private readonly repository = new RetrievalRepository()) {}
+  constructor(private readonly backends: RetrievalBackends, private readonly repository: RetrievalRepository) {}
 
   async execute(tool: WebTool, args: Record<string, unknown>, context: RetrievalContext, signal?: AbortSignal): Promise<Record<string, unknown>> {
     signal?.throwIfAborted();
@@ -31,6 +31,8 @@ export class WebRetrieval {
       artifact = reservation.saved;
       if (!artifact) {
         try {
+          const dispatch = await this.repository.authorize(context);
+          if (dispatch.binding !== initial.binding) throw new RetrievalError("execution_changed", "Execution changed.");
           signal?.throwIfAborted();
           const payload = tool === "web_search"
             ? { results: await this.backends.search.search(input as SearchInput, context, signal), retrieved_at: new Date().toISOString() }
@@ -65,7 +67,15 @@ export class WebRetrieval {
       title: page.title, fetched_at: page.fetched_at, freshness: page.freshness,
       text: chars.slice(start, end).join(""), start, end, next_start: end < chars.length ? end : null,
       truncated: page.truncated || end < chars.length, snapshot_truncated: page.truncated });
-    while (Buffer.byteLength(JSON.stringify(build())) > 24000 && end > start) end--;
+    let low = start, high = end;
+    while (low < high) {
+      end = Math.ceil((low + high) / 2);
+      if (Buffer.byteLength(JSON.stringify(build())) <= 24000) low = end;
+      else high = end - 1;
+    }
+    end = low;
+    if (end === start && start < chars.length || Buffer.byteLength(JSON.stringify(build())) > 24000)
+      throw new RetrievalError("response_too_large", "Web page metadata exceeds the output budget.");
     return build();
   }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { apiFetch } from '@/lib/transport'
 
 export type ReasoningLevel = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
@@ -43,6 +43,8 @@ export type ModelInfo = {
   source?: { kind: 'service_local_dev' } | { kind: 'bud_local'; machine_id: string }
 }
 
+const EMPTY_MODELS: ModelInfo[] = []
+
 type ModelsResponse = {
   models: ModelInfo[]
   service_default_model?: string | null
@@ -80,18 +82,22 @@ export function normalizeReasoningForModel(
   return getDefaultReasoningForModel(models, selectedModel)
 }
 
-/**
- * The models offered for a Bud, and the selected one, starting on the default
- * the service names (the Bud's default model, else the service's). Pass the
- * Bud's saved default as `refreshKey` to refetch when it changes; the selection
- * then follows the new default unless a different model was chosen.
- */
-export function useAvailableModels(budId?: string | null, refreshKey?: string) {
-  const [models, setModels] = useState<ModelInfo[]>([])
-  const lastDefaultRef = useRef<string | null>(null)
-  const [selectedModel, setSelectedModel] = useState<string>('')
-  const [serviceDefaultModel, setServiceDefaultModel] = useState<string | null>(null)
-  const [defaultReasoningEffort, setDefaultReasoningEffort] = useState<ReasoningLevel | null>(null)
+export function isLocalModel(id: string | null | undefined) {
+  return Boolean(id?.startsWith('machine-local:') || id?.startsWith('ds4-'))
+}
+
+/** An explicit choice survives a catalog refresh. Keep a missing local model
+ * selected until it returns or the user deliberately chooses another. */
+export function useAvailableModels(budId?: string | null, refreshKey?: string, preferredModel?: string | null) {
+  const [snapshot, setSnapshot] = useState<{ budId?: string | null; data: ModelsResponse }>()
+  const [choice, setChoice] = useState<{ budId?: string | null; id: string }>()
+  const setSelectedModel = useCallback((id: string) => setChoice({ budId, id }), [budId])
+  const data = snapshot?.budId === budId ? snapshot?.data : undefined
+  const models = data?.models ?? EMPTY_MODELS
+  const available = (id: string | null | undefined) =>
+    id && (isLocalModel(id) || models.some(model => model.id === id)) ? id : undefined
+  const selectedModel = available(choice?.budId === budId ? choice?.id : undefined)
+    ?? available(preferredModel) ?? available(data?.default_model) ?? models[0]?.id ?? ''
 
   useEffect(() => {
     let cancelled = false
@@ -110,22 +116,7 @@ export function useAvailableModels(budId?: string | null, refreshKey?: string) {
           return
         }
 
-        setModels(data.models)
-        setServiceDefaultModel(data.service_default_model ?? null)
-        setDefaultReasoningEffort(data.default_reasoning_effort ?? null)
-        const serverDefault = data.default_model
-        const nextDefault = serverDefault && data.models.some((model) => model.id === serverDefault)
-          ? serverDefault
-          : data.models[0]?.id ?? ''
-        const previousDefault = lastDefaultRef.current
-        lastDefaultRef.current = nextDefault
-        setSelectedModel((currentModel) => {
-          const chosen = currentModel !== '' && currentModel !== previousDefault
-          if (chosen && data.models.some((model) => model.id === currentModel)) {
-            return currentModel
-          }
-          return nextDefault
-        })
+        setSnapshot({ budId, data })
       })
       .catch((error) => {
         if (!cancelled) {
@@ -142,7 +133,7 @@ export function useAvailableModels(budId?: string | null, refreshKey?: string) {
     models,
     selectedModel,
     setSelectedModel,
-    serviceDefaultModel,
-    defaultReasoningEffort,
+    serviceDefaultModel: data?.service_default_model ?? null,
+    defaultReasoningEffort: data?.default_reasoning_effort ?? null,
   }
 }

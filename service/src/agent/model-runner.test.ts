@@ -265,18 +265,13 @@ test("invokeModel advertises only public wait modes and no timeout_ms", async (t
   const sendTool = capturedTools.find((tool) => tool.name === "terminal_send");
   const observeTool = capturedTools.find((tool) => tool.name === "terminal_observe");
   const waitTool = capturedTools.find((tool) => tool.name === "terminal_wait");
-  const webViewOpenTool = capturedTools.find((tool) => tool.name === "web_view_open");
-  const webViewCloseTool = capturedTools.find((tool) => tool.name === "web_view_close");
-  const webViewListTool = capturedTools.find((tool) => tool.name === "web_view_list");
   const askUserQuestionsTool = capturedTools.find((tool) => tool.name === "ask_user_questions");
   assert.ok(sendTool);
   // terminal_run is retired: terminal_send is the single input tool.
   assert.equal(capturedTools.some((tool) => tool.name === "terminal_run"), false);
   assert.ok(observeTool);
   assert.ok(waitTool);
-  assert.ok(webViewOpenTool);
-  assert.ok(webViewCloseTool);
-  assert.ok(webViewListTool);
+  assert.ok(!capturedTools.some(tool => tool.name.startsWith("web_view_")));
   assert.ok(askUserQuestionsTool);
 
   const sendProperties = sendTool.parameters.properties as Record<string, unknown>;
@@ -305,22 +300,6 @@ test("invokeModel advertises only public wait modes and no timeout_ms", async (t
   for (const retired of ["wait_for", "shell_ready", "screen_stable", "readiness", "looks_like", "observe_after_ms", "timeout_ms"]) {
     assert.equal(serializedTools.includes(retired), false, `tool schemas leak ${retired}`);
   }
-  assert.deepEqual(webViewOpenTool.parameters.required, ["target_port"]);
-  assert.deepEqual(webViewListTool.parameters.required, []);
-  const filter = webViewListTool.parameters.properties?.target_port;
-  assert.ok(filter && typeof filter === "object");
-  assert.equal(filter.type, "integer");
-  assert.equal(filter.minimum, 1);
-  assert.equal(filter.maximum, 65535);
-  const webViewOpenProperties = webViewOpenTool.parameters.properties as Record<string, unknown>;
-  assert.match(
-    (webViewOpenProperties.target_host as { description?: string }).description ?? "",
-    /Defaults to localhost/,
-  );
-  assert.match(
-    (webViewOpenProperties.target_host as { description?: string }).description ?? "",
-    /preserve that exact host/,
-  );
   const askProperties = askUserQuestionsTool.parameters.properties as Record<string, unknown>;
   const questionsSchema = askProperties.questions as { maxItems?: number; items?: { properties?: Record<string, unknown> } };
   assert.equal(questionsSchema.maxItems, undefined);
@@ -368,11 +347,11 @@ test("offline environment tool catalog removes Bud-specific tools only", async (
     "gpt-5.6-sol",
     runner.resolveModelReasoning("gpt-5.6-sol"),
     undefined,
-    resolveAgentToolsForEnvironment(environment, { webRetrieval: false }),
+    resolveAgentToolsForEnvironment(environment),
   );
 
   assert.deepEqual(capturedTools.map((tool) => tool.name), [
-    "contacts_get", "contacts_search", "contacts_history", "location_context", "timeline_query", "location_recent", "location_visits", "places_list", "places_create", "places_nearby", "place_details", "health_workouts", "health_sleep", "ask_user_questions",
+    "ask_user_questions",
   ]);
 });
 
@@ -381,7 +360,7 @@ test("environment snapshot follows the Bud's default machine across zero, one an
   const machine = (machineId: string, online: boolean, isDefault: boolean) =>
     ({ machineId, name: machineId, os: "test", online, isDefault, lastSeenAt: seen });
   const toolNames = (environment: ReturnType<typeof buildAgentEnvironmentSnapshot>) =>
-    resolveAgentToolsForEnvironment(environment, { webRetrieval: false }).map((tool) => tool.name);
+    resolveAgentToolsForEnvironment(environment).map((tool) => tool.name);
   const unavailable = { terminal: "unavailable", web_view: "unavailable", ask_user_questions: "available" };
 
   // A Bud with no grant: nothing to run on, which is not the same as offline.
@@ -416,12 +395,12 @@ test("environment snapshot follows the Bud's default machine across zero, one an
   assert.deepEqual(defaultDown.tools, { terminal: "available", web_view: "unavailable", ask_user_questions: "available" });
   assert.ok(toolNames(defaultDown).includes("terminal_open"));
   assert.ok(!toolNames(defaultDown).includes("web_view_open"));
-  assert.match(buildAgentEnvironmentInstruction(defaultDown) ?? "", /default machine is currently offline.*m-1 \(test, offline, default\); m-2 \(test, online\).*terminal_open/);
+  assert.match(buildAgentEnvironmentInstruction(defaultDown) ?? "", /default machine is currently offline.*m-1 \(test, offline, default, last seen 2026-05-01T00:00:00.000Z\); m-2 \(test, online\).*terminal_open/);
   const otherDown = buildAgentEnvironmentSnapshot({ budId: "bud-1", machines: [machine("m-1", false, false), machine("m-2", true, true)] });
   assert.deepEqual([otherDown.mode, otherDown.machine_id, otherDown.machine_status, otherDown.reason], ["normal", "m-2", "online", null]);
   assert.equal(otherDown.machines.length, 2);
   // Several machines, default online: the model is told what they are. One machine: nothing is added.
-  assert.match(buildAgentEnvironmentInstruction(otherDown) ?? "", /can use several machines: m-1 \(test, offline\); m-2 \(test, online, default\)/);
+  assert.match(buildAgentEnvironmentInstruction(otherDown) ?? "", /can use several machines: m-1 \(test, offline, last seen 2026-05-01T00:00:00.000Z\); m-2 \(test, online, default\)/);
   assert.deepEqual(otherDown.tools, { terminal: "available", web_view: "available", ask_user_questions: "available" });
 });
 
@@ -827,7 +806,16 @@ test("extractToolCall parses terminal_send text and tolerates the legacy raw_tex
   );
 });
 
-test("extractToolCalls parses web view tool directives", () => {
+test("retired file calls cannot dispatch alongside a live skill load", () => {
+  const runner = new AgentModelRunner(createRuntime() as never, createLogger() as never, false, false);
+  const calls = runner.extractToolCalls({
+    id: "content", content: [], stopReason: "tool_use",
+    toolCalls: ["bud_read", "bud_apply_patch", "skill_load"].map(name => ({ id: name, name, input: { name: "content" } })),
+  });
+  assert.deepEqual(calls.map(call => call.tool), ["skill_load"]);
+});
+
+test("extractToolCalls ignores retired web view directives", () => {
   const runner = new AgentModelRunner(
     createRuntime() as never,
     createLogger() as never,
@@ -870,33 +858,7 @@ test("extractToolCalls parses web view tool directives", () => {
     ],
   });
 
-  assert.deepEqual(directives, [
-    {
-      type: "tool_call",
-      tool: "web_view.open",
-      targetHost: "localhost",
-      allowDistinctHost: true,
-      targetPort: 3000,
-      path: "/dashboard",
-      title: "Dashboard",
-      callId: "call_web_open",
-    },
-    {
-      type: "tool_call",
-      tool: "web_view.close",
-      proxiedSiteId: "site_test",
-      disable: true,
-      callId: "call_web_close",
-    },
-    {
-      type: "tool_call",
-      tool: "web_view.list",
-      callId: "call_web_list",
-    },
-    { type: "tool_call", tool: "web_view.list", callId: "strict_optional" },
-    { type: "tool_call", tool: "web_view.list", targetPort: 4173, callId: "check_port" },
-    { type: "tool_call", tool: "web_view.list", targetPort: "oops", callId: "bad_port" },
-  ]);
+  assert.deepEqual(directives, []);
 });
 
 test("extractToolCalls parses ask_user_questions directives", () => {

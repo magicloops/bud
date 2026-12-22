@@ -301,10 +301,12 @@ User Message
 - `terminal_observe` - Inspect the rendered terminal screen explicitly
 - `terminal_wait` - Wait until the terminal needs attention, then return what changed
 - `terminal_open` / `terminal_close` / `terminal_list` - Open another terminal in the thread (`cwd?`, `label?`), close one by handle, list the open ones. `terminal_send`, `terminal_observe` and `terminal_wait` take an optional `terminal` handle (`t2`); omitted means the thread's default terminal
-- `web_view.open` / `web_view.close` / `web_view.list` - Product-level tools for owned local web previews through Bud proxy transports
+- `bud web-view` runs in the default machine's terminal. The web-view skill covers port checks, existing servers and private presentation.
 - `ask_user_questions` - Structured user prompts that let the agent pause and resume with explicit human input
 
-Machine availability is treated as an agent environment (`normal`, `machine_offline`, or `no_machine` for a Bud with no machine). When the default machine of a thread's Bud is offline at send time, the message route still starts an assistant turn, exposes `machine_offline` through `/agent/state.environment` and the send response, injects request-time offline guidance, and removes only Bud-specific terminal/web-view tools from the provider catalog. Non-Bud service tools, including `ask_user_questions`, remain available by default, and active turns refresh the environment before provider/tool steps so a reconnect can restore Bud tools mid-turn.
+The default machine determines the agent environment (`normal`, `machine_offline` or `no_machine`). An online secondary grant still enables all six terminal tools for independent work there. Local previews and browser commands require the default. A compatible CLI is a separate capability. A working model can continue chat, questions and skill loads without a machine. The clients keep a missing local model selected until reconnection or an explicit change.
+
+[Phase 9](plan/skills-and-cli/phase-9-minimal-agent.md) keeps workflow details in loaded skills. The service refreshes the environment and eligible tools before provider steps including compaction retries. The context inspector and budget use the owner's reserving invocation when present and otherwise preview a human turn. Only configured human turns get the Google pair. [Local comparison and rollout gaps](debug/phase-9-validation.md) record the measured change.
 
 Current service ownership split:
 - `conversation-loader` builds canonical transcript context from persisted rows and latest completed context checkpoint boundaries
@@ -925,7 +927,16 @@ grep -rn "SPEC:TODO" --include="*.spec.md" .
 
 ## Bud-owned browser (Phases 1–2)
 
-Normal agent chats can use browser_open, browser_observe, browser_act and browser_close through the service browser broker and the selected daemon. Each Bud owns one persistent browser profile/process; threads own separate tab workspaces with shared website sign-ins and Bud-wide private-control fencing. Service identity and WS/gRPC commands remain owner-bound. This is separate from localhost app previews. Phase 2 adds browser_request_handoff, durable agent parking/return, private user takeover and a standalone authenticated web viewer with a separate bounded media WebSocket relay. The workbench pane is Phase 3a; native mobile integration remains later work. See [setup](./plan/bud-owned-browser/phase-1-agent-browser.md), [Phase-2 acceptance](./plan/bud-owned-browser/phase-2-private-handoff.md), [service broker](./service/src/browser/browser.spec.md), and [daemon runtime](./bud/src/browser/browser.spec.md).
+Agents load the [browser skill](service/src/agent/skills/browser/SKILL.md)
+and run `bud browser exec` in the thread terminal on the default machine.
+Threads have separate tabs in a shared persistent profile. The
+[service broker](service/src/browser/browser.spec.md) checks ownership, the
+machine grant, the active invocation and control before dispatch to the
+[daemon runtime](bud/src/browser/browser.spec.md). Routine checks leave the
+selected pane alone. For interactive help, `bud browser handoff` parks a
+human-origin turn and reveals Browser. The user explicitly takes control.
+Use a [web view](service/src/agent/skills/web-view/SKILL.md) to present a local
+app directly. See [Phase 4](plan/skills-and-cli/phase-4-browser.md).
 
 Phase 3k adds acknowledged Bud-level Stop/Reset, claim-bound profile quarantine and
 graceful daemon shutdown. macOS native-store preflight is required; Linux persistent
@@ -958,3 +969,96 @@ post-commit transcript publication. Migrations 0048/0049 and coordinated service
 web/mobile adoption are required; daemon protocol is unchanged. Single-instance
 wake/replay remains a deployment constraint, not a permanent architecture promise.
 See [mobile API handoff](plan/backend-mobile-performance/mobile-api-handoff.md).
+
+## Skills and terminal CLI
+
+The [implementation plan](plan/skills-and-cli/skills-and-cli.spec.md)
+separates user presentation from background testing. Discovery leaves
+the user's pane alone. A fresh browser handoff or a successful local open
+matching the thread's attachment can present a view. The built-in
+[web-view skill](service/src/agent/skills/web-view/SKILL.md) teaches safe
+local previews with `bud web-view`.
+
+[CLI v13](docs/proto.md#terminal-cli-v13) also supports `bud context` and
+`bud receipt`. The daemon verifies the caller and the service binds its
+shell to a granted machine and thread. Idle commands run at the gateway.
+During a turn the worker applies the invocation's policy. Site disable
+requires a live turn. Committed changes can present the current attachment
+through the authenticated agent stream even when stdout is redirected.
+During an active turn `bud browser exec` runs a script in the existing
+browser workspace. Screenshots enter the terminal result as authorized
+references. During a human turn, `bud browser handoff --reason "Sign in"`
+can park the invocation until browser control returns. The worker commits
+the wait and releases the lease together. Browser automation and handoff use the CLI.
+Apply migrations 0091–0094 before upgrading the service, web client and daemon.
+
+## Bud skill scripts
+
+The service mirrors each Bud repository to its granted machines over the
+[mirror v1 protocol](docs/proto.md#bud-repository-mirror-v1). A loaded skill
+identifies one commit and terminal machine. Its scripts run as ordinary
+terminal programs with the existing CLI authorization. The service remains
+the source for edits and chat links. See [Phase 5](plan/skills-and-cli/phase-5-scripts.md)
+for retention, shared-machine access, deployment and validation.
+
+[Local editing](plan/skills-and-cli/phase-8c2-local-editing.md) uses
+`bud content` to copy a held revision into a private writable checkout.
+Review is local. Publication requires the originating terminal, a live
+human or agent turn and an exact parent. A successful `edit` submits
+changes only under the original turn and attachment. The service records
+one attributed commit and the mirror distributes it asynchronously.
+
+The [content skill](service/src/agent/skills/content/SKILL.md) guides
+authoring. New chats and forks capture the published revision at creation.
+A running thread refreshes its instructions and catalog on compaction.
+`skill_load` reads the latest published instructions even offline. Wait for
+the pinned revision to be ready on the chosen machine before running scripts.
+Automations can read but cannot publish. See [8c.3](plan/skills-and-cli/phase-8c3-agent-integration.md)
+for the coordinated CLI v13 upgrade and migration 0104.
+
+## Bud access to personal data
+
+[Phase 6a](plan/skills-and-cli/phase-6a-authorization.md) combines an account source switch,
+account limits and an owner decision per Bud and source. [Phase 6b](plan/skills-and-cli/phase-6b-contacts.md) moves Contacts reads to
+`bud contacts` during a running turn on a selected machine. [Phase 6c](plan/skills-and-cli/phase-6c-location.md)
+adds `bud location` and `bud places`. Saving a place requires separate owner
+consent and a human-origin turn. [Phase 6d](plan/skills-and-cli/phase-6d-health.md)
+adds `bud health workouts` and `bud health sleep`. All three sources
+require owner review for legacy grants. Apply migrations through 0104,
+upgrade the service and workers together and restart the daemon with CLI v13.
+App keys remain independent.
+See [service policy](service/src/personal-data/personal-data.spec.md#bud-and-machine-consent).
+
+## Standing app access
+
+[Phase 6e](plan/skills-and-cli/phase-6e-applications.md) separates live Bud
+permissions from approved web installations and jobs. The owner can review
+permissions, revoke keys and inspect grouped requests in Data. Existing
+sites, credentials and pending reviews survive migration 0100.
+
+## Connected services and research
+
+[CLI v13](docs/proto.md#terminal-cli-v13) moves new public research to
+`bud web`. Google MCP is restricted to synthetic integration hosts.
+Existing owner OAuth and human-chat Google tools remain active. Apply
+migrations through 0104 before upgrading gateways and workers, then restart the daemon
+and refresh web clients. See [Phase 7](plan/skills-and-cli/phase-7-integrations.md).
+
+## Automation management
+
+[Phase 8a](plan/skills-and-cli/phase-8-agent-operations.md) moves rule
+management into the [automations skill](service/src/agent/skills/automations/SKILL.md).
+The CLI requires a live human invocation. Only the owner can approve a
+revision or existing-contact snapshot. An automated invocation waits
+for an eligible online machine and uses the admitted thread's terminals.
+The Automations page flags destinations with no machine grant.
+
+## Delegation
+
+[Phase 8b](plan/skills-and-cli/phase-8-agent-operations.md#8b--delegation)
+moves inventory, thread start, send, wait and stop into the
+[delegation skill](service/src/agent/skills/delegation/SKILL.md).
+A granted terminal during a running human or agent turn can use
+`bud thread`. The service commits each command and receipt together.
+A registered wait ends the turn after the step and delivers an attributed
+message later. Existing fork and tool transcripts remain readable.

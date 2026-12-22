@@ -49,3 +49,15 @@ lucide-react, the shared Button and credential-aware transport.
   revocation, confirmed deletion, callback inventory checks and browser Back.
 
 [Google services setup and operation](../../../../docs/google-services.md)
+
+## Google agent reviews
+
+`settings.tsx` loads `agent-reviews.tsx` only for an inventory with
+`agent_reviews` from the isolated host. The signed-in owner can select
+a Bud, a service and current machine grants. Explicitly save the selected
+machines, including the sole machine or the default among several.
+Review exact commands and respond separately to any Google prompt.
+Render provider text without active HTML and show the actual choice codes.
+The service enforces a fresh owner and revision on decisions.
+`google-connect-card.test.tsx` checks choices and untrusted text.
+No change to the ordinary sign-in or connected account inventory.

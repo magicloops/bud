@@ -693,3 +693,24 @@ for (const cached of [false, true]) {
     } finally { await act(async () => view.unmount()); f.restore() }
   })
 }
+
+test('Google MCP review renders untrusted text and only offers the supplied choices', async () => {
+  const { ReviewCard } = await import('./agent-reviews')
+  const answers: string[] = []
+  let view!: ReactTestRenderer
+  await act(async () => {
+    view = create(createElement(ReviewCard, { disabled: false, decide: value => { answers.push(value) },
+      review: { id: 'task', revision: 'r', email: 'a@example.com', machine_id: 'work', bud_id: 'bud',
+        invocation_id: 'turn', expires_at: '2026-12-19T00:00:00Z', command: { subject: 'Review this' }, step: 'main',
+        prompt: { message: '<img src="https://example.org">', title: 'Approve?', options: [
+          { label: 'Allow once', value: 'ALLOW_ONCE' }, { label: 'Decline', value: 'DENY_ONCE' },
+        ] } } }))
+  })
+  assert.equal(view.root.findAllByType('img').length, 0)
+  const buttons = view.root.findAllByType('button')
+  assert.equal(buttons.length, 2)
+  assert.deepEqual(answers, [])
+  buttons[1].props.onClick()
+  assert.deepEqual(answers, ['DENY_ONCE'])
+  await act(async () => view.unmount())
+})

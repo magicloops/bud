@@ -351,3 +351,18 @@ So is `terminal_session_report`: when the connected daemon advertises it, `handl
 ## Web view listener availability
 
 `protocol.ts` preserves the optional `listeners` hello capability. `bud-connection.ts` starts the watch after hello acknowledgement, routes status through the active tracker and stops it on close or replacement.
+
+## Terminal CLI v13
+
+`protocol.ts` preserves the CLI version and operation list.
+`bud-connection.ts` binds [Contacts, Location, Places, Health, identity, receipts, web views, browser cells and handoffs](../../../docs/proto.md#terminal-cli-v13)
+to the active transport and tracker after a ready status. Dispatch is asynchronous so
+a terminal send can await the CLI. A displaced connection cannot reply.
+`bud-connection.test.ts` uses unassigned field 199 for unsupported payloads.
+
+## Repository mirror v1
+
+`protocol.ts` accepts the optional `bud_mirror` hello capability.
+`bud-connection.ts` binds `MirrorSync` to the authenticated tracker, sends
+complete `bud_mirror_set` frames, routes `bud_mirror_status` responses and
+stops reconciliation on disconnect. See [protocol](../../../docs/proto.md#bud-repository-mirror-v1).

@@ -16,6 +16,10 @@ The service acts as the central hub:
 
 ### `server.ts`
 
+Boot verifies migration 0091 and starts the [terminal CLI runtime](agent/agent.spec.md#terminal-cli)
+with the invocation worker's ID. Shutdown stops both. Each service instance
+can receive gateway requests and process its own leased CLI actions.
+
 Application entry point and thin Fastify composition root.
 
 **Key Responsibilities**:
@@ -321,7 +325,7 @@ Better Auth runtime integration plus session/profile/ownership helpers used by a
 
 ### `agent/` → [agent.spec.md](./agent/agent.spec.md)
 
-Agent orchestration for tool-calling loops using the LLM provider abstraction, now split into conversation-loading, model-running, terminal-tool execution, product web-view tool execution, transcript-writing, cached cwd path-context stamping, and cancellation ownership units.
+Agent orchestration for tool-calling loops using the LLM provider abstraction, now split into conversation-loading, model-running, terminal-tool execution, terminal CLI web view commands, transcript-writing, cached cwd path-context stamping, and cancellation ownership units.
 
 ### `llm/` → [llm.spec.md](./llm/llm.spec.md)
 
@@ -432,7 +436,7 @@ POST /api/threads/:id/messages
                   │
                   ├─► Extract tool_call or final
                   │
-                  ├─► terminal-tool-executor.ts / web-view-tool-executor.ts
+                  ├─► terminal-tool-executor.ts / terminal-cli.ts → web-view-cli.ts
                   │
                   └─► transcript-writer.ts / agent runtime / notifications outbox
 ```
@@ -525,7 +529,7 @@ See [rollout plan](../../plan/rolled-out-capability-defaults.md).
 fenced repository, bounded transport correlation and owned cleanup. `server.ts`
 checks workspace identity/order on `browser_session` and shared authority/lifecycle
 on `browser_resource` before starting the invocation worker, supplies
-`BrowserToolExecutor` with that broker, starts cleanup and stops it during close.
+both CLI transports with a `BrowserCellExecutor` backed by that broker, starts cleanup and stops it during close.
 No prototype host/relay is involved. Phase 2 also composes control recovery,
 authorized viewer routes and a separate bounded media WebSocket relay before
 worker startup. Shutdown stops media/capture eligibility before pool disposal.
@@ -579,3 +583,20 @@ aggregation/quantile checks. `access-log.ts` observes finite HTTP completions
 independent of log severity, exporting INFO intervals every 60s and on close.
 Counts, duration buckets and measured response bytes exclude identities/content.
 SSE first-frame timing remains separate. See the client-state-performance runbook.
+
+## Terminal browser execution
+
+`server.ts` registers the same browser executor for CLI and provider calls
+during durable service startup. The [agent CLI](agent/agent.spec.md#browser-cli)
+and [browser broker](browser/browser.spec.md) share the live control manager.
+Shutdown unregisters CLI access before stopping browser control.
+
+## Machine mirror
+
+`server.ts` registers the [Bud content](bud-content/bud-content.spec.md)
+manifest and file endpoints. Each request needs a scoped daemon sync ticket
+and a live grant on the current authenticated transport.
+
+[Delegation](agent/agent.spec.md#delegation-commands) uses `server.ts` to
+register and remove the post-commit thread interruption callback alongside
+the invocation runtime.

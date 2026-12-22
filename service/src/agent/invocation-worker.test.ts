@@ -6,7 +6,7 @@ import { InvocationError, type Invocation } from "./invocation-repository.js";
 import type { AgentExecutionHooks } from "./execution-lifecycle.js";
 
 const invocation = { id: "inv", threadId: "thread", createdByUserId: "owner", fence: 1, workerId: "worker" } as Invocation;
-const directive = { type: "tool_call", tool: "contacts_search", callId: "call", args: {} } as const;
+const directive = { type: "tool_call", tool: "skill_load", callId: "call", args: {} } as const;
 
 test("wake fills free slots and completion refills without another timer tick", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -62,9 +62,7 @@ function repository(events: string[]) {
     defer: async (_row: unknown, status: string) => { events.push(status); },
     recordAction: async () => { events.push("intent"); return {} as never; },
     parkQuestion: async () => { events.push("park"); },
-    parkAppDataRequest: async () => { events.push("park_permission"); return { request_id: "request" } as never; },
-    parkAutomationProposal: async () => { events.push("park_automation"); return { proposal_id: "proposal" } as never; },
-    parkBootstrapProposal: async () => { events.push("park_bootstrap"); return { kind: "proposal", proposal: { proposal_id: "bp-proposal" } } as never; },
+    parkTerminalCliWait: async () => { events.push("park_permission"); return { permission: "app.request", request: { request_id: "request" } } as never; },
     prepareQuestionContinuation: async () => { events.push("restore"); return []; },
     completeAction: async (_row: unknown, _call: string, evidence: unknown) => { events.push("evidence"); assert.doesNotMatch(JSON.stringify(evidence), /private contact/); },
     finish: async (_row: unknown, status: string) => { events.push(status); },
@@ -80,7 +78,7 @@ test("invocation worker fences dispatch and stores evidence before completion", 
       await hooks.checkpoint();
       await hooks.beforeTool(directive);
       events.push("dispatch");
-      await hooks.afterTool(directive, { result: { kind: "personal_data" }, payload: { private: "private contact" } } as never, "message-id");
+      await hooks.afterTool(directive, { result: { kind: "bud_content" }, payload: { private: "private contact" } } as never, "message-id");
       return { status: "succeeded" };
     },
   }, repository(events));
@@ -167,11 +165,13 @@ test("pause winning after preflight defers without execution or failure", async 
 test("a parked app permission releases execution without renewing or completing", async () => {
   const events: string[] = [];
   const repo = repository(events);
+  repo.claim = async () => ({ ...invocation, origin: "human" as const });
   repo.heartbeat = async () => { assert.ok(!events.includes("park_permission")); events.push("fence"); };
   const worker = new InvocationWorker({ preflight: async () => "ready", execute: async (_row, _signal, hooks) => {
-    assert.ok(hooks.parkAppDataRequest);
-    const request = await hooks.parkAppDataRequest("call", "client", {});
-    assert.equal(request.request_id, "request");
+    assert.ok(hooks.parkTerminalCliWait);
+    const request = await hooks.parkTerminalCliWait({ callId: "call", clientId: "client", tool: "terminal.send" });
+    assert.ok(request && "permission" in request);
+    assert.equal(request.request.request_id, "request");
     return { status: "waiting_for_user" };
   } }, repo);
   await worker.runOnce();
@@ -179,111 +179,6 @@ test("a parked app permission releases execution without renewing or completing"
   assert.ok(!events.includes("succeeded"));
   assert.ok(!events.includes("failed"));
 });
-
-test("a parked automation review releases execution without renewing or completing", async () => {
-  const events: string[] = [];
-  const repo = repository(events);
-  repo.heartbeat = async () => { assert.ok(!events.includes("park_automation")); events.push("fence"); };
-  const worker = new InvocationWorker({ preflight: async () => "ready", execute: async (_row, _signal, hooks) => {
-    assert.ok(hooks.parkAutomationProposal);
-    const proposal = await hooks.parkAutomationProposal("call", "client", {});
-    assert.equal(proposal.proposal_id, "proposal");
-    return { status: "waiting_for_user" };
-  } }, repo);
-  await worker.runOnce();
-  assert.equal(events.at(-1), "park_automation");
-  assert.ok(!events.includes("succeeded"));
-  assert.ok(!events.includes("failed"));
-});
-
-test("parked existing-contact review releases execution and binds the invocation context", async () => {
-  const events: string[] = [];
-  const repo = repository(events);
-  let observed: unknown;
-  const park = repo.parkBootstrapProposal;
-  const boundRepo = { ...repo, parkBootstrapProposal: async (...args: unknown[]) => { observed = args; return park(); } };
-  boundRepo.heartbeat = async () => { assert.ok(!events.includes("park_bootstrap")); events.push("fence"); };
-  const worker = new InvocationWorker({ preflight: async () => "ready", execute: async (_row, _signal, hooks) => {
-    const result = await hooks.parkBootstrapProposal!("call", "client", { automation_id: "rule" });
-    assert.equal(result.kind, "proposal");
-    return { status: "waiting_for_user" };
-  } }, boundRepo);
-  await worker.runOnce();
-  assert.deepEqual(observed, [invocation, "call", "client", { automation_id: "rule" }]);
-  assert.equal(events.at(-1), "park_bootstrap");
-  assert.ok(!events.includes("failed"));
-  assert.ok(!events.includes("succeeded"));
-});
-
-for (const outcome of ["no_work", "validation_error"] as const) {
-  test(`existing-contact ${outcome} retains renewal and ordinary completion`, async t => {
-    const { DataRequestError } = await import("../personal-data/contracts.js");
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    const events: string[] = [];
-    const repo = repository(events);
-    repo.parkBootstrapProposal = async () => {
-      events.push(outcome);
-      if (outcome === "validation_error") throw new DataRequestError(409, "bootstrap_review_stale", "Review again");
-      return { kind: "no_work", member_count: 0, automation_id: "rule" } as never;
-    };
-    const worker = new InvocationWorker({ preflight: async () => "ready", execute: async (_row, signal, hooks) => {
-      if (outcome === "no_work") assert.equal((await hooks.parkBootstrapProposal!("call", "client", {})).kind, "no_work");
-      else await assert.rejects(hooks.parkBootstrapProposal!("call", "client", {}), DataRequestError);
-      assert.equal(signal.aborted, false);
-      const renewals = events.filter(event => event === "fence").length;
-      t.mock.timers.tick(15_000);
-      await new Promise<void>(resolve => setImmediate(resolve));
-      assert.equal(events.filter(event => event === "fence").length, renewals + 1);
-      await hooks.afterTool(directive, { result: { kind: "automation" } } as never, "ordinary-result");
-      return { status: "succeeded" };
-    } }, repo);
-    await worker.runOnce();
-    assert.ok(events.indexOf("evidence") > events.indexOf(outcome));
-    assert.equal(events.at(-1), "succeeded");
-  });
-}
-
-test("automation execution hooks bind the current lease and choose read versus mutation", async () => {
-  const events: string[] = [];
-  const observed: unknown[] = [];
-  const worker = new InvocationWorker({ preflight: async () => "ready", execute: async (_row, _signal, hooks) => {
-    assert.ok(hooks.executeAutomationTool);
-    await hooks.executeAutomationTool("automations_list", "read-call", {});
-    await hooks.executeAutomationTool("automations_create_draft", "write-call", { name: "Draft", instruction: "Read evidence" });
-    return { status: "succeeded" };
-  } }, repository(events), () => {}, 4, {
-    read: async (context, name, input) => { observed.push(["read", context, name, input]); return {}; },
-    mutate: async (context, name, input) => { observed.push(["mutate", context, name, input]); return {}; },
-  });
-  await worker.runOnce();
-  assert.deepEqual(observed, [
-    ["read", { owner: "owner", invocationId: "inv", workerId: "worker", fence: 1, callId: "read-call" }, "automations_list", {}],
-    ["mutate", { owner: "owner", invocationId: "inv", workerId: "worker", fence: 1, callId: "write-call" }, "automations_create_draft", { name: "Draft", instruction: "Read evidence" }],
-  ]);
-});
-
-test("rejected automation parking retains a usable lease for the error result and later tools", async t => {
-  const { DataRequestError } = await import('../personal-data/contracts.js');
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const events: string[] = [];
-  const repo = repository(events);
-  repo.parkAutomationProposal = async () => { events.push("rejected"); throw new DataRequestError(409, "automation_proposal_conflict", "Reload draft"); };
-  const worker = new InvocationWorker({ preflight: async () => "ready", execute: async (_row, signal, hooks) => {
-    await assert.rejects(hooks.parkAutomationProposal!("call", "client", {}), DataRequestError);
-    assert.equal(signal.aborted, false);
-    const renewals = events.filter(event => event === "fence").length;
-    t.mock.timers.tick(15_000);
-    await new Promise<void>(resolve => setImmediate(resolve));
-    assert.equal(events.filter(event => event === "fence").length, renewals + 1);
-    await hooks.checkpoint();
-    await hooks.afterTool(directive, { result: { kind: "automation" } } as never, "error-result");
-    return { status: "succeeded" };
-  } }, repo);
-  await worker.runOnce();
-  assert.ok(events.indexOf("evidence") > events.indexOf("rejected"));
-  assert.equal(events.at(-1), "succeeded");
-});
-
 
 test("unavailable model records an actionable failure before running", async () => {
   const events: string[] = [];
@@ -299,33 +194,26 @@ test("unavailable model records an actionable failure before running", async () 
   assert.ok(!events.includes("running"));
 });
 
-test("a heartbeat blocked behind a browser park commit cannot abort the parked worker", async t => {
+test("a CLI browser park stops heartbeats before committing the new fence", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const events: string[] = [];
-  const repo = repository(events);
-  let held = false;
-  let release: ((error: Error) => void) | undefined;
-  repo.heartbeat = async () => {
-    events.push("fence");
-    // The repository park transaction holds the invocation row lock; the
-    // heartbeat's locked-lease select waits until that commit advances fence.
-    if (held) await new Promise<void>((_, reject) => { release = reject; });
-  };
-  let abortedAfterPark: boolean | undefined;
   const worker = new InvocationWorker({ preflight: async () => "ready", execute: async (_row, signal, hooks) => {
-    await hooks.beforeTool({ ...directive, tool: "browser_exec", args: {code:"await browser.tabs.list()"} } as never);
-    held = true;
-    t.mock.timers.tick(15_000);
-    await new Promise<void>(resolve => setImmediate(resolve));
-    assert.ok(release, "heartbeat fired during the park transaction");
-    hooks.browserWaitParked!();
-    release(new InvocationError("lease_lost"));
-    await new Promise<void>(resolve => setImmediate(resolve));
-    abortedAfterPark = signal.aborted;
+    const wait = await hooks.parkTerminalCliWait!({ tool: "terminal.send", callId: "call", clientId: "client" });
+    assert.ok(wait && "handoff_id" in wait);
+    assert.equal(wait.handoff_id, "help");
+    assert.equal(signal.aborted, false);
     return { status: "waiting_for_user" };
-  } }, repo);
+  } }, {
+    ...repository(events),
+    claim: async () => ({ ...invocation, origin: "human" as const }),
+    parkTerminalCliWait: async () => {
+      events.push("parking");
+      t.mock.timers.tick(15_000);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      return { handoff_id: "help", viewer_path: "/browser/session", client_id: "client", call_id: "call",
+        session_id: "session", reason: "Sign in", invocation_id: "inv", wait_kind: "agent" };
+    },
+  });
   assert.equal(await worker.runOnce(), true);
-  assert.equal(abortedAfterPark, false, "committed park must not abort the controller");
-  assert.ok(!events.includes("failed"));
-  assert.ok(!events.includes("needs_review"));
+  assert.deepEqual(events.slice(events.indexOf("parking")), ["parking"]);
 });

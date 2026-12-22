@@ -11,6 +11,8 @@ import { parseMachinePresence, type MachinePresenceHandler } from './machine-pre
 export function useThreadList(budId: string, onMachinePresence?: MachinePresenceHandler) {
   const [threads, setThreads] = useState<ApiThread[]>([])
   const [loading, setLoading] = useState(true)
+  // Invalidate the active thread's authorized snapshot without opening a second owner feed.
+  const [machineRevision, setMachineRevision] = useState(0)
   const [connectionAttempt, setConnectionAttempt] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [hasMore, setHasMore] = useState(false)
@@ -65,6 +67,7 @@ export function useThreadList(budId: string, onMachinePresence?: MachinePresence
       if (stopped) return
       lastFrameAt = Date.now()
       generation++; controller?.abort(); ready = true
+      setMachineRevision(value => value + 1)
       expectedEpoch = JSON.parse(event.data).epoch
       clearTimeout(retry); void refresh()
     })
@@ -88,19 +91,28 @@ export function useThreadList(budId: string, onMachinePresence?: MachinePresence
       if (stopped) return
       lastFrameAt = Date.now()
       const presence = parseMachinePresence(message.data)
-      if (presence) presenceRef.current?.(presence.machine_id, presence.status)
+      if (presence) {
+        presenceRef.current?.(presence.machine_id, presence.status)
+        setMachineRevision(value => value + 1)
+      }
     })
     const health = setInterval(() => {
       if (!stopped && Date.now() - lastFrameAt > 45_000) {
         stopped = true; controller?.abort(); source.close(); setConnectionAttempt(value => value + 1)
       }
     }, 15_000)
-    const foreground = () => { if (document.visibilityState === 'visible') void refresh() }
+    const foreground = () => {
+      if (document.visibilityState === 'visible') {
+        setMachineRevision(value => value + 1)
+        void refresh()
+      }
+    }
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', foreground)
     return () => { stopped = true; clearInterval(health); if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', foreground); controller?.abort(); clearTimeout(retry); source.close(); refreshRef.current = () => {}; olderRef.current = () => {} }
   }, [budId, limit, pageBoundary, connectionAttempt])
   useEffect(() => { setPageBoundary(null); setLimit(50); setThreads([]) }, [budId])
-  return { threads, setThreads, error, hasMore, loading,
+  return { threads, setThreads, error, hasMore, loading, machineRevision,
+    refreshMachines: () => setMachineRevision(value => value + 1),
     loadMore: () => limit < 200 ? setLimit(value => Math.min(200, value + 50)) : olderRef.current(),
     canLoadMore: hasMore, showLatest: pageBoundary ? () => setPageBoundary(null) : undefined,
     refresh: () => refreshRef.current() }

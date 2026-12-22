@@ -1,3 +1,8 @@
+import { lockDataOwner } from "../personal-data/grants.js";
+import { DataRequestError } from "../personal-data/contracts.js";
+import { getDefaultMachineForThread } from "../machines/grants.js";
+import { claimCliWait, claimPermission, settlePermission } from "./terminal-cli-store.js";
+import type { CliHandoff, CliPermission, WaitBoundary } from "./cli-wait.js";
 import { attachInvocationReview } from "./invocation-view.js";
 import { beginWorkTiming, settleWorkTiming, invalidateWorkTiming, settledTurnTiming, recordSettledTiming, recordInvocationChange, invocationTimingTransaction } from "./invocation-timing.js";
 import { browserHandoffTable as browserHandoff, browserSessionTable as browserSession, browserResourceTable as browserResource } from "../db/schema.js";
@@ -5,7 +10,7 @@ import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { ulid } from "ulid";
 import { db, type Database } from "../db/client.js";
 import { generateMessageClientId } from "../db/message-client-id.js";
-import { agentInvocationTable as inv, agentInvocationActionTable as action, agentQuestionRequestTable as question, llmCallTable, llmCallItemTable, threadTable, budTable, messageTable } from "../db/schema.js";
+import { terminalCliActionTable as cli, agentInvocationTable as inv, agentInvocationActionTable as action, agentQuestionRequestTable as question, llmCallTable, llmCallItemTable, threadTable, budTable, messageTable } from "../db/schema.js";
 import { canonicalBlockFromLedgerItem } from "../llm/provider-ledger.js";
 import { parseStoredAskUserQuestionsRequest, validateAskUserQuestionsResponse, buildAskUserQuestionsToolResult } from "./user-question-contracts.js";
 import { buildExecutedUserQuestionTool } from "./user-question-repository.js";
@@ -22,8 +27,7 @@ import { AutomationProposals, AUTOMATION_PROPOSAL_TOOL, serializeAutomationPropo
 
 import { AutomationBootstrapProposals, BOOTSTRAP_PROPOSAL_TOOL, serializeBootstrapProposal } from "../personal-data/automation-bootstrap-proposals.js";
 
-import { FINISHED_INVOCATION_STATUSES, cancelThreadWaitsOf, deliverThreadWaits, lockThreadWaitOwner, registerThreadWait,
-  type ThreadWaitUntil } from "./thread-waits.js";
+import { FINISHED_INVOCATION_STATUSES, cancelThreadWaitsOf, deliverThreadWaits } from "./thread-waits.js";
 
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 /** Who sent an `agent`-origin input: another thread's agent, named so the row can be attributed. */
@@ -83,6 +87,13 @@ export class InvocationRepository {
     return row ?? null;
   }
 
+  /** The invocation occupying the thread, including one running on another worker. */
+  async reservedContext(owner: string, threadId: string) {
+    const [row] = await this.database.select({ origin: inv.origin, model: inv.model, reasoningEffort: inv.reasoningEffort })
+      .from(inv).where(and(eq(inv.createdByUserId, owner), eq(inv.threadId, threadId), eq(inv.reservesThread, true))).limit(1);
+    return row;
+  }
+
   async listForThread(owner: string, threadId: string) {
     return attachInvocationReview(this.database, await this.database.select().from(inv).where(and(eq(inv.createdByUserId, owner), eq(inv.threadId, threadId)))
       .orderBy(desc(inv.reservesThread), desc(inv.createdAt), desc(inv.id)).limit(50));
@@ -109,7 +120,7 @@ export class InvocationRepository {
     return rows.filter(row=>row.handoff.clientId && row.handoff.callId).map(row=>({
       turn_id:row.turnId,invocation_id:row.handoff.invocationId,
       pending_tool:{client_id:row.handoff.clientId,call_id:row.handoff.callId,
-      name:row.tool === "browser_user_handoff" ? "browser_request_handoff" : row.tool,started_at:row.handoff.createdAt.toISOString(),
+      name:row.handoff.kind === "agent" || row.tool === "browser_user_handoff" ? "browser_request_handoff" : row.tool,started_at:row.handoff.createdAt.toISOString(),
       args:{reason:row.handoff.reason,handoff_id:row.handoff.id,wait_kind:row.handoff.kind,invocation_id:row.handoff.invocationId,
         session_id:row.handoff.sessionId,viewer_path:`/browser/${row.handoff.sessionId}`}}}));
   }
@@ -299,6 +310,11 @@ export class InvocationRepository {
               join browser_session s on s.id=h.session_id and s.created_by_user_id=h.created_by_user_id
               join browser_resource r on r.id=s.browser_id and r.created_by_user_id=h.created_by_user_id
               where a.invocation_id=agent_invocation.id and a.status='waiting_for_user'
+                and h.thread_id=${inv.threadId} and h.bud_id=${inv.budId} and h.call_id=a.call_id
+                and exists (select 1 from bud_machine g join machine m on m.machine_id=g.machine_id
+                  where g.bud_id=h.bud_id and g.machine_id=s.machine_id and g.created_by_user_id=h.created_by_user_id
+                    and m.created_by_user_id=h.created_by_user_id and m.deleted_at is null
+                    and (not (a.evidence ? 'cli_request_id') or g.is_default))
                 and h.status='returned' and r.control_state='agent' and not r.private_content
                 and r.retired_at is null and r.desired_state='open' and s.closed_at is null
                 and h.invocation_id=${inv.id} and h.created_by_user_id=${inv.createdByUserId}
@@ -423,6 +439,14 @@ export class InvocationRepository {
         jsonb_build_object('model_context_at', coalesce(${messageTable.metadata}->>'model_context_at',
           ${contextClock.at.toISOString()}::text))` })
         .where(and(eq(messageTable.messageId, row.inputMessageId), eq(messageTable.createdByUserId, row.createdByUserId)));
+      // Drop expired pins before the running lease protects this thread's
+      // holds. Later skill loads must not expire a long-running turn's pins.
+      await tx.execute(sql`with expired as (
+        delete from bud_commit_hold where thread_id=${row.threadId} and bud_id=${row.budId}
+          and created_by_user_id=${row.createdByUserId} and last_used_at <= now()-interval '24 hours'
+      ) update bud_commit_hold set last_used_at=clock_timestamp()
+        where thread_id=${row.threadId} and bud_id=${row.budId} and created_by_user_id=${row.createdByUserId}
+          and last_used_at > now()-interval '24 hours'`);
       await tx.update(inv).set({ ...beginWorkTiming(), status: "running", updatedAt: sql`clock_timestamp()` }).where(eq(inv.id, lease.id));
     });
   }
@@ -507,7 +531,11 @@ export class InvocationRepository {
    * A follow-up message is not a Stop and never reaches here.
    */
   async cancelStartedThreads(owner: string, threadId: string): Promise<string[]> {
-    const rows = (await this.database.execute<{ thread_id: string; invocation_id: string }>(sql`
+    return invocationTimingTransaction(this.database, tx => this.cancelDescendants(tx, owner, threadId));
+  }
+
+  private async cancelDescendants(tx: Transaction, owner: string, threadId: string) {
+    const rows = (await tx.execute<{ thread_id: string; invocation_id: string }>(sql`
       with recursive down as (
         select thread_id, 1 as depth from thread where created_by_thread_id = ${threadId}::uuid
           and created_by_user_id = ${owner} and cancel_with_creator
@@ -517,8 +545,8 @@ export class InvocationRepository {
       ) select d.thread_id, i.id as invocation_id from down d join agent_invocation i on i.thread_id = d.thread_id
         where i.created_by_user_id = ${owner} and i.status not in ('succeeded','failed','canceled','expired','needs_review')`)).rows;
     // Nothing is delivered after Stop: not to this thread, and not to a thread stopped with it.
-    await this.database.transaction(tx => cancelThreadWaitsOf(tx, owner, [threadId, ...new Set(rows.map(row => row.thread_id))]));
-    for (const row of rows) await this.requestCancel(owner, row.invocation_id);
+    await cancelThreadWaitsOf(tx, owner, [threadId, ...new Set(rows.map(row => row.thread_id))]);
+    for (const row of rows) await this.requestCancelInTransaction(tx, owner, row.invocation_id);
     return [...new Set(rows.map(row => row.thread_id))];
   }
 
@@ -530,11 +558,15 @@ export class InvocationRepository {
    * Used by `thread_stop` and by Stop on an awaited thread.
    */
   async stopThread(owner: string, threadId: string): Promise<{ threadIds: string[]; stoppedInvocations: number }> {
-    const open = await this.database.select({ id: inv.id }).from(inv).where(and(eq(inv.threadId, threadId),
+    return invocationTimingTransaction(this.database, tx => this.stopThreadInTransaction(tx, owner, threadId));
+  }
+
+  async stopThreadInTransaction(tx: Transaction, owner: string, threadId: string) {
+    const open = await tx.select({ id: inv.id }).from(inv).where(and(eq(inv.threadId, threadId),
       eq(inv.createdByUserId, owner), sql`${inv.status} not in ('succeeded','failed','canceled','expired','needs_review')`))
       .orderBy(asc(inv.createdAt), asc(inv.id));
-    for (const row of open) await this.requestCancel(owner, row.id);
-    const cascaded = await this.cancelStartedThreads(owner, threadId);
+    for (const row of open) await this.requestCancelInTransaction(tx, owner, row.id);
+    const cascaded = await this.cancelDescendants(tx, owner, threadId);
     return { threadIds: [threadId, ...cascaded.filter(id => id !== threadId)], stoppedInvocations: open.length };
   }
 
@@ -598,6 +630,116 @@ export class InvocationRepository {
     });
   }
 
+  // Foreground and late requests use the same transaction. Only a terminal
+  // call already in flight has a client ID and an existing dispatch intent.
+  private async parkCliWait(tx: Transaction, row: Invocation, boundary?: WaitBoundary): Promise<CliHandoff | null> {
+    const wait = await claimCliWait(tx, row);
+    if (!wait) return null;
+    const { id, target, action: request } = wait;
+    const clientId = boundary?.clientId ?? generateMessageClientId();
+    const callId = boundary?.callId ?? "browser-cli-" + id;
+    const evidence = { browser_handoff_id: id, cli_request_id: request.requestId,
+      cli_terminal_in_flight: !!boundary?.clientId };
+    if (boundary?.clientId) {
+      const [intent] = await tx.update(action).set({ status: "waiting_for_user", fence: row.fence + 1, evidence })
+        .where(and(eq(action.invocationId, row.id), eq(action.callId, callId), eq(action.createdByUserId, row.createdByUserId),
+          eq(action.kind, boundary.tool), inArray(action.kind, ["terminal.send","terminal.wait","terminal.observe"]),
+          eq(action.status, "intent"), eq(action.fence, row.fence))).returning();
+      if (!intent) throw new InvocationError("browser_handoff_action_not_pending");
+    } else {
+      await tx.insert(action).values({ id: ulid(), invocationId: row.id, callId, kind: boundary?.tool ?? "browser_user_handoff",
+        status: "waiting_for_user", fence: row.fence + 1, createdByUserId: row.createdByUserId, evidence });
+    }
+    await tx.insert(browserHandoff).values({ id, sessionId: target.session, threadId: row.threadId, budId: row.budId,
+      createdByUserId: row.createdByUserId, tenantId: row.tenantId, invocationId: row.id, callId, clientId,
+      kind: "agent", reason: target.reason });
+    const [parked] = await tx.update(inv).set({ ...settleWorkTiming(), status: "waiting_for_user", reservesThread: false,
+      workerId: null, leaseExpiresAt: null, fence: row.fence + 1, updatedAt: sql`clock_timestamp()` })
+      .where(and(eq(inv.id, row.id), sql`least(${inv.leaseExpiresAt}, ${request.deadline.toISOString()}::timestamptz) > clock_timestamp()`)).returning();
+    if (!parked) throw new InvocationError("cli_wait_expired");
+    recordInvocationChange(tx, row.id);
+    return { handoff_id: id, viewer_path: "/browser/" + target.session, client_id: clientId, call_id: callId,
+      reason: target.reason, session_id: target.session, invocation_id: row.id, wait_kind: "agent" };
+  }
+
+  async parkTerminalCliWait(lease: InvocationLease, boundary: WaitBoundary & { clientId: string }): Promise<CliHandoff | CliPermission | null> {
+    return invocationTimingTransaction(this.database, async tx => {
+      await lockDataOwner(tx, lease.createdByUserId);
+      const row = await this.lockedLease(tx, lease, ["running"]);
+      const queued = await claimPermission(tx, row);
+      if (!queued) return this.parkCliWait(tx, row, boundary);
+      const { row: cli, permission } = queued;
+      const app = cli.operation === "app.request";
+      const activation = cli.operation === "automation.request-activation";
+      const bootstrap = cli.operation === "automation.request-existing-contacts";
+      const kind = activation ? AUTOMATION_PROPOSAL_TOOL : bootstrap ? BOOTSTRAP_PROPOSAL_TOOL
+        : app ? APP_KEY_REQUEST_TOOL : SOURCE_REQUEST_TOOL;
+      const context = { owner: row.createdByUserId, invocationId: row.id, callId: boundary.callId,
+        machineId: cli.machineId, workerId: row.workerId!, fence: row.fence };
+      try {
+        // A savepoint keeps the terminal intent intact for an immediate
+        // response or refusal. Committed waits use the existing card ledger.
+        const request = await tx.transaction(async nested => {
+          const [intent] = await nested.update(action).set({ kind })
+            .where(and(eq(action.invocationId, row.id), eq(action.callId, boundary.callId),
+              eq(action.createdByUserId, row.createdByUserId), eq(action.kind, boundary.tool),
+              inArray(action.kind, ["terminal.send", "terminal.wait", "terminal.observe"]),
+              eq(action.status, "intent"), eq(action.fence, row.fence))).returning();
+          if (!intent) throw new InvocationError("permission_action_not_pending");
+          let review: Record<string, unknown>;
+          let requestId: string;
+          let reference: string;
+          if (activation) {
+            const proposal = await new AutomationProposals(this.database).requestInTransaction(nested, context, permission);
+            review = proposal;
+            requestId = proposal.proposal_id;
+            reference = "automation_proposal_id";
+          } else if (bootstrap) {
+            const result = await new AutomationBootstrapProposals(this.database).requestInTransaction(nested, context, permission);
+            if (result.kind === "no_work") {
+              await nested.update(action).set({ kind: boundary.tool }).where(eq(action.id, intent.id));
+              await settlePermission(nested, cli, "completed");
+              return null;
+            }
+            review = result.proposal;
+            requestId = result.proposal.proposal_id;
+            reference = "bootstrap_proposal_id";
+          } else {
+            const result = app
+              ? { kind: "request" as const, request: await new AppKeys(this.database).requestInTransaction(nested, context, permission) }
+              : await new SourceRequests(this.database).requestInTransaction(nested, context, permission);
+            if (result.kind === "settled") {
+              await nested.update(action).set({ kind: boundary.tool }).where(eq(action.id, intent.id));
+              await settlePermission(nested, cli, result.result.usable && result.result.outcome === "granted" ? "completed" : "denied");
+              return null;
+            }
+            review = result.request;
+            requestId = result.request.request_id;
+            reference = app ? "data_access_request_id" : "data_source_request_id";
+          }
+          await nested.update(action).set({ status: "waiting_for_user", fence: row.fence + 1, evidence: {
+            [reference]: requestId, tool_client_id: boundary.clientId,
+            cli_request_id: cli.requestId, terminal_tool: boundary.tool,
+          } }).where(eq(action.id, intent.id));
+          await settlePermission(nested, cli, "pending", requestId);
+          const [parked] = await nested.update(inv).set({ ...settleWorkTiming(), status: "waiting_for_user",
+            reservesThread: true, workerId: null, leaseExpiresAt: null, fence: row.fence + 1, updatedAt: sql`clock_timestamp()` })
+            .where(and(eq(inv.id, row.id), sql`least(${inv.leaseExpiresAt}, ${cli.deadline.toISOString()}::timestamptz) > clock_timestamp()`)).returning();
+          if (!parked) throw new DataRequestError(409, "cli_wait_expired", "Permission request expired");
+          return review;
+        });
+        if (!request) return null;
+        recordInvocationChange(tx, row.id);
+        return { permission: cli.operation, request,
+          client_id: boundary.clientId, call_id: boundary.callId } as CliPermission;
+      } catch (error) {
+        if (!(error instanceof DataRequestError)) throw error;
+        await settlePermission(tx, cli, "denied");
+        return null;
+      }
+    });
+  }
+
   async parkUserBrowserHandoff(lease:InvocationLease,nextCall?:{callId:string;tool:string}) {
     return invocationTimingTransaction(this.database, async tx=>{
       const row=await this.lockedLease(tx,lease,["running"]);
@@ -607,7 +749,7 @@ export class InvocationRepository {
         .where(and(eq(browserHandoff.invocationId,row.id),eq(browserHandoff.createdByUserId,row.createdByUserId),
           eq(browserHandoff.kind,"user"),eq(browserHandoff.status,"pending"),isNull(browserHandoff.callId),
           sql`${browserResource.controlState}<>'agent'`)).limit(1);
-      if(!handoff)return null;
+      if (!handoff) return this.parkCliWait(tx, row, nextCall && { callId: nextCall.callId, tool: nextCall.tool });
       recordInvocationChange(tx, lease.id);
       const callId=nextCall?.callId??`browser-user-${handoff.handoff.id}`;
       await tx.insert(action).values({id:ulid(),invocationId:row.id,callId,kind:nextCall?.tool??"browser_user_handoff",
@@ -617,7 +759,7 @@ export class InvocationRepository {
       await tx.update(inv).set({...settleWorkTiming(),status:"waiting_for_user",reservesThread:false,workerId:null,leaseExpiresAt:null,
         fence:sql`${inv.fence}+1`,updatedAt:sql`clock_timestamp()`}).where(eq(inv.id,row.id));
       return {handoff_id:handoff.handoff.id,viewer_path:`/browser/${handoff.handoff.sessionId}`,
-        client_id:handoff.handoff.clientId!,call_id:callId};
+        client_id:handoff.handoff.clientId!,call_id:callId, reason:"You requested browser control."};
     });
   }
 
@@ -687,25 +829,15 @@ export class InvocationRepository {
     });
   }
 
-  /**
-   * Registers a delegated wait (`thread_wait`) for invocations on other
-   * threads, or returns their outcomes at once when the condition already
-   * holds. Never parks: the turn keeps its lease and ends after this step,
-   * and the results arrive later as a message in this thread.
-   */
-  async registerThreadWait(lease: InvocationLease, callId: string, clientId: string,
-    input: { targets: Array<{ threadId: string; invocationId?: string | null }>; until: ThreadWaitUntil }) {
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clientId))
-      throw new InvocationError("invalid_tool_client_id");
-    return this.database.transaction(async tx => {
-      // Owner lock before the lease row: two turns that register waits on each
-      // other at the same moment would otherwise each hold their own row and
-      // wait for the other's.
-      await lockThreadWaitOwner(tx, lease.createdByUserId);
-      const row = await this.lockedLease(tx, lease, ["running"]);
-      return registerThreadWait(tx, { owner: lease.createdByUserId, waiting: row, callId, toolClientId: clientId,
-        targets: input.targets, until: input.until });
-    });
+  // The CLI commits this marker with registration, including reuse of a
+  // pending wait from an earlier turn. Delivery can win the race to the
+  // step boundary, so neither pending status nor terminal output suffices.
+  async hasDelegatedWait(lease: Invocation) {
+    const [registration] = await this.database.select({ id: cli.requestId }).from(cli).where(and(
+      eq(cli.createdByUserId, lease.createdByUserId), eq(cli.threadId, lease.threadId),
+      eq(cli.invocationId, lease.id), eq(cli.fence, lease.fence), eq(cli.operation, "thread.wait"),
+      eq(cli.state, "completed"), sql`${cli.outcomeRef} is not null`)).limit(1);
+    return !!registration;
   }
 
   /**
@@ -826,6 +958,27 @@ export class InvocationRepository {
             eq(browserHandoff.id,pending.evidence.browser_handoff_id),eq(browserHandoff.invocationId,current.id),
             eq(browserHandoff.createdByUserId,current.createdByUserId),eq(browserHandoff.status,"returned")));
           if (!handoff || !handoff.clientId || !handoff.resolvedAt) throw new InvocationError("browser_handoff_return_missing");
+          const cli = typeof pending.evidence.cli_request_id === "string";
+          const inFlight = cli && pending.evidence.cli_terminal_in_flight === true;
+          if (cli) {
+            const machine = await getDefaultMachineForThread(current.threadId, tx);
+            if (!machine || machine.createdByUserId !== current.createdByUserId || handoff.callId !== pending.callId)
+              throw new InvocationError("browser_handoff_authority_lost");
+            const proof = await tx.execute(sql`select s.id from browser_session s
+              join browser_resource r on r.id=s.browser_id and r.machine_id=s.machine_id
+              join bud_machine g on g.bud_id=s.bud_id and g.machine_id=s.machine_id
+              join terminal_cli_action c on c.machine_id=s.machine_id and c.thread_id=s.thread_id
+                and c.created_by_user_id=s.created_by_user_id and c.bud_id=s.bud_id
+              where c.request_id=${pending.evidence.cli_request_id} and c.invocation_id=${current.id}
+                and c.operation='browser.handoff' and c.state='pending' and c.outcome_ref=${handoff.id}
+                and s.machine_id=${machine.machineId} and s.id=${handoff.sessionId} and s.thread_id=${current.threadId} and s.bud_id=${current.budId}
+                and s.created_by_user_id=${current.createdByUserId} and r.created_by_user_id=s.created_by_user_id
+                and g.created_by_user_id=s.created_by_user_id and g.is_default
+                and r.control_state='agent' and not r.private_content
+                and r.retired_at is null and r.desired_state='open' and s.closed_at is null and s.desired_state='open'
+              for share of s,r,g skip locked`);
+            if (!proof.rowCount) throw new InvocationError("browser_handoff_authority_lost");
+          }
           const restarted = handoff.resolutionReason === "runtime_replaced";
           const browserSummary = restarted
             ? "The browser runtime was lost and replaced. Private work was interrupted, not completed by the user. Observe the recovered shared page without old target IDs before acting; do not repeat completed actions."
@@ -843,14 +996,15 @@ export class InvocationRepository {
             }).returning();
             messages.push(message);
             await tx.update(action).set({status:"completed",completedAt:sql`clock_timestamp()`,
-              evidence:{browser_handoff_id:handoff.id,continuation_restored:true}}).where(eq(action.id,pending.id));
+              evidence:{...pending.evidence,continuation_restored:true}}).where(eq(action.id,pending.id));
             continue;
           }
           answer = {clientId:handoff.clientId,createdAt:handoff.createdAt,answeredAt:handoff.resolvedAt,
-            evidence:{browser_handoff_id:handoff.id,continuation_restored:true},
-            payload:{tool:"browser_request_handoff",call_id:pending.callId,kind:"browser",ok:!restarted,
+            evidence:{...pending.evidence,continuation_restored:true},
+            payload:{tool:inFlight ? pending.kind : "browser_request_handoff",call_id:pending.callId,kind:"browser",ok:!restarted,
+              ...(inFlight ? { cli_request_id: pending.evidence.cli_request_id, terminal_outcome: "unknown" } : {}),
               resolution_reason:handoff.resolutionReason, task_completion_confirmed:false, runtime_replaced:restarted, ...(restarted ? {error:"browser_handoff_interrupted"} : {}),
-              handoff_id:handoff.id,summary:browserSummary}};
+              handoff_id:handoff.id,summary:inFlight ? "A browser handoff interrupted this terminal call. Its exit status is unknown. Inspect the terminal before sending more input. " + browserSummary : browserSummary}};
         } else if (pending.kind === BOOTSTRAP_PROPOSAL_TOOL) {
           const proposalId = pending.evidence?.bootstrap_proposal_id;
           const clientId = pending.evidence?.tool_client_id;
@@ -928,6 +1082,12 @@ export class InvocationRepository {
         answer = { payload: execution.payload, clientId: stored.clientId, createdAt: stored.createdAt,
           answeredAt: stored.answeredAt ?? new Date(), evidence: { question_request_id: requestId, continuation_restored: true } };
         }
+        if (pending.evidence?.terminal_tool && pending.evidence.cli_request_id) {
+          answer.payload.cli_request_id = pending.evidence.cli_request_id;
+          answer.payload.terminal_outcome = "unknown";
+          answer.payload.summary = String(answer.payload.summary) + " The terminal call was interrupted. Inspect it before continuing.";
+          answer.evidence = { ...pending.evidence, ...answer.evidence };
+        }
         const calls = await tx.select({ callId: llmCallTable.llmCallId, sequence: llmCallItemTable.sequence })
           .from(llmCallTable).innerJoin(llmCallItemTable, eq(llmCallItemTable.llmCallId, llmCallTable.llmCallId))
           .where(and(eq(llmCallTable.threadId, current.threadId), eq(llmCallTable.turnId, current.turnId),
@@ -950,7 +1110,8 @@ export class InvocationRepository {
               .where(and(eq(action.invocationId, current.id), eq(action.callId, block.id))).limit(1);
             if (dispatched) throw new InvocationError("continuation_action_ambiguous");
           }
-          const userTakeover=pending.evidence?.browser_handoff_id && pending.kind!=="browser_request_handoff";
+          const userTakeover=pending.evidence?.browser_handoff_id && (pending.evidence.cli_request_id
+            ? !pending.evidence.cli_terminal_in_flight : pending.kind!=="browser_request_handoff");
           const payload = isQuestion && !userTakeover ? answer.payload : deferredToolResult(block,
             pending.evidence?.browser_handoff_id ? "browser"
               : (pending.kind === AUTOMATION_PROPOSAL_TOOL || pending.kind === BOOTSTRAP_PROPOSAL_TOOL) ? "automation"
@@ -1011,6 +1172,11 @@ export class InvocationRepository {
           where h.invocation_id=agent_invocation.id and h.created_by_user_id=agent_invocation.created_by_user_id
           and h.status in ('pending','returned','canceled') and (h.status='canceled' or s.closed_at is not null or s.desired_state='closed'
             or t.deleted_at is not null or r.id is null or r.retired_at is not null
+            or not exists (select 1 from bud_machine g join machine m on m.machine_id=g.machine_id
+              where g.machine_id=s.machine_id and g.bud_id=h.bud_id and g.created_by_user_id=h.created_by_user_id
+                and m.created_by_user_id=h.created_by_user_id and m.deleted_at is null
+                and (g.is_default or not exists (select 1 from agent_invocation_action ca where ca.invocation_id=h.invocation_id
+                  and ca.call_id=h.call_id and ca.evidence ? 'cli_request_id')))
             or t.created_by_user_id is distinct from h.created_by_user_id
             or b.created_by_user_id is distinct from h.created_by_user_id))`
       )).for("update",{skipLocked:true}).limit(100);

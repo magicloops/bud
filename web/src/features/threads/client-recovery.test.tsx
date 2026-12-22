@@ -396,6 +396,9 @@ test('list buffers changes during a read, applies healthy patches without refetc
   await f.mount('list')
   const source = Source.all.at(-1)!
   await act(async () => source.emit('ready', { epoch: 'epoch', sequence: 0 }))
+  const initialRevision = f.list.machineRevision
+  await act(async () => source.emit('machine_presence', { machine_id: 'm', status: 'offline' }))
+  assert.equal(f.list.machineRevision, initialRevision + 1)
   await act(async () => source.emit('upsert', { epoch: 'epoch', sequence: 1, thread: row('older') }))
   await act(async () => pending.shift()!(page('snapshot')))
   assert.equal(f.list.threads[0].title, 'snapshot')

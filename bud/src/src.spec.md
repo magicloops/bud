@@ -10,7 +10,8 @@ Thin CLI entrypoint:
 
 - prints build metadata for `--version` before entering normal CLI parsing
 - handles internal `service-run <base>` before Tokio: loads installer-format `bud.env` as data, then execs the same binary with an explicit base directory
-- loads selected `bud.env` defaults and parses `BudArgs` with `clap` before Tokio; direct CLI > shell > file precedence
+- parses terminal commands, including `source` and `app`, without loading daemon defaults. App read help reflects the app API's limits and flags.
+- for daemon commands, loads selected `bud.env` defaults and parses `BudArgs` with `clap` before Tokio; direct CLI > shell > file precedence
 - initializes tracing
 - runs the daemon inside a Tokio `LocalSet`
 - delegates all real runtime behavior to `bud::run(...)`
@@ -418,7 +419,7 @@ Build metadata helpers for release artifacts.
   `git describe --tags --long --always --dirty` as `BUD_BUILD_DESCRIBE`
   (e.g. `v0.1.9-0-g1845b9b-dirty`); outside a git checkout the fallback is
   `v<crate>-dev` — both unmistakably non-release
-- detects `--version` / `-V` before normal daemon startup so release artifacts
+- detects `--version` / `-V` only before the `--` argument separator so release artifacts
   are inspectable without running service setup or tracing
 
 ### `run.rs`
@@ -619,3 +620,62 @@ regression covers worst-case escaping and rejection of oversized other commands.
 ## Web view listener availability
 
 `app.rs` advertises `listeners` and dispatches `listener_watch` to the [proxy manager](proxy/proxy.spec.md). `proto_wire.rs` maps control payloads 187 and 188 on both carriers. Transport cleanup cancels the watch.
+
+## Terminal CLI
+
+- `content_workspace.rs` builds independent private drafts, verifies pinned manifest hashes and modes, and saves the base, lock and unresolved request beside the working tree. It uses `rustix` for descriptor-relative walks without following links. Local snapshots must match on two scans.
+- `content_client.rs` reads pinned pages, waits up to 15 seconds for mirror readiness, records the request ID before acknowledging dispatch and carries the original context through publication.
+- `cli_content.rs` implements `bud content read|checkout|status|diff|publish|edit`, uses `similar` for bounded unified diffs and runs child argv in the checkout with output on stderr. It validates [content reads and publications](../../docs/proto.md#bud-content-operations) for terminal IPC. Only publication accepts a 3 MiB frame, bounded to 1 MiB of decoded replacement bytes. `cli.rs` sends the request ID before dispatch and preserves stale-parent errors.
+- `cli_contacts.rs` validates search, detail, revision and history requests, bounded JSON stdin and output for humans and pipelines.
+- `cli_browser.rs` validates `browser handoff --reason`, implements `browser exec`, reads a bounded file or stdin and handles JSON, partial failures and terminal-safe display. `browser_cli.rs` still manages the add-on.
+- `cli_web_view.rs` defines list, open, close and disable, validates literal HTTP loopback targets and renders results and errors.
+- `cli.rs` implements context, receipt and web view clients, bounded Unix listener and process identity checks. It manages `term/.cli/v1.sock` and the per-installation executable link.
+- `config.rs`, `main.rs` and `lib.rs` parse and run the commands without starting daemon services. `app.rs` owns listener lifetime and advertises availability.
+- [Terminal manager](terminal/terminal.spec.md#terminal-cli) owns attachment checks and pending requests. `proto_wire.rs` maps [control fields 192–195](../../docs/proto.md#terminal-cli-v13).
+
+## Repository mirror
+
+`lib.rs` registers `mirror.rs`. `app.rs` advertises the capability, dispatches
+complete sets and cancels obsolete work. `mirror.rs` verifies ticketed pulls,
+hard-links objects by digest and mode, publishes sealed commit trees with
+an atomic current link, probes declared commands in the login shell, reports
+readiness and removes released trees. A marker distinguishes managed Bud
+directories. Tests cover confinement, integrity, cleanup and prerequisites.
+
+## Location, Places and Health CLI
+
+`cli_data.rs` defines all three clap command groups and validates their flags,
+JSON stdin and socket arguments. `cli.rs` shares the personal-data output
+format and error handling with `cli_contacts.rs`. `app.rs` advertises the
+complete [v13 operation set](../../docs/proto.md#terminal-cli-v13).
+
+## CLI permissions
+
+`cli_app.rs` validates the two proposal commands and routes explicit
+installation setup and reads through the embedded Node helper. Only public
+proposal fields enter the socket. `config.rs` and `lib.rs` expose the
+commands. The app client never retries under the live Bud identity.
+
+## CLI integrations
+
+`cli_integrations.rs` supplies typed search and read commands, staged
+Google commands with bounded file or stdin input, result binding and
+terminal-safe display. `cli.rs` checks the operation at the socket.
+The manager grants a 65-second deadline for these commands. CLI v13
+requires service migration 0104 and a matching daemon restart.
+
+## Automation management
+
+`config.rs` and `lib.rs` route `bud automation` to `cli.rs`.
+`cli_integrations.rs` implements eight named commands with a shared
+60 KiB JSON reader and operation-bound output. `app.rs` advertises
+the full [v13 operation set](../../docs/proto.md#terminal-cli-v13).
+Only payload-free pending acknowledgements for the two automation
+reviews may cross execution generation changes.
+
+## Delegation
+
+`config.rs`, `lib.rs` and `cli.rs` route `bud thread` to the JSON command
+parser and renderer in `cli_integrations.rs`. The five [operations](../../docs/proto.md#delegation-commands)
+use five-second deadlines. A pending wait reports successful registration.
+It has no target content and does not park for user input.

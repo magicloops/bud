@@ -4,13 +4,14 @@ Node.js backend service providing REST API, SSE streams, WebSocket/gRPC daemon c
 
 ## Purpose
 
-Shared public `web_search`/`web_read` uses Firecrawl with service-owned durable
+Public `bud web search` and `bud web read` use Firecrawl with service-owned durable
 references, independently of the model provider. Configure the optional
-`FIRECRAWL_API_KEY` after migration 0037. `WEB_RETRIEVAL_ENABLED` defaults on;
+`FIRECRAWL_API_KEY` after migration 0101. `WEB_RETRIEVAL_ENABLED` defaults on;
 set `0` or `false` to disable it explicitly.
 See [web retrieval](src/web-retrieval/web-retrieval.spec.md). The environment
 template leaves the key empty, so tools remain unavailable until configured;
-no daemon change is needed.
+Apply migration 0104 before the coordinated CLI v13 service, worker and daemon upgrade.
+[Automation management](../docs/proto.md#automation-commands) requires a running human turn.
 
 The service is the central hub of the Bud system:
 - **REST API** - CRUD for buds, threads, messages, and terminal sessions

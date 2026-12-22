@@ -1,13 +1,13 @@
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { ulid } from "ulid";
 import { z } from "zod";
 import { db, type Database } from "../db/client.js";
-import { contactTable as contacts, dataAccessRequestTable as accessRequests, dataAppKeyTable as appKeys, dataEventTable as events,
+import { budTable as buds, budDataGrantTable as policies, contactTable as contacts, dataAccessRequestTable as accessRequests, dataAppKeyTable as appKeys, dataEventTable as events,
   dataInstallationSourceStateTable as states, dataInstallationTable as installations,
   dataSourceSettingHistoryTable as history, dataSourceSettingTable as settings, healthSleepSegmentTable as sleep,
   healthWorkoutTable as workouts, locationObservationTable as observations, locationVisitTable as visits } from "../db/schema.js";
 import { DataRequestError, validIdentifier } from "./contracts.js";
-import { DataGrants, type DataScope } from "./grants.js";
+import { DataGrants, lockDataOwner, type DataScope } from "./grants.js";
 import type { AccessLog } from "./access-log.js";
 
 /**
@@ -79,8 +79,8 @@ export class DataSources {
   }
 
   /** Refuses a read of a source that is off: the agent's and apps' shared gate. */
-  async requireOn(owner: string, scopes: readonly DataScope[]): Promise<void> {
-    const on = await this.enabled(owner);
+  async requireOn(owner: string, scopes: readonly DataScope[], database: Reader = this.database): Promise<void> {
+    const on = await this.enabled(owner, database);
     const off = sourcesOfScopes(scopes).find(source => !on.has(source));
     if (off) throw sourceOff(off);
   }
@@ -112,7 +112,7 @@ export class DataSources {
     return (await this.collection(owner, sourcesOfScopes(scopes))).filter(entry => entry.state !== "ok").map(entry => ({
       source: entry.source, state: entry.state, note: COLLECTION_NOTES[entry.state as Exclude<CollectionState, "ok">],
       ...(entry.state === "permission_restricted" ? {}
-        : { next_step: "If the task needs this, ask the user with data_source_request for this source." }),
+        : { next_step: "If needed during a user turn, load the source skill and use bud source request." }),
     }));
   }
 
@@ -147,10 +147,11 @@ export class DataSources {
     if (!parsed.success) throw new DataRequestError(400, "invalid_source_setting", "Provide enabled as true or false");
     const { enabled } = parsed.data;
     await this.database.transaction(async tx => {
-      const [prior] = await tx.select({ enabled: settings.enabled }).from(settings)
+      await lockDataOwner(tx, owner);
+      const [prior] = await tx.select({ enabled: settings.enabled, changedAt: settings.changedAt }).from(settings)
         .where(and(eq(settings.createdByUserId, owner), eq(settings.source, source))).for("update");
       if (prior?.enabled === enabled) return;
-      const changedAt = new Date();
+      const changedAt = new Date(Math.max(Date.now(), (prior?.changedAt.getTime() ?? 0) + 1));
       await tx.insert(settings).values({ createdByUserId: owner, source, enabled, changedAt, changedBy })
         .onConflictDoUpdate({ target: [settings.createdByUserId, settings.source], set: { enabled, changedAt, changedBy } });
       await tx.insert(history).values({ id: ulid(), createdByUserId: owner, source, enabled, changedAt, changedBy });
@@ -188,7 +189,7 @@ export class DataSources {
 
   /** One entry per source: the switch, what is stored, each phone's state, and who can read it. */
   async document(owner: string) {
-    const [rows, phoneStates, phones, grant, keys, stored, recent, appReads] = await Promise.all([
+    const [rows, phoneStates, phones, grant, keys, stored, recent, appReads, readers] = await Promise.all([
       this.database.select().from(settings).where(eq(settings.createdByUserId, owner)),
       this.database.select().from(states).where(eq(states.createdByUserId, owner)).orderBy(states.installationId).limit(600),
       this.database.select({ installationId: installations.installationId, lastReceivedAt: installations.lastReceivedAt })
@@ -199,6 +200,9 @@ export class DataSources {
         .where(and(eq(appKeys.createdByUserId, owner), eq(appKeys.status, "installed"))).orderBy(appKeys.id).limit(200),
       this.stored(owner),
       this.accessLog?.recent(owner), this.accessLog?.appReads(owner),
+      this.database.select({ source: policies.source, name: buds.name, version: policies.version }).from(policies)
+        .innerJoin(buds, and(eq(buds.budId, policies.budId), eq(buds.createdByUserId, owner), isNull(buds.deletedAt)))
+        .where(and(eq(policies.createdByUserId, owner), eq(policies.allowed, true))).orderBy(buds.name),
     ]);
     const lastReceived = new Map(phones.map(phone => [phone.installationId, phone.lastReceivedAt]));
     const detail = (source: SourceId) => source === "contacts" ? { history_days: grant.history_days, fields: grant.fields }
@@ -212,6 +216,7 @@ export class DataSources {
         installations: phoneStates.filter(state => state.source === source.id).map(state => ({
           installation_id: state.installationId, permission: state.permission, level: state.level, caveats: state.caveats,
           asked_at: state.askedAt, reported_at: state.reportedAt, last_received_at: lastReceived.get(state.installationId) ?? null })),
+        allowed_buds: readers.filter(r => r.source === source.id && r.version > 0).map(r => r.name),
         agent: { allowed: grant.scopes.includes(source.scope), grant_version: grant.version, detail: detail(source.id) },
         apps: keys.filter(key => appScopes(key.definition).includes(source.scope)).map(key => ({
           key_id: key.id, label: typeof key.definition.app_label === "string" ? key.definition.app_label : null,

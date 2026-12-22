@@ -80,7 +80,7 @@ Shared browser API types plus narrow response normalization helpers.
 | `ApiTerminalLimitReached` | The `409` body from opening a terminal at the per-thread cap (`limit`, `open_terminals`) |
 | `ApiMessage` | Message response (`message_id`, `client_id`, role, content) |
 | `ApiMessagePage` | Cursor-paged thread transcript window with `{ messages, page }` |
-| `ApiAgentEnvironment` | Client-safe Bud environment snapshot: `mode` (`normal`, `machine_offline` or `no_machine`, following the default machine), `machine_id`, `machine_status`, `reason`, the granted `machines`, plus terminal, web-view, and user-question tool availability |
+| `ApiAgentEnvironment` | Optional `machines[].cli_available` reports compatibility on a connected machine. Client-safe Bud environment snapshot: `mode` (`normal`, `machine_offline` or `no_machine`, following the default machine), `machine_id`, `machine_status`, `reason`, the granted `machines`, plus terminal, web-view, and user-question tool availability |
 | `ApiCreateMessageResponse` | Message-create response with canonical message fields plus optional `agent` startup metadata such as mode, machine status, and stream cursor |
 | `ApiAgentState` | Current in-flight agent snapshot with `stream_cursor`, environment, `pending_tool.client_id`, `pending_tool.started_at`, model-facing `pending_tool.args` for terminal tools (`terminal.wait` carries `until?`), `waiting_for_user` and `waiting_for_terminal` phase support, `draft_assistant.client_id`, `draft_assistant.started_at`, `draft_reasoning`, optional `context_budget`, and optional runtime-only `last_error` |
 | `ApiDraftReasoning` | Visible in-flight provider reasoning segment from `/agent/state.draft_reasoning`, keyed by `client_id` for reconciliation with persisted `role: "reasoning"` rows |
@@ -235,7 +235,8 @@ Shared model-list loading for workbench routes.
 - `getReasoningOptionsForModel(models, selectedModel)`
 - `getDefaultReasoningForModel(models, selectedModel)`
 - `normalizeReasoningForModel(models, selectedModel, currentReasoning)`
-- `useAvailableModels(budId?, refreshKey?)`
+- `useAvailableModels(budId?, refreshKey?, preferredModel?)`
+- `isLocalModel(id)` recognizes machine-local and DS4 selections. A missing local selection survives catalog refreshes so recovery requires explicit replacement. A catalog from another Bud is never shown.
 
 **Behavior**:
 - Loads `/api/models` globally or `/api/models?bud_id=...` for Bud-scoped
@@ -616,3 +617,22 @@ the service clears an address omitted from a move of more than 50 m. Tested in
 ## Web view listener availability
 
 `ApiProxiedSite.listener_state` carries running, stopped or unknown availability independently of site authorization. Missing reports render as unknown.
+
+## Bud grant state
+
+`api-types.ts` includes optional `ApiBudMachine.mirror` with state and a
+nullable commit. This is the public projection of the grant report.
+
+## Per-Bud permissions
+
+`data-sources.ts` models source readers, Bud decisions, grant selections and
+request attribution. `defaultSelection` honors saved choices even if the last
+selected grant was removed. `budDecision` binds the selected grant IDs to the
+review shown by the client. `data-sources.test.ts` covers the selection rules.
+
+`data-sources.ts` carries `can_save_places` in the owner review and serializes
+it only for Location settings. `data-sources.test.ts` covers the default
+and explicit opt-in.
+
+The access DTOs in `data-sources.ts` include grouped sources, optional
+policy version and the requesting machine for phone source reviews.

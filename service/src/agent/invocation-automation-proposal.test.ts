@@ -11,7 +11,7 @@ import { AutomationProposals, AUTOMATION_PROPOSAL_TOOL } from "../personal-data/
 import { Automations } from "../personal-data/automations.js";
 import { DataGrants } from "../personal-data/grants.js";
 import { InvocationRepository } from "./invocation-repository.js";
-import { AutomationManagement } from "../personal-data/automation-management.js";
+import { manageAutomation } from "../personal-data/automation-management.js";
 
 test("automation review parks atomically and resumes the same invocation with one durable result", { skip: process.env.BUD_DATA_DB_TEST !== "1" }, async () => {
   assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(new URL(config.databaseUrl).hostname));
@@ -59,97 +59,30 @@ test("automation review parks atomically and resumes the same invocation with on
       return { thread, lease, input, callId, clientId };
     };
     const first = await setup();
-    const management = new AutomationManagement(db);
-    const managementContext = { owner, invocationId: first.lease.id, workerId: first.lease.workerId!, fence: first.lease.fence, callId: "create-draft" };
-    const draftInput = { name: "Agent draft", instruction: "Review this contact" };
-    await assert.rejects(management.mutate(managementContext, "automations_create_draft", draftInput), /current management tool intent/);
-    await repo.recordAction(first.lease, managementContext.callId, "automations_create_draft");
-    const drafts = await Promise.all([management.mutate(managementContext, "automations_create_draft", draftInput),
-      management.mutate(managementContext, "automations_create_draft", draftInput)]);
-    assert.deepEqual(drafts[0], drafts[1]);
-    const draft = drafts[0].draft as Record<string, unknown>;
-    assert.equal(draft.bud_id, bud);
-    assert.equal(draft.model_mode, "inherit");
-    assert.equal(draft.origin_thread_id, first.thread);
-    assert.equal(draft.model, "");
-    assert.equal(draft.reasoning_effort, "none");
-    assert.deepEqual(draft.target, { mode: "existing_thread", thread_id: first.thread });
-    assert.deepEqual(draft.data_access, { scopes: ["contacts.read"], history_days: 30 });
-    assert.equal(drafts[0].active_revision, null);
-    await assert.rejects(management.mutate(managementContext, "automations_create_draft", { ...draftInput, name: "Changed retry" }), /different arguments/);
-    await assert.rejects(management.mutate({ ...managementContext, fence: 0 }, "automations_create_draft", draftInput), /no longer owns/);
-    await db.update(schema.agentInvocationTable).set({ origin: "automation" }).where(eq(schema.agentInvocationTable.id, first.lease.id));
-    await assert.rejects(management.mutate(managementContext, "automations_create_draft", draftInput), /cannot manage standing work/);
-    await db.update(schema.agentInvocationTable).set({ origin: "human" }).where(eq(schema.agentInvocationTable.id, first.lease.id));
-    await repo.completeAction(first.lease, managementContext.callId, { message_id: "fixture" });
+    const draft = { name: "Agent draft", instruction: "Review this contact" };
     const otherThread = randomUUID();
     await db.insert(schema.threadTable).values({ threadId: otherThread, budId: bud, createdByUserId: owner });
-    for (const [callId, target, expected] of [
-      ["null-target", null, { mode: "existing_thread", thread_id: first.thread }],
-      ["new-target", { mode: "new_thread" }, { mode: "new_thread" }],
-      ["other-target", { mode: "existing_thread", thread_id: otherThread }, { mode: "existing_thread", thread_id: otherThread }],
+    for (const [target, expected] of [
+      [null, { mode: "existing_thread", thread_id: first.thread }],
+      [{ mode: "new_thread" }, { mode: "new_thread" }],
+      [{ mode: "existing_thread", thread_id: otherThread }, { mode: "existing_thread", thread_id: otherThread }],
     ] as const) {
-      await repo.recordAction(first.lease, callId, "automations_create_draft");
-      const context = { ...managementContext, callId };
-      const input = { ...draftInput, target, model: null, reasoning_effort: null };
-      const created = await management.mutate(context, "automations_create_draft", input);
+      const created = await db.transaction(tx => manageAutomation(tx, first.lease, "automation.create-draft",
+        { ...draft, target, model: null, reasoning_effort: null }));
       assert.deepEqual((created.draft as Record<string, unknown>).target, expected);
       assert.equal((created.draft as Record<string, unknown>).model_mode, "inherit");
       assert.equal((created.draft as Record<string, unknown>).origin_thread_id, first.thread);
-      assert.equal((created.draft as Record<string, unknown>).reasoning_effort, "none");
       assert.equal(created.active_revision, null);
-      assert.deepEqual(await management.mutate(context, "automations_create_draft", input), created);
-      await repo.completeAction(first.lease, callId, { message_id: "fixture" });
     }
-    // Isolated schema has no FKs: insert a foreign-owner row that even targets
-    // this thread, ensuring list SQL filters ownership rather than just target.
+    await assert.rejects(db.transaction(tx => manageAutomation(tx, first.lease, "automation.create-draft",
+      { ...draft, model: "gpt-5.6-luna", reasoning_effort: "minimal" })),
+      /model=gpt-5.6-luna, reasoning_effort=minimal.*Omit model and reasoning_effort/);
     await db.insert(schema.automationTable).values({ id: "foreign-rule", createdByUserId: "foreign-owner", updatedByUserId: "foreign-owner",
       draft: { ...definition, target: { mode: "existing_thread", thread_id: first.thread } } });
-    await repo.recordAction(first.lease, "list-scope", "automations_list");
-    const listContext = { ...managementContext, callId: "list-scope" };
-    for (const input of [{}, { scope: null }, { scope: "thread" }]) {
-      const result = await management.read(listContext, "automations_list", input);
-      assert.equal(result.scope, "thread");
-      const items = result.items as Array<{ draft: { target: { thread_id?: string } } }>;
-      assert.equal(items.length, 2);
-      assert.ok(items.every(item => item.draft.target.thread_id === first.thread));
-    }
-    const all = await management.read(listContext, "automations_list", { scope: "all" });
-    assert.equal(all.scope, "all");
-    assert.equal((all.items as unknown[]).length, 5);
-    await assert.rejects(management.read(listContext, "automations_list", { scope: "foreign" }), /tool arguments/);
-    await assert.rejects(management.read(listContext, "automations_list", { thread_id: otherThread }), /tool arguments/);
-    await assert.rejects(management.read({ ...listContext, owner: "foreign" }, "automations_list", { scope: "all" }), /no longer owns/);
-    await repo.completeAction(first.lease, "list-scope", { message_id: "fixture" });
-    assert.deepEqual((await rules.get(owner, first.input.automation_id)).draft.target, { mode: "new_thread" });
-    await repo.recordAction(first.lease, "invalid-reasoning", "automations_create_draft");
-    const beforeInvalid = (await rules.list(owner)).items.length;
-    await assert.rejects(management.mutate({ ...managementContext, callId: "invalid-reasoning" },
-      "automations_create_draft", { ...draftInput, model: "gpt-5.6-luna", reasoning_effort: "minimal" }),
-      /model=gpt-5.6-luna, reasoning_effort=minimal.*Omit model and reasoning_effort/);
-    assert.equal((await rules.list(owner)).items.length, beforeInvalid);
-    await repo.completeAction(first.lease, "invalid-reasoning", { validation_failed: true });
-    await repo.recordAction(first.lease, "edit-draft", "automations_update_draft");
-    const edit = { automation_id: drafts[0].automation_id, expected_version: 0, definition: { ...draft, name: "Edited by agent" } };
-    const edited = await management.mutate({ ...managementContext, callId: "edit-draft" }, "automations_update_draft", edit);
-    assert.equal(edited.version, 1);
-    assert.deepEqual(await management.mutate({ ...managementContext, callId: "edit-draft" }, "automations_update_draft", edit), edited);
-    await repo.completeAction(first.lease, "edit-draft", { message_id: "fixture" });
-    await repo.recordAction(first.lease, "pause-draft", "automations_pause");
-    const pause = { automation_id: drafts[0].automation_id, expected_version: 1, cancel_pending: true, cancel_active: false };
-    const paused = await management.mutate({ ...managementContext, callId: "pause-draft" }, "automations_pause", pause);
-    assert.equal(paused.state, "paused");
-    assert.equal(paused.version, 2);
-    assert.deepEqual(await management.mutate({ ...managementContext, callId: "pause-draft" }, "automations_pause", pause), paused);
-    await repo.completeAction(first.lease, "pause-draft", { message_id: "fixture" });
-    await repo.recordAction(first.lease, "read-rule", "automations_get");
-    const readContext = { ...managementContext, callId: "read-rule" };
-    const readResult = await management.read(readContext, "automations_get", { automation_id: drafts[0].automation_id });
-    assert.equal(readResult.state, "paused");
-    await assert.rejects(management.read({ ...readContext, owner: "foreign" }, "automations_get", { automation_id: drafts[0].automation_id }), /no longer owns/);
-    await assert.rejects(management.read({ ...readContext, callId: "unrecorded" }, "automations_get", { automation_id: drafts[0].automation_id }), /no longer owns/);
-    await repo.completeAction(first.lease, "read-rule", { message_id: "fixture" });
-    await assert.rejects(management.read(readContext, "automations_get", { automation_id: drafts[0].automation_id }), /no longer owns/);
+    const list = await db.transaction(tx => manageAutomation(tx, first.lease, "automation.list", {}));
+    assert.equal((list.items as unknown[]).length, 1);
+    const all = await db.transaction(tx => manageAutomation(tx, first.lease, "automation.list", { scope: "all" }));
+    assert.equal((all.items as unknown[]).length, 4);
     const failing = Object.create(db) as typeof db;
     failing.transaction = ((work: (tx: unknown) => Promise<unknown>) => db.transaction(async tx => work(new Proxy(tx, {
       get(target, name) {
@@ -160,12 +93,6 @@ test("automation review parks atomically and resumes the same invocation with on
         const value = Reflect.get(target, name); return typeof value === "function" ? value.bind(target) : value;
       },
     })))) as typeof db.transaction;
-    await repo.recordAction(first.lease, "receipt-rollback", "automations_create_draft");
-    const beforeRollback = (await rules.list(owner)).items.length;
-    await assert.rejects(new AutomationManagement(failing).mutate({ ...managementContext, callId: "receipt-rollback" },
-      "automations_create_draft", draftInput), /injected parking failure/);
-    assert.equal((await rules.list(owner)).items.length, beforeRollback, "rule creation rolls back if its receipt cannot persist");
-    await repo.completeAction(first.lease, "receipt-rollback", { test_injected_failure: true });
     await assert.rejects(new InvocationRepository(failing).parkAutomationProposal(first.lease, first.callId, first.clientId, first.input), /injected parking failure/);
     assert.deepEqual((await proposals.list(owner)).items, []);
     const pending = await repo.parkAutomationProposal(first.lease, first.callId, first.clientId, first.input);

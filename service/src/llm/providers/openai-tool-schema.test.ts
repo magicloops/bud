@@ -13,8 +13,10 @@ for (const [model, effort] of [
   test(`${model} accepts the full enabled tool catalog without forwarding uniqueItems`, async () => {
     const tools = resolveAgentToolsForEnvironment(
       buildAgentEnvironmentSnapshot({ budId: "fixture", machines: [{ machineId: "machine", name: "Fixture", os: "test", online: true, isDefault: true }] }),
-      { automations: true, existingContactReviews: true, appPermissions: true },
+      { budContent: true },
     );
+    tools.push({ name: "fixture_unique", description: "Exercise uniqueItems removal",
+      parameters: { type: "object", properties: { ids: { type: "array", items: { type: "string" }, uniqueItems: true } }, required: [] } });
     const original = structuredClone(tools);
     assert.ok(JSON.stringify(tools).includes('"uniqueItems":true'));
     const provider = new OpenAIProvider("fixture-key");
@@ -38,17 +40,13 @@ for (const [model, effort] of [
       assert.deepEqual(params.include, ["reasoning.encrypted_content"]);
       assert.equal(params.temperature, undefined);
       assert.equal(params.top_p, undefined);
+      assert.deepEqual(params.tools.map((tool: { name: string }) => tool.name), tools.map(tool => tool.name));
       assert.equal(params.tools.length, tools.length);
       for (const tool of params.tools) {
         assert.equal(tool.strict, true);
         visit(tool.parameters);
       }
-      const create = params.tools.find((t: any) => t.name === "automations_create_draft");
-      assert.equal(create.parameters.properties.sources.properties.source_ids.maxItems, 32);
-      assert.equal(create.parameters.properties.max_invocations_per_day.maximum, 100);
-      assert.deepEqual(create.parameters.properties.sources.type, ["object", "null"]);
-      assert.ok(params.tools.some((t: any) => t.name === "automations_update_draft"));
-      assert.ok(params.tools.some((t: any) => t.name === "automations_request_existing_contacts"));
+      assert.ok(!params.tools.some((t: { name: string }) => t.name.startsWith("automations_")));
       const response = { id: "fixture", status: "completed", output: [] };
       if (!params.stream) return response;
       return (async function* () { yield { type: "response.completed", response }; })();

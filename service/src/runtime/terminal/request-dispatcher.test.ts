@@ -494,3 +494,17 @@ test("plain observes omit await and keep the short budget; command awaits omit q
   await assert.rejects(plain, /superseded_by_user_message/);
   await assert.rejects(commandWait, /superseded_by_user_message/);
 });
+
+test("detaching one dispatched response leaves the shell and another wait alone", async () => {
+  const frames: Record<string, unknown>[] = [];
+  const dispatcher = createDispatcher(createSession(), frames);
+  const other = dispatcher.observeTerminal("sess_test", { view: "screen" });
+  const detached = (detach: () => void) => { detach(); detach(); };
+  await assert.rejects(dispatcher.sendInteraction("sess_test", { text: "script", submit: true },
+    { onDispatched: detached }), /terminal_wait_detached/);
+  await assert.rejects(dispatcher.observeTerminal("sess_test", { await: "settled", onDispatched: detached }),
+    /terminal_wait_detached/);
+  assert.equal(frames.length, 3);
+  assert.equal(dispatcher.rejectPendingRequestsForSession("sess_test","end"), 1);
+  await assert.rejects(other, /end/);
+});

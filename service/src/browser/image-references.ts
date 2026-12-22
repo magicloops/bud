@@ -14,15 +14,24 @@ export const HYDRATED_IMAGE_LIMIT = 8;
  */
 export const IMAGE_TOKEN_ESTIMATE = 1_600;
 
-export function imageArtifactIds(block: CanonicalContentBlock): string[] {
+export function imageReferences(block: CanonicalContentBlock): { id: string; call: string; cli?: boolean }[] {
   if (block.type !== 'tool_result' || typeof block.content !== 'string') return [];
   try {
     const payload = JSON.parse(block.content);
     if (payload?.data?.output_withheld) return [];
     if (payload?.tool === 'browser_exec') return (Array.isArray(payload?.data?.images) ? payload.data.images.slice(0,2) : [])
-      .map((image: {id?: unknown}) => image?.id).filter((id: unknown): id is string => typeof id === 'string');
+      .flatMap((image: {id?: unknown}) => typeof image?.id === 'string' ? [{ id: image.id, call: block.tool_use_id }] : []);
+    if (['terminal.send','terminal.wait','terminal.observe'].includes(payload?.tool) && Array.isArray(payload.browser_cli_images)) {
+      return payload.browser_cli_images.slice(-HYDRATED_IMAGE_LIMIT).flatMap((ref: {id?: unknown; request_id?: unknown}) =>
+        typeof ref?.id === 'string' && typeof ref.request_id === 'string' && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(ref.request_id)
+          ? [{ id: ref.id, call: 'cli_' + ref.request_id, cli: true }] : []);
+    }
     return [];
   } catch { return []; }
+}
+
+export function imageArtifactIds(block: CanonicalContentBlock): string[] {
+  return imageReferences(block).map(ref => ref.id);
 }
 
 /** Newest image emissions, capped by images rather than tool-result blocks. */

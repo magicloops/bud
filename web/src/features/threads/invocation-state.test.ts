@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { ApiAgentInvocation, ApiAgentState, ApiPendingQuestion } from '../../lib/api-types.ts'
 import { dismissInvocationNotice, invocationAllowsLiveActivity, invocationNotice, invocationReviewPrompt, invocationSummary, isInvocationEvent, mergeInvocationEvent } from './invocation-state.ts'
-import { applyAgentStateOverlay } from './thread-message-state.ts'
+import { applyAgentStateOverlay, buildPendingToolMessageFromToolCall } from './thread-message-state.ts'
 
 const invocation = (overrides: Partial<ApiAgentInvocation> = {}): ApiAgentInvocation => ({
   invocation_id: 'inv-1', turn_id: 'turn-1', input_message_id: 'input-1', origin: 'human',
@@ -33,6 +33,11 @@ test('offline, expired and unknown statuses have honest labels without fallback'
   assert.equal(invocationSummary(state({ invocations: [invocation({ status: 'waiting_for_model' })] }))?.label, 'Waiting for the selected model')
   assert.equal(invocationSummary(state({ invocations: [invocation({ status: 'expired' })] }))?.canCancel, false)
   assert.equal(invocationSummary(state({ invocations: [invocation({ status: 'future_status' })] }))?.label, 'Status unavailable')
+  const waiting = invocationSummary(state({ invocations: [invocation({
+    origin: 'automation', status: 'waiting_for_machine', latest_start_at: '2026-09-04T01:00:00Z',
+  })] }))
+  assert.match(waiting!.label, /Waiting for .*Bud CLI.*Must start by/)
+  assert.equal(waiting!.canCancel, true)
   assert.equal(invocationSummary(state()), null)
 })
 
@@ -84,6 +89,9 @@ test('automation reviews recover once and completed decisions beat stale pending
   assert.equal(rows[0].client_id, pending.client_id)
   assert.equal(rows[0].created_at, pending.created_at)
   assert.equal(rows[0].tool_payload?.proposal_id, pending.proposal_id)
+  const terminal = buildPendingToolMessageFromToolCall({ turnId: pending.turn_id, callId: pending.call_id,
+    clientId: pending.client_id!, name: 'terminal.send', args: { text: 'bud automation' } })
+  assert.deepEqual(applyAgentStateOverlay([terminal], snapshot), rows)
   assert.deepEqual(applyAgentStateOverlay(rows, snapshot), rows)
   const runtime = { client_id: 'review-client', call_id: pending.call_id,
     name: 'automations_request_activation', args: pending.proposal }
@@ -120,6 +128,9 @@ test('existing-contact reviews recover once and completed decisions beat stale p
   assert.equal(rows[0].client_id, pending.client_id)
   assert.equal(rows[0].created_at, pending.created_at)
   assert.equal(rows[0].tool_payload?.proposal_id, pending.proposal_id)
+  const terminal = buildPendingToolMessageFromToolCall({ turnId: pending.turn_id, callId: pending.call_id,
+    clientId: pending.client_id!, name: 'terminal.send', args: { text: 'bud automation' } })
+  assert.deepEqual(applyAgentStateOverlay([terminal], snapshot), rows)
   assert.deepEqual(applyAgentStateOverlay(rows, snapshot), rows)
   const runtime = { client_id: 'review-client', call_id: pending.call_id,
     name: 'automations_request_existing_contacts', args: pending.proposal }

@@ -23,7 +23,7 @@ export type GoogleConnection = {
   access: Record<GoogleService, GoogleAccessLevel>
   recovery_required?: true
 } & Record<`${GoogleService}_access` | `${GoogleService}_write_access`, boolean>
-export type GoogleInventory = { configured: boolean; connections: GoogleConnection[] }
+export type GoogleInventory = { agent_reviews?: boolean; configured: boolean; connections: GoogleConnection[] }
 
 export function googleAccountLabel(connection: GoogleConnection) {
   return connection.email ?? connection.connection_id

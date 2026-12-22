@@ -26,7 +26,7 @@ control, input and media; private input is not a transcript event.
 - `pane.tsx`: owner/thread-visit-local discovery and open context. One serial
   event-driven inventory observer on a shared visit-owned state feed
   plus canonical live handoff events; initial history/inventory
-  seed a reveal baseline. New identities reveal once, polls/replay respect dismissal,
+  seed a reveal baseline. Only new handoff IDs reveal once. Inventory changes keep the session available without opening the pane. Polls and replay respect dismissal,
   obsolete fetches cannot select a browser in another visit.
 - `pane-state.ts` / `.test.ts`: strict first-party identities and reveal deduplication.
 - `pane.test.tsx`: mounted hook coverage for initial inventory, duplicate handoffs,
@@ -380,7 +380,7 @@ and early disposal; actual connection errors remain visible.
 
 Phase 7g browser discovery uses current inventory and handoff identity. No old
 browser_open result triggers reveal; historical observation cards are removed.
-REPL execution output uses the normal tool renderer. Dismissal and owner/thread
+CLI browser output uses the terminal renderer. Only explicit selection or a fresh service handoff can reveal Browser. The `browser_request_handoff` event survives removal of the provider tool. Dismissal and owner/thread
 visit fences remain unchanged.
 
 ## Workspace lifetime (REPL Phase 8)

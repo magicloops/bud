@@ -19,7 +19,7 @@ opens a viewer. Completed results use the existing summary/payload behavior.
 
 ### `web-retrieval.tsx`
 
-Concise `web_search`/`web_read` result summaries and source links inside the
+Historical `web_search`/`web_read` result summaries and source links inside the
 existing agent work group. Does not fetch pages or render retrieved HTML;
 HTTP(S) links open only on user action. Full tool evidence remains in the normal
 expandable payload. Results inherit the authenticated thread transcript boundary.
@@ -203,3 +203,17 @@ Cancel; they never own the browser by themselves. Return appears only for an
 actual return_control wait with a matching mounted controller. Historical results
 remain inert. Normal chat can redirect the task without a human completion receipt.
 `browser-handoff.test.tsx` covers action eligibility, targeted stop and inert history.
+
+## Personal data review
+
+`source-request.tsx` displays the server's Bud, limits, active shares and machine
+choices. Allow submits the reviewed selection. A separate phone report or answer
+cannot authorize a machine. `source-request.test.tsx` checks that clearing the
+selection disables approval.
+
+`source-request.tsx` explains that a Location approval grants read access
+and resets any separate place-saving permission.
+
+The source card selects the requesting machine and preserves existing
+approved selections. Both permission cards retain their historical event
+names for terminal CLI waits.

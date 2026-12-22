@@ -13,7 +13,7 @@ export const SKILL_DESCRIPTION_MAX_LENGTH = 1024;
 export const CATALOG_MAX_BYTES = 8 * 1024;
 
 export type SkillSummary = { name: string; description: string };
-export type ParsedSkill = SkillSummary & { /** The instructions: everything after the frontmatter. */ body: string };
+export type ParsedSkill = SkillSummary & { /** The instructions: everything after the frontmatter. */ body: string; requires?: string[]; cli?: string[]; compatibility?: string };
 
 /** Why a `SKILL.md` is not a valid skill, in words a person or a model can act on. */
 export class SkillFormatError extends Error {
@@ -51,7 +51,21 @@ export function parseSkill(text: string, directory: string): ParsedSkill {
   if (line.length > SKILL_DESCRIPTION_MAX_LENGTH) {
     throw new SkillFormatError(`The description is ${line.length} characters; the limit is ${SKILL_DESCRIPTION_MAX_LENGTH}.`);
   }
-  return { name, description: line, body: normalized.slice(match[0].length).trim() };
+  const { metadata, compatibility } = data as { metadata?: Record<string, unknown>; compatibility?: unknown };
+  function commands(field: string): string[] {
+    const value = metadata?.[field];
+    if (value === undefined) return [];
+    if (typeof value !== "string") throw new SkillFormatError("metadata." + field + " must be a space-separated string.");
+    const words = [...new Set(value.trim().split(/\s+/).filter(Boolean))];
+    if (words.length > 32 || words.some(word => !/^[a-zA-Z0-9_][a-zA-Z0-9_.+-]{0,63}$/.test(word))) {
+      throw new SkillFormatError("metadata." + field + " needs up to 32 simple command names.");
+    }
+    return words;
+  }
+  const requires = commands("requires"), cli = commands("bud-cli");
+  return { name, description: line, body: normalized.slice(match[0].length).trim(),
+    ...(requires.length ? { requires } : {}), ...(cli.length ? { cli } : {}),
+    ...(typeof compatibility === "string" ? { compatibility } : {}) };
 }
 
 export const SKILLS_HEADING = "# Skills";

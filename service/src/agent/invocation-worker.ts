@@ -2,13 +2,11 @@ import { isModelSelectionError } from "../llm/reasoning-policy.js";
 import { randomUUID } from "node:crypto";
 import { InvocationError, InvocationRepository, type Invocation } from "./invocation-repository.js";
 import type { AgentExecutionHooks, AgentTurnOutcome } from "./execution-lifecycle.js";
-import { AutomationManagement } from "../personal-data/automation-management.js";
-import { DataRequestError } from "../personal-data/contracts.js";
 
-type Repository = Partial<Pick<InvocationRepository, "parkBrowserHandoff" | "parkUserBrowserHandoff" | "parkSourceRequest" | "registerThreadWait">>
+type Repository = Partial<Pick<InvocationRepository, "parkTerminalCliWait" | "parkUserBrowserHandoff" | "hasDelegatedWait">>
   & Pick<InvocationRepository,
     | "claim" | "recoverExpired" | "expireQueued" | "heartbeat" | "start" | "defer" | "recordAction" | "completeAction"
-    | "parkQuestion" | "parkAppDataRequest" | "parkAutomationProposal" | "parkBootstrapProposal"
+    | "parkQuestion"
     | "prepareQuestionContinuation" | "finish">;
 export type InvocationPreflight = "ready" | "waiting_for_machine" | "waiting_for_model" | "retry_wait";
 export interface InvocationExecutor {
@@ -19,7 +17,7 @@ export interface InvocationExecutor {
 // Explicitly started by the composition root only after shared admission is
 // enabled. Constructing this worker neither polls nor starts an agent.
 export class InvocationWorker {
-  private readonly workerId = randomUUID();
+  readonly workerId = randomUUID();
   private readonly controllers = new Set<AbortController>();
   private readonly active = new Set<Promise<boolean>>();
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -34,7 +32,6 @@ export class InvocationWorker {
     private readonly repository: Repository = new InvocationRepository(),
     private readonly reportError: (code: string) => void = () => {},
     private readonly concurrency = 4,
-    private readonly automationManagement: Pick<AutomationManagement, "read" | "mutate"> = new AutomationManagement(),
   ) {
     if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 32) throw new Error("invalid_worker_concurrency");
   }
@@ -157,14 +154,18 @@ export class InvocationWorker {
       await this.repository.prepareQuestionContinuation(invocation);
       const hooks: AgentExecutionHooks = {
         invocation: { id: invocation.id, fence: invocation.fence, workerId: invocation.workerId! },
-        // An automation run reads the Bud's files but does not change them.
-        budContentEdit: invocation.origin !== "automation",
         checkpoint: renew,
-        browserWaitParked: () => {
-          ended = true;
-          parked = true;
-          if (heartbeat) clearTimeout(heartbeat);
-        },
+        ...(invocation.origin === "human" && this.repository.parkTerminalCliWait ? {
+          parkTerminalCliWait: async (boundary: { callId: string; tool: string; clientId: string }) => {
+            ended = true;
+            if (heartbeat) clearTimeout(heartbeat);
+            await renew();
+            const result = await this.repository.parkTerminalCliWait!(invocation, boundary);
+            if (result) parked = true;
+            else { ended = false; scheduleHeartbeat(); }
+            return result;
+          },
+        } : {}),
         parkUserBrowserHandoff: async nextCall=>{
           if(!this.repository.parkUserBrowserHandoff)return null;
           await renew();
@@ -178,14 +179,6 @@ export class InvocationWorker {
           await renew();
           await this.repository.recordAction(invocation, directive.callId, directive.tool);
         },
-        parkBrowserHandoff: async (callId, handoffId) => {
-          await renew();
-          ended = true;
-          if (heartbeat) clearTimeout(heartbeat);
-          if (!this.repository.parkBrowserHandoff) throw new Error("browser_handoff_unavailable");
-          await this.repository.parkBrowserHandoff(invocation,callId,handoffId);
-          parked = true;
-        },
         parkQuestion: async (directive, questionRequestId) => {
           await renew();
           // Stop renewal before releasing the lease. The question/answer rows
@@ -195,95 +188,9 @@ export class InvocationWorker {
           await this.repository.parkQuestion(invocation, directive.callId, questionRequestId);
           parked = true;
         },
-        parkAppDataRequest: async (callId, clientId, input) => {
-          await renew();
-          ended = true;
-          if (heartbeat) clearTimeout(heartbeat);
-          const request = await this.repository.parkAppDataRequest(invocation, callId, clientId, input);
-          parked = true;
-          return request;
-        },
-        // Only a turn the user started can ask them for a data source: nobody answers an automation's.
-        ...(invocation.origin === "human" && this.repository.parkSourceRequest ? { parkSourceRequest: async (callId: string, clientId: string, input: unknown) => {
-          await renew();
-          ended = true;
-          if (heartbeat) clearTimeout(heartbeat);
-          try {
-            const result = await this.repository.parkSourceRequest!(invocation, callId, clientId, input);
-            if (result.kind === "request") {
-              parked = true;
-            } else {
-              // Answered at once: nothing was parked. Continue through the ordinary result path.
-              ended = false;
-              scheduleHeartbeat();
-            }
-            return result;
-          } catch (error) {
-            if (error instanceof DataRequestError && !controller.signal.aborted) {
-              ended = false;
-              scheduleHeartbeat();
-            }
-            throw error;
-          }
-        } } : {}),
-        // Not for an automation run. It is held to its rule's data ceiling and
-        // fed untrusted event input; a thread it started would run with the
-        // owner's full agent permissions and outside the automation cap.
-        ...(invocation.origin !== "automation" && this.repository.registerThreadWait ? { registerThreadWait: async (callId: string, clientId: string,
-          input: Parameters<InvocationRepository["registerThreadWait"]>[3]) => {
-          // Registration never parks: the lease stays this worker's and the turn ends after this step.
-          await renew();
-          return this.repository.registerThreadWait!(invocation, callId, clientId, input);
-        } } : {}),
-        parkAutomationProposal: async (callId, clientId, input) => {
-          await renew();
-          ended = true;
-          if (heartbeat) clearTimeout(heartbeat);
-          try {
-            const proposal = await this.repository.parkAutomationProposal(invocation, callId, clientId, input);
-            parked = true;
-            return proposal;
-          } catch (error) {
-            // Validation rejects before the atomic park commits. The original
-            // lease still owns the invocation and can record a tool error.
-            if (error instanceof DataRequestError && !controller.signal.aborted) {
-              ended = false;
-              scheduleHeartbeat();
-            }
-            throw error;
-          }
-        },
-        parkBootstrapProposal: async (callId, clientId, input) => {
-          await renew();
-          ended = true;
-          if (heartbeat) clearTimeout(heartbeat);
-          try {
-            const result = await this.repository.parkBootstrapProposal(invocation, callId, clientId, input);
-            if (result.kind === "proposal") {
-              parked = true;
-            } else {
-              // Nothing was parked or released. Continue through the ordinary
-              // result/checkpoint path, retaining heartbeat renewal.
-              ended = false;
-              scheduleHeartbeat();
-            }
-            return result;
-          } catch (error) {
-            if (error instanceof DataRequestError && !controller.signal.aborted) {
-              ended = false;
-              scheduleHeartbeat();
-            }
-            throw error;
-          }
-        },
-        executeAutomationTool: async (name, callId, input) => {
-          await renew();
-          const context = { owner: invocation.createdByUserId, invocationId: invocation.id,
-            workerId: invocation.workerId ?? "", fence: invocation.fence, callId };
-          return name === "automations_list" || name === "automations_get" || name === "automations_history"
-            ? this.automationManagement.read(context, name, input)
-            : this.automationManagement.mutate(context, name, input);
-        },
+        ...(invocation.origin !== "automation" && this.repository.hasDelegatedWait ? {
+          hasDelegatedWait: () => this.repository.hasDelegatedWait!(invocation),
+        } : {}),
         afterTool: async (directive, execution, messageId) => {
           await renew();
           // Store references and compact facts, not contacts/credentials or

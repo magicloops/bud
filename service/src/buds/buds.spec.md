@@ -43,3 +43,6 @@ Unit tests with a fake transaction: `createBud` (next free palette colour among 
 owner's live Buds, an explicit accent kept, default grant and origin machine when a
 machine is given) and `grantMachine` (first machine is the default, a later one is not,
 an existing grant is a no-op, another owner's or a deleted Bud returns false).
+
+When cloning, `repository.ts` holds share locks on the owner's source
+machine grants through the copy transaction, including CLI delegation.

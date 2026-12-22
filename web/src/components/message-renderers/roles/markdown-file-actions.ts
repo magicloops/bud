@@ -95,3 +95,15 @@ function isLocalHref(href: string): boolean {
   }
   return true
 }
+
+/** Resolve the service copy even if the terminal is offline or no longer exists. */
+export function budFileLink(input: string | undefined): string | null {
+  if (!input || !/^(?:\/[^/]|~\/)/.test(input)) return null
+  let decoded: string
+  try { decoded = decodeURIComponent(input) } catch { return null }
+  const match = /\/buds\/([\w-]+)\/(?:current|commits\/([a-f0-9]{40}))\/(BUD\.md|skills\/[\w-]+\/.+)$/.exec(decoded)
+  if (!match || match[3].split('/').some(part => !part || part.startsWith('.')) || /[\\\0\r\n]/.test(decoded)) return null
+  const params = new URLSearchParams({ path: match[3] })
+  if (match[2]) params.set('commit', match[2])
+  return '/' + match[1] + '/content?' + params.toString()
+}

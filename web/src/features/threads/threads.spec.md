@@ -254,6 +254,15 @@ Thread-scoped file viewer state and fetch flow for user-clicked transcript paths
 - `FileViewerKind`
 - `FileViewerStatus`
 
+### `web-view-events.ts` and `web-view-events.test.ts`
+
+Track committed opens and detaches once per thread visit. `use-agent-stream.ts`
+forwards live `web_view.changed` events separately from transcript cursors.
+Check thread, machine, site and attachment revision against the authorized
+refresh before presentation. Historical tool payloads retain their path check.
+Ignore terminal output, list operations, duplicates and historical messages.
+A manual pane change during refresh cancels presentation. Only an open reveals Web.
+
 ### `use-web-view.ts`
 
 Thread-scoped proxied web-view state and hosted-auth bootstrap flow.
@@ -484,13 +493,18 @@ Node-tested in `thread-terminals.test.ts`.
 
 ### `agent-environment.ts`
 
-`applyTerminalMachinePresence(current, { budId, defaultMachineId, terminalMachineId, online })`:
-the terminal connection as live evidence for the agent environment. The
-environment follows the Bud's default machine, so it changes only when the
-terminal on screen runs on that machine (mode `normal` / `machine_offline`,
-`machine_status`, `reason`, that machine's entry in `machines`, machine tool
-availability). A terminal on another machine, and a `no_machine` environment,
-are left alone. Node-tested in `agent-environment.test.ts`.
+`newChatRecoveryState` uses the active Bud inventory and live presence before thread creation.
+Terminal presence updates a known grant only. The default controls the
+environment mode and local preview availability. Any connected grant
+enables terminal work. `machineRecovery` distinguishes missing grants,
+disconnection, secondary access and an incompatible CLI.
+`agent-environment.test.ts` covers changes of presence and unknown machines.
+
+`use-thread-list.ts` exposes `machineRevision` for feed readiness, presence,
+foreground return and manual refresh. The route reloads the authorized
+environment and scoped models without replaying stale conversation state.
+`client-recovery.test.tsx` checks invalidation. `invocation-state.ts`
+includes the latest start time for machine and model waits when supplied.
 
 ### `use-thread-terminals.ts`
 
@@ -1057,9 +1071,9 @@ Pure helpers, Node-tested in `started-threads.test.ts`:
 `{ threads, refresh }` from `GET /api/threads/:thread_id/started`. It reads on
 mount, whenever `parentActive` flips (the route passes "a turn is live"), on
 `refresh()` (the route calls it when a thread tool result arrives), and every
-`pollMs` while `startedThreadsNeedRefresh(threads)`; a hidden tab skips its
-polls. Once every started thread is settled nothing is read until one of the
-other triggers. A failed read keeps the last list; a stale response is dropped.
+`pollMs` while the parent is active or `startedThreadsNeedRefresh(threads)`.
+This discovers CLI starts during a turn. A hidden tab skips polls. Polling
+ends when the parent is idle and all children are settled. A failed read keeps the last list; a stale response is dropped.
 
 ### `thread-waits.ts`
 
@@ -1112,3 +1126,15 @@ null)` (in-app navigation to `/$budId/content`).
 ## Web view listener availability
 
 `use-web-view.ts` polls the owner and thread scoped machine list every five seconds while the Web pane and document are visible. It discards superseded responses, stops on access loss and updates metadata without replaying a bootstrap grant.
+
+`use-web-view.test.tsx` mounts the attachment hook and checks overlapping
+reads, stale opens, manual selection and unmount during a refresh.
+
+## Browser CLI presentation
+
+A fresh service-issued `browser_request_handoff` still reveals Browser.
+Terminal output from `bud browser exec` and retained screenshot references
+leave pane selection alone. On reload the existing pending card recovers
+from the thread's authorized state. See the [browser pane](../browser/browser.spec.md).
+
+`invocation-state.test.ts` checks both automation cards replace the pending terminal row with the same client ID exactly once when durable state arrives.

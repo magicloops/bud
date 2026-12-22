@@ -612,7 +612,7 @@ The helper uses Node's built-in evaluator, 128 MiB old-space, 64 KiB code, 32 Ki
 text plus 2 KiB error, and a maximum 30-second cell deadline. These are execution
 bounds, not a host-code sandbox. Worker generations are separate from browser
 workspace generations. Phase 2 advertises `repl:true` only with all worker/facade/artifact modules present.
-Service receipt/parking and the development catalog are integrated. Interaction/device and comparative
+The service checks CLI receipts and controls handoffs. Interaction/device and comparative
 acceptance remain in
 the [implementation plan](../../../plan/bud-owned-browser/repl-implementation.md).
 
@@ -923,3 +923,13 @@ URLs, target/document/frame/focus/controller tokens, tickets or raw errors are
 logged. Deadlines, credit, authority and retry behavior are unchanged. Rebuild
 and restart the daemon to collect these events; see
 [production investigation](../../../debug/production-browser-media-delivery-stall.md).
+
+## Terminal execution
+
+The [terminal client](../cli_browser.rs) sends `browser.exec` through the
+service. The daemon receives ordinary broker-issued REPL commands, subject
+to the existing workspace, control and capture checks. The CLI cannot
+choose a workspace or supply a capture ticket. Browser add-on management
+is unchanged. `browser.handoff` asks the service to park the invocation.
+The daemon still requires explicit user takeover through the existing
+controller protocol. A terminal command has no control privilege. [Phase 4c](../../../plan/skills-and-cli/phase-4-browser.md) routes agent browser work through these commands. It adds no new daemon messages.

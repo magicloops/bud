@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import assert from "node:assert/strict";
 import { constants, generateKeyPairSync, privateDecrypt, randomUUID, sign } from "node:crypto";
 import { test } from "node:test";
@@ -107,10 +108,17 @@ test("app data approval, encrypted recovery, scoped proof and revocation are dur
   // pauses its existing link, including one with no time limit.
   const [site] = await database.select().from(schema.proxiedSiteTable).where(eq(schema.proxiedSiteTable.proxiedSiteId, sites[0]));
   assert.equal(site.targetScheme, "http");
+  const stale = await repo.get(owners[0], pending[0].request_id);
   const link = await createShare({ owner: owners[0], site, body: { label: "Partner", expires_in_seconds: null } });
   const shared = { owner: owners[0], site, shareId: link.share.shareId };
   const decision = "approval-retry";
-  const approved = await Promise.all([approve(pending[0].request_id, decision), approve(pending[0].request_id, decision)]);
+  const review = await repo.get(owners[0], pending[0].request_id);
+  assert.equal(review.affected_shares?.[0].label, "Partner");
+  const decide = (review_hash?: string) => repo.decide(owners[0], pending[0].request_id,
+    { decision: "approve", expected_version: 0, idempotency_key: decision, review_hash });
+  await assert.rejects(decide(stale.review_hash), expectCode("app_data_conflict"));
+  await assert.rejects(decide(), expectCode("app_data_conflict"));
+  const approved = await Promise.all([decide(review.review_hash), decide(review.review_hash)]);
   const key = approved[0].key!;
   assert.ok((await getShare(shared.owner, site, shared.shareId))?.suspendedAt);
   await assert.rejects(confirmShare({ ...shared, dataAccessAck: [] }), { code: "share_data_access_changed" });
@@ -249,6 +257,86 @@ test("app data approval, encrypted recovery, scoped proof and revocation are dur
   const backendInstalled = await repo.get(owners[0], backendRequest.request_id);
   await repo.revoke(owners[0], installedByHelper.key_id, { expected_version: backendInstalled.key!.version, idempotency_key: "helper-revoke" });
   await assert.rejects(helper.query(installedByHelper.key_id, "contacts"), /app_data_permission_denied/);
+
+  // Exercise both bindings through the shared backend helper and optionally
+  // the built Unix command. The child has no terminal socket or machine identity.
+  const home = await mkdtemp(join(tmpdir(), "bud-app-cli-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const cli = (args: string[], input?: unknown) => new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+    const child = spawn(process.env.BUD_TEST_BINARY!, ["app", ...args, "--json"], { env: { PATH: process.env.PATH, HOME: home } });
+    let stdout = "", stderr = "";
+    child.stdout.on("data", chunk => { stdout += chunk; });
+    child.stderr.on("data", chunk => { stderr += chunk; });
+    child.once("error", reject).once("close", code => resolve({ code, stdout, stderr }));
+    child.stdin.end(input && JSON.stringify(input));
+  });
+  for (const installation of ["report", "backend"]) {
+    const stateRoot = join(home, ".local", "share", "bud", "app-data");
+    const local = new BudAppData({ appId: installation, apiOrigin, stateRoot });
+    const metadata = await local.initialize();
+    const destination = { installation, public_key: metadata.public_key,
+      ...(installation === "backend" ? { proxied_site_id: sites[0] } : {}) };
+    const proposal = await repo.request({ ...await intent(installation), machineId: machines[0] }, { ...request, destination,
+      data_access: { ...request.data_access, scopes: ["contacts.read", "location.read", "health.read"],
+        location_precision: "rounded_2_decimals", health_types: ["workouts"] } });
+    const review = await repo.get(owners[0], proposal.request_id);
+    assert.equal(review.destination.proxied_site_id, installation === "backend" ? sites[0] : null);
+    await assert.rejects(approve(proposal.request_id), expectCode("app_data_conflict"));
+    const grant = await repo.decide(owners[0], proposal.request_id, { decision: "approve",
+      review_hash: review.review_hash, expected_version: 0, idempotency_key: randomUUID() });
+    const context = { request_id: proposal.request_id, key_id: grant.key!.key_id,
+      recipient_fingerprint: metadata.recipient_fingerprint, expires_at: grant.key!.setup_expires_at.toISOString() };
+    const run = (...args: string[]) => cli([...args, "--installation", installation]);
+    if (process.env.BUD_TEST_BINARY) {
+      const install = await cli(["install", "--installation", installation, "--file", "-"], context);
+      assert.equal(install.code, 0, install.stderr);
+      assert.deepEqual(JSON.parse(install.stdout), { status: "installed", key_id: context.key_id });
+    }
+    assert.equal((await local.install(context)).status, "installed");
+    const reader = await BudAppData.installed(installation, stateRoot);
+    const from = new Date(Date.now() - 3600_000).toISOString(), to = new Date().toISOString();
+    const commands: [string[], string, Record<string,string>][] = [
+      [["contacts", "search"], "contacts", {}], [["location", "recent"], "location/recent", {}],
+      [["health", "workouts", "--from", from, "--to", to], "health/workouts", { from, to }],
+    ];
+    // App authority survives a turn ending or being canceled. Restore the
+    // running fixture last so subsequent proposals can use the same worker.
+    for (const status of ["succeeded", "canceled", "running"] as const) {
+      await database.update(schema.agentInvocationTable).set(status === "running"
+        ? { status, reservesThread: true, workerId: "app-key-worker", leaseExpiresAt: new Date(Date.now() + 3600_000), cancelRequestedAt: null }
+        : { status, reservesThread: false, workerId: null, leaseExpiresAt: null, cancelRequestedAt: status === "canceled" ? new Date() : null })
+        .where(eq(schema.agentInvocationTable.id, invocations[0]));
+      for (const [command, resource, params] of commands) {
+        await reader.queryInstalled(resource, params);
+        if (process.env.BUD_TEST_BINARY) {
+          const read = await run(...command);
+          assert.equal(read.code, 0, read.stderr);
+          assert.equal(JSON.parse(read.stdout).permission.key_id, context.key_id);
+        }
+      }
+    }
+    const filter = { actor_kind: "app", actor_ref: context.key_id };
+    const activity = new AccessLog(database);
+    const history = (await activity.list(owners[0], filter)).items;
+    assert.equal(history.length, process.env.BUD_TEST_BINARY ? 18 : 9);
+    assert.ok(history.every(entry => entry.channel === "cli" && entry.machine_id === machines[0] && !entry.terminal_session_id));
+    assert.equal((await activity.list(owners[1], filter)).items.length, 0);
+    await app.inject({ url: "/api/app-data/contacts", headers: { authorization: "Bearer " + context.key_id + "." + "x".repeat(43) } });
+    assert.equal((await activity.list(owners[0], filter)).items.length, history.length);
+    await database.delete(schema.budMachineTable).where(eq(schema.budMachineTable.budId, buds[0]));
+    assert.equal((await repo.get(owners[0], proposal.request_id)).binding_blocked, true);
+    await assert.rejects(reader.queryInstalled("contacts"), /app_data_permission_denied/);
+    await database.insert(schema.budMachineTable).values({ budId: buds[0], machineId: machines[0], createdByUserId: owners[0], isDefault: true });
+    await reader.queryInstalled("contacts");
+    await repo.revoke(owners[0], context.key_id, { expected_version: 1, idempotency_key: randomUUID() });
+    await assert.rejects(reader.queryInstalled("contacts"), /app_data_permission_denied/);
+    assert.equal((await activity.list(owners[0], { ...filter, outcome: "failed" })).items.length, 2);
+    if (process.env.BUD_TEST_BINARY) {
+      const denied = await run("contacts", "search");
+      assert.equal(denied.code, 3);
+      assert.equal(denied.stdout, "");
+    }
+  }
 
   const expiring = await make("expires");
   const setup = await approve((await make("setup-expires")).request_id);
