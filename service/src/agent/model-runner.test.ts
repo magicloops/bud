@@ -806,6 +806,15 @@ test("extractToolCall parses terminal_send text and tolerates the legacy raw_tex
   );
 });
 
+test("retired file calls cannot dispatch alongside a live skill load", () => {
+  const runner = new AgentModelRunner(createRuntime() as never, createLogger() as never, false, false);
+  const calls = runner.extractToolCalls({
+    id: "content", content: [], stopReason: "tool_use",
+    toolCalls: ["bud_read", "bud_apply_patch", "skill_load"].map(name => ({ id: name, name, input: { name: "content" } })),
+  });
+  assert.deepEqual(calls.map(call => call.tool), ["skill_load"]);
+});
+
 test("extractToolCalls ignores retired web view directives", () => {
   const runner = new AgentModelRunner(
     createRuntime() as never,

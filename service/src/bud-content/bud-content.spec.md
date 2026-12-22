@@ -3,8 +3,8 @@
 A Bud's own content (`BUD.md` and skills) as a git repository the service
 manages. This folder holds the repository and its storage (phase 4a), what a
 thread's prompt carries from its Bud (phase 4b), and the one path by which
-content changes (phase 4c). The agent's tools are in `../agent/bud-tools.ts`
-and `../agent/bud-tool-executor.ts`; the owner's routes are in
+content changes (phase 4c). The agent reads and publishes through
+`../agent/content-cli.ts` and loads skills through `../agent/bud-tool-executor.ts`; the owner's routes are in
 `../routes/bud-content.ts`. Skills (phase 4e) are parsed and validated here;
 the built-in ones live in `../agent/skills/`.
 
@@ -102,9 +102,9 @@ the context budget uses to recognise the message by its heading.
 content a thread uses now, or null: `BUD.md` and the catalog of the Bud's own
 skills at the thread's revision, merged with the built-in skills. The revision is `checkpointCommit` (the
 `bud_commit` on the thread's own latest completed checkpoint) or else
-`thread.bud_commit`. A new thread is created on the Bud's current commit, a
-fork on its source's revision, and a checkpoint records the Bud's commit of
-that moment, so the Bud's part changes only when the thread compacts. Threads
+`thread.bud_commit`. New chats and forks capture the current published commit at
+creation. A source checkpoint bounds the inherited conversation. Each
+thread refreshes its own revision only when it completes compaction. Threads
 from before the feature have no revision: they get the built-in skill catalog
 alone until they compact.
 
@@ -123,7 +123,6 @@ approval check, commit against the expected head.
 |---|---|
 | `prepare({ expectedParent, changes, summary })` | Validate and store an immutable candidate. The [CLI](../agent/content-cli.ts) supplies a transaction-bound pointer to publish with its receipt and audit. |
 | `change({ expectedParent, changes, summary })` | The owner's edit. A head that has moved is `stale_parent`; the caller decides |
-| `patch({ patch, summary })` | The Bud's edit. Applied to the current head; if another change lands first it is applied again (three attempts). A patch that does not parse or apply is `BudPatchRejected` with the head and the current text of the files it named |
 | `restore({ to, expectedParent })` | A new commit with an earlier commit's content |
 
 The approval check (`approve`) passes everything today. It is the single place
@@ -160,15 +159,6 @@ that parse, and those that do not (with the reason), in one read. An invalid
 skill is reported and left out of the catalog, never thrown, so one bad skill
 does not take the rest away.
 
-### `patch.ts` / `patch.test.ts`
-
-The patch format the Bud uses, in the style of Codex `apply_patch`
-(`*** Begin Patch`, `*** Add File:`, `*** Update File:` with optional
-`*** Move to:` and `@@` hunks, `*** Delete File:`, `*** End Patch`). Pure:
-`parsePatch` and `applyPatch(operations, read)`. Hunks apply in order, each
-found after the one before, matching exactly and then ignoring trailing spaces.
-`PatchError` is `invalid_patch` or `patch_does_not_apply` and names the file.
-
 ### `index.ts`
 
 Re-exports, and the shared `getBudRepository()` on the configured blob store.
@@ -184,8 +174,8 @@ repository rebuilt from the head pack alone.
 
 The pointer on PostgreSQL, two real concurrent commits, a deleted Bud and
 cloning are covered in `../agent/fork-context.test.ts`. So is the prompt: a new
-thread's revision, a running thread unaffected by a change, a fork repeating
-its source's prefix, reload at compaction, placement after runtime
+thread's revision, a running thread unaffected by a change, a fork capturing the
+latest publication while preserving inherited history, reload at compaction, placement after runtime
 instructions, the budget category, a Bud with no content, and a missing pack.
 
 ## TODOs
@@ -242,4 +232,5 @@ file descriptors and bytes as `mirror.ts`. An initial checkout can hold
 the selected revision using `bud_commit_hold`. The server reports a local
 root only for that commit on the current transport. Publication uses an
 explicit parent and records the terminal action ID as the agent call ID.
-The existing model patch tool retains its own retry behavior until retirement.
+The [content skill](../agent/skills/content/SKILL.md) covers explicit publication
+and recovery. A stale parent requires reconciliation in a new checkout.

@@ -7,6 +7,7 @@ on demand. A Bud's own skill with the same name takes precedence.
 
 - [Automations](automations/automations.spec.md) covers schedules, event rules, history and owner review.
 - [Browser](browser/browser.spec.md) covers scripted browsing and user handoff.
+- [Content](content/content.spec.md) covers BUD.md, skill authoring, local tests and publication recovery.
 - [Contacts](contacts/contacts.spec.md) covers approved terminal reads and local filtering.
 - [Delegation](delegation/delegation.spec.md) covers Bud inventory, starting and messaging threads, result delivery and stopping work.
 - [Frontend](frontend/frontend.spec.md) guides interface implementation.

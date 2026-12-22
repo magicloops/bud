@@ -175,11 +175,8 @@ export class AgentConversationLoader {
     });
 
     const segments = await this.resolveSegments(threadId);
-    // The Bud's own instructions follow the base prompt. They are read at the
-    // thread's revision: the commit on its own latest checkpoint, or the one it
-    // was created with. A source's checkpoint does not count; a fork was given
-    // its source's revision when it was made. So this message changes only
-    // when the thread compacts, and a Bud with no content adds nothing.
+    // Only the last segment belongs to this thread. Inherited checkpoints
+    // supply conversation history, never the fork's instructions or catalog.
     const budContent = await this.checkpointRepository.getBudContent?.(
       threadId, segments.at(-1)!.checkpoint?.budCommit ?? null);
     if (budContent) {

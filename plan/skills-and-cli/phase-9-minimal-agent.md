@@ -17,6 +17,12 @@ descriptions, retired tool routing and temporary migration code. Historical
 conversations and forks must still render. Evaluate cache behavior with
 long threads across supported providers.
 
+[Phase 8c.3](../../debug/phase-8c3-cli.md) measured eight tools with an
+online grant and two offline with Google disabled. Check the conditional
+Google tools separately. Include authoring a skill, publishing before a
+fork, loading it on another machine and helping an offline owner. Compare
+actual cache use for changed and unchanged instructions.
+
 ## Missing machines and models
 
 | State | Expected behavior |

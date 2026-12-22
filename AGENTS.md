@@ -275,9 +275,10 @@ The LLM agent has these tools (defined in `service/src/agent/`):
 | `terminal_observe` | Inspect the emulator-backed screen (`delta`/`screen`/`history`) without sending input |
 | `terminal_wait` | Wait until the terminal needs attention (command finished, prompt returned, or output settled), then return what changed. The service owns the wait budget |
 | `terminal_open` / `terminal_close` / `terminal_list` | Open another terminal in the thread (`cwd?`, `label?`; returns its handle), close one by handle, list the open ones |
-| `bud_read` | List or read the Bud's own files at the current or a specified commit. Returns `machine_path` and `on_machine` and works without a machine |
+| `ask_user_questions` | Ask the user for missing information or a decision |
 | `skill_load` | Load the Bud's latest skill or a built-in by name. For a Bud skill, `terminal?` selects the thread terminal. Check `ready` and use the pinned `root` there. Instructions and `machine_path` remain available offline |
-| `bud_apply_patch` | Change the Bud's own files with an `apply_patch`-style patch, saved as a commit attributed to the thread, invocation and call. Returns changed paths with `machine_path` and mirror state. Reload a changed skill before running it. A patch that does not apply returns the current text. Not offered to automation runs. New threads see the change at once; running threads at their next compaction |
+
+Load `content` for `bud content read|checkout|status|diff|publish|edit`. Read and publish through a connected granted terminal in a running turn. Automations can read but cannot publish. Confirm publication before delegating dependent work. New chats and forks take the published revision at creation. Existing threads refresh on compaction. Explicitly reload a changed skill before using its scripts.
 
 `terminal_send`, `terminal_observe` and `terminal_wait` take an optional `terminal` handle; omitted means the thread's default terminal. Every result carries `terminal_handle` and `terminal_session_id`, and an unknown or closed handle is a normal tool error that lists the open terminals.
 
@@ -285,7 +286,7 @@ A lost terminal (§4.2) is listed by `terminal_list` with `state: "lost"` and `l
 
 The terminal tools are defined in `service/src/agent/tool-definitions.ts`, alongside the consent tools. Load `automations` to manage rules with `bud automation` in a human turn. Activation and existing contacts each require owner review. Load `web-view` for local previews or `browser` for interactive browsing. Use `bud web-view` or `bud browser` in the granted default machine's terminal during an active turn. Request user assistance with `bud browser handoff`. Load `contacts`, `location`, `places` or `health` for the corresponding `bud` commands on an approved machine during a running turn. Saving places also requires separate permission and is unavailable to automations. Load `delegation` for `bud thread list-buds|start|send|wait|stop`. Human and agent turns can delegate on a granted machine. Automated runs cannot. A pending wait ends the turn after this step and delivers an attributed message later. Retired tool names remain in transcripts.
 
-**Retired**: `shell.run`, `terminal.exec`, `terminal.run`, the dotted `terminal.send` / `terminal.observe` names, and `wait_for` mode selection.
+**Retired**: `bud_read`, `bud_apply_patch`, `shell.run`, `terminal.exec`, `terminal.run`, the dotted `terminal.send` / `terminal.observe` names, and `wait_for` mode selection.
 
 ### 4.4) Terminal Facts (replaces readiness detection)
 
@@ -324,7 +325,7 @@ Row stamping rules:
 - `message.created_by_user_id` is set for user, assistant, tool, and system messages.
 - `run.created_by_user_id` is set from the owning thread or acting user.
 - `run.canceled_by_user_id` is set when a human-triggered cancel path is added or updated.
-- A change to a Bud's content is a commit attributed by the service: to the thread, invocation and tool call for the Bud's own edit, or to the acting user for an edit in the product. No person's name or email goes into a commit.
+- A change to a Bud's content is a commit attributed by the service: to the thread, invocation and CLI request for the Bud's own publication, or to the acting user for an edit in the product. No person's name or email goes into a commit.
 - A thread or Bud an agent creates is stamped with the creating thread's owner and `created_by_thread_id`. An input an agent sends to another thread is stamped with that owner and attributed to the sending thread and Bud in message metadata, written by the service at admission and never taken from model text. A `thread_wait` delivery is such an input, written by the service in the transaction that finishes the awaited work and attributed to a target thread.
 - `terminal_session.created_by_user_id` is set from the owning thread/user.
 - `terminal_session_input_log.user_id` is set for human-originated terminal input.

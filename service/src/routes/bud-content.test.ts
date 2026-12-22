@@ -57,7 +57,7 @@ test("Bud content: the Bud's tools and the owner's routes", { skip: process.env.
 
   const repository = new BudRepository(new LocalBlobStore(blobDir), new DatabaseBudContentPointer(database));
   const changes = new BudContentChanges(() => repository, database);
-  const tools = new BudToolExecutor(database, () => repository, () => changes);
+  const tools = new BudToolExecutor(database, () => repository);
   const invocations = new InvocationRepository(database);
   const newThread = async (budId = bud, ownerId = owner, title = "Fixture") =>
     (await database.insert(schema.threadTable).values({ budId, createdByUserId: ownerId, title }).returning())[0]!.threadId;
@@ -71,92 +71,42 @@ test("Bud content: the Bud's tools and the owner's routes", { skip: process.env.
   let calls = 0;
   const call = (tool: BudToolDirective["tool"], args: Record<string, unknown>): BudToolDirective =>
     ({ type: "tool_call", tool, args, callId: `call_${tool}_${calls += 1}` });
-  const patch = (...lines: string[]) => ["*** Begin Patch", ...lines, "*** End Patch"].join("\n");
-  /** Patch lines that add a valid skill. */
-  const skill = (name: string, description = `Does ${name}.`) =>
-    [`*** Add File: skills/${name}/SKILL.md`, "+---", `+name: ${name}`, `+description: ${description}`, "+---", `+How to do ${name}.`];
-
-  // ----- The Bud's tools -----
   const threadId = await newThread(bud, owner, "Setting up");
   const context = await turn(threadId);
-
-  const empty = await tools.execute(context, call("bud_read", {}));
-  assert.deepEqual([empty.result.ok, empty.payload.commit, empty.payload.files], [true, null, []]);
-  assert.equal((await tools.execute(context, call("bud_read", { path: "BUD.md" }))).result.error, "file_not_found");
-
-  const firstCall = call("bud_apply_patch", { summary: "Prefer pnpm", patch: patch("*** Add File: BUD.md", "+Use pnpm.", "+Be brief.") });
-  const first = await tools.execute(context, firstCall);
-  assert.equal(first.result.ok, true, JSON.stringify(first.payload));
-  assert.deepEqual(first.payload.changed_paths, ["BUD.md"]);
-  assert.equal(first.payload.bud_id, bud, "the row says which Bud changed, so a client can link to it");
-  assert.match(String(first.payload.note), /until they compact/);
-  const c1 = String(first.payload.commit);
-  assert.equal(await repository.head(bud), c1);
-  // The change is attributed to the thread, the invocation and the call, by the service.
-  const [logged] = await repository.log(bud, { limit: 1 });
-  assert.deepEqual(logged!.attribution, { actor: "agent", threadId, invocationId: context.invocationId, callId: firstCall.callId });
-  assert.equal(logged!.summary, "Prefer pnpm");
-
-  const read = await tools.execute(context, call("bud_read", { path: "BUD.md", commit: null }));
-  assert.deepEqual([read.payload.content, read.payload.commit], ["Use pnpm.\nBe brief.\n", c1]);
-
-  const second = await tools.execute(context, call("bud_apply_patch", { summary: "Add a deploy skill", patch: patch(
-    "*** Update File: BUD.md", "@@", " Use pnpm.", "-Be brief.", "+Be brief and kind.",
-    "*** Add File: skills/deploy/SKILL.md", "+---", "+name: deploy", "+description: Deploy the app.", "+---", "+Run the deploy script.") }));
-  assert.deepEqual(second.payload.changed_paths, ["BUD.md", "skills/deploy/SKILL.md"]);
-  const c2 = String(second.payload.commit);
-  const listing = await tools.execute(context, call("bud_read", {}));
-  assert.deepEqual((listing.payload.files as Array<{ path: string }>).map(file => file.path), ["BUD.md", "skills/deploy/SKILL.md"]);
-  // An earlier commit can still be read.
-  assert.equal((await tools.execute(context, call("bud_read", { path: "BUD.md", commit: c1 }))).payload.content, "Use pnpm.\nBe brief.\n");
-
-  // A patch that no longer applies changes nothing and returns the current text to retry against.
-  const stale = await tools.execute(context, call("bud_apply_patch", { summary: "Stale", patch: patch("*** Update File: BUD.md", "-Be brief.", "+Be terse.") }));
-  assert.equal(stale.result.error, "patch_does_not_apply");
-  assert.deepEqual(stale.payload.current_files, { "BUD.md": "Use pnpm.\nBe brief and kind.\n" });
-  assert.equal(stale.payload.head, c2);
-  assert.equal(await repository.head(bud), c2);
-
-  // Refusals, each with nothing changed.
-  const refused = async (args: Record<string, unknown>, from = context) => (await tools.execute(from, call("bud_apply_patch", args))).result.error;
-  assert.equal(await refused({ summary: "x", patch: "not a patch" }), "invalid_patch");
-  assert.equal(await refused({ summary: "x", patch: patch("*** Add File: notes.md", "+x") }), "invalid_path");
-  assert.equal(await refused({ summary: "x", patch: patch("*** Add File: skills/loose.md", "+x") }), "invalid_path");
-  assert.equal(await refused({ summary: "x", patch: patch("*** Add File: skills/Bad_Name/SKILL.md", "+x") }), "invalid_path");
-  assert.equal(await refused({ summary: "x", patch: patch("*** Add File: ../BUD.md", "+x") }), "invalid_path");
-  assert.equal(await refused({ summary: "x", patch: patch("*** Add File: skills/a/.git/config", "+x") }), "invalid_path");
-  assert.equal(await refused({ summary: "x", patch: patch("*** Update File: BUD.md", "@@", " Use pnpm.", `+${"x".repeat(BUD_MD_MAX_BYTES)}`) }), "file_too_large");
-  assert.equal(await refused({ summary: "x", patch: patch("*** Update File: BUD.md", "-Use pnpm.", "+Use pnpm.") }), "no_change");
-  assert.equal(await refused({ patch: patch(...skill("a")) }), "invalid_arguments");
-  assert.equal(await refused({ summary: "x", patch: patch(...skill("a")), bud: otherBud }), "invalid_arguments", "the Bud cannot be named");
-  assert.equal((await tools.execute(context, call("bud_read", { path: "BUD.md", commit: "0".repeat(40) }))).result.error, "unknown_revision");
-  assert.equal(await repository.head(bud), c2);
-
-  // An automation run may read the Bud's files but not change them.
   const automated = await turn(await newThread(), "automation");
-  assert.equal((await tools.execute(automated, call("bud_read", { path: "BUD.md" }))).result.ok, true);
-  assert.equal(await refused({ summary: "x", patch: patch(...skill("a")) }, automated), "automation_origin_denied");
-  // A call cannot borrow another thread's invocation, another owner's thread, or reach another Bud.
-  assert.equal(await refused({ summary: "x", patch: patch(...skill("a")) }, { ...context, threadId: await newThread() }), "unavailable");
-  assert.equal(await refused({ summary: "x", patch: patch(...skill("a")) }, { ...context, ownerUserId: stranger }), "thread_not_found");
   const elsewhere = await turn(await newThread(otherBud));
-  assert.deepEqual((await tools.execute(elsewhere, call("bud_read", {}))).payload.files, [], "a thread sees only its own Bud's files");
-  assert.equal(await repository.head(bud), c2);
-  assert.equal(await repository.head(otherBud), null);
-
-  // Two threads of one Bud patching at once: both changes land, neither overwrites the other.
   const sibling = await turn(await newThread());
-  const both = await Promise.all([
-    tools.execute(context, call("bud_apply_patch", { summary: "Left", patch: patch(...skill("left")) })),
-    tools.execute(sibling, call("bud_apply_patch", { summary: "Right", patch: patch(...skill("right")) })),
-  ]);
-  assert.deepEqual(both.map(result => result.result.ok), [true, true], JSON.stringify(both.map(result => result.payload)));
-  assert.deepEqual((await repository.listFiles(bud)).map(file => file.path),
-    ["BUD.md", "skills/deploy/SKILL.md", "skills/left/SKILL.md", "skills/right/SKILL.md"]);
-  assert.equal((await repository.log(bud, { limit: 10 })).length, 4);
-
-  // ----- Skills -----
   const load = async (name: string, from = context) => tools.execute(from, call("skill_load", { name }));
+  assert.equal((await load("content", { ...context, threadId: await newThread() })).result.error, "unavailable");
+  assert.equal((await load("content", { ...context, ownerUserId: stranger })).result.error, "thread_not_found");
+  assert.equal((await tools.execute(context, call("skill_load", { name: "content", bud: otherBud }))).result.error, "invalid_arguments");
+  for (const tool of ["bud_read", "bud_apply_patch"]) {
+    const result = await tools.execute(context, { ...call("skill_load", {}), tool } as BudToolDirective);
+    assert.equal(result.result.error, "unsupported_tool");
+  }
+  assert.equal(await repository.head(bud), null);
+  assert.match(String((await load("content", automated)).payload.instructions), /Automations can read/);
+
+  // Seed service history through the same validation path as CLI publication.
+  const save = async (summary: string, files: Record<string, string | null>, from = context) =>
+    changes.change({ budId: bud, owner, attribution: { actor: "agent", threadId: from.threadId,
+      invocationId: from.invocationId, callId: randomUUID() }, expectedParent: await repository.head(bud), summary,
+      changes: Object.entries(files).map(([path, content]) => ({ path, content })) });
+  const skill = (name: string, description = `Does ${name}.`, body = `How to do ${name}.`) =>
+    ({ [`skills/${name}/SKILL.md`]: `---\nname: ${name}\ndescription: ${description}\n---\n${body}\n` });
+  const c1 = (await save("Prefer pnpm", { "BUD.md": "Use pnpm.\nBe brief.\n" })).commit;
+  const c2 = (await save("Add a deploy skill", { "BUD.md": "Use pnpm.\nBe brief and kind.\n",
+    ...skill("deploy", "Deploy the app.", "Run the deploy script.") })).commit;
+  for (const path of ["notes.md", "skills/loose.md", "skills/Bad_Name/SKILL.md", "../BUD.md", "skills/a/.git/config"]) {
+    await assert.rejects(save("Invalid", { [path]: "bad" }), { code: "invalid_path" });
+  }
+  await assert.rejects(save("Oversize", { "BUD.md": "x".repeat(BUD_MD_MAX_BYTES + 1) }), { code: "file_too_large" });
+  await assert.rejects(save("Unchanged", { "BUD.md": "Use pnpm.\nBe brief and kind.\n" }), { code: "no_change" });
+  assert.equal(await repository.head(bud), c2);
+  assert.equal((await load("deploy", elsewhere)).result.error, "skill_not_found");
+  await save("Left", skill("left"));
+  await save("Right", skill("right"), sibling);
+
   // A built-in skill: every Bud has it, and it is in no Bud's files.
   const builtIn = await load("frontend");
   assert.deepEqual([builtIn.result.ok, builtIn.payload.source, builtIn.payload.files], [true, "built_in", []]);
@@ -164,24 +114,20 @@ test("Bud content: the Bud's tools and the owner's routes", { skip: process.env.
   assert.equal(String(builtIn.payload.instructions).includes("name: frontend"), false, "the frontmatter is not part of the instructions");
   assert.equal((await load("frontend", automated)).result.ok, true, "an automation run can load skills");
   // The Bud's own skill, with its other files listed.
-  const added = await tools.execute(context, call("bud_apply_patch", { summary: "Deploy script", patch: patch(
-    "*** Add File: skills/deploy/scripts/run.sh", "+#!/bin/sh", "+echo deploy") }));
-  assert.equal(added.result.ok, true, JSON.stringify(added.payload));
+  const added = await save("Deploy script", { "skills/deploy/scripts/run.sh": "#!/bin/sh\necho deploy\n" });
   const mine = await load("deploy");
   assert.deepEqual([mine.payload.source, mine.payload.description, mine.payload.instructions, mine.payload.files, mine.payload.commit],
-    ["bud", "Deploy the app.", "Run the deploy script.", ["skills/deploy/scripts/run.sh"], added.payload.commit]);
+    ["bud", "Deploy the app.", "Run the deploy script.", ["skills/deploy/scripts/run.sh"], added.commit]);
   assert.equal(mine.payload.on_machine, false);
   assert.equal(mine.payload.mirror_state, "no_machine");
-  assert.equal(mine.payload.root, "~/.bud/buds/" + bud + "/commits/" + added.payload.commit + "/skills/deploy");
+  assert.equal(mine.payload.root, "~/.bud/buds/" + bud + "/commits/" + added.commit + "/skills/deploy");
   // A skill written a moment ago loads by name, and one of the same name replaces a built-in for this Bud only.
-  const override = await tools.execute(context, call("bud_apply_patch", { summary: "Our own frontend rules",
-    patch: patch(...skill("frontend", "House rules for user interfaces. Load before any UI work.")) }));
-  assert.equal(override.result.ok, true, JSON.stringify(override.payload));
+  await save("Our own frontend rules", skill("frontend", "House rules for user interfaces. Load before any UI work."));
   assert.deepEqual([(await load("frontend")).payload.source, (await load("frontend")).payload.instructions], ["bud", "How to do frontend."]);
   assert.equal((await load("frontend", elsewhere)).payload.source, "built_in");
   const missing = await load("nope");
   assert.equal(missing.result.error, "skill_not_found");
-  assert.deepEqual(missing.payload.available, ["app-data", "automations", "browser", "contacts", "delegation", "deploy", "frontend", "health", "left", "location", "places", "research", "right", "web-view"]);
+  assert.deepEqual(missing.payload.available, ["app-data", "automations", "browser", "contacts", "content", "delegation", "deploy", "frontend", "health", "left", "location", "places", "research", "right", "web-view"]);
   assert.equal((await tools.execute(context, call("skill_load", {}))).result.error, "invalid_arguments");
 
   // The catalog in the prompt: the Bud's skills and the built-ins it has not replaced, by name.
@@ -194,6 +140,7 @@ test("Bud content: the Bud's tools and the owner's routes", { skip: process.env.
     `- automations: ${BUILT_IN_SKILLS.find(entry => entry.name === "automations")!.description}`,
     `- browser: ${BUILT_IN_SKILLS.find(entry => entry.name === "browser")!.description}`,
     `- contacts: ${BUILT_IN_SKILLS.find(entry => entry.name === "contacts")!.description}`,
+    `- content: ${BUILT_IN_SKILLS.find(entry => entry.name === "content")!.description}`,
     `- delegation: ${BUILT_IN_SKILLS.find(entry => entry.name === "delegation")!.description}`,
     "- deploy: Deploy the app.",
     "- frontend: House rules for user interfaces. Load before any UI work.",
@@ -207,31 +154,27 @@ test("Bud content: the Bud's tools and the owner's routes", { skip: process.env.
   ]);
   assert.ok(catalog.startsWith("# This Bud's own instructions\n"));
   // A skill written after the thread started is not in its catalog, but loads.
-  await tools.execute(context, call("bud_apply_patch", { summary: "Late skill", patch: patch(...skill("late")) }));
+  await save("Late skill", skill("late"));
   assert.equal((await catalogLoader.forThread(catalogThread.threadId, null))!.text, catalog);
   assert.equal((await load("late")).result.ok, true);
 
   // A change must leave every skill it touches whole.
   const beforeBad = await repository.head(bud);
-  const invalid = async (...lines: string[]) => {
-    const result = await tools.execute(context, call("bud_apply_patch", { summary: "x", patch: patch(...lines) }));
-    return [result.result.error, String(result.payload.message)];
-  };
-  assert.deepEqual((await invalid("*** Add File: skills/bare/notes.md", "+x"))[0], "invalid_skill");
-  assert.match((await invalid("*** Add File: skills/bare/SKILL.md", "+no frontmatter"))[1]!, /must start with a frontmatter block/);
-  assert.match((await invalid("*** Add File: skills/bare/SKILL.md", "+---", "+name: other", "+description: x", "+---"))[1]!, /directory is "bare"/);
-  assert.match((await invalid("*** Add File: skills/bare/SKILL.md", "+---", "+name: bare", "+---"))[1]!, /needs a description/);
-  assert.match((await invalid("*** Add File: skills/bare/SKILL.md", "+---", "+name: bare", `+description: ${"d".repeat(1025)}`, "+---"))[1]!, /limit is 1024/);
-  assert.match((await invalid("*** Add File: skills/bare/SKILL.md", "+---", "+name: [bare", "+description: x", "+---"))[1]!, /not valid YAML/);
-  // Removing a skill's SKILL.md while other files remain is refused; removing the whole skill is fine.
-  assert.deepEqual((await invalid("*** Delete File: skills/deploy/SKILL.md"))[0], "invalid_skill");
-  // The Bud's own catalog must still fit in every conversation.
-  const wordy = Array.from({ length: 9 }, (_, i) => skill(`wordy-${i}`, "w".repeat(1000))).flat();
-  assert.deepEqual((await invalid(...wordy))[0], "catalog_too_large");
+  await assert.rejects(save("Missing", { "skills/bare/notes.md": "x" }), { code: "invalid_skill" });
+  for (const [content, message] of [
+    ["no frontmatter", /must start with a frontmatter block/],
+    ["---\nname: other\ndescription: x\n---", /directory is "bare"/],
+    ["---\nname: bare\n---", /needs a description/],
+    [`---\nname: bare\ndescription: ${"d".repeat(1025)}\n---`, /limit is 1024/],
+    ["---\nname: [bare\ndescription: x\n---", /not valid YAML/],
+  ] as const) await assert.rejects(save("Invalid", { "skills/bare/SKILL.md": content }), message);
+  await assert.rejects(save("Incomplete", { "skills/deploy/SKILL.md": null }), { code: "invalid_skill" });
+  const wordy = Object.assign({}, ...Array.from({ length: 9 }, (_, i) => skill(`wordy-${i}`, "w".repeat(1000))));
+  await assert.rejects(save("Too many descriptions", wordy), { code: "catalog_too_large" });
   assert.equal(await repository.head(bud), beforeBad, "none of the refused changes wrote anything");
-  const removed = await tools.execute(context, call("bud_apply_patch", { summary: "Tidy up", patch: patch(
-    "*** Delete File: skills/frontend/SKILL.md", "*** Delete File: skills/late/SKILL.md", "*** Delete File: skills/deploy/scripts/run.sh") }));
-  assert.equal(removed.result.ok, true, JSON.stringify(removed.payload));
+  const removed = await save("Tidy up", { "skills/frontend/SKILL.md": null, "skills/late/SKILL.md": null,
+    "skills/deploy/scripts/run.sh": null });
+  assert.equal((await load("late")).result.error, "skill_not_found");
   assert.equal((await load("frontend")).payload.source, "built_in", "deleting its own skill gives the Bud the built-in one back");
 
   // The machine uses only its authenticated control grant and download tickets.
@@ -248,7 +191,7 @@ test("Bud content: the Bud's tools and the owner's routes", { skip: process.env.
   const frame = frames[0]!;
   const [desired] = frame.buds as {current:string; keep:string[]; commits:{commit:string;ticket:string;manifest_url:string}[]}[];
   assert.ok(desired.keep.includes(String(mine.payload.commit)));
-  assert.equal(desired.current,removed.payload.commit);
+  assert.equal(desired.current,removed.commit);
   const download = Fastify();
   registerMirrorRoutes(download,database,()=>repository);
   const ref = desired.commits[0]!;
@@ -316,7 +259,7 @@ test("Bud content: the Bud's tools and the owner's routes", { skip: process.env.
   assert.deepEqual([untouched.commit, untouched.bud_md, untouched.files, untouched.skills], [null, "", [], []]);
   // Every Bud has the built-in skills, whatever it has written itself.
   assert.deepEqual(untouched.built_in_skills.map((entry: { name: string; replaced: boolean }) => [entry.name, entry.replaced]),
-    [["app-data", false], ["automations", false], ["browser", false], ["contacts", false], ["delegation", false], ["frontend", false], ["health", false], ["location", false], ["places", false], ["research", false], ["web-view", false]]);
+    [["app-data", false], ["automations", false], ["browser", false], ["contacts", false], ["content", false], ["delegation", false], ["frontend", false], ["health", false], ["location", false], ["places", false], ["research", false], ["web-view", false]]);
   assert.deepEqual(overview.body.skills.find((entry: { name: string }) => entry.name === "deploy"),
     { name: "deploy", description: "Deploy the app.", valid: true, problem: null, files: ["skills/deploy/SKILL.md"] });
 
@@ -417,8 +360,6 @@ test("Bud content: the Bud's tools and the owner's routes", { skip: process.env.
   // The acceptance function refuses on its own, whoever calls it.
   await assert.rejects(changes.change({ budId: strangerBud, owner, attribution: { actor: "user", userId: owner }, expectedParent: strangerContent.commit,
     changes: [{ path: "BUD.md", content: "taken\n" }], summary: "x" }), /No such Bud/);
-  await assert.rejects(changes.patch({ budId: strangerBud, owner, attribution: { actor: "user", userId: owner },
-    patch: patch("*** Delete File: BUD.md"), summary: "x" }), /No such Bud/);
   await assert.rejects(changes.restore({ budId: strangerBud, owner, attribution: { actor: "user", userId: owner },
     to: strangerContent.commit, expectedParent: strangerContent.commit }), /No such Bud/);
 

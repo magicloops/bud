@@ -146,6 +146,20 @@ test("load normalizes persisted tool rows and preserves preferred cwd context", 
   );
 });
 
+test("retired content rows preserve original calls and results for replay", async t => {
+  const stored = [
+    { tool: "bud_read", call_id: "read", args: { path: "BUD.md" }, content: "old" },
+    { tool: "bud_apply_patch", call_id: "patch", args: { summary: "Updated", patch: "old patch" }, commit: "saved" },
+  ];
+  const rows = stored.map(payload => ({ role: "tool", content: JSON.stringify(payload), metadata: null }));
+  t.mock.method(db, "select", () => ({ from: () => ({ where: () => ({ orderBy: async () => rows }) }) }));
+  const messages = await createLoader().load("thread-1");
+  assert.deepEqual(messages.slice(-4), stored.flatMap(({ tool, call_id, args }, i) => [
+    { role: "assistant", content: [{ type: "tool_use", id: call_id, name: tool, input: args }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: call_id, content: rows[i]!.content }] },
+  ]));
+});
+
 test("replay keeps a web view port check distinct from an unfiltered list", async (t) => {
   const inputs = [{ target_port: 4173 }, {}, { target_port: 0 }];
   const rows = inputs.map((input, i) => ({

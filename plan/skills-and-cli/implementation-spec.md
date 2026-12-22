@@ -57,12 +57,13 @@ turn after the current step.
 [8c.1](phase-8c1-content-publication.md) implements the service and daemon
 contract in CLI v13 with migration 0104. [8c.2](phase-8c2-local-editing.md)
 adds local editing and an execution context precondition on publication.
-[8c.3](phase-8c3-agent-integration.md) will change the agent catalog and fork selection.
+[8c.3](phase-8c3-agent-integration.md) adds the content skill and changes fork revision selection.
 Edit ordinary files in a private working directory on the selected machine.
 The service accepts a complete change against a known parent and returns
 the Git commit. The [Phase 5 mirror](phase-5-scripts.md) distributes it
 asynchronously. New chats and forks take the published revision at creation.
-Keep the current content tools until the checkout workflow passes validation.
+Existing threads refresh on compaction. Explicit `skill_load` reads the latest
+publication. Historical file tools remain readable in transcripts.
 
 ## Shared command contract
 

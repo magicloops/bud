@@ -184,5 +184,4 @@ assert content("read", "BUD.md")["content"] == "hello"
 assert "+late" in content("diff", cwd=late["draft"])["changes"][0]["diff"]
 assert content("publish", "-m", "Reviewed", cwd=late["draft"])["parent"] == result["commit"]
 assert content("read", "BUD.md")["content"] == "late"
-saved.write_text(json.dumps(dict(draft=failed["draft"], head=content("read")["commit"])))
-print(json.dumps(dict(commit=commit, verified=True)))
+print(json.dumps(dict(draft=failed["draft"], head=content("read")["commit"], verified=True)))

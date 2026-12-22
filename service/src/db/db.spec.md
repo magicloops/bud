@@ -797,8 +797,8 @@ and `answered_at`. A trigger publishes pending-request hints for the thread.
   `../bud-content/bud-content.spec.md`.
 - `thread.bud_commit` and `agent_context_checkpoint.bud_commit` (text,
   nullable; phase 4b): the Bud content commit a thread's prompt uses. The
-  thread's is set at creation (the Bud's current commit, or the source's
-  revision for a fork); the checkpoint's is the Bud's commit when the
+  thread's is set at creation (the Bud's current published commit,
+  including for forks); the checkpoint's is the Bud's commit when the
   checkpoint was recorded. A thread uses its own latest completed checkpoint's
   value, or else its own. Null means no Bud content.
 

@@ -38,58 +38,53 @@ async function targets(database: Database, caller: Caller, budId: string, handle
       and t.deleted_at is null and b.deleted_at is null and m.deleted_at is null order by g.is_default desc,g.machine_id`)).rows;
 }
 
-function state(m: Machine | undefined, commit: string | null, pinned: boolean): string {
+function state(m: Machine | undefined, commit: string): string {
   if (!m) return "no_machine";
   if (!m.transport) return "offline";
   if (!contentDir(m.capabilities, "")) return "unsupported";
   const report = m.mirror;
   if (!report || report.transport !== m.transport) return "syncing";
   if (report.state !== "ready") return report.state;
-  return commit && (pinned ? report.held.includes(commit) : report.current === commit) ? "ready" : "syncing";
+  return report.held.includes(commit) ? "ready" : "syncing";
 }
 
-export async function paths(database: Database, caller: Caller, budId: string, commit: string | null, pinned: boolean,
-  skill?: ParsedSkill, terminal?: string) {
-  if (skill && commit) {
-    await database.execute(sql`insert into bud_commit_hold(thread_id,bud_id,"commit",created_by_user_id,tenant_id)
+export async function skillPaths(database: Database, caller: Caller, budId: string, commit: string,
+  skill: ParsedSkill, terminal?: string) {
+  await database.execute(sql`insert into bud_commit_hold(thread_id,bud_id,"commit",created_by_user_id,tenant_id)
       select t.thread_id,t.bud_id,${commit},t.created_by_user_id,t.tenant_id from thread t
       join agent_invocation i on i.thread_id=t.thread_id and i.bud_id=t.bud_id and i.created_by_user_id=t.created_by_user_id
       where t.thread_id=${caller.threadId} and i.id=${caller.invocationId} and t.bud_id=${budId}
         and t.created_by_user_id=${caller.ownerUserId} and t.deleted_at is null
       on conflict(thread_id,"commit") do update set last_used_at=now()`);
-  }
   const until = Date.now() + 15_000;
-  let all = await targets(database, caller, budId, terminal);
-  let machine = all.find(m => m.selected);
+  const candidates = () => targets(database, caller, budId, terminal);
+  let machine = (await candidates()).find(m => m.selected);
   const original = machine?.machine_id;
-  while (skill && machine && state(machine, commit, true) === "syncing" && Date.now() < until) {
+  while (machine && state(machine, commit) === "syncing" && Date.now() < until) {
     await sleep(250);
-    all = await targets(database, caller, budId, terminal);
-    machine = all.find(m => m.selected && m.machine_id === original);
+    machine = (await candidates()).find(m => m.selected && m.machine_id === original);
   }
   if (machine && !await getThreadMachine(caller.threadId, machine.machine_id, database)) machine = undefined;
-  const status = terminal && !machine ? "terminal_unavailable" : state(machine, commit, pinned);
+  const status = terminal && !machine ? "terminal_unavailable" : state(machine, commit);
   const dir = (machine && contentDir(machine.capabilities, budId)) || "~/.bud/buds/" + budId;
-  const prefix = pinned && commit ? "commits/" + commit : "current";
+  const prefix = "commits/" + commit;
   const machinePath = (path: string) => dir + "/" + prefix + "/" + path;
   const onMachine = status === "ready";
   const summary = { machine: machine?.name ?? null, on_machine: onMachine, mirror_state: status,
     ...(status === "failed" ? { mirror_error: machine?.mirror?.error } : {}) };
-  const machines = all.map(m => ({ machine: m.name, state: state(m, commit, pinned) }));
-  if (!skill || !commit) return { machinePath, summary, machines };
   const cli = machine?.capabilities.cli as {version: number; operations: string[]} | undefined;
   const missing = (skill.cli ?? []).filter(op => !supportsTerminalCli(cli) || !cli?.operations.includes(op) ||
     (!machine?.is_default && /^(web_view|browser)\./.test(op)));
   const unmet = onMachine ? machine?.mirror?.unmet[commit]?.[skill.name] ?? [] : skill.requires ?? [];
   const ready = onMachine && !unmet.length && !missing.length;
   const path = "skills/" + skill.name;
-  return { machinePath, machines, summary: { ...summary, terminal: terminal ?? null, ready,
+  return { ...summary, terminal: terminal ?? null, ready,
     root: machinePath(path), machine_path: machinePath(path + "/SKILL.md"),
     root_in_terminal: '"$BUD_CONTENT_DIR/' + prefix + "/" + path + '"',
     unmet_requirements: onMachine ? unmet : null, missing_cli_operations: missing,
     ...(skill.compatibility ? {compatibility: skill.compatibility} : {}),
     note: ready ? "Run scripts from this pinned root in the selected terminal. Write output elsewhere. If the path expires, reload the skill."
-      : "Do not run scripts yet. Check the machine, mirror and prerequisites, then reload. Instructions and files remain available through bud_read at this commit." } };
+      : "Do not run scripts yet. Check the machine, mirror and prerequisites, then reload. Use the instructions here. On a connected terminal, read files with bud content read PATH --commit " + commit + "." };
 }
 
 export async function terminalContentDir(database: Database, sessionId: string) {

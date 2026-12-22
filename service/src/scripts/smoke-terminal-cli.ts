@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { and, eq } from "drizzle-orm";
-import { chmod, readFile, readdir, rm, unlink } from "node:fs/promises";
+import { chmod, readFile, readdir, rm, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { TerminalSessionManager } from "../runtime/terminal-session-manager.js";
@@ -39,7 +39,7 @@ export async function verifyTerminalCli(
     const command = `(${commandLine}) >${quoted} 2>${quoted}.err; echo $? >${quoted}.done\n`;
     const sent = await manager.sendInput(session.sessionId, Buffer.from(command), { source: "system", userId });
     if (!sent.ok) throw new Error("CLI input failed");
-    const deadline = Date.now() + (commandLine.includes("browser exec") || commandLine.includes("smoke-content-cli.py") ? 70_000 : 12_000);
+    const deadline = Date.now() + (commandLine.includes("browser exec") || commandLine.includes("smoke-content-cli.py") || commandLine.includes("bud content edit") ? 70_000 : 12_000);
     for (;;) {
       if (advance && commandLine.includes("smoke-content-cli.py") &&
           await readFile(nextTurn).then(() => true, () => false)) {
@@ -191,19 +191,26 @@ export async function startSmokeMirror() {
 }
 
 async function verifyContent(threadId: string, owner: string, run: (line: string) => Promise<Record<string, unknown>>, nextTurn: string, second?: SecondMachine) {
+  let retained: Record<string, unknown> | undefined;
   if (process.env.SMOKE_CONTENT === "1") {
     const script = fileURLToPath(new URL("./smoke-content-cli.py", import.meta.url));
     const result = await run("python3 '" + script.replaceAll("'", "'\\''") + "' '" + nextTurn.replaceAll("'", "'\\''") + "'");
     if (result.verified !== true) throw Error("Content publication failed");
+    retained = result;
   }
-  if (process.env.SMOKE_SKILL === "1") return await verifySkill(threadId, owner, run, second);
+  const skill = process.env.SMOKE_SKILL === "1" ? await verifySkill(threadId, owner, run, second) : undefined;
+  if (retained) {
+    // A combined restart probe must expect the last publication, including the skill edits.
+    await writeFile(path.join(path.dirname(nextTurn), "retained-content.json"),
+      JSON.stringify({ draft: retained.draft, head: skill?.commit ?? retained.head }));
+  }
+  return skill?.helper;
 }
 
 async function verifySkill(threadId: string, owner: string, run: (line: string) => Promise<Record<string, unknown>>, second?: SecondMachine) {
   const {db} = await import("../db/client.js");
-  const {agentInvocationTable,threadTable} = await import("../db/schema.js");
+  const {agentInvocationTable} = await import("../db/schema.js");
   const {BudToolExecutor} = await import("../agent/bud-tool-executor.js");
-  const {InvocationRepository} = await import("../agent/invocation-repository.js");
   const [turn] = await db.select().from(agentInvocationTable).where(and(
     eq(agentInvocationTable.threadId,threadId), eq(agentInvocationTable.status,"running")));
   const tools = new BudToolExecutor();
@@ -213,35 +220,27 @@ async function verifySkill(threadId: string, owner: string, run: (line: string) 
     if (!result.payload.ready) throw Error("Mirror unavailable " + JSON.stringify(result.payload));
     return result.payload;
   };
-  const [other] = await db.insert(threadTable).values({budId:turn!.budId,createdByUserId:owner}).returning();
-  try {
-    const add = async (file:string) => {
-      const source = await readFile(new URL("../../../plan/skills-and-cli/preview/"+file,import.meta.url),"utf8");
-      return "*** Add File: skills/preview/"+file+"\n"+source.trimEnd().split("\n").map(line=>"+"+line).join("\n");
-    };
-    const result=await tools.execute({threadId,ownerUserId:owner,invocationId:turn!.id},
-      {type:"tool_call",tool:"bud_apply_patch",args:{summary:"Preview",patch:["*** Begin Patch",await add("SKILL.md"),
-        await add("preview.py"),
-        "*** Add File: skills/probe/SKILL.md","+---","+name: probe","+description: Check this revision",
-        "+metadata: { requires: sh, bud-cli: context }","+---","+Run version.sh",
-        "*** Add File: skills/probe/version.sh","+echo '{\"version\":\"A\"}'","*** End Patch"].join("\n")},callId:randomUUID()});
-    if (!result.result.ok) throw Error(result.summary);
-    const a = await load();
-    const edit = await new InvocationRepository().admit({ owner, threadId: other!.threadId, origin: "human", idempotencyKey: randomUUID(),
-      clientId: randomUUID(), text: "Edit the skill", model: "fixture", reasoningEffort: "low" });
-    const changed = await tools.execute({threadId:other!.threadId,ownerUserId:owner,invocationId:edit.invocation.id},
-      {type:"tool_call",tool:"bud_apply_patch",callId:randomUUID(),args:{summary:"Revision B",
-        patch:"*** Begin Patch\n*** Update File: skills/probe/version.sh\n-echo '{\"version\":\"A\"}'\n+echo '{\"version\":\"B\"}'\n*** End Patch"}});
-    if (!changed.result.ok) throw Error(changed.summary);
-    const b = await load();
-    if(a.commit===b.commit || (await run("sh "+a.root_in_terminal+"/version.sh")).version!=="A" ||
-        (await run("sh "+b.root_in_terminal+"/version.sh")).version!=="B") throw Error("Lost pinned revision");
-    await second?.({threadId, ownerUserId: owner, invocationId: turn!.id}, turn!.budId, String(b.commit));
-    return "python3 " + (await load("preview")).root_in_terminal + "/preview.py";
-  } finally {
-    await db.delete(agentInvocationTable).where(eq(agentInvocationTable.threadId,other!.threadId));
-    await db.delete(threadTable).where(eq(threadTable.threadId,other!.threadId));
-  }
+  const preview = fileURLToPath(new URL("../../../plan/skills-and-cli/preview/", import.meta.url));
+  const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+  const write = async (version: "A" | "B") => {
+    const script = [
+      "mkdir -p skills/preview skills/probe",
+      'cp "$1/SKILL.md" "$1/preview.py" skills/preview/',
+      "printf '%s\\n' --- 'name: probe' 'description: Check this revision' 'metadata: { requires: sh, bud-cli: context }' --- 'Run version.sh' > skills/probe/SKILL.md",
+      "printf '%s\\n' " + quote(`echo '{"version":"${version}"}'`) + " > skills/probe/version.sh",
+      "sh skills/probe/version.sh",
+    ].join("; ");
+    return run(`bud content edit --json -m 'Preview ${version}' -- sh -ec ${quote(script)} sh ${quote(preview)}`);
+  };
+  const first = await write("A");
+  const a = await load();
+  const next = await write("B");
+  const b = await load();
+  if (!first.request_id || !next.request_id || first.commit !== a.commit || next.commit !== b.commit ||
+      a.commit === b.commit || (await run("sh "+a.root_in_terminal+"/version.sh")).version !== "A" ||
+      (await run("sh "+b.root_in_terminal+"/version.sh")).version !== "B") throw Error("Lost pinned revision");
+  await second?.({threadId, ownerUserId: owner, invocationId: turn!.id}, turn!.budId, String(b.commit));
+  return { commit: b.commit, helper: "python3 " + (await load("preview")).root_in_terminal + "/preview.py" };
 }
 
 async function verifyWebViews(threadId: string, owner: string, run: (line: string) => Promise<Record<string, unknown>>, helper?:string) {

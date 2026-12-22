@@ -504,8 +504,11 @@ handler and checks the pending receipt and recovered help prompt.
 
 `smoke-terminal-cli.ts` supplies the skill fixture and shell checks for
 `smoke-ws-terminal.ts` and `smoke-grpc-data-terminal.ts`. Set
-`SMOKE_CLI=1 SMOKE_SKILL=1` in a dedicated run. WebSocket coverage includes
-a second daemon, offline grant, reconnect and revocation. See
+`SMOKE_CLI=1 SMOKE_SKILL=1` to publish two script revisions through
+`bud content edit` and execute both pinned roots after publication.
+WebSocket coverage includes a second daemon, offline grant, reconnect
+and revocation. With `SMOKE_CONTENT=1` the restart probe also checks the
+retained draft against the final published head. See
 [Phase 5 evidence](../../../plan/skills-and-cli/validation-checklist.md#phase-5-evidence).
 
 ## Personal data migration

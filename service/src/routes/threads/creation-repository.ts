@@ -119,8 +119,7 @@ export async function insertThread(tx: Transaction, input: { owner: string; budI
     const point = await captureForkPoint(tx, source.threadId);
     const [thread] = await tx.insert(threadTable).values({ budId: input.budId,
       title: input.title ?? forkTitle(source.title),
-      // The source's model, so the fork's first request repeats the source's
-      // prefix and hits the provider cache. An explicit choice still wins.
+      // Keep the source model unless explicitly overridden. Content can have changed.
       modelId: input.modelId ?? source.modelId,
       reasoningEffort: input.modelId ? input.reasoningEffort : source.reasoningEffort,
       // Handles in the inherited history never name a terminal in the fork.
@@ -134,9 +133,9 @@ export async function insertThread(tx: Transaction, input: { owner: string; budI
       forkSourceCheckpointId: point.sourceCheckpointId,
       forkTerminalMachineId: point.terminalMachineId, forkTerminalCwd: point.terminalCwd,
       forkCallId: input.context.callId ?? null,
-      // The source's Bud content revision, not the Bud's current one: the
-      // fork's prompt must repeat its source's.
-      budCommit: point.sourceCheckpointBudCommit ?? source.budCommit,
+      // Inherit history at the fork point. The shared Bud lock above pins
+      // published instructions and skills independently of the source checkpoint.
+      budCommit: bud.contentCommit,
       ...provenance, createdByUserId: input.owner, tenantId: bud.tenantId }).returning();
     return thread;
   }

@@ -187,13 +187,16 @@ on both carriers. Record local evidence and rollout checks separately.
   pruning and explicit recovery from a stale base or an unknown outcome.
   [macOS results](../../debug/phase-8c2-cli.md) cover both carriers.
   Linux remains in the rollout checks below.
-- [ ] **[8c.3](phase-8c3-agent-integration.md)** Author a skill on one
+- [x] **[8c.3](phase-8c3-agent-integration.md)** Author a skill on one
   machine and load it on another. Verify new chat, fork, nested fork,
   checkpoint, explicit reload, pinned script, clone and restore behavior.
   Check source history, unchanged prompt reuse and changed prompt cost.
-- [ ] **8c.3** Retire both content tools while preserving replay. Exercise
+- [x] **8c.3** Retire both content tools while preserving replay. Exercise
   service prompts, owner edits and skill instructions without a daemon.
-  Verify recovery guidance and the final catalog across providers.
+  Check the [local catalog and prefix results](../../debug/phase-8c3-cli.md).
+- [ ] **8c.3 / Phase 9** Ask for a reusable skill in natural language.
+  Compare completion, recovery guidance and billed cache use across
+  providers for new chats, unchanged forks and changed forks.
 - [ ] **8c rollout** Rehearse migration and rollback with a pending request.
   Check WebSocket and both gRPC modes, separate gateways and workers,
   surviving holders and unsupported versions. Record macOS and Linux

@@ -335,6 +335,7 @@ test("terminal CLI authorization and recovery", {
     assert.equal(historical.result?.content_base64, file("BUD.md", secret).content_base64);
     assert.equal(historical.result?.root, "/fixture/buds/content/commits/" + head);
     const latest = await read({ path: "BUD.md" });
+    assert.equal(latest.code, "OK");
     assert.equal(latest.result?.content_base64, file("BUD.md", "updated").content_base64);
     assert.equal(latest.result?.mirror_state, "syncing");
     assert.equal(latest.result?.root, undefined);
@@ -1149,6 +1150,26 @@ test("terminal CLI authorization and recovery", {
     assert.equal((await worker.deliver(human))?.code, "OK");
   });
 
+  await t.test("a CLI fork captures the published head even before a machine has mirrored it", async t => {
+    t.mock.method(providerRegistry, "getProviderForModel", () => ({ name: "openai" }) as never);
+    const shell = await open("published-fork");
+    await start(shell);
+    const context = await contextFor(await shell.input());
+    const first = await release(contentInput(await shell.input(), "content.publish", publish(context, null, "B")));
+    const head = (await store.deliverContent(first, () => true)).result?.commit;
+    assert.equal(typeof head, "string");
+    const result = await exchangeData(shell, grpcRead, { operation: "thread.start", args: { context: "fork", task: "Use B" } });
+    assert.equal(result.code, "OK");
+    const next = await release(contentInput(await shell.input(), "content.publish", publish(context, String(head), "C")));
+    assert.equal((await store.deliverContent(next, () => true)).code, "OK");
+    const child = (result.result as { thread_id: string }).thread_id;
+    t.after(async () => { await new InvocationRepository(db).cancelStartedThreads(createdByUserId, shell.threadId); });
+    const rows = await pool.query("select thread_id, forked_from_thread_id, bud_commit from thread where bud_id=$1", [shell.budId]);
+    assert.deepEqual(rows.rows.find(row => row.thread_id === child),
+      { thread_id: child, forked_from_thread_id: shell.threadId, bud_commit: head });
+    assert.equal(rows.rows.find(row => row.thread_id === shell.threadId).bud_commit, null);
+  });
+
   await t.test("delegation commits once, ends the step on registration and delivers one attributed result", async t => {
     t.mock.method(providerRegistry, "getProviderForModel", () => ({ name: "openai" }) as never);
     const shell = await open("delegator");
@@ -1449,7 +1470,13 @@ test("terminal CLI authorization and recovery", {
     await rules.activate(createdByUserId, rule.automation_id, { expected_version: 0, expected_grant_version: 2, acknowledge_standing_work: true });
     await db.delete(budMachineTable).where(eq(budMachineTable.budId, budId));
     const sessions = new Set([source.ready.session_id]);
+    const update = async (text: string) => repository.commit(source.budId, {
+      expectedParent: await repository.head(source.budId), summary: text, attribution: { actor: "user", userId: createdByUserId },
+      changes: [{ path: "BUD.md", content: text }],
+    });
+    let head = await update("First run");
     for (const offset of [2, 1]) {
+      const atCreation = head;
       const id = ulid();
       await db.insert(tables.automationDeliveryTable).values({ id, automationId: rule.automation_id, revision: 1,
         scheduledFor: new Date(Date.now() - offset * 60_000), latestStartAt: new Date(Date.now() + 3600_000),
@@ -1462,6 +1489,7 @@ test("terminal CLI authorization and recovery", {
       assert.equal(lease.budId, budId);
       if (offset === 2) {
         await repo.defer(lease, "waiting_for_machine");
+        head = await update("Next run");
         await db.insert(budMachineTable).values({ createdByUserId, machineId, budId, isDefault: true });
         await db.update(tables.agentInvocationTable).set({ nextAttemptAt: new Date() }).where(eq(tables.agentInvocationTable.id, lease.id));
         const retry = await repo.claim(workerId, createdByUserId);
@@ -1471,6 +1499,8 @@ test("terminal CLI authorization and recovery", {
         lease = retry;
       }
       await repo.start(lease);
+      const [snapshot] = await db.select().from(threadTable).where(eq(threadTable.threadId, lease.threadId));
+      assert.equal(snapshot.budCommit, atCreation);
       const target = await open(budId, "t1", lease.threadId);
       sessions.add(target.ready.session_id);
       const context = await queued(await target.input());

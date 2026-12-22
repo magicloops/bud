@@ -1,7 +1,7 @@
 # Skills and the Bud CLI
 
 **Status** · Phases 1–6 are implemented. Phase 5 has [manual checks pending](validation-checklist.md#phase-5-evidence).
-[Phase 8a](phase-8-agent-operations.md) adds automation management. [Phase 8b](phase-8-agent-operations.md#8b--delegation) adds `bud thread` and the delegation skill. [Phase 8c](phase-8-agent-operations.md#8c--bud-content) has [publication](phase-8c1-content-publication.md) and [local editing](phase-8c2-local-editing.md) in CLI v13.
+[Phase 8a](phase-8-agent-operations.md) adds automation management. [Phase 8b](phase-8-agent-operations.md#8b--delegation) adds `bud thread` and the delegation skill. [Phase 8c](phase-8-agent-operations.md#8c--bud-content) implements [publication](phase-8c1-content-publication.md), [local editing](phase-8c2-local-editing.md) and [agent integration](phase-8c3-agent-integration.md) in CLI v13.
 CLI v13 covers context, receipts, web views, browser scripts, durable
 browser handoffs, Contacts, Location, Places and Health. Phase 4c retires the browser tools. Phase 5 adds the
 repository mirror and an installable [preview skill](preview/preview.spec.md).
@@ -71,7 +71,7 @@ Record results in the [Phase 7 checklist](validation-checklist.md#integrations--
 
 ## Phase 8c · Bud content
 
-Build in order. Record results in the [Phase 8 checklist](validation-checklist.md#agent-operations--phase-8).
+See [macOS results](../../debug/phase-8c3-cli.md) and the [Phase 8 checklist](validation-checklist.md#agent-operations--phase-8).
 
 - [8c.1 · Publication](phase-8c1-content-publication.md) authorizes reads and commits one batch of changes to the Bud's service repository.
 - [8c.2 · Local editing](phase-8c2-local-editing.md) adds writable checkouts, review, explicit publication and automatic publication after a successful command.

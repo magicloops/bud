@@ -131,7 +131,7 @@ a Bud of its own, named after it. The daemon-facing poll still returns
   success `name`, `source` (`"bud"` or `"built_in"`), `description`,
   `instructions`, `files` and, for the Bud's own skill, `commit`. `error` is
   `skill_not_found` (with `available`) or `invalid_skill`.
-- Agent tool rows `bud_read` and `bud_apply_patch` carry `kind:
+- Historical tool rows `bud_read` and `bud_apply_patch` carry `kind:
   "bud_content"`, `ok`, and on success `bud_id` and `commit` with `files` or `path` and
   `content` (read), or `changed_paths` and `note` (patch). A refused patch has
   `error`, `message`, and for `patch_does_not_apply` also `head` and
@@ -139,7 +139,9 @@ a Bud of its own, named after it. The daemon-facing poll still returns
 - `POST /api/threads/:thread_id/fork` `{ "creation_key"? }` forks a thread
   (`201` `{ "thread_id", "thread" }`, `200` on a retry): a new thread on the
   same Bud whose model context continues from the source's conversation at that
-  moment. No rows are copied and the fork's own transcript starts empty; it has
+  moment. It captures the Bud's published revision during creation. A retry
+  preserves that snapshot. The source checkpoint bounds inherited history.
+  No rows are copied and the fork's own transcript starts empty; it has
   no terminal until it opens one, and it can be created with no machine at
   all. Threads serialize `forked_from_thread_id`, `created_by_thread_id` and
   `listed`. "Fork" always means a thread and "clone" always means a Bud.
@@ -4868,8 +4870,9 @@ Upgrade workers and gateways together, install the matching CLI and restart
 daemons. Earlier CLI capabilities leave terminal commands unavailable.
 No new protobuf tags, SSE messages, content migration or holder restart.
 The [local commands](../plan/skills-and-cli/phase-8c2-local-editing.md)
-use the same v13 operations. Upgrade both ends together. The agent
-catalog changes in [8c.3](../plan/skills-and-cli/phase-8c3-agent-integration.md).
+use the same v13 operations. [8c.3](../plan/skills-and-cli/phase-8c3-agent-integration.md)
+ships the content skill with the service and retains `skill_load`. File
+reads and publication use the CLI. Resume turns after both ends upgrade.
 
 Both operations require a running invocation and its worker's release.
 The authenticated binding selects the terminal's machine, thread and Bud.

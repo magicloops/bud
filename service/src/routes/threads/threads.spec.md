@@ -38,11 +38,10 @@ retry recovery and post-commit invocation publication. PostgreSQL tests cover
 concurrent retries, rollback at each insert, owner/tenant inheritance, deletion
 tombstones and execution of the exact generated migration.
 
-`insertThread` stamps `thread.bud_commit`, the Bud content commit the thread's
-prompt starts on: the Bud's current `content_commit` for a new thread, and the
-source's revision for a fork (the `bud_commit` of the source's checkpoint at
-the fork point, or else the source's own), so a fork's prompt repeats its
-source's.
+`insertThread` stamps `thread.bud_commit` from the locked Bud's current
+`content_commit` for new chats and forks. Owner and CLI starts capture
+this revision alongside the conversation boundary. Keyed retries return
+the same thread and revision even after another publication.
 
 Every way of starting work is one operation with two independent choices
 (design D8): `BudChoice` (`existing`, `new`, `clone`) and `ThreadContext`
@@ -61,7 +60,7 @@ Every way of starting work is one operation with two independent choices
   through the same receipts.
 - A fork is on its source's Bud (`fork_requires_same_bud`), locks the source
   row while it reads the boundary (`../../agent/fork-context.ts`), starts on the
-  source's model so its first request repeats the source's prefix, continues
+  source's model, retains the inherited checkpoint for history, continues
   the source's terminal handle counter, and needs nothing from a machine.
   Covered against PostgreSQL in `../../agent/fork-context.test.ts`.
 

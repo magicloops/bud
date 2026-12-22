@@ -636,8 +636,8 @@ export const threadTable = pgTable(
     // made this thread. The inherited history ends with that call, and this
     // thread's first input is replayed as the call's result.
     forkCallId: text("fork_call_id"),
-    // The Bud's content commit this thread started on: the Bud's current one
-    // for a new thread, the source's for a fork. The thread's prompt uses
+    // The published Bud commit at thread creation, including for forks.
+    // Each thread's prompt uses
     // BUD.md and skills at this commit until its first checkpoint, which then
     // carries the commit (`agent_context_checkpoint.bud_commit`). Null: no
     // Bud content.

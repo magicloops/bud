@@ -1006,6 +1006,14 @@ human or agent turn and an exact parent. A successful `edit` submits
 changes only under the original turn and attachment. The service records
 one attributed commit and the mirror distributes it asynchronously.
 
+The [content skill](service/src/agent/skills/content/SKILL.md) guides
+authoring. New chats and forks capture the published revision at creation.
+A running thread refreshes its instructions and catalog on compaction.
+`skill_load` reads the latest published instructions even offline. Wait for
+the pinned revision to be ready on the chosen machine before running scripts.
+Automations can read but cannot publish. See [8c.3](plan/skills-and-cli/phase-8c3-agent-integration.md)
+for the coordinated CLI v13 upgrade and migration 0104.
+
 ## Bud access to personal data
 
 [Phase 6a](plan/skills-and-cli/phase-6a-authorization.md) combines an account source switch,

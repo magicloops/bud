@@ -2,7 +2,9 @@
 
 [Phase 8](phase-8-agent-operations.md#8c--bud-content) · Requires [8c.2](phase-8c2-local-editing.md) · [Validation](validation-checklist.md#agent-operations--phase-8)
 
-**Planned** · A Bud creates and tests a skill on one machine. After
+**Implemented** · [macOS results and remaining checks](../../debug/phase-8c3-cli.md)
+
+A Bud creates and tests a skill on one machine. After
 publication, a fresh chat or fork discovers it immediately, even if the
 original machine goes offline. A second machine can run the skill once
 its mirror reports the exact revision ready.
@@ -18,31 +20,28 @@ its mirror reports the exact revision ready.
 | Script already running | Keep its commit-specific root under Phase 5 hold rules. |
 | Clone | Start with the published revision at cloning. Subsequent publications belong to each Bud independently. |
 
-Today [thread creation](../../service/src/routes/threads/creation-repository.ts)
-copies the source's saved content revision into a fork to preserve the
-provider prompt prefix. Change this for newly created forks, including
-owner and CLI starts. Preserve the [fork point](../../service/src/agent/fork-context.ts),
-inherited messages, tool results, source checkpoint, model choice and terminal
-rules. Keep source history and existing forks untouched. A creation retry
-must return the same thread and revision.
+[Thread creation](../../service/src/routes/threads/creation-repository.ts)
+reads the published commit under the existing Bud lock. Owner and CLI
+forks keep the [fork point](../../service/src/agent/fork-context.ts),
+source checkpoint, inherited messages, tool results, model and terminal
+rules. Retries keep the original snapshot. Existing forks stay unchanged.
 
-Use the new thread's recorded revision for its own `BUD.md` and catalog
-until its first completed checkpoint. Ensure an inherited checkpoint
-cannot override it in the [conversation loader](../../service/src/agent/conversation-loader.ts)
-or [prompt loader](../../service/src/bud-content/prompt.ts). Never rewrite
-old messages or inject a second copy of the Bud's instructions. Measure
-prefix reuse with unchanged content and the cost when instructions change.
-Check context inspection, budgeting, compaction and replay against the
-actual provider input.
+The [conversation loader](../../service/src/agent/conversation-loader.ts)
+uses the source checkpoint for inherited history. Only a checkpoint of
+the fork itself supersedes the revision selected at creation in the
+[prompt loader](../../service/src/bud-content/prompt.ts). Changed
+instructions can shorten the common request prefix. Unchanged prompts
+and runtime retain the shared history before the fork note.
 
 ## Agent workflow
 
-Add a built-in content management skill. Keep discovery short. Teach
-the agent to read the published revision, choose a checkout for iterative
-work or `edit` for one command, test locally and inspect the diff. Keep
-generated files, user data and credentials out of shared Git history.
-Explain conflicts, receipts and recovery paths. Wait for publication
-before reporting success or starting work that depends on the new content.
+The [content skill](../../service/src/agent/skills/content/SKILL.md)
+covers reading the published revision, testing changes in a checkout,
+reviewing the diff, using `edit` for a single command and reconciling
+conflicts or lost replies. Keep generated files, user data and credentials
+out of shared Git history. Confirm publication before delegating work
+that needs the change. The model can replay historical `bud_read` and
+`bud_apply_patch` calls. Neither tool can execute.
 
 Retain `skill_load` for built-in and Bud skills, including instructions
 without a machine. Reload an edited skill, select the intended terminal
@@ -57,28 +56,21 @@ Offer [machine recovery](phase-9-minimal-agent.md#missing-machines-and-models).
 Automations can read published content. They cannot publish changes,
 including via `edit` in a reused terminal.
 
-## Cutover and evidence
+## Coordinated rollout
 
-1. Run publication and checkout tests on both carriers with separate
-   workers and gateways. Start on A, publish B, fork before mirror sync
-   and publish C before the fork's first turn. Verify the fork starts
-   on B, a fresh chat starts on C and the source stays on A. Repeat with
-   an inherited checkpoint, a nested fork, a deleted skill and no machine.
-2. Exercise a natural authoring request, a stale parent, owner restore,
-   a second granted machine and a lost reply. Compare task completion,
-   initial schema cost, prompt tokens and cached usage. Record gaps.
-3. Retire `bud_read` and `bud_apply_patch` from live catalogs, dispatch,
-   prompts, examples and repair hints after parity. Keep old transcript
-   rendering and replay. Update `skill_load` failure advice, content paths
-   and all context inspectors. Verify retired names cannot execute.
-4. Record the actual CLI version and migration. Apply the migration,
-   deploy matching gateways and workers, upgrade the installed CLI and
-   restart daemons, then switch agent guidance and catalogs. Explain
-   unsupported versions. On rollback stop admission, reconcile pending
-   receipts and restore matching builds. Preserve published history and
-   unpublished work.
+1. Pause new invocations and finish or reconcile in-flight commands.
+   Apply [0104_cli_content.sql](../../service/drizzle/migrations/0104_cli_content.sql)
+   from 8c.1 if outstanding. No new migration is needed for 8c.3.
+2. Deploy matching gateways and workers with the packaged prompt and
+   skills. Install the matching CLI v13 and restart daemons with 8c.2
+   support. Existing holders can survive. Older capabilities leave the
+   commands unavailable. Open a fresh terminal if a shell lacks CLI access.
+3. Confirm `bud context`, a published read and `skill_load` on a test
+   turn before resuming admissions. No backfill of threads or history.
+4. To roll back, pause admissions, check pending receipts and published
+   revisions and restore matching builds. Preserve published history,
+   receipts and local drafts. Never automatically replay pending writes.
 
-Update the [agent](../../service/src/agent/agent.spec.md), [skills](../../service/src/agent/skills/skills.spec.md),
-[threads](../../service/src/routes/threads/threads.spec.md), [content](../../service/src/bud-content/bud-content.spec.md),
-[root](../../bud.spec.md) and [operating guidance](../../AGENTS.md).
-Carry final catalog and offline checks into [Phase 9](phase-9-minimal-agent.md).
+See the [checklist](validation-checklist.md#agent-operations--phase-8)
+for publication, revision, replay and restart checks. Carry live provider
+costs, natural requests and offline checks into [Phase 9](phase-9-minimal-agent.md).

@@ -34,6 +34,9 @@ final reply in `task` (up to 50,000 characters).
 - By default the new thread uses this Bud and starts fresh. Set
   `"context":"fork"` on this Bud to inherit conversation history and the
   current model. Shell state stays separate. A fresh thread accepts `model`.
+  Publish any required Bud files first. Both fresh chats and forks start
+  with the published instructions and skill catalog at creation. A clone
+  takes its own copy and changes independently.
 - Set `bud` to another Bud ID to work with that Bud's grants, or `"clone"`
   to copy this Bud. With `"new"`, optionally supply `name` and `machines`
   (an array of IDs or names from this Bud's grants). A new Bud without

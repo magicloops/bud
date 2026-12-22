@@ -12,8 +12,6 @@ export interface AgentExecutionHooks {
   /** Only the invocation executor grants GOOGLE access to human-origin turns. */
   googleEnabled?: boolean;
   invocation?: { id: string; fence: number; workerId: string };
-  /** Whether this turn may change its Bud's own files. False for an automation run. */
-  budContentEdit?: boolean;
   checkpoint(): Promise<void>;
   beforeTool(directive: AgentToolCallDirective): Promise<void>;
   parkTerminalCliWait?(boundary: { callId: string; tool: string; clientId: string }): ReturnType<InvocationRepository["parkTerminalCliWait"]>;

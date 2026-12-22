@@ -78,8 +78,8 @@ requests cannot start duplicate threads or deliveries.
 
 ## 8c · Bud content
 
-**8c.1 and 8c.2 implemented** · [CLI v13 protocol](../../docs/proto.md#bud-content-operations) · [Validation](../../debug/phase-8c1-cli.md).
-[Local validation](../../debug/phase-8c2-cli.md) covers checkout and publication. Agent integration follows in 8c.3.
+**8c implemented** · [CLI v13 protocol](../../docs/proto.md#bud-content-operations) · [Validation](../../debug/phase-8c1-cli.md).
+[Local validation](../../debug/phase-8c2-cli.md) covers checkout and publication. [Agent validation](../../debug/phase-8c3-cli.md) covers fork snapshots, the live catalog and pinned scripts across machines.
 
 The goal is for a Bud to write and test its own files with Unix tools.
 Publish a complete edit to the service before delegating work that needs

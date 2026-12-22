@@ -131,12 +131,11 @@ edit against a commit that is no longer current is `409` `stale_commit`.
 Changelog entries name the thread that made a change only when it still exists
 and belongs to the viewer.
 
-The PostgreSQL test drives the Bud's tools and these routes against a real
-repository: reads, patches, refusals, attribution, an automation run, two
-threads patching at once, skills (loading a built-in and an own skill,
-replacing a built-in, the catalog a thread sees, every invalid-skill refusal,
-the catalog limit), edits, conflicts, the changelog, diffs, restore, and
-another user's Bud on every route.
+The PostgreSQL test exercises skill loading without a machine, deleted
+and overridden skills, retired tool rejection, malformed skills, catalog
+limits, attribution, owner edits and conflicts, changelog, diffs, restore
+and another user's Bud on every route. CLI publication and automation
+permissions are tested in `../agent/terminal-cli.test.ts`.
 
 ### `buds.test.ts` / `machines.test.ts`
 

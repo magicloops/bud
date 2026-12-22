@@ -6,24 +6,11 @@ import { getBudRepository } from "./index.js";
 import { BudChangeError, skillOf, validateBudChange } from "./limits.js";
 import { catalogBytes, CATALOG_MAX_BYTES, parseSkill, SKILL_FILE, SkillFormatError, type SkillSummary } from "./skill.js";
 import { loadBudSkills } from "./skills.js";
-import { applyPatch, parsePatch, PatchError } from "./patch.js";
 import { BudContentError, type BudRepository, type Change, type Revision } from "./repository.js";
 
 export type AcceptedBudChange = { commit: Revision; parent: Revision | null; changedPaths: string[] };
 
-/** A patch that could not be applied, with the current text of the files it named so the caller can retry. */
-export class BudPatchRejected extends Error {
-  constructor(readonly code: PatchError["code"], message: string, readonly head: Revision | null,
-    readonly currentFiles: Record<string, string | null>) {
-    super(message);
-    this.name = "BudPatchRejected";
-  }
-}
-
 type Who = { budId: BudId; owner: string; attribution: Attribution };
-
-/** How often a patch is re-applied when another change lands first. */
-const PATCH_ATTEMPTS = 3;
 
 /**
  * The one place a change enters a Bud's content. The Bud's own edits and the
@@ -58,46 +45,6 @@ export class BudContentChanges {
     await this.validateSkills(input.budId, input.expectedParent, existing.map(file => file.path), input.changes);
     this.approve(input);
     return repository.prepareCommit(input.budId, input);
-  }
-
-  /**
-   * Apply a patch to the Bud's current content. If another change lands first
-   * the patch is applied again to the new content; if it no longer applies it
-   * is rejected with the current text of the files it named. A change is never
-   * dropped and never overwrites another.
-   */
-  async patch(input: Who & { patch: string; summary: string }): Promise<AcceptedBudChange> {
-    await this.resolveBud(input.budId, input.owner);
-    const repository = this.repository();
-    let operations;
-    try {
-      operations = parsePatch(input.patch);
-    } catch (error) {
-      if (error instanceof PatchError) throw new BudPatchRejected(error.code, error.message, await repository.head(input.budId), {});
-      throw error;
-    }
-    for (let attempt = 1; ; attempt += 1) {
-      const head = await repository.head(input.budId);
-      const read = (path: string) => head ? repository.readFile(input.budId, path, head) : Promise.resolve(null);
-      let changes: Change[];
-      try {
-        changes = await applyPatch(operations, read);
-      } catch (error) {
-        if (!(error instanceof PatchError)) throw error;
-        const currentFiles: Record<string, string | null> = {};
-        for (const operation of operations) {
-          // Only what the patch tried to change, and never a path that could not be read.
-          try { currentFiles[operation.path] = await read(operation.path); } catch { /* an invalid path has no content */ }
-        }
-        throw new BudPatchRejected(error.code, error.message, head, currentFiles);
-      }
-      try {
-        return await this.change({ ...input, expectedParent: head, changes });
-      } catch (error) {
-        const stale = error instanceof BudContentError && error.code === "stale_parent";
-        if (!stale || attempt >= PATCH_ATTEMPTS) throw error;
-      }
-    }
   }
 
   /** Make the content of the earlier commit `to` current again. */

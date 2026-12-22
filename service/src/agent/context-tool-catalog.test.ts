@@ -22,8 +22,6 @@ test("live and idle catalogs exclude both browser tools even on a capable defaul
   const hooks: AgentExecutionHooks = {
     googleEnabled: true,
     invocation: { id: "invocation", fence: 1, workerId: "worker" },
-    // A turn the user started can change its Bud's own files, as the idle catalog assumes.
-    budContentEdit: true,
     async checkpoint() {}, async beforeTool() {}, async afterTool() {},
   };
   const service = makeService(true);
@@ -38,7 +36,10 @@ test("live and idle catalogs exclude both browser tools even on a capable defaul
     await service.getContextTools(buildAgentEnvironmentSnapshot({ budId, machines: [{ machineId, name: "Fixture", os: "test", online: false, isDefault: true }] }), "thread", "owner", hooks),
     // The machine is connected, but this Bud holds no grant to it.
     await service.getContextTools(buildAgentEnvironmentSnapshot({ budId, machines: [] }), "thread", "owner", hooks),
-  ]) assert.equal(tools.some(tool => tool.name.startsWith("browser_")), false);
+  ]) {
+    for (const tool of tools) assert.doesNotMatch(tool.name, /^(browser_|bud_read$|bud_apply_patch$)/);
+  }
+  assert.ok(live.some(tool => tool.name === "skill_load"));
   sessions.delete(machineId);
   assert.equal((await service.getContextTools(environment, "thread", "owner", hooks))
     .some(tool => tool.name.startsWith("browser_")), false);

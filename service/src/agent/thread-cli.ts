@@ -227,7 +227,7 @@ export class ThreadCommands {
       origin: "agent", source: caller.source, createdByThreadId: caller.thread.threadId, listed: false,
       cancelWithCreator: args.stop_with_me ?? true,
     }, async bud => {
-      // A fork starts on this thread's model so its first request repeats this thread's prefix.
+      // Reuse the source model. An unchanged prompt can share its prefix.
       const selection = resolveEffectiveModelSelection({
         ...(args.model && !fork ? { requestedModel: args.model } : {}),
         // The model this turn is running on, which can differ from the thread's
@@ -236,7 +236,7 @@ export class ThreadCommands {
         threadReasoning: fork ? caller.invocation.reasoningEffort : bud.defaultReasoningEffort,
         serviceDefaultModel: config.defaultModel, allowRetiredFallback: true,
       });
-      // A fork keeps that model as its own, so a later Bud default does not move it off the shared prefix.
+      // A later Bud default must not change that choice.
       const explicit = selection.source === "explicit_request" || fork;
       return { title: args.title, modelId: explicit ? selection.model : null, reasoningEffort: explicit ? selection.reasoningEffort : null,
         admission: { text: args.task, model: selection.model, reasoningEffort: selection.reasoningEffort,

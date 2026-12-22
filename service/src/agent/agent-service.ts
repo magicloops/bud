@@ -267,9 +267,8 @@ export class AgentService {
     return resolveAgentToolsForEnvironment(environment, {
       google: Boolean(ownerUserId && googleConfigured() &&
         (hooks ? hooks.googleEnabled && hooks.invocation : this.durableInvocations)),
-      // The Bud's own files need a durable invocation, for attribution.
+      // Resolve skills through the thread and its owned invocation.
       budContent: Boolean(ownerUserId) && (hooks ? Boolean(hooks.invocation) : durable),
-      budContentEdit: hooks ? hooks.budContentEdit === true : durable,
     });
   }
 

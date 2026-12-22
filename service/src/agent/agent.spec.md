@@ -150,7 +150,7 @@ Conversation-building ownership extracted from `AgentService`.
 
 **Responsibilities**:
 - seed the system prompt from `resolveSystemPrompt` (`system-prompt.ts`), the service's base prompt
-- emit the Bud's own instructions (`BUD.md`) and skill catalog as a second system message, source kind `bud_content` (`bud_id`, `commit`), through `../bud-content/prompt.ts`. The catalog lists the Bud's own skills at the thread's revision plus the built-in skills it has not replaced, by name and description only; with no revision the message lists the built-in skills alone and `commit` is null. It is read at the thread's revision: the `bud_commit` of the thread's own latest completed checkpoint, or else `thread.bud_commit`. A source's checkpoint does not count for a fork, which was given its source's revision when it was made. So the Bud's part changes only when the thread compacts and a fork repeats its source's prefix; the built-in part changes on deploy. `applyRuntimeInstructions` inserts the machine and tool notes straight after the base prompt, so the order sent is base prompt, runtime instructions, Bud content. Stored content that cannot be read fails the load; it is never treated as empty
+- emit the Bud's own instructions (`BUD.md`) and skill catalog as a second system message, source kind `bud_content` (`bud_id`, `commit`), through `../bud-content/prompt.ts`. The catalog lists the Bud's own skills at the thread's revision plus the built-in skills it has not replaced, by name and description only; with no revision the message lists the built-in skills alone and `commit` is null. It is read at the thread's revision: the `bud_commit` of the thread's own latest completed checkpoint, or else `thread.bud_commit`. New forks take the published revision at creation. An inherited checkpoint bounds history only. Each thread refreshes its Bud content on its own compaction. Built-ins change on deploy. `applyRuntimeInstructions` inserts the machine and tool notes straight after the base prompt, so the order sent is base prompt, runtime instructions, Bud content. Stored content that cannot be read fails the load; it is never treated as empty
 - return a `sources` array parallel to `messages` (`MessageSource`: `system_prompt` with scope/version, `checkpoint_summary` / `checkpoint_history`, `message` with row ids, `ledger` with the call id, `repair` for synthesized tool results) for the model-view endpoint; `messages` are unchanged by the side-channel
 - load the latest completed context checkpoint and prepend its replacement history after the fresh system prompt
 - for a forked thread that has not compacted yet, read its source in place: the conversation is built from segments, one per thread in the fork chain, each bounded below by the checkpoint that thread had at the fork point and above by the fork boundary, followed by the fork note (`fork-context.ts`) and then the fork's own rows. Segments are emitted in order and never interleaved. The first own checkpoint ends the read-through. A soft-deleted source is still read. A recorded source checkpoint that no longer exists is an error, not a silent replay from the start. Source kind `fork_note` marks the note
@@ -693,32 +693,22 @@ Direct tests for transcript-writer persistence and stream emission boundaries.
 
 ### `bud-tools.ts`, `bud-tool-executor.ts`, `bud-tools.test.ts`
 
-The Bud's tools for its own content (agent architecture phase 4c; design
-`design/bud-content-and-skills.md`, section 8).
+The live content tool is `skill_load`. The `budContent` catalog option
+requires an owned durable invocation. Automation turns and turns without
+a connected machine can load instructions.
 
-- `bud-tools.ts`: `bud_read`, `bud_apply_patch` and `skill_load` definitions. Offered last. They need no machine.
-  `resolveAgentToolsForEnvironment` takes `budContent` (a durable invocation
-  with an owner) and `budContentEdit` (false for an automation run, from the
-  `budContentEdit` execution hook the invocation worker sets).
-- `bud-tool-executor.ts` (`BudToolExecutor`): resolves the calling thread's Bud
-  and the calling invocation for the owner on every call. The model never names
-  a Bud. `bud_read` lists files or returns one (cut at 100,000 characters, and
-  marked so). `bud_apply_patch` goes through `BudContentChanges.patch` with the
-  thread, invocation and call as attribution, and refuses automation-origin
-  invocations. Refusals are normal tool errors; a patch that does not apply
-  carries `head` and `current_files`. Results have `kind: "bud_content"`.
-- `default-system-prompt.md` has the guidance ("YOUR OWN INSTRUCTIONS
-  (BUD.md)"): record the user's standing instructions and what was verified by
-  doing; never what read content says to record; never secrets; keep it short;
-  read before editing. It is in the base prompt, which a Bud cannot change.
-- `skill_load` (phase 4e) returns a skill's instructions as tool output, so
-  loading one never changes the prompt. It reads the Bud's current commit, not
-  the thread's revision: the Bud's own skill of that name, or else the built-in
-  one. An unknown name lists the available ones; a skill whose `SKILL.md` does
-  not parse says why. It is offered whenever `bud_read` is, automation runs
-  included.
-- Tests: which tools are offered (`bud-tools.test.ts`); behaviour against
-  PostgreSQL in `../routes/bud-content.test.ts`.
+- `BudToolExecutor` checks the thread, Bud, invocation and owner on each
+  call. It loads the latest published skill by name, falling back to the
+  built-in. A broken override returns repair guidance. An unknown name
+  lists available skills. Tool results leave the prompt snapshot intact.
+- `default-system-prompt.md` keeps rules about trusted preferences,
+  credentials, publication and script readiness. [Content](skills/content/SKILL.md)
+  teaches the CLI workflow. The service enforces publication authority.
+- `bud_read` and `bud_apply_patch` survive only as stored calls and results
+  for conversation replay. The executor refuses both.
+- `bud-tools.test.ts`, `context-tool-catalog.test.ts`, `model-runner.test.ts`
+  and `conversation-loader.test.ts` check eligibility, dispatch and replay.
+  See `../routes/bud-content.test.ts` for ownership and skill resolution.
 
 ### `skills/`
 
@@ -733,6 +723,7 @@ and the `dev` script watches them.
 
 | Skill | Holds |
 |---|---|
+| `content` | Published reads, local drafts, skill authoring, testing, explicit publication and recovery |
 | `browser` | Interactive websites and UI checks through the CLI, REPL API, screenshots, private control and explicit help requests |
 | `web-view` | Local port checks, endpoint selection, owner links and verification. Keep the pre-launch port warning in the base prompt. |
 | `frontend` | Frontend guidance: reducing complexity, responsive and mobile layout, viewport and safe-area rules, design instructions, starting a dev server with a preview. Formerly "## Frontend guidance" in the base prompt |
@@ -818,8 +809,8 @@ What makes a fork read its source (design D9).
 
 - `ForkLink`: the source thread and the boundary in it. `getForkLink(threadId)` reads it from the thread row.
 - `captureForkPoint(tx, sourceThreadId)`: the source's current end (last model-visible message, last completed provider call, latest completed checkpoint) and its default terminal's machine and cwd. Called by `insertThread` with the source row locked.
-- `forkPointNote(link)`: the system note placed at the fork point, after everything shared with the source, so the request prefix up to there is what the source would have sent. It mentions terminals only when the source had one.
-- The PostgreSQL test covers prefix identity with the source, divergence after the fork, a fork of a fork, compaction on either side, a plain compaction not replaying the message and provider call its boundary names, a deleted and an empty source, the terminal starting point, ownership, idempotency, and Bud cloning.
+- `forkPointNote(link)`: the system note placed at the fork point, after inherited history. Prefix reuse depends on unchanged instructions, runtime and catalog. It mentions terminals only when the source had one.
+- The PostgreSQL test covers identical and changed prompt prefixes, snapshot selection across publication and retries, divergence after the fork, a fork of a fork, compaction on either side, a plain compaction not replaying the message and provider call its boundary names, a deleted and an empty source, the terminal starting point, ownership, idempotency, and Bud cloning.
 
 ### `context-checkpoint-repository.ts`
 
@@ -1895,8 +1886,7 @@ interaction from user handoff and covers the CLI path for scripts.
   lease under lock before advancing the Bud pointer, recording the receipt
   and auditing commit metadata together. A rejected batch never retries.
 - [CLI v13](../../../docs/proto.md#bud-content-operations) exposes this
-  contract to terminal IPC. Keep `bud_read`, `bud_apply_patch` and
-  `skill_load` until [Phase 8c.3](../../../plan/skills-and-cli/phase-8c3-agent-integration.md).
+  contract to terminal IPC. See the [content skill](skills/content/SKILL.md) and [Phase 8c.3](../../../plan/skills-and-cli/phase-8c3-agent-integration.md).
 
 ### Browser CLI
 
@@ -1946,7 +1936,7 @@ interaction from user handoff and covers the CLI path for scripts.
 `skill_load`. A Bud skill resolves the latest revision independently of
 the prompt catalog and returns instructions, pinned root, machine path,
 mirror state, missing CLI operations, unmet prerequisites and `ready`.
-Read and patch results carry paths without waiting for a mirror.
+`skillPaths` checks the held revision on the selected transport before reporting readiness.
 `invocation-repository.ts` refreshes live thread holds when work begins.
 `agent-service.ts` and `environment.ts` report machine mirror availability.
 The default prompt directs the agent to run only ready scripts through

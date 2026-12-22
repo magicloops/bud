@@ -19,9 +19,10 @@ import {
 } from "./user-question-contracts.js";
 
 // Old provider calls remain readable in stored conversations, never dispatchable.
+type RetiredContentToolName = "bud_read" | "bud_apply_patch";
 type BrowserToolName = "browser_exec" | "browser_request_handoff";
 export type StoredToolDirective = AgentToolCallDirective
-  | { type: "tool_call"; tool: BrowserToolName | ThreadToolName; args: Record<string, unknown>; callId: string };
+  | { type: "tool_call"; tool: BrowserToolName | ThreadToolName | RetiredContentToolName; args: Record<string, unknown>; callId: string };
 
 export type AgentToolCallDirective =
   | { type: "tool_call"; tool: GoogleToolName; args: Record<string, unknown>; callId: string }
@@ -401,6 +402,7 @@ export function toolNameForConversation(
   | "web_view_list"
   | GoogleToolName
   | BrowserToolName
+  | RetiredContentToolName
   | PersonalDataTool
   | WebTool
   | ThreadToolName
