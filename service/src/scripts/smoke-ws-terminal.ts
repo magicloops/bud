@@ -2,7 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
-import { verifyTerminalCli, removeSmokeBase } from "./smoke-terminal-cli.js";
+import { verifyTerminalCli, removeSmokeBase, startSmokeMirror } from "./smoke-terminal-cli.js";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -24,11 +24,11 @@ const userId = `smoke-user-${smokeId}`;
 const deviceName = `bud-ws-terminal-smoke-${smokeId}`;
 const marker = `bud-ws-terminal-smoke-${smokeId}`;
 const tmpDir = await mkdtemp(path.join(os.tmpdir(), "bud-ws-terminal-smoke-"));
-if (process.env.SMOKE_SKILL === "1") {
+if (process.env.SMOKE_SKILL === "1" || process.env.SMOKE_CONTENT === "1") {
   process.env.BLOB_STORE = "local";
   process.env.BLOB_DIR = path.join(tmpDir, "blobs");
 }
-if (process.env.SMOKE_CLI_BROWSER === "1" || process.env.SMOKE_SKILL === "1") {
+if (process.env.SMOKE_CLI_BROWSER === "1" || process.env.SMOKE_SKILL === "1" || process.env.SMOKE_CONTENT === "1") {
   process.env.BETTER_AUTH_URL = `http://127.0.0.1:${await reservePort()}`;
   process.env.BUD_BROWSER_ARTIFACT_DIR = path.join(tmpDir, "captures");
 }
@@ -73,6 +73,7 @@ let threadId: string | null = null;
 let sessionId: string | null = null;
 let stopEnvelopeCapture: (() => void) | null = null;
 const daemonOutput: string[] = [];
+const mirror = await startSmokeMirror();
 const capturedFrames: CapturedEnvelopeFrame[] = [];
 
 try {
@@ -182,6 +183,7 @@ try {
       daemon?.kill("SIGKILL");
     });
   }
+  await mirror?.close();
   await server.close().catch(() => undefined);
   if (machineId) {
     await db.delete(machineTable).where(eq(machineTable.machineId, machineId)).catch(() => undefined);

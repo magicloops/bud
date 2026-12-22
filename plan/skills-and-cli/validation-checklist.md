@@ -101,7 +101,7 @@ separately for each [phase](phase-6-personal-data.md).
   enrichment, missing days and daylight saving changes. Compare a piped
   aggregate with printed records in terminal history and model context.
   See [local evidence](../../debug/phase-6d-validation.md).
-- [ ] **6d rollout** With a paired v12 daemon, review Health access on
+- [ ] **6d rollout** With a paired v13 daemon, review Health access on
   the web and compare a recent workout and a week of sleep with the phone.
   Repeat the comparison with a missing night and a revoked selection.
 - [x] **6e.1** Exercise API and CLI reads for a named job and a web
@@ -113,7 +113,7 @@ separately for each [phase](phase-6-personal-data.md).
 - [x] **6e.3** Verify owner isolation, grouped activity, denials, decision
   times, share indicators and web and iOS controls in automated tests.
   See [local evidence](../../debug/phase-6e-validation.md).
-- [ ] **6e rollout** Pair a v12 daemon and phone. Check a live broader Bud grant
+- [ ] **6e rollout** Pair a v13 daemon and phone. Check a live broader Bud grant
   against a narrower app grant and compare requests and reads on both clients.
   Interrupt setup, restart, retry and revoke. Check a second signed-in owner,
   live event delivery, receipts, diagnostics and mirrored skills for disclosure.
@@ -165,25 +165,28 @@ on both carriers. Record local evidence and rollout checks separately.
   fork snapshots, grant subsets, cancellation and exactly one delivery.
   Exercise an early result and registration across a generation change.
   See [evidence](../../debug/phase-8b-cli.md).
-- [ ] **8b rollout** On matching live v12 machines, check the started
+- [ ] **8b rollout** On matching live v13 machines, check the started
   threads and pending waits panels, send a follow-up and stop linked work.
-- [ ] **[8c.1](phase-8c1-content-publication.md)** Publish to an empty Bud.
+- [x] **[8c.1](phase-8c1-content-publication.md)** Publish to an empty Bud.
   Check one attributed commit for a multi-file update, mode change and
   deletion. Reject an invalid batch in full. Read a historical revision
   across pages while the head moves. Test maximum sizes and encoded limits.
-- [ ] **8c.1** Race a second machine, owner edit and restore against the
+- [x] **8c.1** Race a second machine, owner edit and restore against the
   same parent. Cancel, revoke or replace the worker during pack storage.
   Verify the pointer, audit and receipt agree after rollback or reply loss.
   Check duplicate requests, two owners and two Buds on one machine.
   Confirm terminal code cannot approve actions or publish in an automation.
-- [ ] **[8c.2](phase-8c2-local-editing.md)** Use a real terminal to test
+  See [local evidence](../../debug/phase-8c1-cli.md).
+- [x] **[8c.2](phase-8c2-local-editing.md)** Use a real terminal to test
   checkout, status, diff, publish and automatic publication. Verify two
   drafts stay independent and the mirror stays unchanged during edits.
   Reject links, incomplete scans and unsupported files. Preserve edits
   made while a publication is in flight.
-- [ ] **8c.2** Interrupt the child, change execution generation, restart
+- [x] **8c.2** Interrupt the child, change execution generation, restart
   the daemon and reconnect. Verify no implicit retry, offline diff after
   pruning and explicit recovery from a stale base or an unknown outcome.
+  [macOS results](../../debug/phase-8c2-cli.md) cover both carriers.
+  Linux remains in the rollout checks below.
 - [ ] **[8c.3](phase-8c3-agent-integration.md)** Author a skill on one
   machine and load it on another. Verify new chat, fork, nested fork,
   checkpoint, explicit reload, pinned script, clone and restore behavior.

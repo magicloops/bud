@@ -1,3 +1,4 @@
+import { CONTENT_REQUEST_BYTES, isContent, parseContent } from "./content-cli.js";
 import { isThreadCommand, threadCommands } from "./thread-cli.js";
 import { isManagement, managementCommands } from "../personal-data/automation-management.js";
 import { AUTOMATION_TOOL_SCHEMAS } from "../personal-data/automation-tool-contracts.js";
@@ -173,7 +174,7 @@ export class TerminalCli {
     }
     const reply = { cli_version: CLI_VERSION, binding_id, shell_generation, execution_generation, request_id };
     const now = Date.now();
-    if (data.deadline_ms <= now || data.deadline_ms > now + ((data.operation.startsWith("browser.") || isIntegration(data.operation)) ? 70_000 : ["places.nearby", "places.details"].includes(data.operation) ? 25_000 : 10_000) || this.pending.has(request_id)) return;
+    if (data.deadline_ms <= now || data.deadline_ms > now + ((data.operation.startsWith("browser.") || isIntegration(data.operation) || isContent(data.operation)) ? 70_000 : ["places.nearby", "places.details"].includes(data.operation) ? 25_000 : 10_000) || this.pending.has(request_id)) return;
     if (entry.generation !== execution_generation) {
       this.refresh(channel);
       await channel.send("cli_result", { ...reply, code: "DENIED" });
@@ -215,6 +216,15 @@ export class TerminalCli {
       return;
     }
     let permission: CliInput["permission"];
+    let content: CliInput["content"];
+    if ("args" in data && isContent(data.operation)) {
+      const limit = data.operation === "content.publish" ? CONTENT_REQUEST_BYTES : 4096;
+      if (Buffer.byteLength(JSON.stringify(data.args)) <= limit) content = parseContent(data.operation, data.args) ?? undefined;
+      if (!content) {
+        await channel.send("cli_result", { ...reply, code: "invalid_content" });
+        return;
+      }
+    }
     let delegation: CliInput["delegation"];
     if ("args" in data && isThreadCommand(data.operation)) {
       const parsed = threadCommands[data.operation].safeParse(data.args);
@@ -263,7 +273,7 @@ export class TerminalCli {
       return;
     }
     const input: CliInput = { ...entry.source, generation: execution_generation, requestId: request_id,
-      operation: data.operation, delegation, automation, integration: integration?.data, personalData: personalData?.data, handoff, permission, browser: browser ?? undefined, webView: webView?.data, deadline: new Date(data.deadline_ms),
+      operation: data.operation, content, delegation, automation, integration: integration?.data, personalData: personalData?.data, handoff, permission, browser: browser ?? undefined, webView: webView?.data, deadline: new Date(data.deadline_ms),
       targetRequestId: data.operation === "receipt" ? data.target_request_id : null };
     const abort = new AbortController();
     this.pending.set(request_id, { input, abort });
@@ -300,7 +310,8 @@ export class TerminalCli {
         }
         if (!current()) { await this.store.cancel(input); return; }
       }
-      const result = delegation || automation ? await this.store.deliverLocal(action, current)
+      const result = content ? await this.store.deliverContent(action, current)
+        : delegation || automation ? await this.store.deliverLocal(action, current)
         : integration ? await this.store.deliverIntegration(action, abort.signal, current)
         : personalData ? await this.store.deliverRead(action, current)
         : browser ? await runBrowserCli(this.store, action, browser, abort.signal, current)
@@ -311,9 +322,9 @@ export class TerminalCli {
       }
       if (current()) await channel.send("cli_result", { ...reply, ...(result ?? { code: "DENIED" }) });
     } catch (error) {
-      if (delegation || automation || personalData || integration) await this.store.cancel(input).catch(() => {});
+      if (content || delegation || automation || personalData || integration) await this.store.cancel(input).catch(() => {});
       if (current()) await channel.send("cli_result", { ...reply, code: error instanceof ProxiedSiteValidationError
-        ? error.code : delegation || automation || integration || browser || handoff || permission || input.operation === "places.save" || input.operation.startsWith("web_view.") ? "UNKNOWN" : "UNAVAILABLE" });
+        ? error.code : content || delegation || automation || integration || browser || handoff || permission || input.operation === "places.save" || input.operation.startsWith("web_view.") ? "UNKNOWN" : "UNAVAILABLE" });
     } finally {
       this.pending.delete(request_id);
     }

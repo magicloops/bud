@@ -100,6 +100,17 @@ pub enum BudCommand {
         #[command(subcommand)]
         command: crate::cli_integrations::Web,
     },
+    /// Read, edit and publish this Bud's BUD.md and skills.
+    #[command(after_help = "draft=$(bud content checkout) && cd \"$draft\"
+bud content diff && bud content publish -m 'Update skill'
+bud content edit -m 'Update' -- python3 /tmp/edit.py
+Use pipefail. Exits 1 failed, 2 usage, 3 denied, 4 unavailable, 6 uncertain. Check bud receipt before retrying.")]
+    Content {
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        command: crate::cli_content::Command,
+    },
     /// Delegate work to the owner's threads during an active turn.
     #[command(
         after_help = "Use --file PATH or --file - for a JSON object. A waiting status ends the agent turn after this step. Check receipts before retrying changes."

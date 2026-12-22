@@ -53,7 +53,11 @@ migration 0103 move delegation into [five commands](../../docs/proto.md#delegati
 Only human and agent turns can call them. A registered wait ends the
 turn after the current step.
 
-**[Phase 8c](phase-8-agent-operations.md#8c--bud-content)** · Planned.
+**[Phase 8c](phase-8-agent-operations.md#8c--bud-content)** ·
+[8c.1](phase-8c1-content-publication.md) implements the service and daemon
+contract in CLI v13 with migration 0104. [8c.2](phase-8c2-local-editing.md)
+adds local editing and an execution context precondition on publication.
+[8c.3](phase-8c3-agent-integration.md) will change the agent catalog and fork selection.
 Edit ordinary files in a private working directory on the selected machine.
 The service accepts a complete change against a known parent and returns
 the Git commit. The [Phase 5 mirror](phase-5-scripts.md) distributes it

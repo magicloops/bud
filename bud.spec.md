@@ -977,7 +977,7 @@ matching the thread's attachment can present a view. The built-in
 [web-view skill](service/src/agent/skills/web-view/SKILL.md) teaches safe
 local previews with `bud web-view`.
 
-[CLI v12](docs/proto.md#terminal-cli-v12) also supports `bud context` and
+[CLI v13](docs/proto.md#terminal-cli-v13) also supports `bud context` and
 `bud receipt`. The daemon verifies the caller and the service binds its
 shell to a granted machine and thread. Idle commands run at the gateway.
 During a turn the worker applies the invocation's policy. Site disable
@@ -999,6 +999,13 @@ terminal programs with the existing CLI authorization. The service remains
 the source for edits and chat links. See [Phase 5](plan/skills-and-cli/phase-5-scripts.md)
 for retention, shared-machine access, deployment and validation.
 
+[Local editing](plan/skills-and-cli/phase-8c2-local-editing.md) uses
+`bud content` to copy a held revision into a private writable checkout.
+Review is local. Publication requires the originating terminal, a live
+human or agent turn and an exact parent. A successful `edit` submits
+changes only under the original turn and attachment. The service records
+one attributed commit and the mirror distributes it asynchronously.
+
 ## Bud access to personal data
 
 [Phase 6a](plan/skills-and-cli/phase-6a-authorization.md) combines an account source switch,
@@ -1007,8 +1014,8 @@ account limits and an owner decision per Bud and source. [Phase 6b](plan/skills-
 adds `bud location` and `bud places`. Saving a place requires separate owner
 consent and a human-origin turn. [Phase 6d](plan/skills-and-cli/phase-6d-health.md)
 adds `bud health workouts` and `bud health sleep`. All three sources
-require owner review for legacy grants. Apply migrations through 0103,
-upgrade the service and workers together and restart the daemon with CLI v12.
+require owner review for legacy grants. Apply migrations through 0104,
+upgrade the service and workers together and restart the daemon with CLI v13.
 App keys remain independent.
 See [service policy](service/src/personal-data/personal-data.spec.md#bud-and-machine-consent).
 
@@ -1021,10 +1028,10 @@ sites, credentials and pending reviews survive migration 0100.
 
 ## Connected services and research
 
-[CLI v12](docs/proto.md#terminal-cli-v12) moves new public research to
+[CLI v13](docs/proto.md#terminal-cli-v13) moves new public research to
 `bud web`. Google MCP is restricted to synthetic integration hosts.
 Existing owner OAuth and human-chat Google tools remain active. Apply
-migrations through 0103 before upgrading gateways and workers, then restart the daemon
+migrations through 0104 before upgrading gateways and workers, then restart the daemon
 and refresh web clients. See [Phase 7](plan/skills-and-cli/phase-7-integrations.md).
 
 ## Automation management

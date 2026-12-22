@@ -1,3 +1,6 @@
+import { BudRepository, DatabaseBudContentPointer } from "../bud-content/index.js";
+import { BudContentChanges } from "../bud-content/accept.js";
+import { parseContent, type ContentCommand } from "./content-cli.js";
 import { AutomationAdmission } from "../personal-data/automation-admission.js";
 import { AutomationProposals } from "../personal-data/automation-proposals.js";
 import { AutomationBootstrapProposals } from "../personal-data/automation-bootstrap-proposals.js";
@@ -48,23 +51,42 @@ import type { ThreadOperation } from "./thread-cli.js";
 import { providerRegistry } from "../llm/index.js";
 import { registerCliInterrupt, TerminalCliStore, type CliInput } from "./terminal-cli-store.js";
 
+const file = (path: string, content: string, executable = false) => ({
+  path, executable, content_base64: Buffer.from(content).toString("base64"),
+});
+
+test("content operations reject unpinned continuations and ambiguous or oversized batches", () => {
+  const one = file("BUD.md", "hello");
+  const batch = { expected_context: "a".repeat(64), expected_parent: null, summary: "test", changes: [one] };
+  for (const input of [{ ...batch, owner: "other" }, { ...batch, expected_parent: undefined },
+    { ...batch, changes: [] }, { ...batch, changes: [one, one] },
+    { ...batch, changes: [{ ...one, content_base64: null }] }, { ...batch, changes: [{ ...one, content_base64: "/w==" }] },
+    { ...batch, changes: [{ ...one, mode: "777" }] }]) assert.equal(parseContent("content.publish", input), null);
+  for (const args of [{ offset: 1 }, { path: "BUD.md", hold: true }, { bud_id: "other" }]) {
+    assert.equal(parseContent("content.read", args), null);
+  }
+  const files = Array.from({ length: 4 }, (_, n) => file("skills/test/" + n, "x".repeat(256 * 1024)));
+  assert.ok(parseContent("content.publish", { ...batch, changes: files }));
+  assert.equal(parseContent("content.publish", { ...batch, changes: [...files, one] }), null);
+});
+
 const frame = (type: string) => ({
-  type, id: ulid(), ts: Date.now(), proto: PROTO_VERSION, ext: {}, cli_version: 12,
+  type, id: ulid(), ts: Date.now(), proto: PROTO_VERSION, ext: {}, cli_version: 13,
   shell_generation: 'a'.repeat(64), execution_generation: randomUUID(),
   session_id: "sess_" + ulid(), binding_id: ulid(), request_id: ulid(),
 });
 
-test("both carriers require the entire CLI v12 command set", () => {
+test("both carriers require the entire CLI v13 command set", () => {
   const operations = ["context", "receipt", "web_view.open", "web_view.list", "web_view.close", "web_view.disable",
     "browser.exec", "browser.handoff", "source.request", "app.request", "contacts.search", "contacts.get", "contacts.history",
     "location.timeline", "location.recent", "location.visits", "location.context", "places.list", "places.nearby", "places.details", "places.save",
     "health.workouts", "health.sleep", "web.search", "web.read", "google.accounts", "google.calendars", "google.events", "google.event", "google.threads", "google.thread", "google.message", "google.drafts", "google.draft", "google.labels", "google.file", "google.create-draft", "google.star", "google.resume",
     "automation.list", "automation.get", "automation.history", "automation.create-draft", "automation.update-draft", "automation.pause", "automation.request-activation", "automation.request-existing-contacts",
-    "thread.list-buds", "thread.start", "thread.send", "thread.wait", "thread.stop"];
-  assert.ok(supportsTerminalCli({ version: 12, operations }));
-  assert.ok(!supportsTerminalCli({ version: 11, operations }));
-  assert.ok(!supportsTerminalCli({ version: 12, operations: operations.slice(0, -1) }));
-  assert.ok(!supportsTerminalCli({ version: 12 }));
+    "thread.list-buds", "thread.start", "thread.send", "thread.wait", "thread.stop", "content.read", "content.publish"];
+  assert.ok(supportsTerminalCli({ version: 13, operations }));
+  assert.ok(!supportsTerminalCli({ version: 12, operations }));
+  assert.ok(!supportsTerminalCli({ version: 13, operations: operations.slice(0, -1) }));
+  assert.ok(!supportsTerminalCli({ version: 13 }));
 });
 
 test("both CLI control codecs preserve typed frames", () => {
@@ -88,7 +110,19 @@ test("terminal CLI authorization and recovery", {
   await pool.query(`create schema "${schema}"`);
   const workers = new Pool({ connectionString: config.databaseUrl, options: "-c search_path=" + schema });
   const worker = new TerminalCliStore(drizzle(workers, { schema: tables }));
-  const store = new TerminalCliStore();
+  const packs = new Map<string, Uint8Array>();
+  let onPut: (() => Promise<void>) | undefined;
+  const repository = new BudRepository({
+    async put(key, bytes) {
+      packs.set(key, bytes);
+      const hook = onPut;
+      onPut = undefined;
+      await hook?.();
+    },
+    async get(key) { return packs.get(key) ?? null; },
+    async delete(key) { packs.delete(key); },
+  }, new DatabaseBudContentPointer());
+  const store = new TerminalCliStore(db, undefined, undefined, undefined, () => repository);
   let cli = new TerminalCli(store);
   const workerId = randomUUID();
   const errors: string[] = [];
@@ -135,6 +169,8 @@ test("terminal CLI authorization and recovery", {
   await pool.query(await readFile(new URL("../../drizzle/migrations/0102_cli_automations.sql", import.meta.url), "utf8"));
   await assert.rejects(store.verifySchema(), /terminal_cli_requires_migration_0103/);
   await pool.query(await readFile(new URL("../../drizzle/migrations/0103_cli_delegation.sql", import.meta.url), "utf8"));
+  await assert.rejects(store.verifySchema(), /terminal_cli_requires_migration_0104/);
+  await pool.query(await readFile(new URL("../../drizzle/migrations/0104_cli_content.sql", import.meta.url), "utf8"));
   assert.deepEqual((await pool.query("select state, read_rows, read_bytes from terminal_cli_action where request_id='old'")).rows,
     [{ state: "completed", read_rows: null, read_bytes: null }]);
   await pool.query("alter table thread_wait disable trigger cli_wait_epoch");
@@ -178,7 +214,7 @@ test("terminal CLI authorization and recovery", {
     await cli.receive(channel, req);
     return [...replies].reverse().find(row => row.request_id === req.request_id);
   }
-  async function exchangeData(shell: Awaited<ReturnType<typeof open>>, exchange: typeof grpcRead | typeof websocketRead, command: DataCommand | Integration | { operation: ManagementOperation | ThreadOperation; args: Record<string, unknown> }) {
+  async function exchangeData(shell: Awaited<ReturnType<typeof open>>, exchange: typeof grpcRead | typeof websocketRead, command: DataCommand | Integration | { operation: ManagementOperation | ThreadOperation | ContentCommand["operation"]; args: Record<string, unknown> }) {
     await cli.status(channel, shell.ready);
     const current = (await shell.input()).generation;
     for (let i = 0; i < 100 && shell.generation() !== current; i++) await sleep(10);
@@ -205,6 +241,189 @@ test("terminal CLI authorization and recovery", {
     assert.equal(action.state, "queued");
     return action;
   }
+
+  const contentInput = (source: CliInput, op: ContentCommand["operation"], args: unknown): CliInput => {
+    const content = parseContent(op, args);
+    assert.ok(content);
+    return { ...source, operation: op, content };
+  };
+  const publish = (expected_context: string, expected_parent: string | null, text: string) => ({
+    expected_context,
+    expected_parent, summary: "Update instructions", changes: [file("BUD.md", text)],
+  });
+  const release = async (input: CliInput) => {
+    const action = await queued(input);
+    assert.ok(await worker.work(workerId));
+    return action;
+  };
+
+  async function contextFor(source: CliInput) {
+    const action = await release(contentInput({ ...source, requestId: ulid() }, "content.read", {}));
+    const context = (await store.deliverContent(action, () => true)).result?.context_id;
+    assert.equal(typeof context, "string");
+    return String(context);
+  }
+
+  await t.test("content publication cannot follow a live terminal across a change of turn", async () => {
+    const shell = await open("content-epoch");
+    const end = await start(shell);
+    const original = await contextFor(await shell.input());
+    await end({ status: "succeeded", reservesThread: false, workerId: null, leaseExpiresAt: null });
+    await start(shell);
+    const next = await shell.input();
+    const fresh = await contextFor(next);
+    assert.notEqual(original, fresh);
+    assert.equal(await store.admit(contentInput(next, "content.publish", publish(original, null, "late")), () => true), "denied");
+    assert.equal(await repository.head(shell.budId), null);
+    const accepted = await release(contentInput(next, "content.publish", publish(fresh, null, "reviewed")));
+    assert.equal((await store.deliverContent(accepted, () => true)).code, "OK");
+  });
+
+  await t.test("content reads stay pinned across pages, isolated by Bud and audited without file text", async () => {
+    const shell = await open("content");
+    assert.equal(await store.admit(contentInput(await shell.input(), "content.read", {}), () => true), "denied");
+    await start(shell);
+    const read = async (args: Record<string, unknown>) => {
+      const action = await release(contentInput(await shell.input(), "content.read", args));
+      return store.deliverContent(action, () => true);
+    };
+    const empty = await read({});
+    const context = String(empty.result?.context_id);
+    assert.match(context, /^[a-f0-9]{64}$/);
+    assert.deepEqual(empty.result, { scope: { thread_id: shell.threadId, machine_id: machineId, session_id: shell.ready.session_id, bud_id: shell.budId },
+      context_id: context, can_publish: true, kind: "content", operation: "read", ok: true, commit: null, offset: 0,
+      next_offset: null, files: [], mirror_state: "empty" });
+    const skill = "---\nname: example\ndescription: Example\n---\nRun the example.";
+    const secret = "synthetic private instructions";
+    const files = [file("BUD.md", secret), file("skills/example/SKILL.md", skill),
+      ...Array.from({ length: 128 }, (_, i) => file("skills/example/file-" + i, "echo example", true))];
+    const created = await exchangeData(shell, websocketRead, { operation: "content.publish",
+      args: { expected_context: context, summary: "New skill", expected_parent: null, changes: files } });
+    assert.equal(created.code, "OK");
+    const head = await repository.head(shell.budId);
+    assert.ok(head);
+    assert.deepEqual(created.result, { ok: true, kind: "content", operation: "publish", commit: head, parent: null, change_count: 130 });
+    const [event] = (await pool.query("select event_data from audit_event where event_data->>'request_id'=$1", [created.request_id])).rows;
+    assert.equal(event.event_data.commit, head);
+    assert.equal(event.event_data.change_count, 130);
+    assert.equal(JSON.stringify(event).includes(secret), false);
+    const [info] = await repository.log(shell.budId, { limit: 1 });
+    assert.deepEqual(info.attribution, { actor: "agent", threadId: shell.threadId,
+      invocationId: event.event_data.invocation_id, callId: created.request_id });
+    const listing = await exchangeData(shell, grpcRead, { operation: "content.read", args: { hold: true } });
+    const page = listing.result as { commit: string; next_offset: number; files: { executable: boolean }[] };
+    assert.equal(page.commit, head);
+    assert.equal(page.next_offset, 128);
+    assert.ok(page.files.at(-1)?.executable);
+    const [hold] = await db.select().from(tables.budCommitHoldTable).where(eq(tables.budCommitHoldTable.threadId, shell.threadId));
+    assert.equal(hold.commit, head);
+    assert.equal(hold.createdByUserId, createdByUserId);
+    await pool.query("update machine set capabilities=$1 where machine_id=$2",
+      [{ bud_mirror: { version: 1, base_dir: "/fixture" } }, machineId]);
+    await pool.query("update bud_machine set mirror=$1 where bud_id=$2",
+      [{ transport: transportId, state: "ready", held: [head], current: head }, shell.budId]);
+    const change = await release(contentInput(await shell.input(), "content.publish", { ...publish(context, head, "updated"),
+      changes: [file("BUD.md", "updated"), { path: "skills/example/file-9", content_base64: null },
+        file("skills/example/file-0", "echo example")] }));
+    assert.equal((await store.deliverContent(change, () => true)).result?.change_count, 3);
+    assert.equal((await store.deliverContent(change, () => true)).code, "DENIED");
+    assert.equal(await store.outcome(change), "completed");
+    const next = await read({ commit: head, offset: page.next_offset });
+    assert.equal((next.result?.files as unknown[]).length, 2);
+    assert.equal(next.result?.next_offset, null);
+    const historical = await read({ path: "BUD.md", commit: head });
+    assert.equal(historical.result?.content_base64, file("BUD.md", secret).content_base64);
+    assert.equal(historical.result?.root, "/fixture/buds/content/commits/" + head);
+    const latest = await read({ path: "BUD.md" });
+    assert.equal(latest.result?.content_base64, file("BUD.md", "updated").content_base64);
+    assert.equal(latest.result?.mirror_state, "syncing");
+    assert.equal(latest.result?.root, undefined);
+    await pool.query("update machine set capabilities='{}' where machine_id=$1", [machineId]);
+    const other = await open("other-content");
+    await start(other);
+    const cross = await release(contentInput(await other.input(), "content.read", { commit: head }));
+    assert.equal((await store.deliverContent(cross, () => true)).code, "unknown_revision");
+    const denied = await release(contentInput(await other.input(), "content.read", {}));
+    await db.update(budTable).set({ createdByUserId: "other-owner" }).where(eq(budTable.budId, other.budId));
+    assert.equal((await store.deliverContent(denied, () => true)).code, "DENIED");
+  });
+
+  await t.test("competing machines, owner edits, rollback and stale publication", async () => {
+    const first = await open("competing");
+    const second = await open(first.budId);
+    await start(first);
+    const update = await start(second);
+    await update({ origin: "agent" });
+    const remote = { machineId: "other-machine", transportId: "other-transport" };
+    await db.insert(machineTable).values({ machineId: remote.machineId, createdByUserId, name: "Other", os: "test", arch: "test" });
+    await db.insert(tables.transportSessionTable).values({ machineId: remote.machineId, transportSessionId: remote.transportId, transportKind: "h2_grpc" });
+    await db.insert(budMachineTable).values({ machineId: remote.machineId, budId: first.budId, createdByUserId, isDefault: false });
+    const source = { ...await second.input(), ...remote, bindingId: ulid() };
+    await db.update(terminalSessionTable).set({ machineId: remote.machineId }).where(eq(terminalSessionTable.sessionId, source.sessionId));
+    assert.ok(await store.bind(source));
+    const context = await contextFor(await first.input());
+    const remoteContext = await contextFor(source);
+    assert.equal(await store.admit(contentInput(source, "content.publish", publish(context, null, "wrong machine")), () => true), "denied");
+    const firstInput = contentInput(await first.input(), "content.publish", publish(context, null, "one"));
+    const left = await release(firstInput);
+    const right = await release(contentInput(source, "content.publish", publish(remoteContext, null, "two")));
+    const results = await Promise.all([left, right].map(action => store.deliverContent(action, () => true)));
+    assert.deepEqual(results.map(r => r.code).sort(), ["OK", "stale_parent"]);
+    const head = await repository.head(first.budId);
+    assert.ok(head);
+    assert.equal(results.find(r => r.code === "stale_parent")?.head, head);
+    assert.equal(await store.admit(firstInput, () => true), "denied");
+    assert.equal(await store.admit(contentInput(firstInput, "content.publish", publish(context, head, "other")), () => true), "denied");
+    const edit = async (parent = head) => release(contentInput(await first.input(), "content.publish", publish(context, parent, "agent")));
+    const invalid = await release(contentInput(await first.input(), "content.publish", {
+      ...publish(context, head, "bad"), changes: [file("BUD.md", "bad"), file("skills/bad/run", "run")] }));
+    assert.equal((await store.deliverContent(invalid, () => true)).code, "invalid_skill");
+    const failed = await edit();
+    await pool.query("alter table audit_event add constraint reject_content check (event_type <> 'terminal_cli.content.publish') not valid");
+    try { await assert.rejects(store.deliverContent(failed, () => true), /audit_event/); }
+    finally { await pool.query("alter table audit_event drop constraint reject_content"); }
+    assert.equal(await repository.head(first.budId), head);
+    assert.equal(await store.outcome(failed), "ready");
+    await store.cancel(failed);
+
+    const changes = new BudContentChanges(() => repository);
+    const owner = { budId: first.budId, owner: createdByUserId, attribution: { actor: "user" as const, userId: createdByUserId } };
+    const losing = await edit();
+    onPut = async () => {
+      await changes.change({ ...owner, expectedParent: head, summary: "Owner", changes: [{ path: "BUD.md", content: "owner" }] });
+    };
+    assert.equal((await store.deliverContent(losing, () => true)).code, "stale_parent");
+    const ownerHead = await repository.head(first.budId);
+    assert.ok(ownerHead);
+    const restoreRace = await edit(ownerHead);
+    onPut = async () => { await changes.restore({ ...owner, expectedParent: ownerHead, to: head }); };
+    assert.equal((await store.deliverContent(restoreRace, () => true)).code, "stale_parent");
+    assert.equal((await repository.log(first.budId, { limit: 20 })).length, 3);
+    await db.delete(tables.transportSessionTable).where(eq(tables.transportSessionTable.transportSessionId, remote.transportId));
+  });
+
+  await t.test("pack storage takes no authority locks and cannot outlive its turn or grant", async () => {
+    for (const reason of ["cancel", "fence", "grant", "deadline", "disconnect"]) {
+      const shell = await open("race-" + reason);
+      const update = await start(shell);
+      const action = await release(contentInput(await shell.input(), "content.publish", publish(await contextFor(await shell.input()), null, reason)));
+      let connected = true;
+      onPut = async () => {
+        if (reason === "cancel") await update({ cancelRequestedAt: new Date() });
+        if (reason === "fence") await update({ fence: 2 });
+        if (reason === "disconnect") connected = false;
+        if (reason === "deadline") await pool.query("update terminal_cli_action set deadline=now() where request_id=$1", [action.requestId]);
+        if (reason === "grant") {
+          await db.delete(budMachineTable).where(eq(budMachineTable.budId, shell.budId));
+          await db.insert(budMachineTable).values({ machineId, budId: shell.budId, createdByUserId, isDefault: true });
+          assert.ok(await store.bind(action));
+        }
+      };
+      assert.equal((await store.deliverContent(action, () => connected)).code, "DENIED", reason);
+      assert.equal(await repository.head(shell.budId), null);
+      assert.equal(await store.outcome(action), "denied");
+    }
+  });
 
   await t.test("web research is invocation bound across carriers and suppresses canceled responses", async t => {
     const shell = await open("research");
@@ -897,6 +1116,14 @@ test("terminal CLI authorization and recovery", {
     const [event] = await db.select().from(tables.dataAccessLogTable).where(eq(tables.dataAccessLogTable.requestId, read.requestId));
     assert.equal(event.invocationId, turn.id);
     assert.equal(event.actorRef, automationId);
+    const allowedRead = await release(contentInput(await b.input(), "content.read", {}));
+    const automated = await store.deliverContent(allowedRead, () => true);
+    assert.equal(automated.code, "OK");
+    assert.equal(automated.result?.can_publish, false);
+    for (const shell of [a, b]) {
+      const write = contentInput(await shell.input(), "content.publish", publish(await contextFor(await shell.input()), null, "automated"));
+      assert.equal(await store.admit(write, () => true), "denied");
+    }
     const first = await queued(await a.input()), other = await queued(await b.input());
     const fixture = new TerminalCliStore(db, async (_tx, _action, { ceiling }) => {
       assert.deepEqual(ceiling?.scopes, scopes);

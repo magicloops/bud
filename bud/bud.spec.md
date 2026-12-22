@@ -338,7 +338,16 @@ and handle. JSON includes a request ID. Use `bud receipt REQUEST_ID [--json]`
 to recover the state on that machine in that thread. Local help works offline.
 Exit codes are 0 success, 1 output failure, 2 usage, 3 denial, 4 unavailable,
 5 pending and 6 unknown outcome. Errors go to stderr. Check the status
-and enable pipefail in pipelines. See [CLI v12](../docs/proto.md#terminal-cli-v12).
+and enable pipefail in pipelines. See [CLI v13](../docs/proto.md#terminal-cli-v13).
+
+Use [`bud content`](../plan/skills-and-cli/phase-8c2-local-editing.md)
+for the Bud's own files. `read` fetches published text. `checkout`
+prints an absolute draft path under the installation's private
+`term/.cli/` directory. From that checkout, `status` and `diff` work
+offline. `publish -m SUMMARY` requires the same terminal in a live
+human or agent turn. `edit -m SUMMARY -- PROGRAM [ARG…]` runs a local
+program in a fresh draft and publishes changed files on success.
+The daemon and CLI ship together with [v13](../docs/proto.md#bud-content-operations).
 
 Use `bud contacts search`, `get` or `history` on an approved machine during
 an active turn. Supply a JSON filter via `--file -` to keep it out of argv.
@@ -383,7 +392,7 @@ Both accept JSON arguments from stdin and return bounded pages. See the
 
 Build from the repository checkout. `cli_app.rs` embeds the public backend
 helper from the service tree and requires Node 20+ at runtime for app work.
-Install the v12 binary and restart the daemon with the matching service.
+Install the v13 binary and restart the daemon with the matching service.
 `bud app` queries can run between turns. `bud source request` and
 `bud app request` use the active human turn.
 

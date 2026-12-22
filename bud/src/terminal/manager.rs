@@ -374,6 +374,14 @@ impl TerminalManager {
         }
         let session_id = &entry.shared.session_id;
         let request_id = new_message_id();
+        if command.operation == "content.publish"
+            && (crate::cli::confirm_publish(stream, &request_id)
+                .await
+                .is_err()
+                || !self.cli_live(peer, &entry).await)
+        {
+            return Response::error("DENIED");
+        }
         let (tx, rx) = tokio::sync::oneshot::channel();
         let sender = {
             let mut inner = self.inner.lock().await;
@@ -423,7 +431,8 @@ impl TerminalManager {
         if let Some(target) = command.target_request_id {
             request["target_request_id"] = json!(target);
         }
-        let budget = if command.operation.starts_with("browser.")
+        let budget = if command.operation.starts_with("content.")
+            || command.operation.starts_with("browser.")
             || command.operation.starts_with("web.")
             || command.operation.starts_with("google.")
         {

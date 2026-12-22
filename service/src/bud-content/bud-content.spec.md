@@ -51,6 +51,7 @@ for the owner itself, so no caller can write to a Bud it does not own.
 | `readFiles(budId, wanted, at?)` | The text of every file a predicate accepts, in one unpack |
 | `log(budId, { before?, limit })` | Commits newest first, each with its parent, summary, attribution, time and changed paths |
 | `diff(budId, commit)` | Each changed file's status and unified diff against the commit's parent |
+| `prepareCommit(budId, input)` | Store the pack without advancing the pointer. Return commit, parent, changed paths and a conditional publish operation. |
 | `commit(budId, { expectedParent, changes, summary, attribution })` | One commit applying the changes (`content: null` deletes), made the head |
 | `restore(budId, { to, expectedParent, attribution })` | A new commit whose content is that of the earlier commit `to` |
 
@@ -114,12 +115,13 @@ content.
 ### `accept.ts`
 
 `BudContentChanges`: the one place a change enters a Bud's content, and the
-only caller of `BudRepository.commit` and `restore`. In order: resolve the Bud
+production entry point for `BudRepository.prepareCommit` and `restore`. In order: resolve the Bud
 for its owner in SQL (anyone else's is `bud_not_found`), validate, run the
 approval check, commit against the expected head.
 
 | Method | Purpose |
 |---|---|
+| `prepare({ expectedParent, changes, summary })` | Validate and store an immutable candidate. The [CLI](../agent/content-cli.ts) supplies a transaction-bound pointer to publish with its receipt and audit. |
 | `change({ expectedParent, changes, summary })` | The owner's edit. A head that has moved is `stale_parent`; the caller decides |
 | `patch({ patch, summary })` | The Bud's edit. Applied to the current head; if another change lands first it is applied again (three attempts). A patch that does not parse or apply is `BudPatchRejected` with the head and the current text of the files it named |
 | `restore({ to, expectedParent })` | A new commit with an earlier commit's content |
@@ -135,7 +137,7 @@ a future per-user approval setting for executable content goes.
 at most 500 files and 50 skills; only files under `skills/` may be executable.
 A change that breaks a rule is refused whole with `BudChangeError`.
 
-`BudContentChanges.change` also checks skills (`validateSkills`): a skill a
+`BudContentChanges.prepare` also checks skills (`validateSkills`): a skill a
 change touches must afterwards have a `SKILL.md` that parses (`invalid_skill`),
 and the Bud's own catalog must stay within 8 KB (`catalog_too_large`). A
 restore is not re-checked.
@@ -222,12 +224,22 @@ precedence still applies. Global safety guidance stays in the base prompt.
 - See [Phase 5](../../../plan/skills-and-cli/phase-5-scripts.md) for the
   selection, retention and offline contracts.
 
-`machine-paths.ts` uses the [CLI v12 capability](../agent/cli-version.ts)
+`machine-paths.ts` uses the [CLI v13 capability](../agent/cli-version.ts)
 when checking a skill's declared commands. Contacts, Location, Places and Health can run on any approved
 terminal machine. Readiness describes installed commands. Permission is
 checked separately on every request.
 
-The [automations skill](../agent/skills/automations/automations.spec.md) declares the eight management commands. The catalog exposes the description, and the selected terminal must support CLI v12.
+The [automations skill](../agent/skills/automations/automations.spec.md) declares the eight management commands. The catalog exposes the description, and the selected terminal must support CLI v13.
 
 [Delegation](../agent/skills/delegation/delegation.spec.md) declares all
 five thread operations. Catalog tests cover built-in ordering and loading.
+
+
+### CLI v13 content access
+
+[Content reads](../../../docs/proto.md#contentread) use the same verified
+file descriptors and bytes as `mirror.ts`. An initial checkout can hold
+the selected revision using `bud_commit_hold`. The server reports a local
+root only for that commit on the current transport. Publication uses an
+explicit parent and records the terminal action ID as the agent call ID.
+The existing model patch tool retains its own retry behavior until retirement.

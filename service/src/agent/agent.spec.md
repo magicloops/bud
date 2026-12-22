@@ -1147,7 +1147,7 @@ From `../config.js`:
 ## Personal-data query integration
 
 - `personal-data-tools.test.ts` checks the online and offline catalogs, rejection of live provider calls and historical directive replay.
-- The [terminal CLI](../../../docs/proto.md#terminal-cli-v12) handles all new reads. Consent and app permission requests retain their own flows.
+- The [terminal CLI](../../../docs/proto.md#terminal-cli-v13) handles all new reads. Consent and app permission requests retain their own flows.
 
 Agent query results now include effective `permission.contact_fields`; the
 adapter uses the same approved list for search and contact/history reads. Persistent agent grants still supply only the legacy field categories.
@@ -1254,7 +1254,7 @@ Bootstrap invocations now resolve their admitted group and immutable revision at
 ### Durable automation proposal continuation
 
 The [automations skill](skills/automations/automations.spec.md) and
-[CLI v12](../../../docs/proto.md#automation-commands) replace all eight
+[CLI v13](../../../docs/proto.md#automation-commands) replace all eight
 automation provider tools. `automation-tools.test.ts` checks retirement
 and argument validation. The service supplies draft defaults and inherits the
 conversation model unless the owner requests an explicit override.
@@ -1323,7 +1323,7 @@ owner/thread/invocation/action joins, returning stable client IDs and public
 request metadata. PostgreSQL tests verify fresh-repository recovery, foreign
 owner/thread exclusion and removal after approval/cancellation.
 The [app-data skill](skills/app-data/app-data.spec.md) explains standing
-permissions and encrypted installation. CLI v12 replaces the two permission
+permissions and encrypted installation. CLI v13 replaces the two permission
 provider tools. `terminal-cli.ts` validates the public proposal.
 `terminal-cli-store.ts` admits only live human work, keeps the queued
 input until claim and erases it on cancellation, expiry or settlement.
@@ -1845,7 +1845,7 @@ See [the phase 2 plan](/Users/adam/bud/plan/bud-agent-architecture/phase-2-machi
 - `invocation-executor.ts` preflight: a machine-local model (`machine-local:<machine_id>:…`)
   is checked against the machine named in its id, which need not be the default. A machine
   the Bud has not been granted is an error for a human turn (`model_machine_not_granted`)
-  and a wait for an automation. Automations defer as `waiting_for_machine` until a granted machine is online with CLI v12, including when there are zero grants. Data scopes also require current consent and eligible selected machines.
+  and a wait for an automation. Automations defer as `waiting_for_machine` until a granted machine is online with CLI v13, including when there are zero grants. Data scopes also require current consent and eligible selected machines.
 - `browser-tool-executor.ts`: the context carries `budId` and `machineId`; `authorize` also
   requires the grant.
 - `web-view-cli.ts` requires the current default grant.
@@ -1859,7 +1859,7 @@ The shared proxied-site serializer includes `listener_state` in web view open an
 
 ## Terminal CLI
 
-- [Protocol](../../../docs/proto.md#terminal-cli-v12). `terminal-cli.ts`
+- [Protocol](../../../docs/proto.md#terminal-cli-v13). `terminal-cli.ts`
   binds the authenticated transport, session and shell. It validates requests,
   coalesces generation changes and drops replies after cancellation or rebind.
 - `terminal-cli-store.ts` resolves owner, tenant, Bud, machine grant,
@@ -1871,13 +1871,32 @@ The shared proxied-site serializer includes `listener_state` in web view open an
 - `terminal-cli-runtime.ts` listens for PostgreSQL wakeups and scans durable
   work independently of agent slots using the ID from `invocation-worker.ts`.
   It can answer while the agent awaits terminal output. It also expires
-  queued and ready requests and checks the 0091 triggers and 0097 action schema on startup.
+  queued and ready requests and checks the 0091 triggers and action constraints through 0104 on startup.
 - `terminal-cli.test.ts` exercises both codecs, isolated schemas, shared
   terminals, worker recovery, approval and mutation fixtures and revocation.
 
 The [web-view skill](skills/web-view/SKILL.md) teaches `bud web-view`.
 The [browser skill](skills/browser/browser.spec.md) separates background
 interaction from user handoff and covers the CLI path for scripts.
+
+### Content CLI
+
+- [`content-cli.ts`](content-cli.ts) parses revision reads and complete
+  multi-file batches. It pages the existing mirror snapshot, reports
+  readiness on the issuing machine, and pins initial checkout reads.
+  Only running human and agent turns can publish. Automations can read.
+  The read response describes the resolved scope and publication eligibility.
+  `contentContext` binds the required publication precondition to the terminal
+  attachment, transport, execution generation and grant. The store recomputes
+  it during admission, even for a new request from a surviving process.
+- `terminal-cli-store.ts` keeps content on the originating gateway and
+  releases a command once after worker authorization. It prepares Git
+  objects outside the settlement transaction. Recheck grant identity and
+  lease under lock before advancing the Bud pointer, recording the receipt
+  and auditing commit metadata together. A rejected batch never retries.
+- [CLI v13](../../../docs/proto.md#bud-content-operations) exposes this
+  contract to terminal IPC. Keep `bud_read`, `bud_apply_patch` and
+  `skill_load` until [Phase 8c.3](../../../plan/skills-and-cli/phase-8c3-agent-integration.md).
 
 ### Browser CLI
 
@@ -1945,7 +1964,7 @@ See [6a](../../../plan/skills-and-cli/phase-6a-authorization.md).
 
 - [Built-in skills](skills/skills.spec.md) include [Contacts](skills/contacts/contacts.spec.md).
   New turns use terminal commands. Historical tool rows and the source review flow remain.
-- `cli-version.ts` defines the CLI v12 capability shared by the control carriers,
+- `cli-version.ts` defines the CLI v13 capability shared by the control carriers,
   skill prerequisites and automation preflight. `invocation-executor.ts` checks
   that a selected machine with that capability is online for each required Contacts, Location and Health source.
 - `data-cli.ts` validates operation arguments, binds consent versions, runs

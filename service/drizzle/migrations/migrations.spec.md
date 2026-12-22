@@ -1037,3 +1037,10 @@ the v11 service and workers, then restart daemons with the matching CLI.
 Replace the two CLI action checks to permit the five [delegation commands](../../../docs/proto.md#delegation-commands)
 with invocation authority and worker release. Existing rows and generation
 triggers stay intact. Apply before the coordinated v12 upgrade.
+
+### `0104_cli_content.sql`
+
+Adds `content.read` and `content.publish` to the operation and ready-state
+checks on `terminal_cli_action`. Both require a live invocation. No new
+columns, stored source text or history rewrite. Apply before CLI v13
+workers and gateways. Leave the additive checks in place on rollback.

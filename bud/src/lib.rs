@@ -6,10 +6,13 @@ pub mod cli;
 pub mod cli_app;
 pub mod cli_browser;
 pub mod cli_contacts;
+pub mod cli_content;
 pub mod cli_data;
 pub mod cli_integrations;
 pub mod cli_web_view;
 pub mod config;
+mod content_client;
+mod content_workspace;
 pub mod doctor;
 pub mod files;
 pub mod grpc_control;
@@ -64,6 +67,7 @@ pub async fn run(args: BudArgs) -> anyhow::Result<()> {
             | BudCommand::Receipt { .. }
             | BudCommand::WebView { .. }
             | BudCommand::Web { .. }
+            | BudCommand::Content { .. }
             | BudCommand::Thread { .. }
             | BudCommand::Automation { .. }
             | BudCommand::Google { .. }

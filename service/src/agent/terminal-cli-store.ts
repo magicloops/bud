@@ -1,3 +1,5 @@
+import { contentContext, contentFailure, contentMirror, isContent, prepareContent, type ContentCommand } from "./content-cli.js";
+import { DatabaseBudContentPointer, getBudRepository } from "../bud-content/index.js";
 import { DelegationError, isThreadCommand, ThreadCommands } from "./thread-cli.js";
 import { lockThreadWaitOwner } from "./thread-waits.js";
 import { isManagement, manageAutomation } from "../personal-data/automation-management.js";
@@ -30,7 +32,7 @@ type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 export type CliAction = typeof actions.$inferSelect;
 type Binding = typeof bindings.$inferSelect;
 export type CliSource = Pick<Binding, "machineId" | "sessionId" | "bindingId" | "transportId" | "shellGeneration">;
-export type CliInput = CliSource & Pick<CliAction, "generation" | "operation" | "requestId" | "targetRequestId" | "deadline"> & { delegation?: Record<string, unknown>; automation?: Record<string, unknown>; integration?: Integration; permission?: Record<string, unknown>; personalData?: DataCommand; webView?: WebViewCommand; browser?: BrowserCliInput; handoff?: { reason: string; boot: string } };
+export type CliInput = CliSource & Pick<CliAction, "generation" | "operation" | "requestId" | "targetRequestId" | "deadline"> & { content?: ContentCommand; delegation?: Record<string, unknown>; automation?: Record<string, unknown>; integration?: Integration; permission?: Record<string, unknown>; personalData?: DataCommand; webView?: WebViewCommand; browser?: BrowserCliInput; handoff?: { reason: string; boot: string } };
 const permissions = ["app.request", "source.request", "automation.request-activation", "automation.request-existing-contacts"] as const;
 const waitOperations: CliAction["operation"][] = ["browser.handoff", ...permissions];
 const key = (input: Pick<CliInput, "machineId" | "requestId">) =>
@@ -94,6 +96,8 @@ async function authorize(tx: Tx, input: CliInput) {
   }
   const { turn, live } = active;
   if (!turn.reservesThread || turn.status !== "running" || !turn.workerId || !live || turn.cancelRequestedAt) return null;
+  const mayPublish = turn.origin === "human" || turn.origin === "agent";
+  if (input.operation === "content.publish" && !mayPublish) return null;
   if (isThreadCommand(input.operation) && turn.origin === "automation") return null;
   if ((isManagement(input.operation) || waitOperations.includes(input.operation) || input.operation.startsWith("google.")) && turn.origin !== "human") return null;
   // Reuse the complete automation evidence and grant checks. No missing
@@ -108,7 +112,7 @@ async function authorize(tx: Tx, input: CliInput) {
   // Policy and evidence reads can wait on other transactions. A lease can
   // time out without a write or notification while those queries run.
   if (!await liveLease(tx, turn.id, input.deadline)) return null;
-  return { ...scope, turnId: turn.turnId, invocationId: turn.id, workerId: turn.workerId, fence: turn.fence, ceiling: ceiling ?? undefined };
+  return { ...scope, mayPublish, turnId: turn.turnId, invocationId: turn.id, workerId: turn.workerId, fence: turn.fence, ceiling: ceiling ?? undefined };
 }
 
 async function liveLease(tx: Tx, id: string, deadline: Date) {
@@ -164,6 +168,7 @@ async function receipt(tx: Tx, input: CliInput, scope: Authority) {
 }
 
 function fingerprint(input: CliInput, grant?: string) {
+  if (input.content) return createHash("sha256").update(JSON.stringify([grant, input.content])).digest("hex");
   const local = input.automation ?? input.delegation;
   const args = local ? [grant, canonicalJson(local)] : input.permission ? [grant, canonicalJson(input.permission)] : input.handoff ? input.handoff.reason : input.browser ? [input.browser.summary, input.browser.code]
     : input.webView ? webViewCommand.parse(input.webView) : null;
@@ -194,7 +199,7 @@ type LocalEffect = (tx: Tx, action: CliAction, scope: Authority) => Promise<Outc
 
 // Effects run inside the claim transaction. No user or carrier wait here.
 const dispatch: LocalEffect = async (tx, action, scope) => {
-  if (isThreadCommand(action.operation) || isManagement(action.operation) || isIntegration(action.operation)) return { state: "ready" };
+  if (isContent(action.operation) || isThreadCommand(action.operation) || isManagement(action.operation) || isIntegration(action.operation)) return { state: "ready" };
   if (dataOperation(action.operation)) {
     const code = await checkRead(tx, action, scope);
     if (!code) return { state: "ready" };
@@ -314,10 +319,12 @@ export function registerCliInterrupt(database: Database, interrupt: (threadId: s
 
 export class TerminalCliStore {
   constructor(private readonly database: Database = db, private readonly effect: LocalEffect = dispatch,
-    private readonly geoapify = new Geoapify(), private readonly google?: GoogleTasks) {}
+    private readonly geoapify = new Geoapify(), private readonly google?: GoogleTasks,
+    private readonly contentRepository = getBudRepository) {}
 
   // One-shot capability keyed by the original in-memory admission. A row
   // loaded by another connection, a receipt or a retry cannot redeem it.
+  private readonly contentCommands = new WeakMap<CliAction, { command: ContentCommand; grant: string }>();
   private readonly localCommands = new WeakMap<CliAction, Record<string, unknown>>();
   private readonly integrations = new WeakMap<CliAction, { command: Integration; grant: string; turnId: string }>();
   private readonly reads = new WeakMap<CliAction, DataCommand>();
@@ -360,6 +367,10 @@ export class TerminalCliStore {
       where conrelid='terminal_cli_action'::regclass and conname in ('cli_action_state','cli_action_operation')
       and pg_get_constraintdef(oid) like '%thread.list-buds%thread.start%thread.send%thread.wait%thread.stop%'`);
     if (delegation.rows[0].installed !== 2) throw new Error("terminal_cli_requires_migration_0103");
+    const content = await this.database.execute(sql`select count(*)::int as installed from pg_constraint
+      where conrelid='terminal_cli_action'::regclass and conname in ('cli_action_state','cli_action_operation')
+      and pg_get_constraintdef(oid) like '%content.read%content.publish%'`);
+    if (content.rows[0].installed !== 2) throw new Error("terminal_cli_requires_migration_0104");
     await this.database.execute(sql`select can_save_places from bud_data_grant limit 0`);
     await this.database.execute(sql`select a.generation, a.read_rows, a.read_bytes, a.web_view_input, a.handoff_input, a.browser_images, b.shell_generation, e.generation
       from terminal_cli_action a, terminal_cli_binding b, terminal_cli_epoch e limit 0`);
@@ -408,15 +419,18 @@ export class TerminalCliStore {
       if (!scope || !current()) return "denied" as const;
       if (!await capacity(tx, input, scope)) return "busy" as const;
       if (!current()) return "denied" as const;
-      const { delegation, automation, integration, webView, browser, handoff, permission, personalData, ...source } = input;
+      const { content, delegation, automation, integration, webView, browser, handoff, permission, personalData, ...source } = input;
       if (!!integration !== isIntegration(input.operation) || integration && integration.operation !== input.operation) return "denied" as const;
       const external = integration && scope.invocationId ? { command: integrationCommand.parse(integration),
         grant: await machineGrant(tx, scope, input.machineId), turnId: scope.turnId } : null;
       if (integration && !external?.grant) return "denied" as const;
       if (!!permission !== permissions.some(op => op === input.operation) || !!automation !== isManagement(input.operation)) return "denied" as const;
       if (!!delegation !== isThreadCommand(input.operation)) return "denied" as const;
-      const grant = permission || automation || delegation ? await machineGrant(tx, scope, input.machineId) : undefined;
+      if (!!content !== isContent(input.operation) || content && content.operation !== input.operation) return "denied" as const;
+      const grant = permission || automation || delegation || content ? await machineGrant(tx, scope, input.machineId) : undefined;
       if (grant === "") return "denied" as const;
+      if (content?.operation === "content.publish" && (!grant || content.args.expected_context !== contentContext(input, grant)))
+        return "denied" as const;
       if (personalData ? personalData.operation !== input.operation : dataOperation(input.operation)) return "denied" as const;
       const command = personalData ? dataCommand.parse(personalData) : null;
       let proof: string | null = null;
@@ -446,6 +460,7 @@ export class TerminalCliStore {
       if (!action) return "denied" as const;
       const local = automation ?? delegation;
       if (local) this.localCommands.set(action, local);
+      if (content && grant) this.contentCommands.set(action, { command: content, grant });
       if (external) this.integrations.set(action, external);
       if (command) this.reads.set(action, command);
       if (action.workerId) {
@@ -453,6 +468,81 @@ export class TerminalCliStore {
         return action;
       }
       return execute(tx, action, this.effect);
+    });
+  }
+
+  async deliverContent(action: CliAction, current: () => boolean): Promise<{
+    code: string; result?: Record<string, unknown>; head?: string | null;
+  }> {
+    const input = this.contentCommands.get(action);
+    this.contentCommands.delete(action);
+    if (!input || !action.invocationId || !current()) return { code: "DENIED" };
+    const { command, grant } = input;
+    const proof = fingerprint({ ...action, content: command }, grant);
+
+    const authorized = async (tx: Tx, settle: boolean) => {
+      if (settle) {
+        // Lock the lease before the epoch, as in invocation transitions.
+        // Two publishers must not both take SHARE and then upgrade the Bud.
+        await tx.select({ id: invocation.id }).from(invocation)
+          .where(eq(invocation.id, action.invocationId!)).for("share");
+        if (command.operation === "content.publish") {
+          await tx.select({ id: budTable.budId }).from(budTable).where(and(eq(budTable.budId, action.budId),
+            eq(budTable.createdByUserId, action.createdByUserId))).for("no key update");
+        }
+      }
+      const [row] = await tx.select().from(actions).where(and(key(action), eq(actions.state, "ready"),
+        eq(actions.bindingId, action.bindingId), eq(actions.generation, action.generation),
+        eq(actions.transportId, action.transportId), eq(actions.operation, command.operation),
+        eq(actions.fingerprint, proof))).for(settle ? "update" : "share");
+      if (!row) return false;
+      const scope = await authorize(tx, row);
+      if (!sameAuthority(action, scope) || !sameAuthority(row, scope) || !scope.invocationId ||
+          grant !== await machineGrant(tx, scope, row.machineId) || !current() ||
+          !await liveLease(tx, scope.invocationId, row.deadline)) return false;
+      return scope;
+    };
+
+    // No lease, grant or action row stays locked during Git and blob I/O.
+    if (!await this.transaction(tx => authorized(tx, false))) {
+      await this.cancel(action);
+      return { code: "DENIED" };
+    }
+    const prepared = await prepareContent(this.database, this.contentRepository(), action, command)
+      .catch(error => ({ failure: contentFailure(error) }));
+    return this.transaction(async tx => {
+      const allowed = await authorized(tx, true);
+      let failure = !allowed ? { code: "DENIED" } : "failure" in prepared ? prepared.failure : null;
+      let result: Record<string, unknown> | undefined;
+      if (allowed && !("failure" in prepared)) {
+        const pointer = new DatabaseBudContentPointer(tx);
+        if (prepared.publish) {
+          try { await prepared.publish(pointer); }
+          catch (error) { failure = contentFailure(error); }
+        }
+        if (!failure) {
+          const mirror = command.operation === "content.read"
+            ? { ...await contentMirror(tx, action, prepared.commit, !!command.args.hold),
+                scope: { bud_id: action.budId, thread_id: action.threadId, machine_id: action.machineId, session_id: action.sessionId },
+                context_id: contentContext(action, grant), can_publish: allowed.mayPublish } : {};
+          result = { kind: "content", operation: command.operation.slice("content.".length),
+            ok: true, ...prepared.result, ...mirror };
+          if (Buffer.byteLength(JSON.stringify(result)) > 240 * 1024) throw new Error("cli_content_too_large");
+        }
+      }
+      const state = result ? "completed" : "denied";
+      const [saved] = await tx.update(actions).set({ state, settledAt: now,
+        outcomeRef: typeof result?.commit === "string" ? result.commit : null })
+        .where(and(key(action), eq(actions.state, "ready"))).returning();
+      if (!saved) {
+        if (allowed) throw new Error("cli_content_claim_lost");
+        return { code: "DENIED" };
+      }
+      await audit(tx, action, state, { bud_id: action.budId, commit: result?.commit, change_count: result?.change_count });
+      if (allowed && (!await liveLease(tx, action.invocationId!, action.deadline) || !current())) {
+        throw new Error("cli_content_authority_changed");
+      }
+      return failure ?? { code: "OK", result };
     });
   }
 
@@ -734,7 +824,7 @@ export class TerminalCliStore {
 
   deliver(action: CliAction, webView?: WebViewCommand): Promise<{ code: string; result?: Record<string, unknown> } | null> {
     return this.transaction(async tx => {
-      if (dataOperation(action.operation) || isIntegration(action.operation)) return null;
+      if (isContent(action.operation) || dataOperation(action.operation) || isIntegration(action.operation)) return null;
       const [record] = await tx.select().from(actions).where(key(action));
       if (!record || record.fingerprint !== fingerprint({ ...action, webView }) || record.bindingId !== action.bindingId ||
         record.generation !== action.generation || record.transportId !== action.transportId) return null;

@@ -79,7 +79,7 @@ fn id(s: &str) -> bool {
 fn digest(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
-fn valid_path(s: &str) -> bool {
+pub(crate) fn valid_path(s: &str) -> bool {
     (s == "BUD.md" || (s.starts_with("skills/") && s.split('/').count() >= 3))
         && s.encode_utf16().count() <= 200
         && !s.contains(['\\', '\0', '\r', '\n'])

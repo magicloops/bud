@@ -41,7 +41,7 @@ separate owner review and a snapshot matched only against permitted fields.
 
 ## Purpose
 
-App requests use the [CLI v12 permission commands](../../../docs/proto.md#permission-commands).
+App requests use the [CLI v13 permission commands](../../../docs/proto.md#permission-commands).
 `app-key-contracts.ts` validates named installations and legacy site requests.
 `app-keys.ts` checks ownership, the original Bud and machine grant, and the
 original private site when present. The authenticated inventory includes
@@ -294,7 +294,7 @@ SQL owner/active-target filters. The owner inventory includes machine_required
 for each destination Bud without a live grant. This check uses the saved
 execution revision when one exists. The scheduler admits the original target
 and keeps the original deadline. Invocation preflight waits for an online
-CLI v12 machine even for schedules without personal data. Explicit all remains owner-wide; reads recheck
+CLI v13 machine even for schedules without personal data. Explicit all remains owner-wide; reads recheck
 invocation authority before returning. Results include scope/current_thread_id.
 New-thread-per-run rules are visible through all scope, not attached-thread scope.
 
@@ -940,7 +940,7 @@ History is evaluated again on every page.
 `sources.ts` and `bud-access.ts` require review for version-zero Contacts, Location and Health
 permissions even for trigger evidence and combined location context.
 `automation-policy.ts` checks the approved rules and evidence. Preflight
-waits for a selected machine with CLI v12. Missing consent or a removed
+waits for a selected machine with CLI v13. Missing consent or a removed
 selection requires owner review. New CLI reads commit their access event
 before release. [Rollout and limits](../../../plan/skills-and-cli/phase-6b-contacts.md).
 

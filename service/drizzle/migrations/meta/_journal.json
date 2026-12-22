@@ -729,6 +729,13 @@
       "when": 1797707143279,
       "tag": "0103_cli_delegation",
       "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1797713883475,
+      "tag": "0104_cli_content",
+      "breakpoints": true
     }
   ]
 }

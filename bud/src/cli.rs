@@ -16,7 +16,7 @@ use tokio::time::timeout;
 
 use crate::terminal::TerminalManager;
 
-pub(crate) const VERSION: u8 = 12;
+pub(crate) const VERSION: u8 = 13;
 pub const SOCKET_ENV: &str = "BUD_CLI_SOCKET";
 // JSON escaping can expand each source byte to six ASCII characters.
 const MAX_REQUEST: usize = 400 * 1024;
@@ -90,6 +90,8 @@ pub(crate) struct Response {
     request_id: Option<String>,
     result: Option<Output>,
     code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    head: Option<String>,
 }
 
 impl Response {
@@ -99,6 +101,7 @@ impl Response {
             request_id: None,
             result: None,
             code: Some(code.into()),
+            head: None,
         }
     }
 
@@ -129,12 +132,16 @@ impl Response {
         ) {
             reply.code = frame["code"].as_str().map(String::from);
         } else if let Some(code) = frame["code"].as_str().filter(|code| {
-            crate::cli_integrations::error(code).is_some()
+            crate::cli_content::error(code)
+                || crate::cli_integrations::error(code).is_some()
                 || crate::cli_data::error(code).is_some()
                 || crate::cli_web_view::error(code).is_some()
                 || crate::cli_contacts::error(code).is_some()
         }) {
             reply.code = Some(code.to_owned());
+            if code == "stale_parent" {
+                reply.head = frame["head"].as_str().map(String::from);
+            }
         } else if frame["code"] == "OK" {
             if let Ok(result) = serde_json::from_value::<Output>(frame["result"].clone()) {
                 reply.result = Some(result);
@@ -145,18 +152,30 @@ impl Response {
     }
 }
 
-async fn read_frame<T: serde::de::DeserializeOwned>(
+// The publisher records the daemon-issued ID before acknowledging dispatch.
+// If the socket is lost after that point, the ID can recover the receipt.
+pub(crate) async fn confirm_publish(stream: &mut UnixStream, id: &str) -> Result<()> {
+    write_frame(stream, &json!({"version":VERSION,"request_id":id}), 256).await?;
+    ensure!(timeout(Duration::from_secs(2), stream.read_u8()).await?? == 1);
+    Ok(())
+}
+
+pub(crate) async fn read_frame<T: serde::de::DeserializeOwned>(
     stream: &mut UnixStream,
     limit: usize,
-) -> Result<T> {
+) -> Result<(T, usize)> {
     let size = stream.read_u32().await? as usize;
     ensure!((1..=limit).contains(&size));
     let mut bytes = vec![0; size];
     stream.read_exact(&mut bytes).await?;
-    Ok(serde_json::from_slice(&bytes)?)
+    Ok((serde_json::from_slice(&bytes)?, size))
 }
 
-async fn write_frame(stream: &mut UnixStream, data: &impl Serialize, limit: usize) -> Result<()> {
+pub(crate) async fn write_frame(
+    stream: &mut UnixStream,
+    data: &impl Serialize,
+    limit: usize,
+) -> Result<()> {
     let bytes = serde_json::to_vec(data)?;
     ensure!(bytes.len() <= limit);
     stream.write_u32(bytes.len() as u32).await?;
@@ -164,12 +183,17 @@ async fn write_frame(stream: &mut UnixStream, data: &impl Serialize, limit: usiz
     Ok(())
 }
 
-async fn query(request: &Request) -> Result<Response> {
+pub(crate) async fn connect() -> Result<UnixStream> {
     let path = std::env::var_os(SOCKET_ENV).ok_or_else(|| anyhow::anyhow!("no socket"))?;
-    let mut stream = UnixStream::connect(path).await?;
+    let stream = UnixStream::connect(path).await?;
     ensure!(stream.peer_cred()?.uid() == nix::unistd::geteuid().as_raw());
+    Ok(stream)
+}
+
+async fn query(request: &Request) -> Result<Response> {
+    let mut stream = connect().await?;
     write_frame(&mut stream, request, MAX_REQUEST).await?;
-    let response: Response = read_frame(&mut stream, MAX_RESPONSE).await?;
+    let (response, _): (Response, _) = read_frame(&mut stream, MAX_RESPONSE).await?;
     ensure!(response.version == VERSION);
     Ok(response)
 }
@@ -181,6 +205,9 @@ pub async fn run(command: crate::config::BudCommand) -> i32 {
             Some((op, args)) => (json, op, None, Some(Args::Data(args))),
             None => return report(json, Response::error("invalid_input")),
         },
+        BudCommand::Content { command, json } => {
+            return crate::cli_content::run(command, json).await
+        }
         BudCommand::Thread {
             json,
             file,
@@ -623,12 +650,16 @@ impl Listener {
                 tokio::spawn(async move {
                     let _slot = slot;
                     let _ = timeout(Duration::from_secs(70), async {
-                        let request: Request =
-                            timeout(Duration::from_secs(1), read_frame(&mut stream, MAX_REQUEST))
-                                .await??;
+                        let (request, size): (Request, _) = timeout(
+                            Duration::from_secs(1),
+                            read_frame(&mut stream, crate::cli_content::MAX_REQUEST),
+                        )
+                        .await??;
                         ensure!(request.version == VERSION);
+                        ensure!(size <= MAX_REQUEST || request.operation == "content.publish");
                         ensure!(
                             request.operation == "browser.exec"
+                                || request.operation == "content.publish"
                                 || ((request.operation.starts_with("web.")
                                     || request.operation.starts_with("thread.")
                                     || request.operation.starts_with("automation.")
@@ -643,6 +674,8 @@ impl Listener {
                             request.target_request_id.as_deref(),
                             &request.args,
                         ) {
+                            (op @ ("content.read" | "content.publish"), None, Some(args))
+                                if crate::cli_content::valid(op, json!(args)) => {}
                             (op @ ("app.request" | "source.request"), None, Some(args))
                                 if crate::cli_app::valid(op, &json!(args)) => {}
                             (op, None, Some(args))

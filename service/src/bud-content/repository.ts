@@ -22,6 +22,13 @@ export type FileEntry = { path: string; mode: FileMode; size: number };
 /** `content: null` deletes the file. `mode` defaults to the file's current mode, or `100644`. */
 export type Change = { path: string; content: string | null; mode?: FileMode };
 
+type CommitInput = {
+  expectedParent: Revision | null;
+  changes: Change[];
+  summary: string;
+  attribution: Attribution;
+};
+
 export type CommitInfo = {
   commit: Revision;
   parent: Revision | null;
@@ -190,14 +197,14 @@ export class BudRepository {
    * Apply `changes` to the content at `expectedParent` as one commit and make
    * it the head. `stale_parent` when the head has moved; nothing is merged.
    */
-  async commit(budId: BudId, input: {
-    expectedParent: Revision | null;
-    changes: Change[];
-    summary: string;
-    attribution: Attribution;
-  }): Promise<Revision> {
+  async commit(budId: BudId, input: CommitInput): Promise<Revision> {
+    return (await this.prepareCommit(budId, input)).publish();
+  }
+
+  /** Store an immutable candidate. Only publish() makes it visible to readers. */
+  async prepareCommit(budId: BudId, input: CommitInput) {
     for (const change of input.changes) assertContentPath(change.path);
-    return this.write(budId, input.expectedParent, async workspace => {
+    return this.prepare(budId, input.expectedParent, async workspace => {
       const files = input.expectedParent ? await this.files(workspace, input.expectedParent) : new Map<string, TreeFile>();
       for (const change of input.changes) {
         if (change.content === null) { files.delete(change.path); continue; }
@@ -217,7 +224,7 @@ export class BudRepository {
 
   /** Make the content of the earlier commit `to` current again, as a new commit. */
   async restore(budId: BudId, input: { to: Revision; expectedParent: Revision | null; attribution: Attribution }): Promise<Revision> {
-    return this.write(budId, input.expectedParent, async workspace => {
+    const prepared = await this.prepare(budId, input.expectedParent, async workspace => {
       await this.assertKnown(workspace, input.to);
       const { commit } = await git.readCommit({ fs, gitdir: workspace.gitdir, oid: input.to });
       return {
@@ -225,16 +232,17 @@ export class BudRepository {
         message: formatCommitMessage(`Restore the version from ${input.to.slice(0, 7)}`, input.attribution, input.to),
       };
     }, input.attribution);
+    return prepared.publish();
   }
 
   // --- internals ---
 
-  private async write(
+  private async prepare(
     budId: BudId,
     expectedParent: Revision | null,
     build: (workspace: Workspace) => Promise<{ tree: string; message: string }>,
     attribution: Attribution,
-  ): Promise<Revision> {
+  ) {
     const head = await this.pointer.get(budId);
     if (head !== expectedParent) throw new BudContentError("stale_parent", "The Bud's content has changed", head);
     return this.withWorkspace(expectedParent, async workspace => {
@@ -257,11 +265,14 @@ export class BudRepository {
       const { packfile } = await git.packObjects({ fs, gitdir: workspace.gitdir, oids: [...workspace.oids] });
       if (!packfile) throw new Error("bud_content_pack_failed");
       await this.blobs.put(packKey(commit), packfile);
-      if (!(await this.pointer.advance(budId, expectedParent, commit))) {
-        throw new BudContentError("stale_parent", "The Bud's content has changed", await this.pointer.get(budId));
-      }
-      this.remember(commit, packfile);
-      return commit;
+      const publish = async (pointer = this.pointer) => {
+        if (!(await pointer.advance(budId, expectedParent, commit))) {
+          throw new BudContentError("stale_parent", "The Bud's content has changed", await pointer.get(budId));
+        }
+        this.remember(commit, packfile);
+        return commit;
+      };
+      return { commit, parent: expectedParent, changedPaths: (await this.info(workspace, commit)).changedPaths, publish };
     });
   }
 

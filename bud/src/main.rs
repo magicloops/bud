@@ -32,6 +32,7 @@ fn main() -> Result<()> {
     if matches!(
         command.as_ref(),
         "context"
+            | "content"
             | "receipt"
             | "app"
             | "source"
@@ -47,7 +48,11 @@ fn main() -> Result<()> {
     {
         use clap::Parser;
         let args = BudArgs::try_parse().unwrap_or_else(|err| {
-            if err.use_stderr() && std::env::args_os().any(|arg| arg == "--json") {
+            if err.use_stderr()
+                && std::env::args_os()
+                    .take_while(|arg| arg != "--")
+                    .any(|arg| arg == "--json")
+            {
                 eprintln!(
                     "{}",
                     serde_json::json!({"code":"USAGE","next":format!("Run bud {command} --help")})

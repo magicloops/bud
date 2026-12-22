@@ -1136,3 +1136,17 @@ machine only through its Bud's grant.
 - [ ] Confirm idle, automated, canceled and superseded turns cannot
   delegate. Check the originating thread, Bud and invocation on received
   messages and the target IDs in the audit records.
+
+## CLI v13 Bud content
+
+- [x] A terminal reads only its thread's Bud. Reject forged identity
+  fields, an unrelated revision, changed ownership and a replaced grant.
+  A valid automation may read and cannot publish in either terminal.
+- [x] Race owner edits, owner restore and two granted machines. Confirm one
+  publication per parent and atomic rollback on audit failure. Revoke,
+  replace the worker and cancel during pack preparation. Verify that the
+  action and audit omit file contents and the scoped receipt returns state.
+  See [8c.1 validation](../../debug/phase-8c1-cli.md).
+- [ ] During checkout rollout verify the same account with two Buds and
+  two owners on separate machines. Check denial of another thread's draft,
+  offline recovery and a changed execution generation before publication.

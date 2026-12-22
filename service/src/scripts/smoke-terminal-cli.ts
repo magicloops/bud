@@ -1,8 +1,9 @@
+import { fileURLToPath } from "node:url";
 import { fork } from "node:child_process";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { chmod, readFile, readdir, rm, unlink } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -17,7 +18,7 @@ export async function removeSmokeBase(dir: string) {
       if (entry.isDirectory()) await unlock(path.join(root,entry.name));
     }
   }
-  if (process.env.SMOKE_SKILL === "1") await unlock(dir);
+  if (process.env.SMOKE_SKILL === "1" || process.env.SMOKE_CONTENT === "1") await unlock(dir);
   await rm(dir, {recursive:true, force:true});
 }
 
@@ -32,12 +33,19 @@ export async function verifyTerminalCli(
   if (process.env.SMOKE_CLI !== "1") return;
   const file = path.join(dir, session.sessionId + ".json");
   const quoted = "'" + file.replaceAll("'", "'\\''") + "'";
+  const nextTurn = file + ".next";
+  let advance: (() => Promise<void>) | undefined;
   async function run(commandLine: string) {
     const command = `(${commandLine}) >${quoted} 2>${quoted}.err; echo $? >${quoted}.done\n`;
     const sent = await manager.sendInput(session.sessionId, Buffer.from(command), { source: "system", userId });
     if (!sent.ok) throw new Error("CLI input failed");
-    const deadline = Date.now() + (commandLine.includes("browser exec") ? 70_000 : 12_000);
+    const deadline = Date.now() + (commandLine.includes("browser exec") || commandLine.includes("smoke-content-cli.py") ? 70_000 : 12_000);
     for (;;) {
+      if (advance && commandLine.includes("smoke-content-cli.py") &&
+          await readFile(nextTurn).then(() => true, () => false)) {
+        await advance();
+        await unlink(nextTurn);
+      }
       const exit = (await readFile(file + ".done", "utf8").catch(() => "")).trim();
       if (exit === "0") break;
       if (exit) throw new Error(`CLI failed (${exit}): ${await readFile(file + ".err", "utf8")}`);
@@ -58,7 +66,8 @@ export async function verifyTerminalCli(
   }
   const idle = await run("bud context --json");
   if (idle.terminal !== session.handle) throw new Error("Incorrect idle terminal");
-  await inTurn(session.sessionId, userId, async threadId => {
+  await inTurn(session.sessionId, userId, async (threadId, rotate) => {
+    advance = rotate;
     const context = await run(`bud context --json >${quoted}.parallel & p=$!; bud context --json && wait "$p"`);
     const sibling = JSON.parse(await readFile(file + ".parallel", "utf8"));
     if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(context.request_id) || sibling.request_id === context.request_id || sibling.terminal !== session.handle) {
@@ -76,7 +85,7 @@ export async function verifyTerminalCli(
         inventory.buds.filter((bud: { this_bud: boolean }) => bud.this_bud).length !== 1) {
       throw new Error("Incorrect delegation inventory");
     }
-    const helper = process.env.SMOKE_SKILL === "1" ? await verifySkill(threadId, userId, run, second) : undefined;
+    const helper = await verifyContent(threadId, userId, run, nextTurn, second);
     await verifyWebViews(threadId, userId, run, helper);
     if (process.env.SMOKE_CLI_BROWSER === "1") await verifyBrowser(threadId, userId, run, quoted);
     return context.request_id;
@@ -85,7 +94,7 @@ export async function verifyTerminalCli(
 
 // The transports import this helper before setting their dev enrollment
 // variables. Load service configuration only after the gateway is running.
-async function inTurn(sessionId: string, owner: string, probe: (threadId: string) => Promise<string>) {
+async function inTurn(sessionId: string, owner: string, probe: (threadId: string, advance: () => Promise<void>) => Promise<string>) {
   const { db } = await import("../db/client.js");
   const { config } = await import("../config.js");
   if (!owner.startsWith("smoke-user-") || !["localhost","127.0.0.1","[::1]"].includes(new URL(config.databaseUrl).hostname)) {
@@ -99,6 +108,7 @@ async function inTurn(sessionId: string, owner: string, probe: (threadId: string
   if (binding?.createdByUserId !== owner) throw new Error("Unexpected CLI owner");
   const { threadId, budId } = binding;
   const id = randomUUID(), workerId = randomUUID(), inputMessageId = randomUUID();
+  const nextId = randomUUID(), nextMessage = randomUUID();
   await gateway.start();
   try {
     await db.transaction(async tx => {
@@ -114,7 +124,18 @@ async function inTurn(sessionId: string, owner: string, probe: (threadId: string
       const exited = once(child, "exit");
       try {
         await once(child, "message", { signal: AbortSignal.timeout(10_000) });
-        const requestId = await probe(threadId);
+        const requestId = await probe(threadId, async () => {
+          await db.transaction(async tx => {
+            await tx.update(agentInvocationTable).set({status: "succeeded", reservesThread: false,
+              workerId: null, leaseExpiresAt: null}).where(eq(agentInvocationTable.id, id));
+            await tx.insert(messageTable).values({threadId, messageId: nextMessage, clientId: randomUUID(), role: "user",
+              createdByUserId: owner, content: "Continue CLI smoke"});
+            await tx.insert(agentInvocationTable).values({threadId, budId, id: nextId, inputMessageId: nextMessage,
+              turnId: randomUUID(), workerId, origin: "human", idempotencyKey: nextId, model: "fixture",
+              reasoningEffort: "low", status: "running", reservesThread: true, fence: 1,
+              leaseExpiresAt: new Date(Date.now() + 60_000), createdByUserId: owner});
+          });
+        });
         const [action] = await db.select().from(terminalCliActionTable).where(eq(terminalCliActionTable.requestId, requestId));
         if (action?.invocationId !== id || action.workerId !== workerId) throw new Error("CLI bypassed its worker");
       } finally {
@@ -127,6 +148,8 @@ async function inTurn(sessionId: string, owner: string, probe: (threadId: string
         await db.delete(browserSessionTable).where(eq(browserSessionTable.createdByUserId, owner));
         await db.delete(browserResourceTable).where(eq(browserResourceTable.createdByUserId, owner));
       }
+      await db.delete(agentInvocationTable).where(eq(agentInvocationTable.id, nextId));
+      await db.delete(messageTable).where(eq(messageTable.messageId, nextMessage));
       await db.delete(agentInvocationTable).where(eq(agentInvocationTable.id, id));
       await db.delete(messageTable).where(eq(messageTable.messageId, inputMessageId));
       await db.delete(proxiedSiteTable).where(eq(proxiedSiteTable.createdByUserId, owner));
@@ -155,20 +178,34 @@ if (process.send && process.argv[2] === "--smoke-worker") {
   process.send("ready");
 }
 
-// Start a real local app outside the terminal. The CLI only presents it.
-// The gateway receives a committed notice independently of redirected stdout.
-async function verifySkill(threadId: string, owner: string, run: (line: string) => Promise<Record<string, unknown>>, second?: SecondMachine) {
-  const {db} = await import("../db/client.js");
-  const {agentInvocationTable,threadTable} = await import("../db/schema.js");
-  const {BudToolExecutor} = await import("../agent/bud-tool-executor.js");
-  const {InvocationRepository} = await import("../agent/invocation-repository.js");
+// Reconnect can fetch an existing head before the terminal probe runs.
+export async function startSmokeMirror() {
+  if (process.env.SMOKE_CONTENT !== "1" && process.env.SMOKE_SKILL !== "1") return;
   const {registerMirrorRoutes} = await import("../bud-content/mirror.js");
   const {config} = await import("../config.js");
   const server = (await import("fastify")).default();
   registerMirrorRoutes(server);
   const url = new URL(config.betterAuthUrl);
   await server.listen({host: "127.0.0.1", port: Number(url.port)});
-  const [turn] = await db.select().from(agentInvocationTable).where(eq(agentInvocationTable.threadId,threadId));
+  return server;
+}
+
+async function verifyContent(threadId: string, owner: string, run: (line: string) => Promise<Record<string, unknown>>, nextTurn: string, second?: SecondMachine) {
+  if (process.env.SMOKE_CONTENT === "1") {
+    const script = fileURLToPath(new URL("./smoke-content-cli.py", import.meta.url));
+    const result = await run("python3 '" + script.replaceAll("'", "'\\''") + "' '" + nextTurn.replaceAll("'", "'\\''") + "'");
+    if (result.verified !== true) throw Error("Content publication failed");
+  }
+  if (process.env.SMOKE_SKILL === "1") return await verifySkill(threadId, owner, run, second);
+}
+
+async function verifySkill(threadId: string, owner: string, run: (line: string) => Promise<Record<string, unknown>>, second?: SecondMachine) {
+  const {db} = await import("../db/client.js");
+  const {agentInvocationTable,threadTable} = await import("../db/schema.js");
+  const {BudToolExecutor} = await import("../agent/bud-tool-executor.js");
+  const {InvocationRepository} = await import("../agent/invocation-repository.js");
+  const [turn] = await db.select().from(agentInvocationTable).where(and(
+    eq(agentInvocationTable.threadId,threadId), eq(agentInvocationTable.status,"running")));
   const tools = new BudToolExecutor();
   const load = async (name = "probe") => {
     const result = await tools.execute({threadId, ownerUserId:owner, invocationId:turn!.id},
@@ -202,7 +239,6 @@ async function verifySkill(threadId: string, owner: string, run: (line: string) 
     await second?.({threadId, ownerUserId: owner, invocationId: turn!.id}, turn!.budId, String(b.commit));
     return "python3 " + (await load("preview")).root_in_terminal + "/preview.py";
   } finally {
-    await server.close();
     await db.delete(agentInvocationTable).where(eq(agentInvocationTable.threadId,other!.threadId));
     await db.delete(threadTable).where(eq(threadTable.threadId,other!.threadId));
   }

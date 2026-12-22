@@ -516,7 +516,17 @@ creates `bud_data_grant`. Subsequent pushes must never opt new Buds into old gra
 `geoapify-visit-names.ts` uses the same Location switch, per-request
 processor logging and guarded result storage as the visit naming worker.
 
-`db-push.ts` also applies the two CLI check replacements from 0103 if Drizzle left either pre-v12 expression intact.
+`db-push.ts` also applies the two CLI check replacements from 0104 if Drizzle left either pre-v13 expression intact.
 
 `smoke-terminal-cli.ts` checks the live turn can reach its own Bud in the
 delegation inventory through the installed CLI and worker.
+
+With `SMOKE_CLI=1 SMOKE_CONTENT=1`, both terminal smoke runners use
+a local temporary blob store. `smoke-terminal-cli.ts` runs
+`smoke-content-cli.py` inside the holder to exercise v13 IPC, the
+pre-dispatch ID, full-size batch, receipt, stale parent and chunk digest.
+The probe also drives the installed `bud content` commands, two simultaneous
+drafts, a signal, a child surviving a change of turn and explicit recovery.
+`startSmokeMirror` keeps the HTTP fixture running through daemon restart.
+Set `SMOKE_WS_TERMINAL_MODE=offline-close` to check retention and prevent
+a second terminal from publishing a recovered draft.

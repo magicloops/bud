@@ -31,7 +31,7 @@ const PATCH_ATTEMPTS = 3;
  * its owner, the change is validated, the approval check runs, and the change
  * is committed against the head it was made from.
  *
- * Nothing else calls `BudRepository.commit` or `restore`.
+ * A CLI action can defer the pointer change to its settlement transaction.
  */
 export class BudContentChanges {
   constructor(private readonly repository: () => BudRepository = getBudRepository,
@@ -43,15 +43,21 @@ export class BudContentChanges {
    * decides what to do, and nothing is overwritten.
    */
   async change(input: Who & { expectedParent: Revision | null; changes: Change[]; summary: string }): Promise<AcceptedBudChange> {
+    const { publish, ...accepted } = await this.prepare(input);
+    await publish();
+    return accepted;
+  }
+
+  async prepare(input: Who & { expectedParent: Revision | null; changes: Change[]; summary: string }) {
     await this.resolveBud(input.budId, input.owner);
     const repository = this.repository();
+    const head = await repository.head(input.budId);
+    if (head !== input.expectedParent) throw new BudContentError("stale_parent", "The Bud's content has changed", head);
     const existing = await this.filesAt(input.budId, input.expectedParent);
     validateBudChange(existing, input.changes);
     await this.validateSkills(input.budId, input.expectedParent, existing.map(file => file.path), input.changes);
     this.approve(input);
-    const commit = await repository.commit(input.budId, { expectedParent: input.expectedParent, changes: input.changes,
-      summary: input.summary, attribution: input.attribution });
-    return this.accepted(input.budId, commit, input.expectedParent);
+    return repository.prepareCommit(input.budId, input);
   }
 
   /**
@@ -154,6 +160,11 @@ export class BudContentChanges {
     }
     // Skills this change leaves alone keep the description they have now.
     const before = await loadBudSkills(this.repository(), budId, parent);
+    for (const { name, problem } of before.invalid) {
+      if (touched.has(name) && !written.has(name) && paths.has(`skills/${name}/${SKILL_FILE}`)) {
+        throw new BudChangeError("invalid_skill", `skills/${name}/${SKILL_FILE}: ${problem}`);
+      }
+    }
     const after = [...before.skills.filter(skill => !touched.has(skill.name)), ...written.values(),
       ...before.skills.filter(skill => touched.has(skill.name) && !written.has(skill.name) && paths.has(`skills/${skill.name}/${SKILL_FILE}`))];
     const bytes = catalogBytes(after);

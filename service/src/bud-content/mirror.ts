@@ -18,7 +18,11 @@ const report = z.object({
   error: z.enum(["download_failed", "ticket_expired", "digest_mismatch", "invalid_manifest", "io_error"]).optional(),
 });
 
-export type Snapshot = { manifest: Buffer; objects: Map<string, Buffer> };
+export type Snapshot = {
+  manifest: Buffer;
+  files: { path: string; size: number; sha256: string; executable: boolean }[];
+  objects: Map<string, Buffer>;
+};
 const cache = new Map<string, Snapshot>();
 let cachedBytes = 0;
 
@@ -47,7 +51,7 @@ export async function snapshot(repository: BudRepository, budId: string, commit:
   });
   const manifest = Buffer.from(JSON.stringify({ bud_id: budId, commit, files, skills }));
   const bytes = (item: Snapshot) => [...item.objects.values()].reduce((n, b) => n + b.length, item.manifest.length);
-  const item = { manifest, objects };
+  const item = { manifest, files, objects };
   if (!cache.has(key)) {
     cache.set(key, item);
     cachedBytes += bytes(item);

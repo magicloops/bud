@@ -1,5 +1,6 @@
 # Daemon executable tests
 
+- `content_cli.rs` runs the installed command against a controlled local socket. It checks pinned reads, withheld corrupt output, editor eligibility, safe cleanup, pre-dispatch persistence, locking, lost replies and changes made during publication.
 - `doctor.rs`: real CLI preflight and holder smoke against temporary state.
 - `instance.rs`: selected configuration defaults/precedence, preserved identity
   on backend mismatch, and isolated lifecycle actions using fake platform
@@ -20,7 +21,7 @@ unsafe paths, malformed framing and offline exits for context and receipt.
 
 `terminal_stem.rs` also checks the v3 socket and offline web view commands. The CLI module tests literal loopback targets, selected pages and rejected aliases.
 
-`terminal_stem.rs` exercises CLI v12 framing and the payload-free handoff acknowledgement after generation rotation, rejects extra browser authority fields and checks offline help and invalid files. `cli_browser.rs` tests UTF-8 source limits and safe terminal display.
+`terminal_stem.rs` exercises CLI v13 framing and the payload-free handoff acknowledgement after generation rotation, rejects extra browser authority fields and checks offline help and invalid files. `cli_browser.rs` tests UTF-8 source limits and safe terminal display.
 
 The live holder test runs a local HTTP server that invokes `bud contacts`
 with JSON stdin twice. It checks empty stdout on denial and observes the

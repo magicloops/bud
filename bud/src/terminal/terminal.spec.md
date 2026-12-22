@@ -293,11 +293,17 @@ service-issued thread generation at accept. The manager rejects uncertain
 state, matches replies to the original request and drops protected replies
 on generation change. An interruption after dispatch returns the request ID
 for receipt lookup. The stable `v1.sock` path survives upgrades. Both peers
-require version 8 in the message body. Browser calls have 65 seconds.
-External nearby and place detail requests have 20 seconds.
-Other commands have five seconds. Only browser cells may exceed the 4 KiB
-serialized input cap, with 400 KiB of framing for 64 KiB of UTF-8. Replies
-are bounded at 256 KiB. Only the original handoff caller can receive its
+require version 13 in the message body. Browser, content, web research
+and Google calls have 65 seconds. External nearby and place detail requests
+have 20 seconds. Other commands have five seconds. Replies are bounded at
+256 KiB. [Content publication](../../../docs/proto.md#contentpublish)
+reserves a request ID and waits for local acknowledgement before dispatch.
+The caller must still match the attachment and execution generation.
+For `bud content edit` the CLI keeps the service's context digest
+across the local program. It opens a fresh connection for publication.
+The service rejects a changed attachment, grant or execution generation.
+The draft and recovery ID live outside the mirror under `term/.cli/`.
+Only the original handoff caller can receive its
 payload-free PENDING after the worker rotates its generation. The manager
 still validates the live peer, entry, binding, shell and original reply.
 
@@ -305,7 +311,7 @@ New sessions receive the discovery variable `BUD_CLI_SOCKET` and a private
 bin directory containing just a link to this daemon's executable. The zsh
 and bash shims reassert this directory after startup files. An earlier
 shell without that environment can stay open. Use a fresh terminal for
-CLI work. [Wire details](../../../docs/proto.md#terminal-cli-v12).
+CLI work. [Wire details](../../../docs/proto.md#terminal-cli-v13).
 
 The pending acknowledgement exception also covers source and installation
 proposals. A generation rotation still prevents returning records.

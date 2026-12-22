@@ -980,3 +980,12 @@ wait leaves it null. Use the indexed invocation and fence to end the current
 step. `thread_wait.call_id` is the CLI request ID and `tool_client_id` is a
 service-generated UUID. Start, send and stop reference their target thread.
 The action ledger holds no delegation payloads.
+
+## CLI v13 content publication
+
+[0104](../../drizzle/migrations/0104_cli_content.sql) extends the action
+checks for two worker-released commands. The gateway holds the source.
+Successful publication updates `bud.content_commit`, records the commit
+in `terminal_cli_action.outcome_ref` and writes a metadata-only audit event
+in one transaction. Checkout listings reuse `bud_commit_hold` for the
+selected revision. Scoped receipts return state only.

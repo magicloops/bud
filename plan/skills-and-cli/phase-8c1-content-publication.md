@@ -2,8 +2,10 @@
 
 [Phase 8](phase-8-agent-operations.md#8c--bud-content) · [CLI authorization](../../design/cli-execution-and-authorization.md) · [Validation](validation-checklist.md#agent-operations--phase-8)
 
-**Planned** · Build the service operations that [local editing](phase-8c2-local-editing.md)
-will use. A successful publication makes one complete revision visible to
+**Implemented** · [CLI v13 service and daemon contract](../../docs/proto.md#bud-content-operations)
+and [0104](../../service/drizzle/migrations/0104_cli_content.sql).
+[Validation](../../debug/phase-8c1-cli.md) covers terminal IPC and both
+carriers. The user-facing commands are implemented in [8c.2](phase-8c2-local-editing.md). A successful publication makes one complete revision visible to
 all service readers immediately. Machine readiness is a separate result.
 
 ## Read a known revision
@@ -24,7 +26,7 @@ terminal while its mirror is catching up.
 ## Publish a batch
 
 Use typed `content.read` and `content.publish` operations. Publication carries
-a required `expected_parent` (null only for the initial commit), a short
+a required `expected_context` and `expected_parent` (null only for the initial commit), a short
 summary and a unique set of relative paths. Send complete replacement text
 and executable mode for each addition or update, and explicit deletions.
 An omitted path is unchanged. A rename is a delete and an add together.
@@ -54,15 +56,20 @@ An omitted path is unchanged. A rename is a delete and an add together.
 
 ## Bounds and recovery
 
-The [v12 socket](../../docs/proto.md#terminal-cli-v12) has a 400 KiB request
-and 256 KiB reply limit. Even one 256 KiB source file can exceed the reply
-after encoding. Page manifests and chunk file reads on byte boundaries,
-verify the assembled digest and keep partial reads out of successful output.
-For publication, start with a proposed 1 MiB of changed file bytes in one
-batch. Measure encoded sizes with worst-case escaping and use a bounded
-content-specific envelope on both carriers and local IPC. Preserve other
-operations' limits. Reject oversize changes as a whole before sending.
-Compare real edits and former patch limits before finalizing the cap.
+The [v13 socket](../../docs/proto.md#terminal-cli-v13) keeps the 256 KiB
+reply limit. Manifests return up to 128 files and file pages up to 128 KiB
+of source. Send subsequent offsets with the selected commit. Verify the
+assembled digest before exposing a complete file. A checkout requests a
+hold on its initial listing, then checks readiness by commit on the same
+machine. The CLI bounds the local wait and fails without a partial tree.
+
+Only publication extends the 400 KiB request limit to 3 MiB. Standard
+base64 bounds expansion, including for JSON control characters. Cap
+decoded replacements at 1 MiB total. A single test publishes four
+files of data including a split UTF-8 codepoint plus the skill instructions.
+The previous 400,000-character patch limit measures patch text. A small
+patch across many large files can exceed the replacement budget. Reject
+the entire batch in that case and let the author choose smaller edits.
 
 Deduplicate on the original request and input fingerprint. Retain the
 request ID before dispatch. Keep file text out of logs and receipts.

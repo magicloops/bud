@@ -2,11 +2,12 @@
 
 [Phase 8](phase-8-agent-operations.md#8c--bud-content) · Requires [8c.1](phase-8c1-content-publication.md) and [Phase 5](phase-5-scripts.md) · [Validation](validation-checklist.md#agent-operations--phase-8)
 
-**Planned** · Give each edit its own writable directory. The agent can
+**Implemented** · [Local validation](../../debug/phase-8c2-cli.md) covers
+macOS. Linux remains a separate check. Each edit has its own writable directory. The agent can
 use its normal editor, shell, test runner or another coding agent.
 Only a completed publication changes the Bud for other conversations.
 
-## Proposed commands
+## Commands
 
 For a multi-step change, return the absolute draft path on stdout.
 Use the current checkout for review and publication. The CLI cannot
@@ -65,6 +66,14 @@ are independent of the content commit.
   only if successful and still clean. Print the recovery path otherwise.
   Mirror pruning must never delete a draft.
 
+The [workspace](../../bud/src/content_workspace.rs) lives under
+`term/.cli/content-*/`. The printed path ends in `work/`. The sibling
+`base.json` includes the published text and modes. Keep it for offline
+review. To discard an explicit checkout after review, remove that one
+private directory including its metadata. The CLI checks up to 4,096
+entries and limits unified diffs to 8 MiB. Readiness polling stops after
+15 seconds. Use `read` while the mirror is unavailable.
+
 ## Turn changes and failure
 
 Bind automatic publication to the attachment and execution generation
@@ -86,6 +95,10 @@ the original request ID and handle uncertain outcomes through
 [8c.1 recovery](phase-8c1-content-publication.md#bounds-and-recovery).
 A later authorized turn can review and explicitly publish retained work.
 Reconnect, restart and ordinary file saves never trigger uploads.
+An unresolved request leaves a sibling `pending` file. Use `bud receipt ID`,
+compare published content with the retained draft, then reconcile any
+remaining edits in a fresh checkout. The CLI blocks another publish in
+the unresolved checkout.
 
 ## Exit and rollout
 
